@@ -157,12 +157,12 @@ _COMPILED = False
 
 
 def compile_sac_helpers(**kw) -> None:
-    """Compile elementwise SAC helpers with TorchInductor on CUDA (`dynamic=False` by default)."""
+    """Compile elementwise SAC helpers with TorchInductor on CUDA (matching `model.py:compile_blocks`)."""
     global _ATTN_GATE_FWD, _ATTN_GATE_BWD, _SWIGLU_FWD, _SWIGLU_BWD_ACT
     global _POST_ATTN_SCALE, _POST_ATTN_SCALE_ADD, _POST_MLP_TAIL, _COMPILED
     if _COMPILED or not torch.cuda.is_available():
         return
-    ckw = {"dynamic": False, **kw}
+    ckw = dict(kw)
     _ATTN_GATE_FWD = torch.compile(_attn_gate_fwd_eager, **ckw)
     _ATTN_GATE_BWD = torch.compile(_attn_gate_bwd_eager, **ckw)
     _SWIGLU_FWD = torch.compile(_swiglu_fwd_eager, **ckw)
@@ -171,6 +171,12 @@ def compile_sac_helpers(**kw) -> None:
     _POST_ATTN_SCALE_ADD = torch.compile(_post_attn_scale_add_eager, **ckw)
     _POST_MLP_TAIL = torch.compile(_post_mlp_tail_eager, **ckw)
     _COMPILED = True
+
+
+def _use_compiled_helper(t: torch.Tensor) -> bool:
+    """Use Inductor-compiled elementwise helpers on full-scale CUDA BF16 tensors (`N >= 2048`), avoiding
+    TorchDynamo `recompile_limit` pollution from small FP32/BF16 unit-test tensors."""
+    return _COMPILED and t.is_cuda and t.dtype == torch.bfloat16 and int(t.shape[0]) >= 2048
 
 
 def reset_sac_stats() -> None:
@@ -189,7 +195,7 @@ class _SacMmAttnPostFn(torch.autograd.Function):
         q_c = q_in.contiguous()
         attn_2d = attn_out.reshape(N, -1)
         gate_raw_dt = F.linear(q_c, wo_gate.to(dt))
-        fwd_fn = _ATTN_GATE_FWD if gate_raw_dt.is_cuda else _attn_gate_fwd_eager
+        fwd_fn = _ATTN_GATE_FWD if _use_compiled_helper(gate_raw_dt) else _attn_gate_fwd_eager
         gated = fwd_fn(attn_2d, gate_raw_dt)
         proj = F.linear(gated, wo.to(dt))
         ctx.orig_attn_shape = attn_out.shape
@@ -203,7 +209,7 @@ class _SacMmAttnPostFn(torch.autograd.Function):
         d_proj_c = d_proj.contiguous()
         wo_dt = wo.to(dt)
         d_gated_dt = torch.mm(d_proj_c, wo_dt)
-        bwd_fn = _ATTN_GATE_BWD if gate_raw_dt.is_cuda else _attn_gate_bwd_eager
+        bwd_fn = _ATTN_GATE_BWD if _use_compiled_helper(gate_raw_dt) else _attn_gate_bwd_eager
         gated, d_attn_2d, d_gate_raw = bwd_fn(attn_2d, gate_raw_dt, d_gated_dt)
 
         d_wo = torch.mm(d_proj_c.t(), gated).to(wo.dtype) if ctx.needs_input_grad[3] else None
@@ -228,7 +234,7 @@ class _SacMmLinearSwigluFn(torch.autograd.Function):
         h_c = h.contiguous()
         gate_dt = F.linear(h_c, wg.to(dt))
         up_dt = F.linear(h_c, wu.to(dt))
-        fwd_fn = _SWIGLU_FWD if gate_dt.is_cuda else _swiglu_fwd_eager
+        fwd_fn = _SWIGLU_FWD if _use_compiled_helper(gate_dt) else _swiglu_fwd_eager
         act = fwd_fn(gate_dt, up_dt, gate_cap, up_cap)
         out = F.linear(act, wd.to(dt))
         ctx.gate_cap = float(gate_cap)
@@ -242,7 +248,7 @@ class _SacMmLinearSwigluFn(torch.autograd.Function):
         dt = h_c.dtype
         d_out_c = d_out.contiguous()
         d_act_dt = torch.mm(d_out_c, wd.to(dt))
-        bwd_fn = _SWIGLU_BWD_ACT if gate_dt.is_cuda else _swiglu_bwd_and_act_eager
+        bwd_fn = _SWIGLU_BWD_ACT if _use_compiled_helper(gate_dt) else _swiglu_bwd_and_act_eager
         act, d_gate, d_up = bwd_fn(gate_dt, up_dt, d_act_dt, ctx.gate_cap, ctx.up_cap)
 
         d_wd = torch.mm(d_out_c.t(), act).to(wd.dtype) if ctx.needs_input_grad[3] else None
@@ -261,7 +267,7 @@ def sac_mm_attn_post(attn_out: torch.Tensor, q_in: torch.Tensor, wo_gate: torch.
         N = q_in.shape[0]
         dt = q_in.dtype
         gate_raw_dt = F.linear(q_in, wo_gate.to(dt))
-        fwd_fn = _ATTN_GATE_FWD if gate_raw_dt.is_cuda else _attn_gate_fwd_eager
+        fwd_fn = _ATTN_GATE_FWD if _use_compiled_helper(gate_raw_dt) else _attn_gate_fwd_eager
         gated = fwd_fn(attn_out.reshape(N, -1), gate_raw_dt)
         return F.linear(gated, wo.to(dt))
     return _SacMmAttnPostFn.apply(attn_out, q_in, wo_gate, wo)
@@ -279,7 +285,7 @@ def sac_mm_linear_swiglu(
         dt = h.dtype
         gate_dt = F.linear(h, wg.to(dt))
         up_dt = F.linear(h, wu.to(dt))
-        fwd_fn = _SWIGLU_FWD if gate_dt.is_cuda else _swiglu_fwd_eager
+        fwd_fn = _SWIGLU_FWD if _use_compiled_helper(gate_dt) else _swiglu_fwd_eager
         act = fwd_fn(gate_dt, up_dt, float(gate_cap), float(up_cap))
         return F.linear(act, wd.to(dt))
     return _SacMmLinearSwigluFn.apply(h, wg, wu, wd, float(gate_cap), float(up_cap))
@@ -288,19 +294,28 @@ def sac_mm_linear_swiglu(
 # ------------------------------------------------------------------------------
 # Sub-block Post Helpers (`_sac_attn_post_residual` & `_sac_mlp_norm_and_post`)
 # ------------------------------------------------------------------------------
+def _get_g2_sconv_res(M):
+    fn = getattr(M, "static_sconv_res", None)
+    if fn is not None:
+        return fn
+    isc = getattr(M, "inkling_static_sconv", None)
+    return getattr(isc, "static_sconv_res", None) if isc is not None else None
+
+
 def _sac_attn_post_and_residual(M, blk, attn_out, q_in, block_residual, normed_blocks, same1, same2, same3, dtype, fused: bool):
     proj = sac_mm_attn_post(attn_out, q_in, blk.o_gate_proj.weight, blk.o_proj.weight)
+    sconv_res_fn = _get_g2_sconv_res(M)
     g2k = (
         getattr(M, "G2_EPILOGUE", False)
         and getattr(M, "G2_KERNEL", False)
-        and getattr(M, "static_sconv_res", None) is not None
+        and sconv_res_fn is not None
         and block_residual.is_cuda
         and dtype in (torch.bfloat16, torch.float32)
         and blk.post_attn_scale is not None
     )
     if blk.is_block_boundary:
         pa_sconv = M.static_sconv(proj, blk.post_attn_sconv, same1, same2, same3)
-        sc_fn = _POST_ATTN_SCALE if pa_sconv.is_cuda else _post_attn_scale_eager
+        sc_fn = _POST_ATTN_SCALE if _use_compiled_helper(pa_sconv) else _post_attn_scale_eager
         residual = sc_fn(pa_sconv, blk.post_attn_scale)
         if fused:
             normed_br = M._IAR2.unweighted_rms_norm_bf16(block_residual, blk.eps, dtype)
@@ -308,14 +323,15 @@ def _sac_attn_post_and_residual(M, blk, attn_out, q_in, block_residual, normed_b
             normed_br = M.unweighted_rms_norm_f32(block_residual, blk.eps).to(dtype)
         mlp_blocks = [*normed_blocks, normed_br]
     elif g2k:
-        residual = M.static_sconv_res(
-            proj, blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale, block_residual, torch.float32
+        bwd2 = int(getattr(M, "G2_BWD2", 0))
+        residual = sconv_res_fn(
+            proj, blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale, block_residual, False, bwd2
         )
         normed_br = None
         mlp_blocks = normed_blocks
     else:
         pa_sconv = M.static_sconv(proj, blk.post_attn_sconv, same1, same2, same3)
-        add_fn = _POST_ATTN_SCALE_ADD if pa_sconv.is_cuda else _post_attn_scale_add_eager
+        add_fn = _POST_ATTN_SCALE_ADD if _use_compiled_helper(pa_sconv) else _post_attn_scale_add_eager
         residual = add_fn(pa_sconv, blk.post_attn_scale, block_residual)
         normed_br = None
         mlp_blocks = normed_blocks
@@ -340,20 +356,22 @@ def _sac_mlp_sac_mm_exec(M, blk, m_h, residual, same1, same2, same3, dtype: torc
     mlp_out = sac_mm_linear_swiglu(
         m_h, blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight, blk.gate_cap, blk.up_cap
     )
+    sconv_res_fn = _get_g2_sconv_res(M)
     g2k = (
         getattr(M, "G2_EPILOGUE", False)
         and getattr(M, "G2_KERNEL", False)
-        and getattr(M, "static_sconv_res", None) is not None
+        and sconv_res_fn is not None
         and residual.is_cuda
         and dtype in (torch.bfloat16, torch.float32)
         and blk.post_mlp_scale is not None
     )
     if g2k:
-        return M.static_sconv_res(
-            mlp_out, blk.post_mlp_sconv, same1, same2, same3, blk.post_mlp_scale, residual, dtype
+        bwd2 = int(getattr(M, "G2_BWD2", 0))
+        return sconv_res_fn(
+            mlp_out, blk.post_mlp_sconv, same1, same2, same3, blk.post_mlp_scale, residual, (dtype == torch.bfloat16), bwd2
         )
     pm_sconv = M.static_sconv(mlp_out, blk.post_mlp_sconv, same1, same2, same3)
-    tail_fn = _POST_MLP_TAIL if pm_sconv.is_cuda else _post_mlp_tail_eager
+    tail_fn = _POST_MLP_TAIL if _use_compiled_helper(pm_sconv) else _post_mlp_tail_eager
     return tail_fn(pm_sconv, blk.post_mlp_scale, residual, dtype)
 
 
@@ -635,6 +653,18 @@ def _sac_policy_fn(IC):
         return cached
 
     return _policy
+
+
+def register_modes(register_fn, model_mod=None) -> None:
+    """Part C (`sr59_ckpt_policy.try_autoload_part_b_modes`) 5-arg `(blk, h, nb, msg, meta)` registration hook."""
+    if model_mod is None:
+        import model as model_mod  # type: ignore
+    if torch.cuda.is_available():
+        compile_sac_helpers()
+    register_fn("sac_mm", lambda blk, h, nb, msg, meta, _M=model_mod: sac_mm_block(_M, blk, h, nb, msg, meta))
+    register_fn("sac_post", lambda blk, h, nb, msg, meta, _M=model_mod: sac_post_block(_M, blk, h, nb, msg, meta))
+    register_fn("mlp_only", lambda blk, h, nb, msg, meta, _M=model_mod: mlp_only_block(_M, blk, h, nb, msg, meta))
+    register_fn("sac_ctx", lambda blk, h, nb, msg, meta, _M=model_mod: sac_ctx_block(_M, blk, h, nb, msg, meta))
 
 
 def install(inkling_ckpt_mod, compile_helpers: bool = True) -> None:

@@ -219,6 +219,13 @@ class InklingLoader:
 
     def stop(self):
         self._stop.set()
+        while True:
+            try:
+                self.q.get_nowait()
+            except queue.Empty:
+                break
+        if self._thr.is_alive() and threading.current_thread() is not self._thr:
+            self._thr.join(timeout=5.0)
 
 
 class _MTPHorizonHead(torch.nn.Module):
@@ -460,10 +467,14 @@ def main():
         if device.type == "cuda":
             if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
                 cs_list = sorted({int(args.hidden), int(args.kv_heads) * int(args.head_dim)})
-                obj = [None, []]
+                obj = [{}, []]
                 if rank == 0:
-                    ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
-                    obj = [ch, ln]
+                    try:
+                        ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
+                        obj = [ch, ln]
+                    except Exception:
+                        traceback.print_exc()
+                        obj = [{}, ["[WARN] select_bwd_impl failed on rank 0; using default BWD_IMPL"]]
                 if world > 1:
                     dist.broadcast_object_list(obj, src=0)
                 sconv_bwd_choice, sconv_bwd_lines = obj[0], obj[1]
@@ -1086,6 +1097,10 @@ def main():
                     mtp_active=True, available_modes=avail_ckpt_modes, mem_cap_gib=cap_eff, device_total_gib=device_total_gib,
                 )
                 m1_cands.append(("m1_auto_plan", m1_auto))
+                if has_sac_mm and L_tot >= 12:
+                    m1_sac12 = CP.build_hybrid_sac_modes(mcfg, k_primary=min(L_tot, 12), primary_mode="sac_mm", secondary_mode="sac_post")
+                    if m1_sac12 != m1_auto:
+                        m1_cands.append(("m1_sac12_post6", m1_sac12))
                 if has_mlp_only and m1_auto != ["mlp_only"] * L_tot:
                     m1_cands.append(("m1_mlp_only18", ["mlp_only"] * L_tot))
 
@@ -1552,6 +1567,10 @@ def main():
             if parity_summary is not None:
                 print("[A10-200 PARITY]", json.dumps(parity_summary), flush=True)
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+        if stream is not None:
+            stream.toks.clear()
+            stream.cats.clear()
+            stream = None
         if use_ddp and dist.is_initialized():
             dist.barrier()
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):

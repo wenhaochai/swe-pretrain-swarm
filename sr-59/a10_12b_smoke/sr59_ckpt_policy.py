@@ -243,6 +243,7 @@ def estimate_peak_hbm_gib(
     ce_eff = min(int(ce_chunk), int(N_micro))
     ce_bytes = ce_eff * V * 2.0 + V * D * 4.0 * (2.0 if n_micro > 1 else 1.0)
     mtp_bytes = (int(mtp_cap_micro) * V * 2.0 + 24.0 * D * D * 4.0) if mtp_active else 0.0
+    base_floor = static_bytes + ce_bytes + mtp_bytes + 11.08 * gib
 
     bpt_pre_sl = 8.0 * D + 12.0 * kv_dim + 2.0 * q_dim + 64.0
     bpt_pre_fl = bpt_pre_sl + 4.0 * D + 12.0 * kv_dim
@@ -252,25 +253,38 @@ def estimate_peak_hbm_gib(
     # AOTAutograd `_MLP_POST_NORMED` saves 3x FP32 `[N, I]` (`12*I`) + BF16 `act` (`2*I`) + `m_h/out/sconv` (`6*D`)
     bpt_direct_mlp = 10.0 * D + 14.0 * I
 
-    act_bytes = 0.0
+    layer_saved: list[float] = []
+    layer_spike: list[float] = []
     for li, mode in enumerate(modes):
         is_full = full_every > 0 and ((li - full_off) % full_every == 0)
         is_boundary = ar_stride > 0 and ((li + 1) % ar_stride == 0) and (li < L - 1)
         b_pre = bpt_pre_fl if is_full else bpt_pre_sl
         split_b = N * (4.0 * D + 4.0 * q_dim + 4.0 * kv_dim + 4.0 * H + 2.0 * rel_dim + (2.0 * D if is_boundary else 0.0))
         if mode in ("split", "fused_split", "legacy_split"):
-            act_bytes += split_b
+            sav = split_b
+            spk = N * (8.0 * I + 10.0 * D)
         elif mode == "sac_post":
-            act_bytes += split_b + 1.04 * N * (bpt_sac_attn_res + bpt_sac_mm_mlp)
+            sav = split_b + 1.04 * N * (bpt_sac_attn_res + bpt_sac_mm_mlp)
+            spk = N * (3.0 * I + 8.0 * D)
         elif mode == "mlp_only":
-            act_bytes += split_b + 1.04 * N * (b_pre + bpt_sac_attn_res + bpt_mlp_only)
+            sav = split_b + 1.04 * N * (b_pre + bpt_sac_attn_res + bpt_mlp_only)
+            spk = N * (8.0 * I + 6.0 * D)
         elif mode in ("sac_mm", "sac_ctx"):
-            act_bytes += split_b + 1.04 * N * (b_pre + bpt_sac_attn_res + bpt_sac_mm_mlp)
+            sav = split_b + 1.04 * N * (b_pre + bpt_sac_attn_res + bpt_sac_mm_mlp)
+            spk = N * (3.0 * I + 5.0 * D)
         else:  # `"none"` / `"direct"`
-            act_bytes += split_b + 1.06 * N * (b_pre + bpt_direct_mlp)
+            sav = split_b + 1.06 * N * (b_pre + bpt_direct_mlp)
+            spk = N * (4.0 * I + 6.0 * D)
+        layer_saved.append(sav)
+        layer_spike.append(spk)
 
-    bwd_transient = N * (8.0 * I + 10.0 * D) + 11.08 * gib
-    return (static_bytes + ce_bytes + mtp_bytes + act_bytes + bwd_transient) / gib
+    # Simulate forward/CE peak and reverse-mode autodiff (`L-1 -> 0`) freeing top-layer activations before lower-layer replay
+    cur_act = sum(layer_saved)
+    peak = base_floor + cur_act + N * 6.0 * D
+    for li in range(L - 1, -1, -1):
+        peak = max(peak, base_floor + cur_act + layer_spike[li])
+        cur_act -= 0.90 * layer_saved[li]
+    return peak / gib
 
 
 def plan_layer_modes(

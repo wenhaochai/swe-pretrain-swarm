@@ -13,8 +13,8 @@ and `torch.inference_mode()` behavior:
    At `1.2B` (`18L, D=2048, I=5696, H=16/4, hd=128; B=32, micro=1 -> N=32,768`), full 18-layer
    `split_block` peaks at `33.95 GiB` out of `79.2 GiB` HBM while paying `~627 ms/step` of `_pre`
    and `_post` backward replay. `MODE="auto"` checkpoints only the earliest `K` sliding layers
-   needed to keep peak allocated HBM within `VRAM_UTIL_CAP * total_vram` (`K=4` on 80GB H100 ->
-   `~64 GiB` peak, keeping all full-attention layers `L3, L9, L15` and top layers `L5..L17`
+   needed to keep peak allocated HBM within `VRAM_UTIL_CAP * total_vram` (`K=10..11` on 80GB H100 ->
+   `~63–67 GiB` peak, keeping all full-attention layers `L3, L9, L15` and top layers `L12..L17`
    completely uncheckpointed via compiled `Block.forward`).
 """
 from __future__ import annotations
@@ -351,11 +351,14 @@ def select_ckpt_layers(
     is_boundary: tuple[bool, ...] | None = None,
 ) -> frozenset[int]:
     """Select `k_ckpt` layers in `0..L-1` to checkpoint:
-    1. Prefer early non-boundary sliding layers (`0 .. L-2` with `is_sliding=True` and `not is_boundary`),
-       then early boundary sliding layers, so:
-       - Top layer `L-1` stays uncheckpointed (eliminating the `+1.5 GiB` replay spike at backward entry),
-       - All full-attention layers (`L3, L9, L15`) stay uncheckpointed (eliminating `dyn_sconv` & 3-way AttnRes replay),
-       - All `BlockAttnRes` boundary layers stay uncheckpointed when `k_ckpt <= 9` at `1.2B`.
+    1. Order early sliding layers (`0 .. L-2` with `is_sliding=True`) block-by-block in ascending
+       `BlockAttnRes` depth (`NB = i // 3 + 1`), placing non-boundary layers before the block's
+       boundary layer within each 3-layer group so:
+       - Top layers (`L12..L17` at `k_ckpt=10`) stay uncheckpointed, freeing their activations at the
+         very start of backward before any checkpointed layer replays `_post` AND avoiding replay on
+         the deepest `NB=5..6` `BlockAttnRes` blocks,
+       - All full-attention layers (`L3, L9, L15`) stay uncheckpointed (`k_ckpt <= 14`), eliminating
+         100% of eager `dyn_sconv` and 3-way `BlockAttnRes` replay.
     2. If `k_ckpt` exceeds early sliding count, fill from early full layers (`0 .. L-2`), then `L-1` last.
     """
     k = max(0, min(int(L), int(k_ckpt)))
@@ -365,10 +368,12 @@ def select_ckpt_layers(
         return frozenset(range(L))
     if is_boundary is None or len(is_boundary) != L:
         is_boundary = tuple((((i + 1) % 3 == 0) and (i < L - 1)) for i in range(L))
-    early_sl_nonbound = [i for i in range(L - 1) if is_sliding[i] and not is_boundary[i]]
-    early_sl_bound = [i for i in range(L - 1) if is_sliding[i] and is_boundary[i]]
+    early_sl = sorted(
+        [i for i in range(L - 1) if is_sliding[i]],
+        key=lambda i: (i // 3, 1 if is_boundary[i] else 0, i),
+    )
     early_full = [i for i in range(L - 1) if not is_sliding[i]]
-    order = early_sl_nonbound + early_sl_bound + early_full + [L - 1]
+    order = early_sl + early_full + [L - 1]
     return frozenset(order[:k])
 
 
@@ -383,24 +388,29 @@ def estimate_peak_bytes(
     N: int,
     ckpt_set: frozenset[int],
 ) -> int:
-    """Analytical peak `max_memory_allocated` estimate (calibrated against `w8040` / `prof_w7894` `33.95 GiB`)."""
+    """Analytical peak `max_memory_allocated` estimate calibrated to AOTAutograd min-cut saved tensors
+    (`_MLP_POST_NORMED` saves `14*I + 6*D` bytes/tok, `_ATTN_POST` `8*D`, `_pre+res` `10*D + 8*KV*hd`)
+    and `prof_w7894` (`33.95 GiB` at `18/18` `split_block`).
+    """
     p_approx = L * (D * (2 * H * hd + 2 * KV * hd + 3 * I)) + 2 * 32768 * D
-    static_and_ws = int(17.3 * p_approx) + (4 << 30)
+    static_and_ws = int(17.3 * p_approx) + int(5.1 * (2 ** 30))
     split_bounds = L * N * (6 * D + 2 * H * hd + 4 * KV * hd + 32 * H + 16)
-    bwd_transient = max(4 << 30, int(2.6 * N * (3 * I + 4 * D) * 2))
-    base_split_all = static_and_ws + split_bounds + bwd_transient
+    ce_transient = max(2 << 30, int(1.2 * N * 4 * D))
 
-    delta_sl = int(1.06 * N * (10 * D + 2 * H * hd + 8 * KV * hd + 32 * H + 6 * I))
-    delta_full = delta_sl + int(1.06 * N * (4 * D + 12 * KV * hd))
+    delta_sl = int(1.04 * N * (24 * D + 8 * KV * hd + 14 * I))
+    delta_full = delta_sl + int(1.04 * N * (4 * D + 12 * KV * hd))
+    replay_spike = int(1.04 * N * (8 * D + 14 * I))
 
-    extra = 0
-    for i in range(L):
-        if i not in ckpt_set:
-            extra += delta_sl if is_sliding[i] else delta_full
-    # If top layer `L - 1` is checkpointed, backward entry replays its `_post` before any layer frees activations.
-    if L > 0 and (L - 1) in ckpt_set:
-        extra += int(1.06 * N * (3 * D + 6 * I))
-    return base_split_all + extra
+    live_unckpt = sum((delta_sl if is_sliding[i] else delta_full) for i in range(L) if i not in ckpt_set)
+    peak = static_and_ws + split_bounds + ce_transient + live_unckpt
+    cur = static_and_ws + split_bounds + live_unckpt
+    for i in range(L - 1, -1, -1):
+        if i in ckpt_set:
+            peak = max(peak, cur + replay_spike)
+        else:
+            peak = max(peak, cur + int(0.35 * replay_spike))
+            cur -= delta_sl if is_sliding[i] else delta_full
+    return peak
 
 
 def _device_total_vram(dev: torch.device) -> int:
