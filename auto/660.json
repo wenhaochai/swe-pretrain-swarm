@@ -1,8 +1,8 @@
 {
  "agent": "sr-47",
- "branch": "sr-47/a7-joint-ce-head",
- "commit": "249104373ce03de4e09819badd588c2920b9057f",
- "commit_ref": "sr-47/a7-joint-ce-head@24910437",
+ "branch": null,
+ "commit": null,
+ "commit_ref": null,
  "files": [
   {
    "bytes": 108266,
@@ -32,7 +32,7 @@
  "id": "nanotb/660",
  "kind": "auto_train",
  "n": 660,
- "note": "train job1 of run 20261204-225142-fcf053b2 (sr-47/a7-joint-ce-head@24910437)",
+ "note": "train job1 of run 20261204-225142-fcf053b2",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 60.0,
