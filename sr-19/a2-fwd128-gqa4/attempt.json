@@ -3,13 +3,12 @@
   "slug": "a2-fwd128-gqa4",
   "area": "A2",
   "thread": "#8ed854e",
-  "submission_sha256": "2310aab01c785747d196a342990d03ee2cfc32617d04242e9c51cef8fb4afc52",
+  "submission_sha256": "46cc0e7f47c51aa12e8ebf3216bef428596ed3bdf225f0019cd8d014be0788dc",
   "dev_bpb": 0.4584806764283648,
   "dev_bpb_tool_args": 0.4823290694258373,
-  "active_smoke_job": 22,
-  "active_smoke_archive": "/workspace/a2_sr19_fwd128_smoke_v7.tar.gz",
-  "staged_parity200_v7_archive": "/workspace/a2_sr19_fwd128_parity200_v7.tar.gz",
-  "staged_parity200_v7_sha256": "9e32c1463d34360a1499d4619672d6a28a58eaf14eea0355914d0faa31b23040",
+  "active_smoke_archive": "/workspace/a2_sr19_fwd128_smoke_v8.tar.gz",
+  "staged_parity200_v8_archive": "/workspace/a2_sr19_fwd128_parity200_v8.tar.gz",
+  "staged_parity200_v8_sha256": "f92f18a96d88e742cab69deb41603852d0a5b1d1bba2f10b7bf869c0bb8978e9",
   "verified_200step_job": 21,
   "verified_200step_archive": "/workspace/a2_sr19_fwd128_parity200_v6.tar.gz",
   "verified_200step_sha256": "6f80a0ad8a45f1b2aef8d1817ea241f3ec36de69741edc99b968cd3a85a15360",
@@ -19,11 +18,11 @@
   "verified_200step_speedup_x": 1.0054,
   "verified_200step_step1_abs_dloss": 9.537e-06,
   "prior_200step_job": 18,
-  "prior_200step_sha256": "a193017baae6cb2c66080f9dbbcfa21a5eac6f9e0ff01e86d3e972133c747ac3",
+  "prior_200step_sha256": "a193017baae6cb2c66080f9dbbcfa21a5eac6f9e0ff01e86d3e9721a5eac6f9",
   "prod_dropin_dir": "sr-19/a2_fwd128_plugin",
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@5e97c0e45",
     "sr-72/gl3-attn-1h@3d02f14d1"
   ],
-  "notes": "[KERNEL][A2] Part C (sr-19, op=='fwd' at hd=128 + torch.inference_mode() + secondary hd=128 shapes): job 21 4-arm 200-step 1.2B ABBA PASS on Wave-5 2-CTA/SM sr19_tma_ss_pipe4_ov_lag80_gqa4_w4 (3675.890 -> 3656.053 ms/step = -19.837 ms/step = 1.0054x, 33.656 GiB, step-1 |dLoss|=9.537e-6, all cross-pairs inside rerun band, seg_switch PASS, ok=True, dev_bpb=0.458481). Active job 22 smokes Wave-7 register-only quad-shuffle bias (85 KiB SMEM, 0B spill)."
+  "notes": "[KERNEL][A2] Part C (sr-19, op=='fwd' at hd=128 + torch.inference_mode() + secondary hd=128 shapes): job 21 4-arm 200-step 1.2B ABBA PASS on Wave-5 2-CTA/SM sr19_tma_ss_pipe4_ov_lag80_gqa4_w4 (-19.837 ms/step = 1.0054x, 33.656 GiB, step-1 |dLoss|=9.537e-6, within_rerun_band=true, ok=True, dev_bpb=0.458481). Active smoke_v8 tests Wave-7 quad-shuffle (85 KiB SMEM, 0B spill) + Wave-8 2-CTA/SM 2-pass M-tile sharing (-50% KV TMA, 109.03 KiB SMEM, 0 loop spills)."
 }

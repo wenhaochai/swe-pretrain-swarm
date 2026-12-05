@@ -3483,3 +3483,428 @@ def launch_fwd_sr19_tma_ss_qshfl_pcont_gqa_w4(q, k, v, r, P, sinks_f, doc_start,
     return launch_tma_ss_qshfl_gqa_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext,
                                       mask_split=True, pipe_pv=True, need_lse=need_lse)
 
+
+# ---------------------------------------------------------------------------
+# Wave-8: 2-CTA/SM (`NW=4`, `109.03 KiB <= 113.50 KiB`, `0` loop spills)
+# 2-Pass Intra-CTA Query M-Tile Sharing (`BM=16 x 2 = 32` rows x `HP=4` heads)
+# Cuts `K + V` L2->SMEM TMA traffic by `-50%` and CTA count by `-50%` while
+# keeping 2 CTAs/SM occupancy and overlapping `Q@K^T` WGMMA with quad-shuffle bias.
+# ---------------------------------------------------------------------------
+
+@gluon.jit
+def _qshfl_c8_one(b_a, b_b, b_c, m_lt8_8, keep8, L8: gl.constexpr):
+    a = gl.convert_layout(b_a, L8, assert_trivial=True)
+    b = gl.convert_layout(b_b, L8, assert_trivial=True)
+    c = gl.convert_layout(b_c, L8, assert_trivial=True)
+    mx = gl.where(keep8, gl.where(m_lt8_8, a, b), gl.where(m_lt8_8, b, c))
+    return gl.inline_asm_elementwise(
+        asm="""
+        {
+            .reg .u32 %tw, %qb, %qid, %ln, %sh0, %sh1, %se, %so;
+            .reg .b32 %a0, %a1, %a2, %a3;
+            .reg .pred %po;
+            mov.u32 %tw, %laneid;
+            and.b32 %qb, %tw, 28;
+            bfe.u32 %qid, %tw, 2, 3;
+            and.b32 %ln, %tw, 3;
+            and.b32 %sh0, %qid, 1;
+            setp.ne.u32 %po, %sh0, 0;
+            add.u32 %sh1, %qid, 1;
+            shr.u32 %sh1, %sh1, 1;
+            shr.u32 %sh0, %qid, 1;
+            sub.u32 %se, %ln, %sh1;
+            and.b32 %se, %se, 3;
+            or.b32 %se, %qb, %se;
+            sub.u32 %so, %ln, %sh0;
+            and.b32 %so, %so, 3;
+            or.b32 %so, %qb, %so;
+            selp.b32 %a0, $5, $4, %po;
+            selp.b32 %a1, $4, $5, %po;
+            selp.b32 %a2, $7, $6, %po;
+            selp.b32 %a3, $6, $7, %po;
+            shfl.sync.idx.b32 $0, %a0, %se, 0x1f, 0xffffffff;
+            shfl.sync.idx.b32 $1, %a1, %so, 0x1f, 0xffffffff;
+            shfl.sync.idx.b32 $2, %a2, %se, 0x1f, 0xffffffff;
+            shfl.sync.idx.b32 $3, %a3, %so, 0x1f, 0xffffffff;
+        }
+        """,
+        constraints="=r,=r,=r,=r,r,r,r,r",
+        args=[mx],
+        dtype=gl.float32,
+        is_pure=True,
+        pack=4,
+    )
+
+
+@gluon.jit
+def _qshfl_bias_bm16_lowreg(thi_in, tlo, RM: gl.constexpr, mma_s: gl.constexpr):
+    thi = gl.convert_layout(thi_in, mma_s, assert_trivial=True)
+    h0, h1, h2, h3, h4, h5, h6, h7 = _qshfl_split_64_to_8s(thi, RM)
+    l0, l1 = tlo.reshape([RM, 2, 8]).permute([0, 2, 1]).split()
+    L8: gl.constexpr = h0.type.layout
+    r8 = gl.arange(0, RM, layout=gl.SliceLayout(1, L8))
+    c8 = gl.arange(0, 8, layout=gl.SliceLayout(0, L8))
+    m_lt8_8 = ((r8 & 15) < 8)[:, None]
+    keep8 = (c8[None, :] + (r8 & 7)[:, None]) < 8
+    o0 = _qshfl_c8_one(h0, l1, l0, m_lt8_8, keep8, L8)
+    o1 = _qshfl_c8_one(h1, h0, l1, m_lt8_8, keep8, L8)
+    o2 = _qshfl_c8_one(h2, h1, h0, m_lt8_8, keep8, L8)
+    o3 = _qshfl_c8_one(h3, h2, h1, m_lt8_8, keep8, L8)
+    o4 = _qshfl_c8_one(h4, h3, h2, m_lt8_8, keep8, L8)
+    o5 = _qshfl_c8_one(h5, h4, h3, m_lt8_8, keep8, L8)
+    o6 = _qshfl_c8_one(h6, h5, h4, m_lt8_8, keep8, L8)
+    o7 = _qshfl_c8_one(h7, h6, h5, m_lt8_8, keep8, L8)
+    return _qshfl_join_8s_to_64(o0, o1, o2, o3, o4, o5, o6, o7, RM, mma_s)
+
+
+@gluon.jit
+def _fwd_sr19_qshfl_2pass_gqa4_w4(
+    Q, desc_k, desc_v, R, desc_pb_lo, desc_pb_hi, SINK, DS, KVLO, OUT, LSE,
+    sqn, sqh, srn, srh, ssn, N, sm_scale,
+    GQA: gl.constexpr, HD: gl.constexpr, DR: gl.constexpr, REL: gl.constexpr,
+    WINDOW: gl.constexpr, IS_SLIDING: gl.constexpr, BM: gl.constexpr,
+    BN: gl.constexpr, HP: gl.constexpr, NW: gl.constexpr,
+    MODE: gl.constexpr = 2,
+    WRITE_LSE: gl.constexpr = True,
+):
+    RM: gl.constexpr = HP * BM
+    gl.static_assert(RM == 16 * NW and NW == 4 and BM == 16 and BN == 64)
+    KP_BYTES: gl.constexpr = (BN * HD + (2 * 64 + 16) * DR) * 2
+    V_BYTES: gl.constexpr = BN * HD * 2
+
+    mma_s: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, BN, 16])
+    mma_o: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, HD, 16])
+    mma_t64: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, 64, 16])
+    mma_t16: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, 16, 16])
+    a_o: gl.constexpr = gl.DotOperandLayout(0, mma_o, 2)
+    ql: gl.constexpr = gl.BlockedLayout([1, 8], [32 * 8 // HD, HD // 8], [NW, 1], [1, 0])
+    rl: gl.constexpr = gl.BlockedLayout([1, 8], [32 * 8 // DR, DR // 8], [NW, 1], [1, 0])
+    row_s: gl.constexpr = gl.SliceLayout(1, mma_s)
+    col_s: gl.constexpr = gl.SliceLayout(0, mma_s)
+
+    pid_m2 = gl.program_id(0)
+    kvh = gl.program_id(1)
+    p0_idx = 2 * pid_m2
+    p1_idx = p0_idx + 1
+    m0 = p0_idx * BM
+    m1 = m0 + BM
+    h0 = kvh * HP
+    kv_col = kvh * HD
+
+    q_smem = gl.allocate_shared_memory(gl.bfloat16, [2, RM, HD], gl.NVMMASharedLayout(128, 16))
+    r_smem = gl.allocate_shared_memory(gl.bfloat16, [2, RM, DR], gl.NVMMASharedLayout(32, 16))
+    k_smem = gl.allocate_shared_memory(gl.bfloat16, [2, BN, HD], gl.NVMMASharedLayout(128, 16))
+    v_smem = gl.allocate_shared_memory(gl.bfloat16, [2, BN, HD], gl.NVMMASharedLayout(128, 16))
+    pw0_hi_smem = gl.allocate_shared_memory(gl.bfloat16, [2, 64, DR], gl.NVMMASharedLayout(32, 16))
+    pw1_hi_smem = gl.allocate_shared_memory(gl.bfloat16, [2, 64, DR], gl.NVMMASharedLayout(32, 16))
+    pw1_lo_smem = gl.allocate_shared_memory(gl.bfloat16, [2, 16, DR], gl.NVMMASharedLayout(32, 16))
+
+    bars_kp = gl.allocate_shared_memory(gl.int64, [2, 1], mbarrier.MBarrierLayout())
+    bars_v = gl.allocate_shared_memory(gl.int64, [2, 1], mbarrier.MBarrierLayout())
+    mbarrier.init(bars_kp.index(0), count=1)
+    mbarrier.init(bars_kp.index(1), count=1)
+    mbarrier.init(bars_v.index(0), count=1)
+    mbarrier.init(bars_v.index(1), count=1)
+
+    ra = gl.arange(0, RM, layout=row_s)
+    m_loc = ra % BM
+    head_m = h0 + ra // BM
+
+    offs_m0 = m0 + m_loc
+    offs_m1 = m1 + m_loc
+    mask_m0 = offs_m0 < N
+    mask_m1 = offs_m1 < N
+
+    ds_m0 = gl.load(DS + offs_m0, mask=mask_m0, other=N)
+    ds_m1 = gl.load(DS + offs_m1, mask=mask_m1, other=N)
+    if IS_SLIDING:
+        ds_m0 = gl.maximum(ds_m0, offs_m0 - (WINDOW - 1))
+        ds_m1 = gl.maximum(ds_m1, offs_m1 - (WINDOW - 1))
+    lo_m0 = gl.where(mask_m0, ds_m0, N)
+    lo_m1 = gl.where(mask_m1, ds_m1, N)
+    hi_m0 = gl.where(mask_m0, offs_m0, -1)
+    hi_m1 = gl.where(mask_m1, offs_m1, -1)
+
+    m0_i = gl.load(SINK + offs_m0.to(gl.int64) * ssn + head_m, mask=mask_m0, other=0.0).to(gl.float32)
+    m1_i = gl.load(SINK + offs_m1.to(gl.int64) * ssn + head_m, mask=mask_m1, other=0.0).to(gl.float32)
+    l0_i = gl.full([RM], 1.0, gl.float32, row_s)
+    l1_i = gl.full([RM], 1.0, gl.float32, row_s)
+    acc0 = gl.zeros([RM, HD], gl.float32, mma_o)
+    acc1 = gl.zeros([RM, HD], gl.float32, mma_o)
+
+    n_blocks = gl.cdiv(N, BM)
+    lo0 = gl.load(KVLO + p0_idx)
+    lo1 = gl.load(KVLO + p1_idx, mask=(p1_idx < n_blocks), other=N)
+    lo = gl.minimum(lo0, lo1)
+    hi = gl.minimum(N, m1 + BM)
+
+    if lo < hi:
+        qa = gl.arange(0, RM, layout=gl.SliceLayout(1, ql))
+        qd = gl.arange(0, HD, layout=gl.SliceLayout(0, ql))
+        qm_loc = qa % BM
+        qh = h0 + qa // BM
+        cp.async_copy_global_to_shared(
+            q_smem.index(0),
+            Q + (m0 + qm_loc)[:, None].to(gl.int64) * sqn + qh[:, None] * sqh + qd[None, :],
+            mask=((m0 + qm_loc) < N)[:, None],
+        )
+        cp.async_copy_global_to_shared(
+            q_smem.index(1),
+            Q + (m1 + qm_loc)[:, None].to(gl.int64) * sqn + qh[:, None] * sqh + qd[None, :],
+            mask=((m1 + qm_loc) < N)[:, None],
+        )
+
+        rla = gl.arange(0, RM, layout=gl.SliceLayout(1, rl))
+        rld = gl.arange(0, DR, layout=gl.SliceLayout(0, rl))
+        rm_loc = rla % BM
+        rh = h0 + rla // BM
+        cp.async_copy_global_to_shared(
+            r_smem.index(0),
+            R + (m0 + rm_loc)[:, None].to(gl.int64) * srn + rh[:, None] * srh + rld[None, :],
+            mask=((m0 + rm_loc) < N)[:, None],
+        )
+        cp.async_copy_global_to_shared(
+            r_smem.index(1),
+            R + (m1 + rm_loc)[:, None].to(gl.int64) * srn + rh[:, None] * srh + rld[None, :],
+            mask=((m1 + rm_loc) < N)[:, None],
+        )
+        cp.commit_group()
+
+        mbarrier.expect(bars_kp.index(0), KP_BYTES)
+        tma.async_copy_global_to_shared(desc_k, [lo, kv_col], bars_kp.index(0), k_smem.index(0))
+        tma.async_copy_global_to_shared(desc_pb_hi, [REL - 1 - m0 + lo, 0], bars_kp.index(0), pw0_hi_smem.index(0))
+        tma.async_copy_global_to_shared(desc_pb_hi, [REL - 1 - m1 + lo, 0], bars_kp.index(0), pw1_hi_smem.index(0))
+        tma.async_copy_global_to_shared(desc_pb_lo, [REL - 1 - m1 + lo - 16, 0], bars_kp.index(0), pw1_lo_smem.index(0))
+
+        mbarrier.expect(bars_v.index(0), V_BYTES)
+        tma.async_copy_global_to_shared(desc_v, [lo, kv_col], bars_v.index(0), v_smem.index(0))
+
+        has_1 = (lo + BN) < hi
+        mbarrier.expect(bars_kp.index(1), KP_BYTES, pred=has_1)
+        tma.async_copy_global_to_shared(desc_k, [lo + BN, kv_col], bars_kp.index(1), k_smem.index(1), pred=has_1)
+        tma.async_copy_global_to_shared(desc_pb_hi, [REL - 1 - m0 + lo + BN, 0], bars_kp.index(1), pw0_hi_smem.index(1), pred=has_1)
+        tma.async_copy_global_to_shared(desc_pb_hi, [REL - 1 - m1 + lo + BN, 0], bars_kp.index(1), pw1_hi_smem.index(1), pred=has_1)
+        tma.async_copy_global_to_shared(desc_pb_lo, [REL - 1 - m1 + lo + BN - 16, 0], bars_kp.index(1), pw1_lo_smem.index(1), pred=has_1)
+
+        cp.wait_group(0)
+        gl.thread_barrier()
+        fence_async_shared()
+
+        # Prologue: Pass 0 on Tile 0 -> p0_bf16 ready (16 regs)
+        mbarrier.wait(bars_kp.index(0), phase=0)
+        thi0 = warpgroup_mma(r_smem.index(0), pw0_hi_smem.index(0).permute([1, 0]), gl.zeros([RM, 64], gl.float32, mma_t64), use_acc=False)
+        tlo0 = warpgroup_mma(r_smem.index(0), pw1_hi_smem.index(0).slice(0, 16, dim=0).permute([1, 0]), gl.zeros([RM, 16], gl.float32, mma_t16), use_acc=False)
+        qk0_tok = warpgroup_mma(q_smem.index(0), k_smem.index(0).permute([1, 0]), gl.zeros([RM, BN], gl.float32, mma_s), use_acc=False, is_async=True)
+        bias0 = _qshfl_bias_bm16_lowreg(thi0, tlo0, RM, mma_s)
+        offs_n0 = lo + gl.arange(0, BN, layout=col_s)
+        valid0_0 = (offs_n0[None, :] >= lo_m0[:, None]) & (offs_n0[None, :] <= hi_m0[:, None])
+        qk0 = gl.where(valid0_0, warpgroup_mma_wait(num_outstanding=0, deps=(qk0_tok,)) * sm_scale + bias0, -float("inf"))
+        m0_ij = gl.maximum(m0_i, gl.max(qk0, 1))
+        alpha0 = gl.exp(m0_i - m0_ij)
+        p0 = gl.exp(qk0 - m0_ij[:, None])
+        l0_i = l0_i * alpha0 + gl.sum(p0, 1)
+        acc0 = acc0 * gl.convert_layout(alpha0, gl.SliceLayout(1, mma_o))[:, None]
+        p0_bf16 = gl.convert_layout(p0.to(gl.bfloat16), a_o)
+        m0_i = m0_ij
+
+        for n0 in range(lo, hi - BN, BN):
+            s = (n0 - lo) // BN
+            n1 = n0 + BN
+            n2 = n0 + 2 * BN
+            s_cur = s & 1
+            s_nxt = 1 - s_cur
+            v_phase_s = (s >> 1) & 1
+            kp_phase_1 = ((s + 1) >> 1) & 1
+            has_2 = n2 < hi
+
+            mbarrier.expect(bars_v.index(s_nxt), V_BYTES)
+            tma.async_copy_global_to_shared(desc_v, [n1, kv_col], bars_v.index(s_nxt), v_smem.index(s_nxt))
+
+            # Half A: Pass 0 P@V[s] + Pass 1 bias/QK[s]
+            mbarrier.wait(bars_v.index(s_cur), phase=v_phase_s)
+            pv0_tok = warpgroup_mma(p0_bf16, v_smem.index(s_cur), acc0, is_async=True)
+            thi1_tok = warpgroup_mma(r_smem.index(1), pw1_hi_smem.index(s_cur).permute([1, 0]), gl.zeros([RM, 64], gl.float32, mma_t64), use_acc=False, is_async=True)
+            tlo1_tok = warpgroup_mma(r_smem.index(1), pw1_lo_smem.index(s_cur).permute([1, 0]), gl.zeros([RM, 16], gl.float32, mma_t16), use_acc=False, is_async=True)
+            acc0 = warpgroup_mma_wait(num_outstanding=2, deps=(pv0_tok,))
+            thi1 = warpgroup_mma_wait(num_outstanding=1, deps=(thi1_tok,))
+            tlo1 = warpgroup_mma_wait(num_outstanding=0, deps=(tlo1_tok,))
+
+            if MODE == 2:
+                qk1_tok = warpgroup_mma(q_smem.index(1), k_smem.index(s_cur).permute([1, 0]), gl.zeros([RM, BN], gl.float32, mma_s), use_acc=False, is_async=True)
+                bias1 = _qshfl_bias_bm16_lowreg(thi1, tlo1, RM, mma_s)
+            else:
+                bias1 = _qshfl_bias_bm16_lowreg(thi1, tlo1, RM, mma_s)
+                qk1_tok = warpgroup_mma(q_smem.index(1), k_smem.index(s_cur).permute([1, 0]), gl.zeros([RM, BN], gl.float32, mma_s), use_acc=False, is_async=True)
+            offs_ns = n0 + gl.arange(0, BN, layout=col_s)
+            valid1_s = (offs_ns[None, :] >= lo_m1[:, None]) & (offs_ns[None, :] <= hi_m1[:, None])
+            qk1 = gl.where(valid1_s, warpgroup_mma_wait(num_outstanding=0, deps=(qk1_tok,)) * sm_scale + bias1, -float("inf"))
+
+            gl.thread_barrier()
+            mbarrier.expect(bars_kp.index(s_cur), KP_BYTES, pred=has_2)
+            tma.async_copy_global_to_shared(desc_k, [n2, kv_col], bars_kp.index(s_cur), k_smem.index(s_cur), pred=has_2)
+            tma.async_copy_global_to_shared(desc_pb_hi, [REL - 1 - m0 + n2, 0], bars_kp.index(s_cur), pw0_hi_smem.index(s_cur), pred=has_2)
+            tma.async_copy_global_to_shared(desc_pb_hi, [REL - 1 - m1 + n2, 0], bars_kp.index(s_cur), pw1_hi_smem.index(s_cur), pred=has_2)
+            tma.async_copy_global_to_shared(desc_pb_lo, [REL - 1 - m1 + n2 - 16, 0], bars_kp.index(s_cur), pw1_lo_smem.index(s_cur), pred=has_2)
+
+            mbarrier.wait(bars_kp.index(s_nxt), phase=kp_phase_1)
+
+            m1_ij = gl.maximum(m1_i, gl.max(qk1, 1))
+            alpha1 = gl.exp(m1_i - m1_ij)
+            p1 = gl.exp(qk1 - m1_ij[:, None])
+            l1_i = l1_i * alpha1 + gl.sum(p1, 1)
+            acc1 = acc1 * gl.convert_layout(alpha1, gl.SliceLayout(1, mma_o))[:, None]
+            p1_bf16 = gl.convert_layout(p1.to(gl.bfloat16), a_o)
+            m1_i = m1_ij
+
+            # Half B: Pass 1 P@V[s] + Pass 0 bias/QK[s+1]
+            pv1_tok = warpgroup_mma(p1_bf16, v_smem.index(s_cur), acc1, is_async=True)
+            thi0_ntok = warpgroup_mma(r_smem.index(0), pw0_hi_smem.index(s_nxt).permute([1, 0]), gl.zeros([RM, 64], gl.float32, mma_t64), use_acc=False, is_async=True)
+            tlo0_ntok = warpgroup_mma(r_smem.index(0), pw1_hi_smem.index(s_nxt).slice(0, 16, dim=0).permute([1, 0]), gl.zeros([RM, 16], gl.float32, mma_t16), use_acc=False, is_async=True)
+            acc1 = warpgroup_mma_wait(num_outstanding=2, deps=(pv1_tok,))
+            thi0_n = warpgroup_mma_wait(num_outstanding=1, deps=(thi0_ntok,))
+            tlo0_n = warpgroup_mma_wait(num_outstanding=0, deps=(tlo0_ntok,))
+
+            if MODE == 2:
+                qk0_ntok = warpgroup_mma(q_smem.index(0), k_smem.index(s_nxt).permute([1, 0]), gl.zeros([RM, BN], gl.float32, mma_s), use_acc=False, is_async=True)
+                bias0_n = _qshfl_bias_bm16_lowreg(thi0_n, tlo0_n, RM, mma_s)
+            else:
+                bias0_n = _qshfl_bias_bm16_lowreg(thi0_n, tlo0_n, RM, mma_s)
+                qk0_ntok = warpgroup_mma(q_smem.index(0), k_smem.index(s_nxt).permute([1, 0]), gl.zeros([RM, BN], gl.float32, mma_s), use_acc=False, is_async=True)
+            offs_n1 = n1 + gl.arange(0, BN, layout=col_s)
+            valid0_1 = (offs_n1[None, :] >= lo_m0[:, None]) & (offs_n1[None, :] <= hi_m0[:, None])
+            qk0 = gl.where(valid0_1, warpgroup_mma_wait(num_outstanding=0, deps=(qk0_ntok,)) * sm_scale + bias0_n, -float("inf"))
+
+            m0_ij = gl.maximum(m0_i, gl.max(qk0, 1))
+            alpha0 = gl.exp(m0_i - m0_ij)
+            p0 = gl.exp(qk0 - m0_ij[:, None])
+            l0_i = l0_i * alpha0 + gl.sum(p0, 1)
+            acc0 = acc0 * gl.convert_layout(alpha0, gl.SliceLayout(1, mma_o))[:, None]
+            p0_bf16 = gl.convert_layout(p0.to(gl.bfloat16), a_o)
+            m0_i = m0_ij
+            gl.thread_barrier()
+
+        # Epilogue drain on last tile s_last
+        s_last = (hi - 1 - lo) // BN
+        b_last = s_last & 1
+        v_phase_last = (s_last >> 1) & 1
+        n_last = lo + s_last * BN
+
+        mbarrier.wait(bars_v.index(b_last), phase=v_phase_last)
+        pv0_ltok = warpgroup_mma(p0_bf16, v_smem.index(b_last), acc0, is_async=True)
+        thi1_ltok = warpgroup_mma(r_smem.index(1), pw1_hi_smem.index(b_last).permute([1, 0]), gl.zeros([RM, 64], gl.float32, mma_t64), use_acc=False, is_async=True)
+        tlo1_ltok = warpgroup_mma(r_smem.index(1), pw1_lo_smem.index(b_last).permute([1, 0]), gl.zeros([RM, 16], gl.float32, mma_t16), use_acc=False, is_async=True)
+        acc0 = warpgroup_mma_wait(num_outstanding=2, deps=(pv0_ltok,))
+        thi1_l = warpgroup_mma_wait(num_outstanding=1, deps=(thi1_ltok,))
+        tlo1_l = warpgroup_mma_wait(num_outstanding=0, deps=(tlo1_ltok,))
+
+        qk1_ltok = warpgroup_mma(q_smem.index(1), k_smem.index(b_last).permute([1, 0]), gl.zeros([RM, BN], gl.float32, mma_s), use_acc=False, is_async=True)
+        bias1_l = _qshfl_bias_bm16_lowreg(thi1_l, tlo1_l, RM, mma_s)
+        offs_nl = n_last + gl.arange(0, BN, layout=col_s)
+        valid1_l = (offs_nl[None, :] >= lo_m1[:, None]) & (offs_nl[None, :] <= hi_m1[:, None])
+        qk1_l = gl.where(valid1_l, warpgroup_mma_wait(num_outstanding=0, deps=(qk1_ltok,)) * sm_scale + bias1_l, -float("inf"))
+
+        m1_ij = gl.maximum(m1_i, gl.max(qk1_l, 1))
+        alpha1 = gl.exp(m1_i - m1_ij)
+        p1 = gl.exp(qk1_l - m1_ij[:, None])
+        l1_i = l1_i * alpha1 + gl.sum(p1, 1)
+        acc1 = acc1 * gl.convert_layout(alpha1, gl.SliceLayout(1, mma_o))[:, None]
+        p1_bf16 = gl.convert_layout(p1.to(gl.bfloat16), a_o)
+        m1_i = m1_ij
+        pv1_ltok = warpgroup_mma(p1_bf16, v_smem.index(b_last), acc1, is_async=True)
+        acc1 = warpgroup_mma_wait(num_outstanding=0, deps=(pv1_ltok,))
+        gl.thread_barrier()
+
+    mbarrier.invalidate(bars_kp.index(0))
+    mbarrier.invalidate(bars_kp.index(1))
+    mbarrier.invalidate(bars_v.index(0))
+    mbarrier.invalidate(bars_v.index(1))
+
+    ep_m0 = gl.inline_asm_elementwise(
+        asm="mov.b32 $0, $1;",
+        constraints="=r,r",
+        args=[gl.full([1], m0, gl.int32, gl.BlockedLayout([1], [32], [NW], [0]))],
+        dtype=gl.int32,
+        is_pure=False,
+        pack=1,
+    ).sum(0)
+    ep_m1 = ep_m0 + BM
+
+    oa = gl.arange(0, RM, layout=gl.SliceLayout(1, mma_o))
+    om_loc = oa % BM
+    oh = h0 + oa // BM
+    od = gl.arange(0, HD, layout=gl.SliceLayout(0, mma_o))
+
+    inv_l0 = 1.0 / gl.convert_layout(l0_i, gl.SliceLayout(1, mma_o))
+    out0 = acc0 * inv_l0[:, None]
+    gl.store(
+        OUT + (ep_m0 + om_loc)[:, None].to(gl.int64) * sqn + oh[:, None] * sqh + od[None, :],
+        out0.to(gl.bfloat16),
+        mask=((ep_m0 + om_loc) < N)[:, None],
+    )
+
+    inv_l1 = 1.0 / gl.convert_layout(l1_i, gl.SliceLayout(1, mma_o))
+    out1 = acc1 * inv_l1[:, None]
+    gl.store(
+        OUT + (ep_m1 + om_loc)[:, None].to(gl.int64) * sqn + oh[:, None] * sqh + od[None, :],
+        out1.to(gl.bfloat16),
+        mask=((ep_m1 + om_loc) < N)[:, None],
+    )
+
+    if WRITE_LSE:
+        era = gl.arange(0, RM, layout=row_s)
+        em_loc = era % BM
+        eh = h0 + era // BM
+        gl.store(LSE + (ep_m0 + em_loc).to(gl.int64) * ssn + eh, m0_i + gl.log(l0_i), mask=((ep_m0 + em_loc) < N))
+        gl.store(LSE + (ep_m1 + em_loc).to(gl.int64) * ssn + eh, m1_i + gl.log(l1_i), mask=((ep_m1 + em_loc) < N))
+
+
+def launch_qshfl_2pass_gqa4_w4(
+    q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext,
+    mode: int = 2, need_lse: bool = True,
+):
+    N, H, HD = q.shape
+    if N == 0:
+        return torch.empty_like(q), torch.empty((0, H) if need_lse else (1,), dtype=torch.float32, device=q.device)
+    KV, DR = k.shape[1], r.shape[-1]
+    HP = H // KV
+    NW, BM, BN = 4, 16, 64
+    desc_k, desc_v, desc_pb_lo, desc_pb_hi = _tma_descs_split(k, v, P, BN, rel_ext, 16)
+    out = torch.empty_like(q)
+    lse = torch.empty((N, H) if need_lse else (1,), dtype=torch.float32, device=q.device)
+    n_blocks = triton.cdiv(N, BM)
+    n_cta_m = triton.cdiv(n_blocks, 2)
+    _fwd_sr19_qshfl_2pass_gqa4_w4[(n_cta_m, KV)](
+        q, desc_k, desc_v, r, desc_pb_lo, desc_pb_hi, sinks_f, doc_start, kv_lo, out, lse,
+        q.stride(0), q.stride(1), r.stride(0), r.stride(1), sinks_f.stride(0),
+        N, HD ** -0.5,
+        GQA=HP, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN,
+        HP=HP, NW=NW, MODE=mode, WRITE_LSE=need_lse,
+        num_warps=NW,
+    )
+    return out, lse
+
+
+def launch_fwd_sr19_qshfl_2pass_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext,
+                                        block_bounds_fn, need_lse: bool = True):
+    hp = q.shape[1] // k.shape[1]
+    if hp != 4:
+        return launch_fwd_sr19_tma_ss_qshfl_gqa_w4(
+            q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, block_bounds_fn, need_lse=need_lse
+        )
+    kv_lo, _ = block_bounds_fn(doc_start, doc_end, q.shape[0], is_sliding, window, 16, 64)
+    return launch_qshfl_2pass_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext,
+                                      mode=0, need_lse=need_lse)
+
+
+def launch_fwd_sr19_qshfl_2pass_ov_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext,
+                                           block_bounds_fn, need_lse: bool = True):
+    hp = q.shape[1] // k.shape[1]
+    if hp != 4:
+        return launch_fwd_sr19_tma_ss_qshfl_gqa_w4(
+            q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, block_bounds_fn, need_lse=need_lse
+        )
+    kv_lo, _ = block_bounds_fn(doc_start, doc_end, q.shape[0], is_sliding, window, 16, 64)
+    return launch_qshfl_2pass_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext,
+                                      mode=2, need_lse=need_lse)
+
+
