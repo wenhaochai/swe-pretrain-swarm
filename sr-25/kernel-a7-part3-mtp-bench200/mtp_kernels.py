@@ -329,26 +329,26 @@ __device__ __forceinline__ float warp_sum(float v) {
     return v;
 }
 
-__device__ __forceinline__ float block_sum_256(float v, float* smem8) {
+__device__ __forceinline__ float block_sum_256(float v, float* smem9) {
     int lane = threadIdx.x & 31;
     int warp = threadIdx.x >> 5;
     v = warp_sum(v);
     if (lane == 0) {
-        smem8[warp] = v;
+        smem9[warp] = v;
     }
     __syncthreads();
-    float tot = (threadIdx.x < 8) ? smem8[threadIdx.x] : 0.0f;
     if (warp == 0) {
+        float tot = (lane < 8) ? smem9[lane] : 0.0f;
         #pragma unroll
         for (int mask = 4; mask > 0; mask >>= 1) {
             tot += __shfl_xor_sync(0xffffffffu, tot, mask);
         }
         if (lane == 0) {
-            smem8[0] = tot;
+            smem9[8] = tot;
         }
     }
     __syncthreads();
-    return smem8[0];
+    return smem9[8];
 }
 
 // ---------------------------------------------------------------------------
@@ -372,7 +372,7 @@ __device__ __forceinline__ void prep_all_micro_impl(
 ) {
     __shared__ unsigned char sm_valid[258];
     __shared__ float sm_mtp[258];
-    __shared__ float sm_red[8];
+    __shared__ float sm_red[9];
 
     const int m_i = (int)blockIdx.y;
     const int tid = (int)threadIdx.x;
@@ -530,7 +530,7 @@ void gather_mtp_sel_and_stats_kernel(
     int k2,
     int k3
 ) {
-    __shared__ float sm_red[8];
+    __shared__ float sm_red[9];
     const int tid = (int)threadIdx.x;
 
     float s0 = 0.0f;
@@ -693,7 +693,8 @@ void gather_mtp_sel_parallel_kernel(
     int k2,
     int k3
 ) {
-    __shared__ float sm_red[8];
+    __shared__ float sm_red2[9];
+    __shared__ float sm_red3[9];
     const int tid = (int)threadIdx.x;
     const int gid = (int)blockIdx.x * 256 + tid;
     const int stride = (int)gridDim.x * 256;
@@ -731,8 +732,8 @@ void gather_mtp_sel_parallel_kernel(
         }
     }
 
-    const float cta_s2 = block_sum_256(s2, sm_red);
-    const float cta_s3 = block_sum_256(s3, sm_red);
+    const float cta_s2 = block_sum_256(s2, sm_red2);
+    const float cta_s3 = block_sum_256(s3, sm_red3);
     if (tid == 0) {
         part_s23[(int)blockIdx.x * 2 + 0] = cta_s2;
         part_s23[(int)blockIdx.x * 2 + 1] = cta_s3;
@@ -747,8 +748,9 @@ void reduce_mtp_w_stats_kernel(
     int tot_wb,
     int G_gather
 ) {
-    __shared__ float sm_red[8];
+    __shared__ float sm_red[9];
     const int tid = (int)threadIdx.x;
+    const int warp = tid >> 5;
 
     float s0 = 0.0f;
     for (int i = tid; i < tot_wb; i += 256) {
@@ -756,7 +758,7 @@ void reduce_mtp_w_stats_kernel(
     }
     const float tot0 = block_sum_256(s0, sm_red);
 
-    if (tid < 32) {
+    if (warp == 0) {
         float v2 = (tid < G_gather) ? part_s23[tid * 2 + 0] : 0.0f;
         float v3 = (tid < G_gather) ? part_s23[tid * 2 + 1] : 0.0f;
         v2 = warp_sum(v2);
@@ -885,14 +887,16 @@ void doc_boundaries_compact_kernel(
             sm_warp_cnt[warp] = inc;
         }
         __syncthreads();
-        if (tid < 8) {
-            int w_inc = sm_warp_cnt[tid];
+        if (warp == 0) {
+            int w_inc = (lane < 8) ? sm_warp_cnt[lane] : 0;
             #pragma unroll
             for (int off = 1; off < 8; off <<= 1) {
                 const int n = __shfl_up_sync(0xffffffffu, w_inc, off);
-                if (tid >= off) w_inc += n;
+                if (lane >= off) w_inc += n;
             }
-            sm_warp_cnt[tid] = w_inc;
+            if (lane < 8) {
+                sm_warp_cnt[lane] = w_inc;
+            }
         }
         __syncthreads();
         const int warp_base = (warp > 0) ? sm_warp_cnt[warp - 1] : 0;
@@ -1105,7 +1109,7 @@ __device__ __forceinline__ void mtp_multi_rmsnorm_fwd_impl(
     int n_parts,
     float eps
 ) {
-    __shared__ float sm_red[8];
+    __shared__ float sm_red[9];
     const int row = (int)blockIdx.x;
     const int part = (int)blockIdx.y;
     TH* dst = cat_in + ((i64)row * (i64)n_parts + (i64)part) * (i64)D;
@@ -1337,7 +1341,7 @@ __device__ __forceinline__ void mtp_res_rmsnorm_fwd_impl(
     int D,
     float eps
 ) {
-    __shared__ float sm_red[8];
+    __shared__ float sm_red[9];
     const int row = (int)blockIdx.x;
     const T* h_row = h_sel + (i64)row * (i64)D;
     T* u_row = u_io + (i64)row * (i64)D;
@@ -1388,7 +1392,7 @@ __device__ __forceinline__ void mtp_res_rmsnorm_bwd_impl(
     int K,
     int D
 ) {
-    __shared__ float sm_red[8];
+    __shared__ float sm_red[9];
     const int cta = (int)blockIdx.x;
     const int G = (int)gridDim.x;
     const float inv_D = 1.0f / (float)D;
@@ -1451,7 +1455,7 @@ __device__ __forceinline__ void mtp_rmsnorm_h_bwd_impl(
     int n_parts,
     int compute_dh
 ) {
-    __shared__ float sm_red[8];
+    __shared__ float sm_red[9];
     const int cta = (int)blockIdx.x;
     const int G = (int)gridDim.x;
     const float inv_D = 1.0f / (float)D;
@@ -1539,7 +1543,7 @@ __device__ __forceinline__ void mtp_rmsnorm_unweighted_bwd_impl(
     int n_parts,
     int part
 ) {
-    __shared__ float sm_red[8];
+    __shared__ float sm_red[9];
     const int row = (int)blockIdx.x;
     const TH* dc_row = d_cat_in + ((i64)row * (i64)n_parts + (i64)part) * (i64)D;
     const TE* e_row = e_in + (i64)row * (i64)D;
@@ -1589,7 +1593,7 @@ void mtp_rmsnorm_unweighted_bwd_fp32(
 // ---------------------------------------------------------------------------
 template <typename TH, typename TE>
 __device__ __forceinline__ void mtp_dual_multi_rmsnorm_fwd_impl(const DualMultiNormFwdParams& p) {
-    __shared__ float sm_red[8];
+    __shared__ float sm_red[9];
     const int b = (int)blockIdx.x;
     const int D = p.D;
     const int split = 2 * p.K2;
@@ -1689,7 +1693,7 @@ __device__ __forceinline__ void mtp_dual_res_rmsnorm_fwd_impl(
     int D,
     float eps
 ) {
-    __shared__ float sm_red[8];
+    __shared__ float sm_red[9];
     const int b = (int)blockIdx.x;
     const bool is_h3 = (b >= K2);
     const T* h_row = is_h3 ? (h3 + (i64)(b - K2) * (i64)D) : (h2 + (i64)b * (i64)D);
@@ -1735,7 +1739,7 @@ void mtp_dual_res_rmsnorm_fwd_fp32(
 
 template <typename T>
 __device__ __forceinline__ void mtp_dual_res_rmsnorm_bwd_impl(const DualResNormBwdParams& p) {
-    __shared__ float sm_red[8];
+    __shared__ float sm_red[9];
     const int b = (int)blockIdx.x;
     const int D = p.D;
     const float inv_D = 1.0f / (float)D;
@@ -1788,7 +1792,7 @@ void mtp_dual_res_rmsnorm_bwd_fp32(const __grid_constant__ DualResNormBwdParams 
 
 template <typename T>
 __device__ __forceinline__ void mtp_dual_rmsnorm_h_bwd_impl(const DualHorizonBwdParams& p) {
-    __shared__ float sm_red[8];
+    __shared__ float sm_red[9];
     const int b = (int)blockIdx.x;
     const int D = p.D;
     const float inv_D = 1.0f / (float)D;
@@ -1882,7 +1886,7 @@ void mtp_dual_reduce_part_dw_fp32(
 
 template <typename TH, typename TE>
 __device__ __forceinline__ void mtp_dual_unweighted_bwd_impl(const DualUnweightedBwdParams& p) {
-    __shared__ float sm_red[8];
+    __shared__ float sm_red[9];
     const int b = (int)blockIdx.x;
     const int D = p.D;
 
@@ -1949,7 +1953,7 @@ void mtp_grad_sqnorm_kernel(
     float* __restrict__ sq_partials,
     int N
 ) {
-    __shared__ float sm_red[8];
+    __shared__ float sm_red[9];
     const int gid = (int)blockIdx.x * 256 + (int)threadIdx.x;
     const int stride = (int)gridDim.x * 256;
 
@@ -1992,7 +1996,7 @@ void mtp_adamw_step_and_cache_kernel(
     const float* __restrict__ sq_partials,
     const __grid_constant__ MTPAdamWParams p
 ) {
-    __shared__ float sm_red[8];
+    __shared__ float sm_red[9];
     __shared__ float sm_clip;
 
     const int tid = (int)threadIdx.x;
@@ -2462,7 +2466,11 @@ class StepMTPPrepWorkspace:
         ids_c = ids_bl if ids_bl.is_contiguous() else ids_bl.contiguous()
         cats_c = cats_bl if cats_bl.is_contiguous() else cats_bl.contiguous()
 
-        use_gpu_doc = (getattr(doc_boundaries_fn, "__name__", "") in ("doc_boundaries", "doc_boundaries_no_max"))
+        pre_cu_mx = getattr(ids_bl, "_a11_micro_cu_mx", None)
+        has_pre_cu_mx = pre_cu_mx is not None and len(pre_cu_mx) == self.n_micro
+        use_gpu_doc = (not has_pre_cu_mx) and (
+            getattr(doc_boundaries_fn, "__name__", "") in ("doc_boundaries", "doc_boundaries_no_max")
+        )
         if use_gpu_doc:
             kerns["doc_boundaries_scan_tiles_kernel"](
                 (self.num_doc_tiles, self.n_micro, 1),
@@ -2596,6 +2604,9 @@ class StepMTPPrepWorkspace:
 
         if use_gpu_doc and not defer_doc_sync:
             self._ensure_doc_synced()
+        elif has_pre_cu_mx:
+            self._fallback_doc_bounds = list(pre_cu_mx)
+            self._doc_meta_synced = True
         elif not use_gpu_doc:
             fb_bounds: list[tuple[torch.Tensor, int]] = []
             for m_i in range(self.n_micro):
@@ -2643,6 +2654,8 @@ class StepMTPPrepWorkspace:
         w_lut_cur = torch.tensor(list(w_lut_9_host), dtype=torch.float32, device=self.device)
         micro_inputs = []
         fb_bounds: list[tuple[torch.Tensor, int]] = []
+        pre_cu_mx = getattr(ids_bl, "_a11_micro_cu_mx", None)
+        has_pre_cu_mx = pre_cu_mx is not None and len(pre_cu_mx) == self.n_micro
         w_tot_sum = torch.zeros((), dtype=torch.float32, device=self.device)
         w2_tot_sum = torch.zeros((), dtype=torch.float32, device=self.device)
         w3_tot_sum = torch.zeros((), dtype=torch.float32, device=self.device)
@@ -2650,7 +2663,7 @@ class StepMTPPrepWorkspace:
         for m_i in range(self.n_micro):
             ids_2d = ids_bl[m_i * self.micro : (m_i + 1) * self.micro]
             cats_2d = cats_bl[m_i * self.micro : (m_i + 1) * self.micro]
-            cu, mx = doc_boundaries_fn(ids_2d, eos_id=self.eos_id)
+            cu, mx = pre_cu_mx[m_i] if has_pre_cu_mx else doc_boundaries_fn(ids_2d, eos_id=self.eos_id)
             fb_bounds.append((cu, mx))
 
             tgt_2d = torch.roll(ids_2d, -1, dims=1)
