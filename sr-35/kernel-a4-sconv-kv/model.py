@@ -1078,6 +1078,11 @@ def compile_blocks(**kw):
     """Compile the fixed-shape dense projection/norm/short-conv/gate stages; Triton attention runs directly."""
     global _SLIDE_PRE, _SLIDE_PRE_STOCK_COMP, _SLIDE_PRE_KV_COMP
     global _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _MLP_POST_NORMED, _COMPILE_KW
+    torch._dynamo.config.cache_size_limit = max(int(getattr(torch._dynamo.config, "cache_size_limit", 8)), 64)
+    if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
+        torch._dynamo.config.accumulated_cache_size_limit = max(
+            int(getattr(torch._dynamo.config, "accumulated_cache_size_limit", 64)), 256
+        )
     _COMPILE_KW = dict(kw)
     _MLP_POST_NORMED = torch.compile(_mlp_normed_and_sconv, **kw)
     _SLIDE_PRE_STOCK_COMP = torch.compile(_sliding_attn_pre_stock, **kw)

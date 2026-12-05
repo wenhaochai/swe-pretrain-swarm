@@ -330,6 +330,12 @@ def prepare_shape_kernels(
         torch._dynamo.config.accumulated_cache_size_limit = max(
             512, int(torch._dynamo.config.accumulated_cache_size_limit)
         )
+    if hasattr(IAF, "_GL_STATE") and isinstance(IAF._GL_STATE, dict):
+        IAF._GL_STATE.clear()
+    if hasattr(IAF, "_BOUNDS_CACHE") and isinstance(IAF._BOUNDS_CACHE, dict):
+        IAF._BOUNDS_CACHE.clear()
+    if hasattr(IAF, "_BOUNDS_OWNER"):
+        IAF._BOUNDS_OWNER = (None, None, -1, -1)
     gc.collect()
     torch.cuda.empty_cache()
 
@@ -990,6 +996,10 @@ def run_shape_abba(
                 arms_out[a_tag] = r_arm
 
     del model, opt, mtp_mod, mtp_opt, mtp_ws, ce_ws, gW_acc
+    if hasattr(IAF, "_BOUNDS_CACHE") and isinstance(IAF._BOUNDS_CACHE, dict):
+        IAF._BOUNDS_CACHE.clear()
+    if hasattr(IAF, "_BOUNDS_OWNER"):
+        IAF._BOUNDS_OWNER = (None, None, -1, -1)
     gc.collect()
     if device.type == "cuda":
         torch.cuda.empty_cache()

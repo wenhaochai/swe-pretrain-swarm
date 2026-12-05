@@ -1,6 +1,6 @@
 {
   "submission_sha256": "2ca62eabfa6db731dfbdd7f1593d59f17d37a4a9314d9f2a829f7af1bfe058a2",
-  "staged_bench200_sha256": "8531ea6079dbf014ee9b587a580208e622edc576b945fe40f9705f9251749fee",
+  "staged_bench200_sha256": "e68f01cdeebe0eb076c3c2c855a38e8e1c71788f7a4dd6a7138aef552d49a14f",
   "dev_bpb": null,
   "notes": "[KERNEL][A4] Part C (sr-35, #dbc99fe): paired (K, V) 4-tap SM90 register-halo static_sconv_kv (47.4us fwd 0-ULP on H100 at N=65536,C=128; aligned bwd FMA reduction order 0-ULP vs stock acc2d & scan) 60s smoke v3 (job 3) + staged 4-shape ABBA x 200-step benchmark"
 }

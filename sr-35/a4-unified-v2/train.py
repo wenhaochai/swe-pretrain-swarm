@@ -687,6 +687,15 @@ def main():
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
 
         raw_shape = (args.shape or "130m").strip().lower().replace(".", "_")
+        is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
+        if not is_smoke_lane:
+            _bpath = os.path.join(os.path.dirname(os.path.abspath(__file__)), "budget.json")
+            if os.path.isfile(_bpath):
+                try:
+                    with open(_bpath, "r", encoding="utf-8") as _bf:
+                        is_smoke_lane = bool(json.load(_bf).get("smoke", False))
+                except Exception:
+                    is_smoke_lane = False
         size_key = raw_shape if raw_shape in M.SIZE_KERNEL_SET else "130m"
         kernel_set = M.configure_kernel_set(args.kernel_set, size=size_key)
         OZ.ShardedInklingMuonH.TAIL_ONLY_ZERO = (kernel_set == "gd_joint_opt")
@@ -723,7 +732,7 @@ def main():
                 g2_level_main = 0
             if hasattr(inkling_sconv, "select_impl"):
                 cur_dyn_shape = (int(N_micro), int(args.kv_heads), int(args.head_dim), int(args.hidden))
-                if args.bench_all_shapes and os.environ.get("NANOTB_SMOKE") != "1":
+                if args.bench_all_shapes and not is_smoke_lane:
                     dyn_shapes = list(LADDER_DYN_SHAPES)
                     if cur_dyn_shape not in dyn_shapes:
                         dyn_shapes.append(cur_dyn_shape)
@@ -1042,7 +1051,6 @@ def main():
             args_nll = float((args_nll_sum / args_cnt_sum.clamp(min=1.0)).item())
             return loss_step, args_nll, lr_cur / max(1e-12, peak_lr), st
 
-        is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
         is_full_seq_cuda = (device.type == "cuda" and T == 32768)
         eff_ref_steps = int(args.ref_steps) if (is_full_seq_cuda and not is_smoke_lane) else 0
         eff_max_steps = int(args.max_steps) if (is_full_seq_cuda and not is_smoke_lane) else 0
@@ -1535,6 +1543,14 @@ def main():
                             KP.note(ln_i)
                             _record_a4_line(ln_i)
 
+                _iaf = getattr(M, "inkling_attn_fused", None)
+                if _iaf is not None:
+                    if hasattr(_iaf, "_GL_STATE") and isinstance(_iaf._GL_STATE, dict):
+                        _iaf._GL_STATE.clear()
+                    if hasattr(_iaf, "_BOUNDS_CACHE") and isinstance(_iaf._BOUNDS_CACHE, dict):
+                        _iaf._BOUNDS_CACHE.clear()
+                    if hasattr(_iaf, "_BOUNDS_OWNER"):
+                        _iaf._BOUNDS_OWNER = (None, None, -1, -1)
                 gc.collect()
                 torch.cuda.synchronize(device)
                 torch.cuda.empty_cache()
