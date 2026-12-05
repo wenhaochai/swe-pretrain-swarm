@@ -1,4 +1,4 @@
-"""SM90 Triton forward + SmearGate fusions for Inkling 2 Mini (`A5` Part B — `sr-37` v2).
+"""SM90 Triton forward + SmearGate fusions for Inkling 2 Mini (`A5` Part B — `sr-37` v3).
 
 Scope (`#786e5c9` 3-way split with `sr-28` lead + `sr-38`):
   1. `_rms_norm_fwd_kernel`: persistent grid-stride RMSNorm forward (`D == BLOCK_D` unmasked `.v2`/`.v4` loads/stores + `STORE_AUX`).
@@ -49,81 +49,93 @@ def pick_block_d(D: int) -> int:
     return max(128, triton.next_power_of_2(D))
 
 
-def pick_fwd_warps(block_d: int, nq: int = 1, nb: int = 0, is_attnres: bool = False) -> int:
-    """SM90 warp count maximizing vector width (`.v2.b32`/`.v4.b32`) and CTA occupancy (`0B` spill)."""
+def pick_fwd_warps(
+    block_d: int, nq: int = 1, nb: int = 0, is_attnres: bool = False, fuse_ln: bool = True
+) -> int:
+    """SM90 warp count maximizing `.v4.b32`/`.v2.b32` vector width and CTA occupancy (`0B` spill)."""
     if block_d >= 2048:
         if not is_attnres:
             return 8
         if nq == 1:
-            return 16 if (3 <= nb <= 7 or nb >= 10) else 8
-        return 16 if nb <= 9 else 8
+            return 16 if (6 <= nb <= 8 or nb >= 11) else 8
+        if (7 <= nb <= 8 and fuse_ln) or nb >= 11:
+            return 16
+        return 8
     if block_d >= 1024:
         return 8
-    if block_d >= 512:
-        return 4
     return 4
 
 
 def pick_smear_warps(block_d: int) -> int:
     if block_d >= 2048:
         return 16
-    if block_d >= 512:
+    if block_d >= 1024:
         return 8
     return 4
 
 
-_OCC_AR1_512 = (16, 12, 12, 10, 10, 9, 8, 8, 7, 6)
-_OCC_AR1_768 = (8, 6, 5, 5, 4, 4, 4, 3, 3, 3)
-_OCC_AR1_1024 = (8, 6, 6, 5, 5, 4, 4, 4, 3, 3)
-_OCC_AR3_512 = (9, 7, 6, 6, 5, 5, 4, 4, 4, 4)
+_OCC_AR1_512_LN1 = (16, 16, 12, 12, 10, 9, 9, 8, 8, 7, 6, 5, 5, 5, 5, 4, 4)
+_OCC_AR1_512_LN0 = (16, 16, 13, 12, 12, 10, 9, 8, 8, 7, 6, 6, 5, 5, 5, 4, 4)
+_OCC_AR1_768_LN1 = (8, 8, 6, 6, 5, 4, 4, 4, 3, 3, 3, 2, 2, 2, 2, 2, 2)
+_OCC_AR1_768_LN0 = (8, 8, 6, 6, 5, 5, 4, 4, 4, 3, 3, 3, 2, 2, 2, 2, 2)
+_OCC_AR1_1024_LN1 = (8, 8, 6, 6, 5, 4, 4, 4, 4, 3, 3, 2, 2, 2, 2, 2, 2)
+_OCC_AR1_1024_LN0 = (8, 8, 6, 6, 6, 5, 4, 4, 4, 3, 3, 3, 2, 2, 2, 2, 2)
+_OCC_AR1_2048_LN1 = (6, 5, 4, 4, 3, 3, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1)
+_OCC_AR1_2048_LN0 = (8, 5, 4, 4, 3, 3, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1)
+
+_OCC_AR3_512_LN1 = (12, 9, 8, 7, 7, 6, 5, 5, 5, 6, 6, 5, 5, 5, 4, 4, 4)
+_OCC_AR3_512_LN0 = (12, 12, 9, 9, 9, 7, 7, 6, 5, 7, 7, 6, 6, 5, 5, 5, 4)
+_OCC_AR3_768_LN1 = (5, 4, 4, 3, 4, 3, 3, 2, 2, 3, 3, 2, 2, 2, 2, 2, 2)
+_OCC_AR3_768_LN0 = (6, 5, 4, 4, 4, 3, 3, 4, 4, 4, 3, 3, 2, 2, 2, 2, 2)
+_OCC_AR3_1024_LN1 = (5, 4, 4, 3, 3, 3, 2, 2, 2, 3, 3, 2, 2, 2, 2, 2, 2)
+_OCC_AR3_1024_LN0 = (6, 6, 5, 5, 4, 3, 3, 3, 2, 4, 3, 3, 2, 2, 2, 2, 2)
+_OCC_AR3_2048_LN1 = (4, 3, 3, 2, 2, 2, 2, 1, 1, 2, 2, 1, 1, 1, 1, 1, 1)
+_OCC_AR3_2048_LN0 = (4, 4, 3, 3, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1)
 
 
-def _exact_sm90_occ_ctas(block_d: int, nq: int = 1, nb: int = 0, is_attnres: bool = False, D: int = 0) -> int:
+def _exact_sm90_occ_ctas(
+    block_d: int, nq: int = 1, nb: int = 0, is_attnres: bool = False, D: int = 0, fuse_ln: bool = True
+) -> int:
     """Hardware-exact SM90 resident CTAs/SM (`ptxas -v -arch=sm_90a`) for `1.00`-wave persistent launch."""
     eff_d = D if D > 0 else block_d
+    idx = min(max(0, nb), 16)
     if not is_attnres:
         if block_d >= 2048:
-            return 4 if nq >= 3 else 8
+            return 5 if nq >= 3 else 7
         if block_d >= 1024:
-            return 6 if nq >= 3 else 8
+            return 8
         if block_d >= 512:
-            return 12 if nq >= 3 else 16
+            return 16
         return 16
     if nq == 1:
         if block_d >= 2048:
-            if nb == 0:
-                return 6
-            if nb == 1:
-                return 5
-            if nb == 2:
-                return 4
-            if nb <= 9:
-                return 2
-            return 1
+            return (_OCC_AR1_2048_LN1 if fuse_ln else _OCC_AR1_2048_LN0)[idx]
         if block_d >= 1024:
-            tbl = _OCC_AR1_768 if eff_d <= 768 else _OCC_AR1_1024
-            return tbl[nb] if nb < len(tbl) else 2
+            if eff_d <= 768:
+                return (_OCC_AR1_768_LN1 if fuse_ln else _OCC_AR1_768_LN0)[idx]
+            return (_OCC_AR1_1024_LN1 if fuse_ln else _OCC_AR1_1024_LN0)[idx]
         if block_d >= 512:
-            return _OCC_AR1_512[nb] if nb < len(_OCC_AR1_512) else 5
+            return (_OCC_AR1_512_LN1 if fuse_ln else _OCC_AR1_512_LN0)[idx]
         return 12
-    # nq >= 3 (`_ar3_fwd_kernel` / `_ar_nq_fwd_kernel`)
     if block_d >= 2048:
-        return 2 if nb == 0 else 1
+        return (_OCC_AR3_2048_LN1 if fuse_ln else _OCC_AR3_2048_LN0)[idx]
     if block_d >= 1024:
-        if nb == 0:
-            return 4
-        if nb <= 2 or (eff_d > 768 and nb == 3):
-            return 3
-        if nb <= 9:
-            return 2
-        return 1
+        if eff_d <= 768:
+            return (_OCC_AR3_768_LN1 if fuse_ln else _OCC_AR3_768_LN0)[idx]
+        return (_OCC_AR3_1024_LN1 if fuse_ln else _OCC_AR3_1024_LN0)[idx]
     if block_d >= 512:
-        return _OCC_AR3_512[nb] if nb < len(_OCC_AR3_512) else 3
+        return (_OCC_AR3_512_LN1 if fuse_ln else _OCC_AR3_512_LN0)[idx]
     return 8
 
 
 def pick_persistent_ctas(
-    N: int, block_d: int, nq: int = 1, nb: int = 0, is_attnres: bool = False, D: int = 0
+    N: int,
+    block_d: int,
+    nq: int = 1,
+    nb: int = 0,
+    is_attnres: bool = False,
+    D: int = 0,
+    fuse_ln: bool = True,
 ) -> int:
     """Exact `1.00`-wave SM90 persistent grid (`occ_ctas * 132`) eliminating fractional wave tails."""
     if N <= 0:
@@ -131,7 +143,7 @@ def pick_persistent_ctas(
     if _FORCE_TRITON and not torch.cuda.is_available():
         return min(N, max(1, triton.cdiv(N, 8)))
     min_rows = 4 if (block_d >= 2048 or nq >= 3 or nb > 6) else 8
-    occ = _exact_sm90_occ_ctas(block_d, nq=nq, nb=nb, is_attnres=is_attnres, D=D)
+    occ = _exact_sm90_occ_ctas(block_d, nq=nq, nb=nb, is_attnres=is_attnres, D=D, fuse_ln=fuse_ln)
     target = SM90_NUM_SMS * occ
     return max(1, min(triton.cdiv(N, min_rows), target))
 
@@ -142,7 +154,8 @@ def pick_smear_rows_per_cta(N: int, block_d: int) -> int:
         return max(1, N)
     if _FORCE_TRITON and not torch.cuda.is_available():
         return min(N, 8)
-    target_ctas = SM90_NUM_SMS * (2 if block_d >= 2048 else 4)
+    ctas_per_sm = 2 if block_d >= 2048 else (4 if block_d >= 1024 else 8)
+    target_ctas = SM90_NUM_SMS * ctas_per_sm
     raw = max(8, triton.cdiv(N, target_ctas))
     p2 = triton.next_power_of_2(raw)
     return min(128, max(8, p2))
@@ -285,15 +298,9 @@ if _HAS_TRITON:
         inv_d = 1.0 / D
         if D == BLOCK_D:
             offs_d = tl.max_contiguous(tl.multiple_of(tl.arange(0, BLOCK_D), BLOCK_D), BLOCK_D)
-            wq = tl.load(WQ_ptr + offs_d).to(tl.float32)
-            wk = tl.load(WK_ptr + offs_d).to(tl.float32)
-            wv = tl.load(WV_ptr + offs_d).to(tl.float32)
         else:
             offs_d = tl.arange(0, BLOCK_D)
             mask_d = offs_d < D
-            wq = tl.load(WQ_ptr + offs_d, mask=mask_d, other=0.0).to(tl.float32)
-            wk = tl.load(WK_ptr + offs_d, mask=mask_d, other=0.0).to(tl.float32)
-            wv = tl.load(WV_ptr + offs_d, mask=mask_d, other=0.0).to(tl.float32)
 
         row = pid
         while row < N:
@@ -308,10 +315,16 @@ if _HAS_TRITON:
                 tl.store(RSTD_ptr + row_i64, rstd)
             xh = x * rstd
             if D == BLOCK_D:
+                wq = tl.load(WQ_ptr + offs_d, cache_modifier=".ca").to(tl.float32)
+                wk = tl.load(WK_ptr + offs_d, cache_modifier=".ca").to(tl.float32)
+                wv = tl.load(WV_ptr + offs_d, cache_modifier=".ca").to(tl.float32)
                 tl.store(Y0_ptr + off, xh * wq)
                 tl.store(Y1_ptr + off, xh * wk)
                 tl.store(Y2_ptr + off, xh * wv)
             else:
+                wq = tl.load(WQ_ptr + offs_d, mask=mask_d, other=0.0, cache_modifier=".ca").to(tl.float32)
+                wk = tl.load(WK_ptr + offs_d, mask=mask_d, other=0.0, cache_modifier=".ca").to(tl.float32)
+                wv = tl.load(WV_ptr + offs_d, mask=mask_d, other=0.0, cache_modifier=".ca").to(tl.float32)
                 tl.store(Y0_ptr + off, xh * wq, mask=mask_d)
                 tl.store(Y1_ptr + off, xh * wk, mask=mask_d)
                 tl.store(Y2_ptr + off, xh * wv, mask=mask_d)
@@ -335,15 +348,9 @@ if _HAS_TRITON:
         z_f = tl.zeros([BLOCK_D], dtype=tl.float32)
         if D == BLOCK_D:
             offs_d = tl.max_contiguous(tl.multiple_of(tl.arange(0, BLOCK_D), BLOCK_D), BLOCK_D)
-            q = tl.load(Q_ptr + offs_d).to(tl.float32) * scale
-            if FUSE_LN:
-                ln_w = tl.load(W_ptr + offs_d).to(tl.float32)
         else:
             offs_d = tl.arange(0, BLOCK_D)
             mask_d = offs_d < D
-            q = tl.load(Q_ptr + offs_d, mask=mask_d, other=0.0).to(tl.float32) * scale
-            if FUSE_LN:
-                ln_w = tl.load(W_ptr + offs_d, mask=mask_d, other=0.0).to(tl.float32)
 
         row = pid
         while row < N:
@@ -367,6 +374,7 @@ if _HAS_TRITON:
                 if NB > 13: b13_r = tl.load(B13_ptr + off)
                 if NB > 14: b14_r = tl.load(B14_ptr + off)
                 if NB > 15: b15_r = tl.load(B15_ptr + off)
+                q = tl.load(Q_ptr + offs_d, cache_modifier=".ca").to(tl.float32) * scale
             else:
                 p_raw = tl.load(P_ptr + off, mask=mask_d, other=0.0).to(tl.float32)
                 if NB > 0: b0_r = tl.load(B0_ptr + off, mask=mask_d, other=0.0)
@@ -385,6 +393,7 @@ if _HAS_TRITON:
                 if NB > 13: b13_r = tl.load(B13_ptr + off, mask=mask_d, other=0.0)
                 if NB > 14: b14_r = tl.load(B14_ptr + off, mask=mask_d, other=0.0)
                 if NB > 15: b15_r = tl.load(B15_ptr + off, mask=mask_d, other=0.0)
+                q = tl.load(Q_ptr + offs_d, mask=mask_d, other=0.0, cache_modifier=".ca").to(tl.float32) * scale
 
             rstd_p = tl.rsqrt(tl.sum(p_raw * p_raw, axis=0) * inv_d + eps)
             if STORE_AUX:
@@ -543,6 +552,10 @@ if _HAS_TRITON:
                 rstd_m = tl.rsqrt(tl.sum(out * out, axis=0) * inv_d + eps)
                 if STORE_AUX:
                     tl.store(RSTD_M_ptr + row_i64, rstd_m)
+                if D == BLOCK_D:
+                    ln_w = tl.load(W_ptr + offs_d, cache_modifier=".ca").to(tl.float32)
+                else:
+                    ln_w = tl.load(W_ptr + offs_d, mask=mask_d, other=0.0, cache_modifier=".ca").to(tl.float32)
                 y = (out * rstd_m) * ln_w
             else:
                 y = out
@@ -571,23 +584,9 @@ if _HAS_TRITON:
         z_f = tl.zeros([BLOCK_D], dtype=tl.float32)
         if D == BLOCK_D:
             offs_d = tl.max_contiguous(tl.multiple_of(tl.arange(0, BLOCK_D), BLOCK_D), BLOCK_D)
-            q0 = tl.load(Q_ptr + 0 * D + offs_d).to(tl.float32) * scale
-            q1 = tl.load(Q_ptr + 1 * D + offs_d).to(tl.float32) * scale
-            q2 = tl.load(Q_ptr + 2 * D + offs_d).to(tl.float32) * scale
-            if FUSE_LN:
-                wq = tl.load(WQ_ptr + offs_d).to(tl.float32)
-                wk = tl.load(WK_ptr + offs_d).to(tl.float32)
-                wv = tl.load(WV_ptr + offs_d).to(tl.float32)
         else:
             offs_d = tl.arange(0, BLOCK_D)
             mask_d = offs_d < D
-            q0 = tl.load(Q_ptr + 0 * D + offs_d, mask=mask_d, other=0.0).to(tl.float32) * scale
-            q1 = tl.load(Q_ptr + 1 * D + offs_d, mask=mask_d, other=0.0).to(tl.float32) * scale
-            q2 = tl.load(Q_ptr + 2 * D + offs_d, mask=mask_d, other=0.0).to(tl.float32) * scale
-            if FUSE_LN:
-                wq = tl.load(WQ_ptr + offs_d, mask=mask_d, other=0.0).to(tl.float32)
-                wk = tl.load(WK_ptr + offs_d, mask=mask_d, other=0.0).to(tl.float32)
-                wv = tl.load(WV_ptr + offs_d, mask=mask_d, other=0.0).to(tl.float32)
 
         s_pq = stride_probq.to(tl.int64)
         s_pn = stride_probn.to(tl.int64)
@@ -609,6 +608,9 @@ if _HAS_TRITON:
                 if NB > 6: b6_r = tl.load(B6_ptr + off)
                 if NB > 7: b7_r = tl.load(B7_ptr + off)
                 if NB > 8: b8_r = tl.load(B8_ptr + off)
+                q0 = tl.load(Q_ptr + 0 * D + offs_d, cache_modifier=".ca").to(tl.float32) * scale
+                q1 = tl.load(Q_ptr + 1 * D + offs_d, cache_modifier=".ca").to(tl.float32) * scale
+                q2 = tl.load(Q_ptr + 2 * D + offs_d, cache_modifier=".ca").to(tl.float32) * scale
             else:
                 p_raw = tl.load(P_ptr + off, mask=mask_d, other=0.0).to(tl.float32)
                 if NB > 0: b0_r = tl.load(B0_ptr + off, mask=mask_d, other=0.0)
@@ -620,6 +622,9 @@ if _HAS_TRITON:
                 if NB > 6: b6_r = tl.load(B6_ptr + off, mask=mask_d, other=0.0)
                 if NB > 7: b7_r = tl.load(B7_ptr + off, mask=mask_d, other=0.0)
                 if NB > 8: b8_r = tl.load(B8_ptr + off, mask=mask_d, other=0.0)
+                q0 = tl.load(Q_ptr + 0 * D + offs_d, mask=mask_d, other=0.0, cache_modifier=".ca").to(tl.float32) * scale
+                q1 = tl.load(Q_ptr + 1 * D + offs_d, mask=mask_d, other=0.0, cache_modifier=".ca").to(tl.float32) * scale
+                q2 = tl.load(Q_ptr + 2 * D + offs_d, mask=mask_d, other=0.0, cache_modifier=".ca").to(tl.float32) * scale
 
             rstd_p = tl.rsqrt(tl.sum(p_raw * p_raw, axis=0) * inv_d + eps)
             if STORE_AUX:
@@ -628,6 +633,13 @@ if _HAS_TRITON:
 
             if NB == 0:
                 lp_0, lp_1, lp_2, _ = _sum4_split(vp * q0, vp * q1, vp * q2, z_f)
+            elif NB == 1:
+                b0f = b0_r.to(tl.float32)
+                lp_0, lp_1, lp_2, l0_0, l0_1, l0_2, _, _ = _sum8_split(
+                    vp * q0, vp * q1, vp * q2,
+                    b0f * q0, b0f * q1, b0f * q2,
+                    z_f, z_f,
+                )
             else:
                 b0f = b0_r.to(tl.float32)
                 b1f = b1_r.to(tl.float32) if NB > 1 else z_f
@@ -649,10 +661,21 @@ if _HAS_TRITON:
                     z_f,
                 )
 
-            if NB > 4:
+            if NB == 5:
                 b4f = b4_r.to(tl.float32)
-                b5f = b5_r.to(tl.float32) if NB > 5 else z_f
-                b6f = b6_r.to(tl.float32) if NB > 6 else z_f
+                l4_0, l4_1, l4_2, _ = _sum4_split(b4f * q0, b4f * q1, b4f * q2, z_f)
+            elif NB == 6:
+                b4f = b4_r.to(tl.float32)
+                b5f = b5_r.to(tl.float32)
+                l4_0, l4_1, l4_2, l5_0, l5_1, l5_2, _, _ = _sum8_split(
+                    b4f * q0, b4f * q1, b4f * q2,
+                    b5f * q0, b5f * q1, b5f * q2,
+                    z_f, z_f,
+                )
+            elif NB > 6:
+                b4f = b4_r.to(tl.float32)
+                b5f = b5_r.to(tl.float32)
+                b6f = b6_r.to(tl.float32)
                 b7f = b7_r.to(tl.float32) if NB > 7 else z_f
                 b8f = b8_r.to(tl.float32) if NB > 8 else z_f
                 (
@@ -843,6 +866,14 @@ if _HAS_TRITON:
                     tl.store(rm_base, rm0)
                     tl.store(rm_base + s_rq, rm1)
                     tl.store(rm_base + 2 * s_rq, rm2)
+                if D == BLOCK_D:
+                    wq = tl.load(WQ_ptr + offs_d, cache_modifier=".ca").to(tl.float32)
+                    wk = tl.load(WK_ptr + offs_d, cache_modifier=".ca").to(tl.float32)
+                    wv = tl.load(WV_ptr + offs_d, cache_modifier=".ca").to(tl.float32)
+                else:
+                    wq = tl.load(WQ_ptr + offs_d, mask=mask_d, other=0.0, cache_modifier=".ca").to(tl.float32)
+                    wk = tl.load(WK_ptr + offs_d, mask=mask_d, other=0.0, cache_modifier=".ca").to(tl.float32)
+                    wv = tl.load(WV_ptr + offs_d, mask=mask_d, other=0.0, cache_modifier=".ca").to(tl.float32)
                 y0 = (out0 * rm0) * wq
                 y1 = (out1 * rm1) * wk
                 y2 = (out2 * rm2) * wv
@@ -865,33 +896,29 @@ if _HAS_TRITON:
         B0_ptr, B1_ptr, B2_ptr, B3_ptr, B4_ptr, B5_ptr, B6_ptr, B7_ptr,
         B8_ptr, B9_ptr, B10_ptr, B11_ptr, B12_ptr, B13_ptr, B14_ptr, B15_ptr,
         Y_ptr, RSTD_P_ptr, PROBS_ptr, RSTD_M_ptr,
-        stride_yq, stride_probq, stride_probn,
+        stride_yq, stride_probq, stride_probn, stride_rmq, stride_rmn,
         N, num_ctas, D: tl.constexpr, scale, eps,
         NB: tl.constexpr,
         FUSE_LN: tl.constexpr,
         STORE_AUX: tl.constexpr,
         BLOCK_D: tl.constexpr,
     ):
-        """Persistent multi-query (`nq > 3`) BlockAttnRes forward (`MLP = NB + 1`, single batched dot reduction)."""
+        """Persistent multi-query (`nq >= 3`) BlockAttnRes forward (`MLP = NB + 1`, single batched dot reduction)."""
         pid_r = tl.program_id(0)
         pid_q = tl.program_id(1).to(tl.int64)
         inv_d = 1.0 / D
         z_f = tl.zeros([BLOCK_D], dtype=tl.float32)
         if D == BLOCK_D:
             offs_d = tl.max_contiguous(tl.multiple_of(tl.arange(0, BLOCK_D), BLOCK_D), BLOCK_D)
-            q = tl.load(Q_ptr + pid_q * D + offs_d).to(tl.float32) * scale
-            if FUSE_LN:
-                ln_w = tl.load(W_ptr + pid_q * D + offs_d).to(tl.float32)
         else:
             offs_d = tl.arange(0, BLOCK_D)
             mask_d = offs_d < D
-            q = tl.load(Q_ptr + pid_q * D + offs_d, mask=mask_d, other=0.0).to(tl.float32) * scale
-            if FUSE_LN:
-                ln_w = tl.load(W_ptr + pid_q * D + offs_d, mask=mask_d, other=0.0).to(tl.float32)
 
         s_yq = stride_yq.to(tl.int64)
         s_pq = stride_probq.to(tl.int64)
         s_pn = stride_probn.to(tl.int64)
+        s_rq = stride_rmq.to(tl.int64)
+        s_rn = stride_rmn.to(tl.int64)
 
         row = pid_r
         while row < N:
@@ -915,6 +942,7 @@ if _HAS_TRITON:
                 if NB > 13: b13_r = tl.load(B13_ptr + off)
                 if NB > 14: b14_r = tl.load(B14_ptr + off)
                 if NB > 15: b15_r = tl.load(B15_ptr + off)
+                q = tl.load(Q_ptr + pid_q * D + offs_d, cache_modifier=".ca").to(tl.float32) * scale
             else:
                 p_raw = tl.load(P_ptr + off, mask=mask_d, other=0.0).to(tl.float32)
                 if NB > 0: b0_r = tl.load(B0_ptr + off, mask=mask_d, other=0.0)
@@ -933,6 +961,7 @@ if _HAS_TRITON:
                 if NB > 13: b13_r = tl.load(B13_ptr + off, mask=mask_d, other=0.0)
                 if NB > 14: b14_r = tl.load(B14_ptr + off, mask=mask_d, other=0.0)
                 if NB > 15: b15_r = tl.load(B15_ptr + off, mask=mask_d, other=0.0)
+                q = tl.load(Q_ptr + pid_q * D + offs_d, mask=mask_d, other=0.0, cache_modifier=".ca").to(tl.float32) * scale
 
             rstd_p = tl.rsqrt(tl.sum(p_raw * p_raw, axis=0) * inv_d + eps)
             if STORE_AUX and (pid_q == 0):
@@ -1090,7 +1119,11 @@ if _HAS_TRITON:
             if FUSE_LN:
                 rstd_m = tl.rsqrt(tl.sum(out * out, axis=0) * inv_d + eps)
                 if STORE_AUX:
-                    tl.store(RSTD_M_ptr + pid_q * N + row_i64, rstd_m)
+                    tl.store(RSTD_M_ptr + row_i64 * s_rn + pid_q * s_rq, rstd_m)
+                if D == BLOCK_D:
+                    ln_w = tl.load(W_ptr + pid_q * D + offs_d, cache_modifier=".ca").to(tl.float32)
+                else:
+                    ln_w = tl.load(W_ptr + pid_q * D + offs_d, mask=mask_d, other=0.0, cache_modifier=".ca").to(tl.float32)
                 y = (out * rstd_m) * ln_w
             else:
                 y = out
@@ -1405,7 +1438,7 @@ def run_ar1_fwd(
     rstd_m = (torch.empty((N,), device=p_c.device, dtype=torch.float32) if fuse_ln else rstd_p) if store_aux else None
 
     bd = pick_block_d(D)
-    num_ctas = pick_persistent_ctas(N, bd, nq=1, nb=nb, is_attnres=True, D=D)
+    num_ctas = pick_persistent_ctas(N, bd, nq=1, nb=nb, is_attnres=True, D=D, fuse_ln=fuse_ln)
     dummy_b = b_list[0] if nb > 0 else p_c
     b_ptrs = pad_block_ptrs_16(b_list, dummy_b)
     scale = D ** -0.5
@@ -1419,7 +1452,7 @@ def run_ar1_fwd(
         rstd_m if (store_aux and fuse_ln) else p_c,
         N, num_ctas, D, scale, float(eps),
         NB=nb, FUSE_LN=fuse_ln, STORE_AUX=store_aux, BLOCK_D=bd,
-        num_warps=pick_fwd_warps(bd, nq=1, nb=nb, is_attnres=True),
+        num_warps=pick_fwd_warps(bd, nq=1, nb=nb, is_attnres=True, fuse_ln=fuse_ln),
     )
     return y, p_c, q_c, w_c, b_list, rstd_p, probs, rstd_m
 
@@ -1493,11 +1526,31 @@ def run_ar3_fwd(
         stride_probq, stride_probn, stride_rmq, stride_rmn = 0, 0, 0, 0
 
     bd = pick_block_d(D)
-    num_ctas = pick_persistent_ctas(N, bd, nq=3, nb=nb, is_attnres=True, D=D)
     dummy_b = b_list[0] if nb > 0 else p_c
     b_ptrs = pad_block_ptrs_16(b_list, dummy_b)
     scale = D ** -0.5
 
+    # For very deep `nb > 8` (or masked `D != bd, not fuse_ln, nb >= 7`), route to `_ar_nq_fwd_kernel` (`0B` spill up to `nb=16`).
+    if nb > 8 or (D != bd and not fuse_ln and nb >= 7):
+        base_ctas = pick_persistent_ctas(N, bd, nq=3, nb=nb, is_attnres=True, D=D, fuse_ln=fuse_ln)
+        num_ctas = max(1, triton.cdiv(base_ctas, 3))
+        w_3 = _contig(torch.stack((wq_c, wk_c, wv_c), dim=0)) if fuse_ln else p_c
+        _ar_nq_fwd_kernel[(num_ctas, 3)](
+            p_c, q_c, w_3,
+            *b_ptrs,
+            y,
+            rstd_p if store_aux else p_c,
+            probs if store_aux else p_c,
+            rstd_m if (store_aux and fuse_ln) else p_c,
+            y.stride(0),
+            stride_probq, stride_probn, stride_rmq, stride_rmn,
+            N, num_ctas, D, scale, float(eps),
+            NB=nb, FUSE_LN=fuse_ln, STORE_AUX=store_aux, BLOCK_D=bd,
+            num_warps=pick_fwd_warps(bd, nq=1, nb=nb, is_attnres=True, fuse_ln=fuse_ln),
+        )
+        return y, p_c, q_c, (wq_c, wk_c, wv_c), b_list, rstd_p, probs, rstd_m
+
+    num_ctas = pick_persistent_ctas(N, bd, nq=3, nb=nb, is_attnres=True, D=D, fuse_ln=fuse_ln)
     _ar3_fwd_kernel[(num_ctas,)](
         p_c, q_c, wq_c, wk_c, wv_c,
         *b_ptrs,
@@ -1508,7 +1561,7 @@ def run_ar3_fwd(
         stride_probq, stride_probn, stride_rmq, stride_rmn,
         N, num_ctas, D, scale, float(eps),
         NB=nb, FUSE_LN=fuse_ln, STORE_AUX=store_aux, BLOCK_D=bd,
-        num_warps=pick_fwd_warps(bd, nq=3, nb=nb, is_attnres=True),
+        num_warps=pick_fwd_warps(bd, nq=3, nb=nb, is_attnres=True, fuse_ln=fuse_ln),
     )
     return y, p_c, q_c, (wq_c, wk_c, wv_c), b_list, rstd_p, probs, rstd_m
 
@@ -1557,7 +1610,7 @@ def run_ar_nq_fwd(
     rstd_m = (torch.empty((nq, N), device=p_c.device, dtype=torch.float32) if fuse_ln else rstd_p) if store_aux else None
 
     bd = pick_block_d(D)
-    base_ctas = pick_persistent_ctas(N, bd, nq=1, nb=nb, is_attnres=True, D=D)
+    base_ctas = pick_persistent_ctas(N, bd, nq=1, nb=nb, is_attnres=True, D=D, fuse_ln=fuse_ln)
     num_ctas = max(1, base_ctas // max(1, min(nq, 4)))
     dummy_b = b_list[0] if nb > 0 else p_c
     b_ptrs = pad_block_ptrs_16(b_list, dummy_b)
@@ -1573,9 +1626,11 @@ def run_ar_nq_fwd(
         y.stride(0),
         probs.stride(0) if store_aux else 0,
         probs.stride(1) if store_aux else 0,
+        N if (store_aux and fuse_ln) else 0,
+        1 if (store_aux and fuse_ln) else 0,
         N, num_ctas, D, scale, float(eps),
         NB=nb, FUSE_LN=fuse_ln, STORE_AUX=store_aux, BLOCK_D=bd,
-        num_warps=pick_fwd_warps(bd, nq=1, nb=nb, is_attnres=True),
+        num_warps=pick_fwd_warps(bd, nq=1, nb=nb, is_attnres=True, fuse_ln=fuse_ln),
     )
     return y, p_c, q_c, w_c, b_list, rstd_p, probs, rstd_m
 
