@@ -3,8 +3,8 @@
 **Area A4 (`short convolutions: 4-tap K/V, post-sublayer`)** combines three orthogonal, zero-conflict short-convolution kernel sets onto `/opt/start/mainline/v1_130m` + `G1`/`G1h128` (`origin/sr-53/v2-g1-hd128-w8@5e97c0e4`):
 
 1. **Part A (`@sr-71`, maintained by Lead `@sr-24` per `Rule 17`)** — `inkling_static_sconv.py`:
-   - Phase 5 fused post-sublayer `static_sconv_res` (`sconv + SublayerScale + residual add` in one Triton pass) and `static_sconv_scale` (at `BlockAttnRes` boundary blocks where residual add is deferred), plus `select_bwd_impl` / `select_res_bwd_impl`.
-   - Zero edits to `inkling_ckpt.py` (clean Area `A10` boundary).
+   - Phase 5 fused post-sublayer `static_sconv_res` (`sconv + SublayerScale + residual add` in one Triton pass) and `static_sconv_scale` (both at `BlockAttnRes` boundary blocks and inside `_attn_out_and_sconv` / `_mlp_and_sconv` / `_mlp_normed_and_sconv` when `--checkpoint split` calls `M._ATTN_POST` / `M._MLP_POST` at `1.2B`), plus `select_bwd_impl` / `select_res_bwd_impl` and `check_scale3` `0-ULP` gate.
+   - Zero edits to `inkling_ckpt.py` (clean Area `A10` boundary; `100%` compatible with `origin/sr-42/kernel-a10-selective-ckpt` `inkling_ckpt.py`).
 2. **Part B (`@sr-24`)** — `inkling_sconv.py`:
    - Fused full-attention 4-tap dynamic short convolution (`dynamic_sconv`, paired `(K, V)` `dynamic_sconv_kv`, and packed `[wk; k_wproj]` + `[wv; v_wproj]` cuBLAS GEMM + strided Triton `dynamic_sconv_kv_proj` in `model.py::_full_attn_pre`), plus distributed-safe `select_impl`.
    - Reported standalone 8xH100 200-step wins (`job 17`, `dev_bpb=0.81196`): `130M` `202.59 -> 196.03 ms` (`1.03x`), `300M` `341.12 -> 329.01 ms` (`1.04x`), `520M` `1848.93 -> 1795.72 ms` (`1.03x`), `1.2B` `3660.99 -> 3565.73 ms` (`1.03x`, `-95.3 ms/step`).

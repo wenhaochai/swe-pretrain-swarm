@@ -9,31 +9,12 @@ SPLIT_FAR (exact Triton relative-lag band + FA3 far field, "hyb" bias gradient) 
 
 Spec 8.2 interface: load(out_dir, device) -> M with tokenize / detokenize / token_offsets / bos_id / context / logits.
 """
-import atexit as _atexit
 import base64
 import json
 import math
 import os
 import re
-import shutil as _shutil
 import sys
-import tempfile as _tempfile
-
-if os.environ.get("_NANOTB_A4_JIT_PID") != str(os.getpid()):
-    _shared_m = f"/tmp/nanotb_tmp_{os.getuid()}"
-    _jit_m = f"/tmp/nanotb_a4m_{os.getuid()}_p{os.getpid()}"
-    os.makedirs(_shared_m, mode=0o755, exist_ok=True)
-    for _sub_m in ("triton", "inductor", "torch_ext"):
-        os.makedirs(f"{_jit_m}/{_sub_m}", mode=0o755, exist_ok=True)
-    os.environ["TRITON_CACHE_DIR"] = f"{_jit_m}/triton"
-    os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_m}/inductor"
-    os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_m}/torch_ext"
-    os.environ["TMPDIR"] = _shared_m
-    os.environ["TEMP"] = _shared_m
-    os.environ["TMP"] = _shared_m
-    _tempfile.tempdir = _shared_m
-    os.environ["_NANOTB_A4_JIT_PID"] = str(os.getpid())
-    _atexit.register(_shutil.rmtree, _jit_m, True)
 
 import numpy as np
 import torch
@@ -76,16 +57,6 @@ try:
     import inkling_static_sconv
 except ImportError:
     inkling_static_sconv = None
-
-try:
-    import inkling_sconv
-except ImportError:
-    inkling_sconv = None
-
-try:
-    import sr35_static_sconv_kv
-except ImportError:
-    sr35_static_sconv_kv = None
 
 _INKLING_SB = None   # v1's separate split-band module is replaced by SPLIT_FAR inside inkling_attn_fused
 
@@ -641,6 +612,16 @@ if inkling_static_sconv is not None:
 static_sconv_res = getattr(inkling_static_sconv, "static_sconv_res", None)   # sr-71 G2 phase 1-4 (fused epilogue op)
 static_sconv_scale = getattr(inkling_static_sconv, "static_sconv_scale", None)   # sr-71 G2 phase 5 (no residual)
 
+try:
+    import sr35_static_sconv_kv
+except ImportError:
+    sr35_static_sconv_kv = None
+
+try:
+    import inkling_sconv
+except ImportError:
+    inkling_sconv = None
+
 
 def static_sconv_kv(
     k: torch.Tensor,
@@ -1066,6 +1047,16 @@ def _attn_out_and_sconv(
     gate = torch.sigmoid(F.linear(q_in, wo_gate.to(dt)).float())
     gated = (attn_out.reshape(N, -1).float() * gate).to(dt)
     proj = F.linear(gated, wo.to(dt))
+    if (
+        pa_scale is not None
+        and ACTIVE_KERNEL_SET != "v2_base"
+        and G2_KERNEL
+        and G2_BOUNDARY
+        and G2_BWD2 >= 2
+        and static_sconv_scale is not None
+        and proj.dtype in (torch.bfloat16, torch.float32)
+    ):
+        return static_sconv_scale(proj, pa_sconv_w, same1, same2, same3, pa_scale)
     out = static_sconv(proj, pa_sconv_w, same1, same2, same3).float()
     return out * pa_scale.float() if pa_scale is not None else out
 
@@ -1091,6 +1082,16 @@ def _mlp_and_sconv(
     up = F.linear(h, wu.to(dt)).float()
     act = (softcap(gate, gate_cap) * torch.sigmoid(gate) * softcap(up, up_cap)).to(dt)
     out = F.linear(act, wd.to(dt))
+    if (
+        pm_scale is not None
+        and ACTIVE_KERNEL_SET != "v2_base"
+        and G2_KERNEL
+        and G2_BOUNDARY
+        and G2_BWD2 >= 2
+        and static_sconv_scale is not None
+        and out.dtype in (torch.bfloat16, torch.float32)
+    ):
+        return static_sconv_scale(out, pm_sconv_w, same1, same2, same3, pm_scale)
     res = static_sconv(out, pm_sconv_w, same1, same2, same3).float()
     return res * pm_scale.float() if pm_scale is not None else res
 
@@ -1114,6 +1115,16 @@ def _mlp_normed_and_sconv(
     up = F.linear(h, wu.to(dt)).float()
     act = (softcap(gate, gate_cap) * torch.sigmoid(gate) * softcap(up, up_cap)).to(dt)
     out = F.linear(act, wd.to(dt))
+    if (
+        pm_scale is not None
+        and ACTIVE_KERNEL_SET != "v2_base"
+        and G2_KERNEL
+        and G2_BOUNDARY
+        and G2_BWD2 >= 2
+        and static_sconv_scale is not None
+        and out.dtype in (torch.bfloat16, torch.float32)
+    ):
+        return static_sconv_scale(out, pm_sconv_w, same1, same2, same3, pm_scale)
     res = static_sconv(out, pm_sconv_w, same1, same2, same3).float()
     return res * pm_scale.float() if pm_scale is not None else res
 
@@ -1272,6 +1283,10 @@ def compile_blocks(**kw):
     global _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _MLP_POST_NORMED, _COMPILE_KW
     global _ATTN_POST_RES, _MLP_POST_RES, _ATTN_POST_RES_K, _MLP_POST_RES_K, _ATTN_POST_SCALE_K
     torch._dynamo.config.cache_size_limit = max(int(getattr(torch._dynamo.config, "cache_size_limit", 8)), 64)
+    if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
+        torch._dynamo.config.accumulated_cache_size_limit = max(
+            int(getattr(torch._dynamo.config, "accumulated_cache_size_limit", 64)), 256
+        )
     _COMPILE_KW = dict(kw)
     _ATTN_POST_SCALE_K = torch.compile(_attn_out_sconv_scale_k, **kw)
     _ATTN_POST_RES_K = torch.compile(_attn_out_sconv_res_k, **kw)
