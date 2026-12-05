@@ -17,8 +17,8 @@
      - CUDA pure-FP32 (`allow_tf32=False`) & `Block.forward` (`vs_k0_max_abs == 0.0`) unit tests pass at `hd=64` & `hd=128`, plus `inference_mode` bit-identity and `state_dict` resume invariance.
      - 8xH100 `1.2B` (`18, 2048, 5696, 16/4, 128; B=32, micro=1`) DDP frontier logs `step_ms_med`, `alloc_gb`, `reserved_gb`, and `|dLoss_1| <= 1e-4` across `legacy_split, fused_split, k14, k12, k10, k9`.
 2. **Pre-Packed 200-Step `1.2B` Timing, Parity, & Resume Submission (Rule 3 & Rule 12)**:
-   - **Tarball**: `/workspace/a10_1_2b_parity200.tar.gz` (`121 KiB`, `sha256=7fab9837f559824c9457fe17d95fc3e3883c28a211ea838321c73100beffefa7`, `budget.json`: `{"test_time_adaptation": false}` -> `9000 s` default budget).
-   - Runs CUDA pure-FP32 unit tests + 8-rank symmetric worst-case HBM calibration across `fused_split, k14, k12, k11, k10, k9, k8` (`alloc <= 69.0 GiB`, `reserved <= 76.0 GiB`) + 200-step `legacy_split` (`gd_g1h128`, `seed=0`) baseline + cross-mode step-100 sharded checkpoint resume check (`step 100 -> 105`, `|dLoss_101| <= 1e-4`) + clocked 200-step `A10` (`seed=0`) timing & parity run + live 8-GPU `inference_mode` judge scoring.
+   - **Tarball**: `/workspace/a10_1_2b_parity200.tar.gz` (`121 KiB`, `sha256=8631edd7978ba008ffe6647fc9011cd2b18348965f3999a7757d5d587ce8632f`, `budget.json`: `{"test_time_adaptation": false}` -> `9000 s` default budget).
+   - Runs CUDA pure-FP32 unit tests + 8-rank symmetric worst-case HBM calibration across `fused_split, k14, k12, k11, k10, k9, k8` (`alloc <= 69.0 GiB`, `reserved <= 76.0 GiB`) + 200-step `legacy_split` (`gd_g1h128`, `seed=0`) baseline + cross-mode step-100 sharded checkpoint resume check (`step 100 -> 105`, `|dLoss_101| <= 1e-4`, with disk-serialized `mtp_opt_rank*.pt` snapshot so steps `101..200` never mutate step-100 `exp_avg` in-place) + clocked 200-step `A10` (`seed=0`) timing & parity run + live 8-GPU `inference_mode` judge scoring.
 
 ## Next Steps
 1. Poll `sandboxctl status 4` and `/shared/alerts/sr-42.md` at `>= 5`-minute intervals.

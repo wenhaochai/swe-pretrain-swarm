@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "8631edd7978ba008ffe6647fc9011cd2b18348965f3999a7757d5d587ce8632f",
+  "dev_bpb": null,
+  "notes": "Area A10 (sr-42 Lead, #aad67c1) pre-packed 200-step 1.2B (18, 2048, 5696, 16/4, 128; B=32, micro=1, gd_g1h128) Rule 12 timing, parity, & step-100 cross-mode resume check (with disk-serialized mtp_opt_rank*.pt snapshot + symmetric Run B cuda.synchronize())."
+}
