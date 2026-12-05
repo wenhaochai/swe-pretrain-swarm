@@ -432,7 +432,6 @@ def main():
     stream = None
     loader = None
     logf = None
-    had_exc = False
     try:
         ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
             data_dir=args.data,
@@ -1037,12 +1036,15 @@ def main():
                     torch.cuda.synchronize()
                     ms2_local = (time.perf_counter() - t_s2) * 1000.0
                     ms_t = torch.tensor([ms1_local, ms2_local], dtype=torch.float64, device=device)
+                    loss_t = torch.stack([l1.detach(), l2.detach()]).to(dtype=torch.float64)
                     if world > 1:
                         dist.all_reduce(ms_t, op=dist.ReduceOp.MAX)
+                        dist.all_reduce(loss_t, op=dist.ReduceOp.SUM)
+                        loss_t.div_(float(world))
                     step1_ms_max = float(ms_t[0].item())
                     step2_ms_max = float(ms_t[1].item())
-                    l1_val = float(l1.item())
-                    l2_val = float(l2.item())
+                    l1_val = float(loss_t[0].item())
+                    l2_val = float(loss_t[1].item())
                     _restore_clean_weights()
                     admitted = True
                     reason = "ok"
@@ -1189,7 +1191,13 @@ def main():
                 torch.cuda.empty_cache()
 
             # Rule 12(b)/(d)/(e) 200-step `seed=0` `legacy_split` (`v1_130m+G1`) baseline reference + `step=20` resume
-            step_cap_pre = total_steps if int(args.max_steps) <= 0 else min(total_steps, int(args.max_steps))
+            if args.max_steps is not None:
+                step_cap_pre = total_steps if int(args.max_steps) <= 0 else min(total_steps, int(args.max_steps))
+            elif is_smoke_lane_pre:
+                step_cap_pre = total_steps
+            else:
+                env_ms_pre = int(os.environ.get("A10_MAX_STEPS", "200"))
+                step_cap_pre = total_steps if env_ms_pre <= 0 else min(total_steps, env_ms_pre)
             ref_n = min(step_cap_pre, int(args.parity_ref_steps)) if (not is_smoke_lane_pre) else 0
             if bool(mcfg["checkpoint_loop"]) and ref_n > 0:
                 L_tot = int(mcfg["layers"])
@@ -1415,7 +1423,7 @@ def main():
                 stop_reason = "clock_budget"
                 break
             if step >= step_cap:
-                stop_reason = "max_steps" if int(args.max_steps) > 0 and step < total_steps else "completed_frac"
+                stop_reason = "max_steps" if step < total_steps else "completed_frac"
                 break
             if step % 5 == 0:
                 w_flag = torch.tensor(
@@ -1551,8 +1559,8 @@ def main():
             tmp_store_dir = None
         if use_ddp and dist.is_initialized():
             dist.barrier()
+            dist.destroy_process_group()
     except BaseException:
-        had_exc = True
         print(f"[RANK {rank} FATAL EXCEPTION]", flush=True)
         traceback.print_exc()
         sys.stdout.flush()
@@ -1569,8 +1577,6 @@ def main():
             stream = None
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
-        if (not had_exc) and use_ddp and dist.is_initialized():
-            dist.destroy_process_group()
 
 
 if __name__ == "__main__":

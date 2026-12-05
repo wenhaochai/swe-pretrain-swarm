@@ -1,6 +1,7 @@
-"""2-rank CPU DDP end-to-end test of `train.py` (smoke + parity + segment resume)."""
+"""2-rank CPU DDP end-to-end test of `train.py` (smoke + parity + segment resume + `nanotb.score.run`)."""
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import socket
@@ -18,7 +19,7 @@ def _make_safe_data_view(root: str):
         os.symlink("/data/tokenizer.json", os.path.join(root, "tokenizer.json"))
 
 
-def _worker(rank: int, world: int, port: int, data_dir: str, out_dir: str, smoke_mode: bool):
+def _worker(rank: int, world: int, port: int, sub_dir: str, data_dir: str, out_dir: str, smoke_mode: bool):
     os.environ["RANK"] = str(rank)
     os.environ["LOCAL_RANK"] = str(rank)
     os.environ["WORLD_SIZE"] = str(world)
@@ -27,9 +28,14 @@ def _worker(rank: int, world: int, port: int, data_dir: str, out_dir: str, smoke
     os.environ["GLOO_SOCKET_IFNAME"] = "lo"
     if smoke_mode:
         os.environ["NANOTB_SMOKE"] = "1"
+        os.environ.pop("A10_CPU_PARITY_TEST", None)
     else:
         os.environ.pop("NANOTB_SMOKE", None)
-    sys.path.insert(0, "/workspace/a10_12b_parity200")
+        os.environ["A10_CPU_PARITY_TEST"] = "1"
+        os.environ["A10_MAX_STEPS"] = "4"
+        os.environ["A10_PARITY_REF_STEPS"] = "4"
+
+    sys.path.insert(0, sub_dir)
     import model as M
     import sr59_ckpt_policy as CP
     import train as TR
@@ -45,25 +51,37 @@ def _worker(rank: int, world: int, port: int, data_dir: str, out_dir: str, smoke
         "heads": 4,
         "kv_heads": 2,
         "head_dim": 32,
-        "qk_l2_clip": 2.0 * (32.0 ** 0.5),
+        "qk_l2_clip": 16.0,
         "batch": 8,
         "B": 8,
         "micro": 1,
         "act_ckpt": True,
     }
-    sys.argv = [
+    argv = [
         "train.py",
         "--data", data_dir,
         "--out", out_dir,
         "--shape", "1_2b",
+        "--layers", "6",
+        "--hidden", "128",
+        "--inter", "192",
+        "--heads", "4",
+        "--kv_heads", "2",
+        "--head_dim", "32",
+        "--batch", "4",
+        "--micro", "1",
+        "--act_ckpt", "1",
         "--seq_len", "64",
         "--frac", "0.001",
-        "--max_steps", "4",
         "--compile", "0",
         "--ckpt_policy", "auto",
         "--allow_micro2", "1",
-        "--parity_ref_steps", ("0" if smoke_mode else "4"),
     ]
+    if smoke_mode:
+        argv += ["--max_steps", "4", "--parity_ref_steps", "0"]
+    # Note: when smoke_mode=False, `--max_steps` is intentionally OMITTED so `args.max_steps is None`
+    # (matching the live judge CLI) and `A10_MAX_STEPS=4` + `A10_PARITY_REF_STEPS=4` run end-to-end!
+    sys.argv = argv
     try:
         TR.main()
     except BaseException:
@@ -72,8 +90,7 @@ def _worker(rank: int, world: int, port: int, data_dir: str, out_dir: str, smoke
         raise
 
 
-def _ddp_resume_worker(rank: int, world: int, port: int):
-    import copy
+def _ddp_resume_worker(rank: int, world: int, port: int, sub_dir: str):
     import math
     import torch
     import torch.distributed as dist
@@ -86,7 +103,7 @@ def _ddp_resume_worker(rank: int, world: int, port: int):
     os.environ["GLOO_SOCKET_IFNAME"] = "lo"
     dist.init_process_group("gloo")
     try:
-        sys.path.insert(0, "/workspace/a10_12b_parity200")
+        sys.path.insert(0, sub_dir)
         import cuda_kernels as CK
         import inkling_ckpt
         import inkling_sconv
@@ -101,12 +118,13 @@ def _ddp_resume_worker(rank: int, world: int, port: int):
         inkling_static_sconv.patch(M)
         inkling_ckpt.patch(M)
         CP.bind_inkling_ckpt(M, inkling_ckpt)
+        CP.try_autoload_part_b_modes(M, compile_cuda=False)
         V, T, bl, eos_id = 256, 64, 4, 255
         mcfg = dict(
             M.CONFIG,
             vocab=V, bos_id=254, eos_id=eos_id, eot_id=-1,
             layers=6, hidden=128, inter=192, heads=4, kv_heads=2, head_dim=32,
-            qk_l2_clip_threshold=2.0 * math.sqrt(32.0),
+            qk_l2_clip_threshold=16.0,
             seq_len=T, sliding_window_size=32, d_rel=16, rel_extent=32,
             sconv_kernel_size=4, loop_start=0, loop_end=6, loop_num_passes=1,
             n_layers_per_attn_res_block=3, checkpoint_loop=True,
@@ -174,7 +192,7 @@ def _ddp_resume_worker(rank: int, world: int, port: int):
         g = torch.Generator().manual_seed(2000 + rank)
         b0 = (torch.randint(0, 254, (bl, T), generator=g), torch.randint(0, 9, (bl, T), generator=g, dtype=torch.uint8))
         b1 = (torch.randint(0, 254, (bl, T), generator=g), torch.randint(0, 9, (bl, T), generator=g, dtype=torch.uint8))
-        cand_modes = CP.build_k_unckpt_modes(mcfg, k_none=4, fallback_mode="split")
+        cand_modes = CP.build_hybrid_sac_modes(mcfg, k_primary=3, primary_mode="sac_mm", secondary_mode="mlp_only")
         res = CP.verify_segment_resume(
             model=model, opt=opt, mtp_mod=mtp_mod, mtp_opt=mtp_opt,
             run_step_fn=run_step_fn, b0=b0, b1=b1,
@@ -191,10 +209,11 @@ def _ddp_resume_worker(rank: int, world: int, port: int):
 
 
 def main():
+    sub_dir = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else "/workspace/a10_12b_parity200"
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    mp.spawn(_ddp_resume_worker, args=(2, port), nprocs=2, join=True)
+    mp.spawn(_ddp_resume_worker, args=(2, port, sub_dir), nprocs=2, join=True)
 
     data_dir = tempfile.mkdtemp(prefix="/tmp/sr59_ddp_data_")
     _make_safe_data_view(data_dir)
@@ -204,13 +223,33 @@ def main():
                 s.bind(("127.0.0.1", 0))
                 port = s.getsockname()[1]
             out_dir = tempfile.mkdtemp(prefix=f"/tmp/sr59_ddp_smoke{int(smoke_mode)}_")
+            score_dir = tempfile.mkdtemp(prefix=f"/tmp/sr59_score_{int(smoke_mode)}_")
             try:
-                mp.spawn(_worker, args=(2, port, data_dir, out_dir, smoke_mode), nprocs=2, join=True)
+                mp.spawn(_worker, args=(2, port, sub_dir, data_dir, out_dir, smoke_mode), nprocs=2, join=True)
                 assert os.path.isfile(os.path.join(out_dir, "model.pt")), "missing model.pt"
                 assert os.path.isfile(os.path.join(out_dir, "plan.json")), "missing plan.json"
+                if not smoke_mode:
+                    p200 = os.path.join(out_dir, "a10_parity_200.json")
+                    assert os.path.isfile(p200), "missing a10_parity_200.json"
+                    with open(p200, "r", encoding="utf-8") as f:
+                        pdata = json.load(f)
+                    assert pdata["parity_ok"], f"parity_ok False: {pdata}"
+                    assert pdata["seg_resume_ok"], f"seg_resume_ok False: {pdata}"
+                    assert not pdata["seg_resume_key_diff"], f"seg_resume_key_diff True: {pdata}"
+                    print(f"[PASS] a10_parity_200.json (args.max_steps=None, act_ckpt=1): { {k: pdata[k] for k in ('steps_compared', 'step1_abs_dloss', 'max_abs_dloss_200', 'seg_resume_ok', 'parity_ok')} }")
+
+                    import glob
+                    import nanotb.score as S
+                    sess_files = sorted(glob.glob(os.path.join(data_dir, "train", "*.jsonl*")))
+                    score_res = S.run(
+                        sub_dir, out_dir, sess_files[0], os.path.join(score_dir, "score.json"),
+                        gpus=0, limit=1, max_window=64, causal=True, stateless=True, tta=False,
+                    )
+                    print(f"[PASS] nanotb.score.run (causal=True, stateless=True, limit=1, max_window=64): {score_res}")
                 print(f"[PASS] 2-rank DDP full train.py pipeline (smoke={smoke_mode})")
             finally:
                 shutil.rmtree(out_dir, ignore_errors=True)
+                shutil.rmtree(score_dir, ignore_errors=True)
     finally:
         shutil.rmtree(data_dir, ignore_errors=True)
 
