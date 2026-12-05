@@ -835,10 +835,9 @@ def main():
 
         while step < run_max_steps:
             ids_bl, cats_bl = loader.next(device)
-            if pre_parity_state is not None:
-                torch.cuda.synchronize()
-                ts_b0 = time.perf_counter()
             clock.start()
+            if pre_parity_state is not None:
+                ts_b0 = time.perf_counter()
             loss, args_nll, lr_fac, st = run_step(ids_bl, cats_bl, step_1idx=step + 1, zero_lr=False)
             if pre_parity_state is not None:
                 torch.cuda.synchronize()

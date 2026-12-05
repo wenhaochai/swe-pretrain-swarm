@@ -95,6 +95,18 @@ def run_pre_clock_baseline_and_resume(
     w_ids, w_cats = warm_ldr.next(device)
     warm_ldr.stop()
 
+    # Rank-symmetric worst-case batch (zero internal eos_id -> single 32K doc FA3 + dense cat=6 -> full TF-MTP-{2,3})
+    bl_loc, T_loc = int(w_ids.shape[0]), int(w_ids.shape[1])
+    vocab_sz = int(model.c["vocab"])
+    eos_id_cal = int(model.c["eos_id"])
+    g_wc = torch.Generator(device="cpu").manual_seed(91000 + int(seed) * 31)
+    wc_ids_cpu = torch.randint(0, max(2, vocab_sz - 1), (bl_loc, T_loc), generator=g_wc, dtype=w_ids.dtype)
+    wc_ids_cpu = torch.where(wc_ids_cpu >= eos_id_cal, wc_ids_cpu + 1, wc_ids_cpu)
+    wc_cats_cpu = torch.full((bl_loc, T_loc), 6, dtype=w_cats.dtype)
+    wc_ids = wc_ids_cpu.to(device)
+    wc_cats = wc_cats_cpu.to(device)
+    del wc_ids_cpu, wc_cats_cpu
+
     cal_records: dict = {}
     fused_alloc_gb = None
     last_alloc_gb = None
@@ -117,7 +129,7 @@ def run_pre_clock_baseline_and_resume(
                 pred_gb = last_alloc_gb + float(n_unckpt - last_unckpt) * per_layer_gb
             else:
                 pred_gb = fused_alloc_gb + float(n_unckpt) * 2.15
-            skip_oom = torch.tensor([1 if pred_gb > 73.5 else 0], dtype=torch.int32, device=device)
+            skip_oom = torch.tensor([1 if pred_gb > 71.5 else 0], dtype=torch.int32, device=device)
             if world > 1:
                 dist.all_reduce(skip_oom, op=dist.ReduceOp.MAX)
             if bool(skip_oom.item()):
@@ -125,17 +137,19 @@ def run_pre_clock_baseline_and_resume(
                 continue
 
         inkling_ckpt.set_mode(mname)
-        _reset_to_seed0()
+        mtp_o_probe = _reset_to_seed0()
         if world > 1:
             dist.barrier()
-        # Two steps (`step_1idx=1` zero_lr compile + `step_1idx=1` real step so Adam/MTP buffers materialize)
-        run_step_fn(w_ids, w_cats, step_1idx=1, zero_lr=True)
+        # Step 1a: multi-doc real batch compile warmup (`zero_lr=True`)
+        run_step_fn(w_ids, w_cats, step_1idx=1, zero_lr=True, mtp_opt_override=mtp_o_probe)
         torch.cuda.synchronize()
-        _reset_to_seed0()
+        # Step 1b: worst-case single-32K-doc + full-MTP step (`zero_lr=False` so Adam/MTP states materialize)
+        mtp_o_probe = _reset_to_seed0()
         ts0 = time.perf_counter()
-        run_step_fn(w_ids, w_cats, step_1idx=1, zero_lr=False)
+        run_step_fn(wc_ids, wc_cats, step_1idx=1, zero_lr=False, mtp_opt_override=mtp_o_probe)
         torch.cuda.synchronize()
         dt_ms = (time.perf_counter() - ts0) * 1000.0
+        del mtp_o_probe
 
         mem_t = torch.tensor(
             [
@@ -155,7 +169,7 @@ def run_pre_clock_baseline_and_resume(
             last_alloc_gb = alloc_gb
             last_unckpt = n_unckpt
 
-        admitted = (mname != "legacy_split") and (alloc_gb <= 69.5) and (res_gb <= 75.5)
+        admitted = (mname != "legacy_split") and (alloc_gb <= 69.5) and (res_gb <= 76.5)
         cal_records[mname] = {
             "k_ckpt": k_ckpt,
             "probe_ms": round(ms1, 2),
@@ -167,7 +181,7 @@ def run_pre_clock_baseline_and_resume(
             best_mode = mname
             best_k = k_ckpt
 
-    del w_ids, w_cats
+    del w_ids, w_cats, wc_ids, wc_cats
     env_override = os.environ.get("A10_TARGET_MODE", "").strip()
     if env_override:
         best_mode = env_override
