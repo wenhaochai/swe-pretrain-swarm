@@ -798,11 +798,23 @@ def _gl_check(op, args):
             msg = f"[gl] {op} sl={int(is_sliding)} w={window} N={N} bias_x{sc:.0f} ms v3={best_ms:.2f}"
             for name, f in cands:
                 try:
-                    errs = [_cmp(g, rr) for g, rr in zip(f(*ca), ref)]
+                    got = f(*ca)
+                    errs = [_cmp(g, rr) for g, rr in zip(got, ref)]
                     ok = all(rms < A.GL_TOL[0] and mx < A.GL_TOL[1] for rms, mx in errs)
+                    st = ""
+                    if A.GL_STRESS:
+                        bad, worst = 0, 0.0
+                        for _ in range(A.GL_STRESS):
+                            again = f(*ca)
+                            for g0, g1 in zip(got[:2], again[:2]):
+                                if not torch.equal(g0, g1):
+                                    bad += 1
+                                    worst = max(worst, (g1.float() - g0.float()).abs().nan_to_num(1e30).max().item())
+                        st = f" st={bad}/{A.GL_STRESS}" + (f"/{worst:.1e}" if bad else "")
+                        ok = ok and not (bad and op == "dq")     # fwd / dkv: reported only (other owners)
                     t = _ms(lambda: f(*args), reps)
                     es = " ".join(f"{n}={rms:.1e}/{mx:.1e}" for n, (rms, mx) in zip(names, errs))
-                    msg += f" | {name} {'OK' if ok else 'MISMATCH'} {es} ms={t:.2f}"
+                    msg += f" | {name} {'OK' if ok else 'MISMATCH'} {es}{st} ms={t:.2f}"
                     if ok and t < best_ms:
                         best, best_ms = f, t
                 except Exception as e:  # noqa: BLE001
@@ -1007,10 +1019,12 @@ class InklingAttnFused(torch.autograd.Function):
     A1_DQ = ((0, 0, 64, 1),)    # None = off; the job 21/22 pick (DSB); the other configs never won
     # a2 (sr-08's fwd latency hiding in the dq): (IM, QOV, DPA, DQA) configs, all 0 spill offline; None = off
     # (IM, QOV, DPA, DQA[, DPV, n_slots]); job 24: 1101 1.65 ms vs a1 1.69. DPV = v4 dP atomics, n_slots spreads them
-    A2_DQ = ((1, 1, 0, 1), (1, 1, 0, 1, 1, 64), (1, 1, 0, 1, 0, 128), (1, 1, 0, 1, 1, 128), (1, 1, 0, 1, 1, 256),
-             (1, 1, 0, 0, 1, 64))
+    A2_DQ = ((1, 1, 0, 1), (1, 1, 0, 1, 0, 128))     # job 26: DPV (v4 dP atomics) 0.01-0.03 ms slower
     # warp-specialized dq (NST, consumer regs), 0 spill offline; even GQA only (130M, 520M); None = off
-    WS_DQ = ((2, 240), (3, 240), (2, 240, 1), (3, 240, 1))     # (NST, consumer regs[, DPV])
+    WS_DQ = ((2, 240), (3, 240), (3, 240, 1))     # (NST, consumer regs[, DPV])
+    # bitwise relaunch check of every candidate in _gl_check (dq / dr, out / lse, dk / dv: a race shows up as a
+    # differing relaunch; rejects only dq). Job 26's ws-dq runs: 0.2 final dLoss at 130M and +0.003 dev_bpb
+    GL_STRESS = 200
     WS_PROBE_S = 600    # timeout of the WS dq's probe child (compile + one checked launch)
     GL_DKV64 = True  # sr-45 [KERNEL][A1] Part B: sr45_attn_dkv64 dkv candidates at head_dim 64
     A1_FWD = True   # sr-08 [KERNEL][A1] Part C: HD=64 multi-head KV-sharing + async wgmma forward kernels
