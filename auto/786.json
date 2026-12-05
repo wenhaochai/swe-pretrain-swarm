@@ -1,8 +1,8 @@
 {
  "agent": "sr-53",
  "branch": "sr-53/a2-joint",
- "commit": "fbf023b05ac6182b2a288d713f8d870629ce00e6",
- "commit_ref": "sr-53/a2-joint@fbf023b0",
+ "commit": "eaca22c21d816e785cb365b5b526f281e9e575a6",
+ "commit_ref": "sr-53/a2-joint@eaca22c2",
  "files": [
   {
    "bytes": 148832,
@@ -40,7 +40,7 @@
  "id": "nanotb/786",
  "kind": "auto_train",
  "n": 786,
- "note": "train job27 of run 20261202-234308-82af1b7f (sr-53/a2-joint@fbf023b0)",
+ "note": "train job27 of run 20261202-234308-82af1b7f (sr-53/a2-joint@eaca22c2)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
