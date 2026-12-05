@@ -1096,7 +1096,7 @@ def main():
 
             # Interleaved ABBA (`zero_lr=True`, AFTER checkpoint export so `model.pt` is untouched; CPU-staged batches)
             abba_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=min(200, max(0, total_steps - 8)), pin=(device.type == "cuda"))
-            abba_batches = [abba_loader.next(torch.device("cpu")) for _ in range(4)]
+            abba_batches = [abba_loader.next(torch.device("cpu")) for _ in range(8)]
             abba_loader.stop()
 
             def _abba_130m(uf: bool, xb: torch.Tensor, cb: torch.Tensor, s1: int):

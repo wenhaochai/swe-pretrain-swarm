@@ -90,6 +90,14 @@ def _cuda_peak_gb(device: torch.device) -> float:
 
 
 def _reset_dynamo_for_shape(args, device: torch.device, M_mod, OZ_mod, inkling_static_sconv_mod, rank: int, world: int, D: int, KV: int, hd: int, N_micro: int, kernel_set: str):
+    iaf = getattr(M_mod, "inkling_attn_fused", None)
+    if iaf is not None:
+        if hasattr(iaf, "_GL_STATE"):
+            iaf._GL_STATE.clear()
+        if hasattr(iaf, "_BOUNDS_CACHE"):
+            iaf._BOUNDS_CACHE.clear()
+        if hasattr(iaf, "_BOUNDS_OWNER"):
+            iaf._BOUNDS_OWNER = (None, None, -1, -1)
     gc.collect()
     if device.type == "cuda":
         torch.cuda.synchronize(device)

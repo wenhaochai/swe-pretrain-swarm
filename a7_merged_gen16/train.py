@@ -670,7 +670,7 @@ def main():
                         m3 = idx3.numel() if do_m3 else 0
                         if do_m2 and do_m3:
                             mtp_comm = (
-                                (mtp_flat_buf, mtp_works)
+                                (mtp_flat_buf, mtp_works, getattr(opt, "pg_ctrl", None))
                                 if (is_last and world > 1 and dist.get_backend() != "gloo")
                                 else None
                             )
@@ -770,6 +770,14 @@ def main():
         raw_budget_s = float(clock.budget_seconds())
         declared_budget = os.environ.get("NANOTB_BUDGET_DECLARED") == "1"
         is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
+        if not is_smoke_lane:
+            _bpath = os.path.join(HERE, "budget.json")
+            if os.path.isfile(_bpath):
+                try:
+                    with open(_bpath, "r", encoding="utf-8") as _bf:
+                        is_smoke_lane = bool(json.load(_bf).get("smoke", False))
+                except Exception:
+                    is_smoke_lane = False
         if is_smoke_lane:
             hard_wall_s = 395.0
         elif declared_budget:

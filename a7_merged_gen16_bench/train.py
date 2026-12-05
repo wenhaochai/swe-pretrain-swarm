@@ -809,7 +809,7 @@ def build_merged_shape_runner(args, ctok, canon_lut, phi_arr, stream, device, ra
                         m3 = idx3.numel() if do_m3 else 0
                         if do_m2 and do_m3:
                             mtp_comm = (
-                                (mtp_flat_buf, mtp_works)
+                                (mtp_flat_buf, mtp_works, getattr(opt, "pg_ctrl", None))
                                 if (is_last and world > 1 and dist.get_backend() != "gloo")
                                 else None
                             )
@@ -1174,12 +1174,20 @@ def main():
             if device.type == "cuda" and (A7_MICROBENCH or is_smoke):
                 def _smoke_unit_and_micro():
                     with torch.random.fork_rng(devices=[device]):
+                        t_u0 = time.perf_counter()
+                        print("[smoke_unit] start T_A7P1.test_part1_head_and_mtp", flush=True)
                         T_A7P1.test_part1_head_and_mtp(device)
+                        print(f"[smoke_unit] T_A7P1.part1 ok ({time.perf_counter() - t_u0:.2f}s)", flush=True)
                         T_A7P1.test_part2_and_part3_interfaces(device)
+                        print(f"[smoke_unit] T_A7P1.part2_3 ok ({time.perf_counter() - t_u0:.2f}s)", flush=True)
                         u = T_A7P3.run_all_a7_part3_tests(device=device, verbose=True)
+                        print(f"[smoke_unit] T_A7P3 ok ({time.perf_counter() - t_u0:.2f}s)", flush=True)
                         T_A7E2E.test_three_way_a7_e2e(device=device)
+                        print(f"[smoke_unit] T_A7E2E ok ({time.perf_counter() - t_u0:.2f}s)", flush=True)
                         p2_mb = _bench_part2_gen5_vs_stock()
+                        print(f"[smoke_unit] bench_a7_part2_gen5 ok ({time.perf_counter() - t_u0:.2f}s)", flush=True)
                         mb = T_A7P3.bench_a7_part3_subsystems(device=device)
+                        print(f"[smoke_unit] bench_a7_part3 ok ({time.perf_counter() - t_u0:.2f}s)", flush=True)
                     return {"unit_ok": True, "nvrtc": u.get("nvrtc_sm90"), "part2_micro": p2_mb, "micro": mb}
 
                 smoke_unit_info = ALB.rank0_try_broadcast(
