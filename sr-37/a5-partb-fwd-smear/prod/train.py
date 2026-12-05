@@ -907,6 +907,7 @@ def main():
             dist.barrier()
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
+            tmp_store_dir = ""
         if use_ddp and dist.is_initialized():
             dist.barrier()
             dist.destroy_process_group()

@@ -1068,6 +1068,18 @@ def main():
                 for lr_item in final_report["ladder_abba_8gpu"]:
                     print("SR37_LADDER", json.dumps(lr_item), flush=True)
                 print("===== END sr-37 A5-Part-B FINAL REPORT =====", flush=True)
+        if loader is not None:
+            loader.stop()
+            loader = None
+        if stream is not None:
+            stream.toks.clear()
+            stream.cats.clear()
+            stream = None
+        if use_ddp and dist.is_initialized():
+            dist.barrier()
+        if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
+            shutil.rmtree(tmp_store_dir, ignore_errors=True)
+            tmp_store_dir = ""
         if use_ddp and dist.is_initialized():
             dist.barrier()
             dist.destroy_process_group()

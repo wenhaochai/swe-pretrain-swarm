@@ -388,6 +388,17 @@ def verify_gpu_resume_roundtrip(model: M.Inkling2Mini, opt: OZ.ShardedInklingMuo
     return {"status": "PASS" if (keys_match and worst == 0.0) else "FAIL", "keys_unchanged": keys_match, "max_abs_diff": worst}
 
 
+def _reset_attn_caches() -> None:
+    iaf = getattr(M, "inkling_attn_fused", None)
+    if iaf is not None:
+        if hasattr(iaf, "_GL_STATE"):
+            iaf._GL_STATE.clear()
+        if hasattr(iaf, "_BOUNDS_CACHE"):
+            iaf._BOUNDS_CACHE.clear()
+        if hasattr(iaf, "_BOUNDS_OWNER"):
+            iaf._BOUNDS_OWNER = (None, None, -1, -1)
+
+
 def _bench_single_shape(
     shape_spec: tuple,
     *,
@@ -410,6 +421,7 @@ def _bench_single_shape(
     name, L, D, I, H, KV, hd, B_nom, micro_nom, ckpt, qk_clip, warm_n, leg_n = shape_spec
     t_shape0 = time.perf_counter()
 
+    _reset_attn_caches()
     torch._dynamo.reset()
     torch._dynamo.config.cache_size_limit = 256
     if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
@@ -854,6 +866,7 @@ def _bench_single_shape(
 
     run_step_shape = _restore_exact = _make_mtp_opt = None
     del model, opt, mtp_mod, mtp_opt, mtp_ws, ce_ws, gW_acc, mtp_flat_buf, mtp_flat_views
+    _reset_attn_caches()
     gc.collect()
     torch.cuda.empty_cache()
 
