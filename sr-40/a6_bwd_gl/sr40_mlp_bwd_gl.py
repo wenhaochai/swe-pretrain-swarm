@@ -1847,8 +1847,25 @@ def fused_mlp_wgrad_fp32(
 
 
 def register_into(packed_mlp_mod) -> None:
-    """Register Part B fused backward, single-pass ``(d_gu, act)`` SAC bridge, and SM90 wgrad."""
-    packed_mlp_mod.register_bwd_backend(fused_dact_swiglu_bwd)
+    """Register Part B fused backward, single-pass ``(d_gu, act)`` SAC bridge, and SM90 wgrad.
+
+    When ``packed_mlp_mod.set_saves_act(False)`` is active (Area A10 ``1.2B`` ``-6.26 GiB`` SAC mode),
+    ``_adaptive_bwd`` automatically returns ``(d_gu, act)`` from a single SM90 TMA+wgmma pass so
+    ``sr41::mlp_core_bwd`` skips its standalone ``softcap_swiglu_fwd(gu)`` HBM recompute pass.
+    """
+
+    def _adaptive_bwd(
+        dout_2d: torch.Tensor,
+        wd_dt: torch.Tensor,
+        gu: torch.Tensor,
+        gate_cap: float = 4.0,
+        up_cap: float = 25.0,
+    ):
+        if not getattr(packed_mlp_mod, "SAVES_ACT", True):
+            return fused_dact_swiglu_bwd_and_act(dout_2d, wd_dt, gu, gate_cap, up_cap)
+        return fused_dact_swiglu_bwd(dout_2d, wd_dt, gu, gate_cap, up_cap)
+
+    packed_mlp_mod.register_bwd_backend(_adaptive_bwd)
     packed_mlp_mod.register_wgrad_backend(fused_mlp_wgrad_fp32)
     if hasattr(packed_mlp_mod, "register_bwd_and_act_backend"):
         packed_mlp_mod.register_bwd_and_act_backend(fused_dact_swiglu_bwd_and_act)

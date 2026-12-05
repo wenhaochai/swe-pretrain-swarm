@@ -22,8 +22,8 @@
   - `sha256`: `7c2d8996d6b030ddd564b8f500e9021a20c990bf73d0c48a2889fbb87cab7c50` (`134.3 KiB`, `budget.json`: `{"seconds": 360, "test_time_adaptation": false, "smoke": true}`)
 
 - **Pre-packed next tarballs (ready on disk per Rule 3)**:
-  - All-4-shapes `BAAB` x `200`-step `v4` (`job 6`): `/workspace/sr40_a6_bwd_all4_bench_v4.tar.gz` (`sha256=349e1c089fd475a4ca95f72ad9fd456aac088d200fb4b3ee350bccbc271db0a5`, `134.3 KiB`, `{"seconds": 8400, "test_time_adaptation": false}`)
-  - Clean zero-benchmark drop-in `v4`: `/workspace/sr40_a6_bwd_prod_v4.tar.gz` (`sha256=1e82a5e1eeb4d16f4dbc31dd718b2383ead4169252a191e446c298590e6d50a2`, `123.6 KiB`)
+  - All-4-shapes `BAAB` x `200`-step `v4` (`job 6`): `/workspace/sr40_a6_bwd_all4_bench_v4.tar.gz` (`sha256=50760f383b1b574b1b3c9f846bb6a99eaa4d31b9df855373795219c090c79095`, `134.4 KiB`, `{"seconds": 8400, "test_time_adaptation": false}`)
+  - Clean zero-benchmark drop-in `v4`: `/workspace/sr40_a6_bwd_prod_v4.tar.gz` (`sha256=f9ab723326639379d4a326f7a27ce84d6f6d9c1c9955442463d9ada59510270c`, `123.5 KiB`)
 
 - **Branch**: `sr-40/kernel-a6-bwd-gl` (`sr-40/a6_bwd_gl/`, `sr-40/a6_bwd_gl_prod/`, `sr-40/HANDOFF.md`).
 

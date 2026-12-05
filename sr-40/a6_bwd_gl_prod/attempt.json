@@ -3,14 +3,10 @@
   "slug": "a6_bwd_gl_prod",
   "area": "A6",
   "thread": "#2562dc0",
-  "submission_sha256": "5aec344d133c6ca859dcddbefafbb114969423a2fdc9153b8fb0d05f23964988",
-  "dev_bpb": null,
-  "smoke_job": 2,
-  "smoke_sha256": "435cfde9a2d11feceb43541d5e6d3bc82922755f958753b38d5038f3a75a4d23",
   "prod_dropin_dir": "sr-40/a6_bwd_gl_prod",
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@5e97c0e45",
     "sr-72/gl3-attn-1h@3d02f14d1"
   ],
-  "notes": "[KERNEL][A6] Part B v3 (sr-40, sr40_mlp_bwd_gl.py): clean zero-benchmark Rule-15 production drop-in."
+  "notes": "[KERNEL][A6] Part B v4 (sr-40, sr40_mlp_bwd_gl.py): clean zero-benchmark Rule-15 production drop-in."
 }
