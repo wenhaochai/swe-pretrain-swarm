@@ -93,8 +93,8 @@ def main() -> None:
 
     print(f"\n### 3. Clean Drop-In (`Rule 15`) & Next Run (`job {next_job}`)")
     print(
-        f"- **`sr-20/a3_v3_prod`** (`/workspace/a3_v3_prod.tar.gz`, `sha256: 73f7584d433aeea4bfbc4e5dce68179db238add088a444461edc6b6f9e275861`, `origin/sr-20/a3-partabc-200@1ee144e34`): zero-stall deterministic Hopper plan (`AUTOTUNE_HOPPER=False`, `ENABLE_DUAL_FWD=False`: `0` startup or mid-run DDP autotune stalls, `b1_4d` fwd for `single_slice & hd<=64 & GQA!=3`, `hd>=128` single-stream `b1_4d` bwd preserving `33.66 GiB` `1.2B` peak memory, `hd<=64` `s0m1` `sm_margin=0 if 132%H==0 else 8`, CUDA-Graph `_is_capturing()` guard), dual-signature `sr20_full_attn_bwd.py` (drop-in compatible with `sr-46/a3_abc_v2_prod`), `A1/A2/A11` `inkling_attn_fused.py` & `38/38` kernel prod `model.py` `git merge-file rc=0` (`10/10` `preflight.py` `PASS`).\n"
-        f"- **`job {next_job}` (`/workspace/a3_partabc_v3_200.tar.gz`, `sha256: 9b69a2da99077d747260799c6c6cc4fda954ffa5495d73b4dccc8da67198c817`)**: 4-shape 200-step `ABBA` (`g1_base`, `part_ab_v2`, `part_abc_v3`, `g1_base_2`)."
+        f"- **`sr-20/a3_v3_prod`** (`/workspace/a3_v3_prod.tar.gz`, `sha256: 1544ade6cbe2e494f14430f96619be54483035a7294c69484ee114518838af8a`, `origin/sr-20/a3-partabc-200`): zero-stall deterministic Hopper plan (`AUTOTUNE_HOPPER=False`, `ENABLE_DUAL_FWD=False`: `0` startup or mid-run DDP autotune stalls, `b1_4d` fwd for `single_slice & hd<=64 & GQA!=3`, `hd>=128` single-stream `b1_4d` bwd preserving `33.66 GiB` `1.2B` peak memory, `hd<=64` `s0m1` `sm_margin=0 if 132%H==0 else 8`, CUDA-Graph `_is_capturing()` guard), dual-signature `sr20_full_attn_bwd.py` (drop-in compatible with `sr-46/a3_abc_v2_prod`), `A1/A2/A11` `inkling_attn_fused.py` & `38/38` kernel prod `model.py` `git merge-file rc=0` (`10/10` `preflight.py` `PASS`).\n"
+        f"- **`job {next_job}` (`/workspace/a3_partabc_v3_200.tar.gz`, `sha256: 896e04fb74b1b9d990b563cebca0e3b021e28742e4884f65c3f9d36f654f0a75`)**: 4-shape 200-step `ABBA` (`g1_base`, `part_ab_v2`, `part_abc_v3`, `g1_base_2`)."
     )
 
 

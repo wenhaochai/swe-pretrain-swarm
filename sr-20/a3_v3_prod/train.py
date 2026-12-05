@@ -913,7 +913,7 @@ def main():
         if rank == 0:
             try:
                 M.inkling_attn_fused._gl_atexit()
-                M._SR20._sr20_atexit()
+                M.inkling_attn_fused._SR20._sr20_atexit()
             except Exception:  # noqa: BLE001
                 traceback.print_exc()
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)

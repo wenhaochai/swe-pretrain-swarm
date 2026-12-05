@@ -71,7 +71,7 @@ def _can_use_partb_triton(q: torch.Tensor) -> bool:
 
 
 def _is_capturing() -> bool:
-    return bool(torch.cuda.is_available() and _is_capturing())
+    return bool(torch.cuda.is_available() and torch.cuda.is_current_stream_capturing())
 
 
 def _is_hopper_dev(dev: torch.device) -> bool:

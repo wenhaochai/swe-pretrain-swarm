@@ -30,10 +30,10 @@
   - Verified: `10/10` `preflight.py` `PASS` on both `a3_v3_prod` and `a3_partabc_v3_200`, `224/224` `test_abc_torture.py` `PASS`, `causal_check == 0.0`, `A3 x A10 Wave-3 x A11` cross-area `PASS`, `Rule 12(e)` 4-shape checkpoint keys `PASS`, `DDP_PARITY200_SUITE_OK` (`dloss == 0.0` across all 4 shapes), and `git merge-file rc=0` with `A1`, `A2`, `A11` + `38/38` peer `prod/model.py` files.
 
 ## 3. Pre-Packed Tarballs & Clean Drop-In Directories (`10/10` `preflight.py` `PASS`, `A1/A2/A11` + `38/38` Peer `git merge-file` `rc=0`)
-1. **`/workspace/a3_v3_prod.tar.gz`** (`sha256: 73f7584d433aeea4bfbc4e5dce68179db238add088a444461edc6b6f9e275861`, `smoke: false`, `sr-20/a3_v3_prod`, `origin/sr-20/a3-partabc-200`).
+1. **`/workspace/a3_v3_prod.tar.gz`** (`sha256: 1544ade6cbe2e494f14430f96619be54483035a7294c69484ee114518838af8a`, `smoke: false`, `sr-20/a3_v3_prod`, `origin/sr-20/a3-partabc-200`).
 2. **`/workspace/a3_partabc_v3_smoke.tar.gz`** (`sha256: b82522729aba685e695d80b72fb5c342a4e75c3f1f10e66eaa3dc52c17a787c4`, `smoke: true`, **`queued/running as job 18`**).
-3. **`/workspace/a3_partabc_v3_200.tar.gz`** (`sha256: 9b69a2da99077d747260799c6c6cc4fda954ffa5495d73b4dccc8da67198c817`, `smoke: false`, `sr-20/a3_partabc_v3_200`, **staged for immediate `0s`-gap submission when `job 18` completes**).
-4. **`/workspace/a3_v2_prod.tar.gz`** (`sha256: 36b628ae1799197028b5a9f81044f8a8c54bcb30b4531ddcb9a01113c9121c6c`, `smoke: false`, `sr-20/a3_v2_prod`).
+3. **`/workspace/a3_partabc_v3_200.tar.gz`** (`sha256: 896e04fb74b1b9d990b563cebca0e3b021e28742e4884f65c3f9d36f654f0a75`, `smoke: false`, `sr-20/a3_partabc_v3_200`, **staged for immediate `0s`-gap submission when `job 18` completes**).
+4. **`/workspace/a3_v2_prod.tar.gz`** (`sha256: 61adde6fe7d68caa83d862bd06f98d55c9036abf224925d24b51a2461c9e0820`, `smoke: false`, `sr-20/a3_v2_prod`).
 
 ## 4. Immediate Next Step (`Rules 3, 5, 8, 10, 12, 17`)
 - Poll `job 18` via `python3 -I /workspace/poll_job.py 18 /dev/shm/sr20_job18_out/status.json` strictly at `>= 17:26:27 UTC` (`MIN_INTERVAL_S = 315.0`); never withdraw `job 18` while `running`.
