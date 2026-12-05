@@ -22,7 +22,7 @@
     "sr-52/kernel-a8-abc-v2@4b0d901c7",
     "sr-26/kernel-a8-elem@855b2360f"
   ],
-  "notes": "[KERNEL][A8] Unified Area A8 v4 (lead sr-50, #ef2e3eb): Part A multi-PG/multi-stream bwd-to-opt overlap + surf_rows (V,3) + rank-coherent smoke signs (sr-50) + Part B v4 SM90a 2-CTA/SM 0B-spill Muon NS split2 (sr-52) + Part C v4 IS_VEC constexpr split (0 misaligned-address errors verified on 8xH100 SM90 in sr-26 job 9) + Phase-2 A8xA9xA10xA11xA12 bridges (sr-26). Rule-9 hot-swapped smoke-v9; 200step-v9 4-arm ABBA/BAAB (130M/300M/520M/1.2B, seconds=8400) pre-packed.",
+  "notes": "[KERNEL][A8] Unified Area A8 v4 (lead sr-50, #ef2e3eb): Part A multi-PG/multi-stream bwd-to-opt overlap + surf_rows (V,3) + rank-coherent smoke signs (sr-50) + Part B v4 SM90a 2-CTA/SM 0B-spill Muon NS split2 (sr-52) + Part C v4 IS_VEC constexpr split (0 misaligned-address errors verified on 8xH100 SM90 in sr-26 job 9 & sr-52 job 21) + Phase-2 A8xA9xA10xA11xA12 bridges (sr-26). Rule-9 hot-swapped smoke-v9 (job 22); 200step-v10 4-arm ABBA/BAAB (130M/300M/520M/1.2B, seconds=8400, 512/4096 dynamo cap) pre-packed.",
   "base_stack": {
     "recipe": "/opt/start/mainline/v1_130m",
     "attention_stack": "gd_g1h128 (origin/sr-53/v2-g1-hd128-w8)",
@@ -41,6 +41,6 @@
     "triton_interpret_a8_abc_verify_v4": "PASS (unit fold=0.0, adamh_u_rel=2.67e-7, flat_adamw_rel=1.07e-7; 4-shape E2E PASS; 4-rank Gloo PASS)",
     "a8_smoke_verify_8rank_gloo_v9": "PASS (step0_max_P=1.19e-7, step0_max_head=0.0, step0_max_embed=0.0, step0_max_mtp=0.0, max_5step_abs_dloss=9.87e-8)",
     "a8_x_a10_sac_full_verify": "PASS (18/18 custom_visits on 4 Gloo ranks; Mode 1 dloss=[0,0,4.77e-7]; Mode 2+A9 dloss=[0,0,4.77e-7])",
-    "preflight_checks": "PASS (7/7 pass on prod/, smoke-v9, and 200step-v9)"
+    "preflight_checks": "PASS (7/7 pass on prod/, smoke-v9, and 200step-v10)"
   }
 }
