@@ -638,12 +638,12 @@ def main():
                 inkling_static_sconv.BWD_IMPL.clear()
                 if getattr(M, "sr40_mlp_bwd_gl", None) is not None:
                     M.sr40_mlp_bwd_gl.BWD_IMPL.clear()
-        if os.environ.get("NANOTB_SMOKE") == "1" and device.type == "cuda":
+        if (is_smoke_lane or bool(args.a6_bench)) and device.type == "cuda":
             smoke_obj = [None]
             if rank == 0:
                 try:
                     import a6_partA_verify
-                    a6_partA_verify.run_smoke_checks(device, args.out)
+                    a6_partA_verify.run_smoke_checks(device, args.out, quick_unit_only=not is_smoke_lane)
                 except BaseException as exc:  # noqa: BLE001
                     import traceback
                     traceback.print_exc()
@@ -1324,6 +1324,10 @@ def main():
             for sline in a6_summary_lines:
                 print("[a6_summary] " + sline, flush=True)
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+        if stream is not None:
+            stream.toks.clear()
+            stream.cats.clear()
+            stream = None
         if use_ddp and dist.is_initialized():
             dist.barrier()
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
@@ -1331,6 +1335,7 @@ def main():
             tmp_store_dir = None
         if use_ddp and dist.is_initialized():
             dist.barrier()
+            dist.destroy_process_group()
     finally:
         if loader is not None:
             loader.stop()
@@ -1342,8 +1347,6 @@ def main():
             stream = None
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
-        if use_ddp and dist.is_initialized():
-            dist.destroy_process_group()
 
 
 if __name__ == "__main__":

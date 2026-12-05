@@ -48,16 +48,19 @@ FORCE_BACKEND: str = ""  # optional override for unit testing ("", "cublas_act",
 _FWD_STATE: dict[tuple, tuple[str, object]] = {}
 _FWD_REPORT: list[str] = []
 FWD_IMPL: dict[tuple[int, int, int, bool, bool], str] = {}
+_EXT_SWICAP_PACKED_FWD = None  # optional `sr41_mlp_packed.softcap_swiglu_fwd` (`v4.b32` 128-bit PTX)
 
-# All 5 SM90 TMA + wgmma candidates verified offline with `ptxas --gpu-name sm_90a -v`:
+# All 7 SM90 TMA + wgmma candidates verified offline with `ptxas --gpu-name sm_90a -v`:
 # 0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads, 0 serialization warnings.
+# Includes 2-CTAs/SM (`96 KiB` / `80 KiB`) tiles (`w8_s3`, `w4_s3`, `64x128_w4_s2`) + wide `BN=128` (`s3`/`s4`).
 # Tuple layout: (name, BM, BN, BK, num_warps, num_stages, GROUP_M)
 _TMA_CANDIDATES: tuple[tuple[str, int, int, int, int, int, int], ...] = (
     ("tma_128x64x64_w8_s3", 128, 64, 64, 8, 3, 8),
-    ("tma_128x64x64_w8_s4", 128, 64, 64, 8, 4, 8),
-    ("tma_128x64x128_w8_s3", 128, 64, 128, 8, 3, 8),
-    ("tma_256x64x64_w8_s4", 256, 64, 64, 8, 4, 8),
+    ("tma_128x64x64_w4_s3", 128, 64, 64, 4, 3, 8),
+    ("tma_64x128x64_w4_s2", 64, 128, 64, 4, 2, 8),
+    ("tma_128x128x64_w8_s3", 128, 128, 64, 8, 3, 8),
     ("tma_128x128x64_w8_s4", 128, 128, 64, 8, 4, 8),
+    ("tma_128x64x128_w8_s3", 128, 64, 128, 8, 3, 8),
     ("tma_64x64x64_w4_s4", 64, 64, 64, 4, 4, 8),
 )
 
@@ -303,9 +306,12 @@ def _run_cublas_act(
         act = (_softcap_f32(gf, gate_cap) * torch.sigmoid(gf) * _softcap_f32(uf, up_cap)).to(dt)
         return act, gu
 
-    act = torch.empty((N, I), dtype=h.dtype, device=h.device)
     if w_gu_bf16 is not None:
         gu_buf = F.linear(h, w_gu_bf16)
+        if _EXT_SWICAP_PACKED_FWD is not None and h.dtype == torch.bfloat16:
+            act = _EXT_SWICAP_PACKED_FWD(gu_buf, float(gate_cap), float(up_cap))
+            return act, (gu_buf if save_gu else None)
+        act = torch.empty((N, I), dtype=h.dtype, device=h.device)
         blk_n = 1024 if I >= 1024 else 512
         grid = (N, triton.cdiv(I, blk_n))
         _swicap_fwd_packed_kernel[grid](
@@ -326,6 +332,10 @@ def _run_cublas_act(
         gu = torch.empty((N, 2 * I), dtype=h.dtype, device=h.device)
         torch.mm(h, wg.t(), out=gu[:, :I])
         torch.mm(h, wu.t(), out=gu[:, I:])
+        if _EXT_SWICAP_PACKED_FWD is not None and h.dtype == torch.bfloat16:
+            act = _EXT_SWICAP_PACKED_FWD(gu, float(gate_cap), float(up_cap))
+            return act, gu
+        act = torch.empty((N, I), dtype=h.dtype, device=h.device)
         blk_n = 1024 if I >= 1024 else 512
         grid = (N, triton.cdiv(I, blk_n))
         _swicap_fwd_packed_kernel[grid](
@@ -342,6 +352,7 @@ def _run_cublas_act(
         )
         return act, gu
 
+    act = torch.empty((N, I), dtype=h.dtype, device=h.device)
     g_dt = F.linear(h, wg)
     u_dt = F.linear(h, wu)
     n_elem = N * I
@@ -390,8 +401,10 @@ def _bench_fn(fn, reps: int) -> float:
 
 
 def _make_cand_fn(cname: str):
-    if cname in ("cublas_packed_act", "cublas_act"):
+    if cname == "cublas_packed_act":
         return lambda hh, wgg, wuu, gc, uc, sgu, wgu: _run_cublas_act(hh, wgg, wuu, gc, uc, sgu, wgu)
+    if cname in ("cublas_split_act", "cublas_act"):
+        return lambda hh, wgg, wuu, gc, uc, sgu, _wgu: _run_cublas_act(hh, wgg, wuu, gc, uc, sgu, None)
     for cfg in _TMA_CANDIDATES:
         if cfg[0] == cname:
             return lambda hh, wgg, wuu, gc, uc, sgu, wgu, _c=cfg: _run_tma_candidate(_c, hh, wgg, wuu, gc, uc, sgu)
@@ -431,12 +444,12 @@ def select_fwd_impl(
                 wgu_b = wgu_full if has_packed else None
                 for save_gu in save_gu_modes:
                     ref_act, ref_gu = _run_cublas_act(h_b, wg_b, wu_b, 4.0, 25.0, bool(save_gu), wgu_b)
-                    cands: list[tuple[str, object]] = [
-                        (
-                            "cublas_packed_act" if has_packed else "cublas_act",
-                            _make_cand_fn("cublas_packed_act" if has_packed else "cublas_act"),
-                        )
-                    ]
+                    cands: list[tuple[str, object]] = []
+                    if has_packed:
+                        cands.append(("cublas_packed_act", _make_cand_fn("cublas_packed_act")))
+                        cands.append(("cublas_split_act", _make_cand_fn("cublas_split_act")))
+                    else:
+                        cands.append(("cublas_act", _make_cand_fn("cublas_act")))
                     for cfg in _TMA_CANDIDATES:
                         cname, bm, _bn, bk, _, _, _ = cfg
                         if D % bk != 0:
@@ -528,12 +541,12 @@ def _pick_fwd(
         )
 
         ref_act, ref_gu = _run_cublas_act(h_b, wg_b, wu_b, gate_cap, up_cap, save_gu, wgu_b)
-        cands: list[tuple[str, object]] = [
-            (
-                "cublas_packed_act" if has_packed else "cublas_act",
-                lambda hh, wgg, wuu, gc, uc, sgu, wgu: _run_cublas_act(hh, wgg, wuu, gc, uc, sgu, wgu),
-            )
-        ]
+        cands: list[tuple[str, object]] = []
+        if has_packed:
+            cands.append(("cublas_packed_act", _make_cand_fn("cublas_packed_act")))
+            cands.append(("cublas_split_act", _make_cand_fn("cublas_split_act")))
+        else:
+            cands.append(("cublas_act", _make_cand_fn("cublas_act")))
         for cfg in _TMA_CANDIDATES:
             cname, bm, bn, bk, _, _, _ = cfg
             if D % bk != 0:
@@ -749,12 +762,17 @@ def _packed_fwd_backend(
     wu_dt: torch.Tensor,
     gate_cap: float,
     up_cap: float,
-    need_saved: bool,
+    need_saved: bool = True,
+    *,
+    save_gu: bool | None = None,
+    w_gu_bf16: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Exact 6-positional-arg adapter for `sr41_mlp_packed.register_fwd_backend`."""
-    w_gu_view = None
+    """Adapter for `sr41_mlp_packed.register_fwd_backend` (supports positional `need_saved` or kw `save_gu, w_gu_bf16`)."""
+    sgu = bool(need_saved if save_gu is None else save_gu)
+    w_gu_view = w_gu_bf16
     if (
-        wg_dt.is_cuda
+        w_gu_view is None
+        and wg_dt.is_cuda
         and wu_dt.is_cuda
         and wg_dt.dtype == wu_dt.dtype
         and wg_dt.shape == wu_dt.shape
@@ -770,16 +788,20 @@ def _packed_fwd_backend(
         wu_dt,
         float(gate_cap),
         float(up_cap),
-        save_gu=bool(need_saved),
+        save_gu=sgu,
         w_gu_bf16=w_gu_view,
     )
-    if not need_saved or gu is None:
+    if not sgu or gu is None:
         return act, h_2d.new_empty((0, 0))
     return act, gu
 
 
 def register_into(packed_mlp_mod) -> None:
     """Plug-in hook for `sr41_mlp_packed.py` (Part C) during A6 integration."""
+    global _EXT_SWICAP_PACKED_FWD
+    swicap_fn = getattr(packed_mlp_mod, "softcap_swiglu_fwd", None)
+    if callable(swicap_fn):
+        _EXT_SWICAP_PACKED_FWD = swicap_fn
     reg_fn = getattr(packed_mlp_mod, "register_fwd_backend", None)
     if callable(reg_fn):
         try:

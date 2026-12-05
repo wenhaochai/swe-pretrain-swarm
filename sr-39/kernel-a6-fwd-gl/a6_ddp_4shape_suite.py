@@ -774,6 +774,8 @@ def _run_single_shape_ddp(
             except OSError:
                 pass
     finally:
+        if getattr(M, "sr41_mlp_packed", None) is not None and hasattr(M.sr41_mlp_packed, "_PTR_TO_PACKED"):
+            M.sr41_mlp_packed._PTR_TO_PACKED.clear()
         free_cuda_tensors_fn(opt, mtp_opt, mtp_mod, ce_ws, mtp_ws, gW_acc, model)
         gc.collect()
         if device.type == "cuda":

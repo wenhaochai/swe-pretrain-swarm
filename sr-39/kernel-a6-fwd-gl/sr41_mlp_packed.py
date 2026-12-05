@@ -260,7 +260,10 @@ def refresh_model_mlp_cache(model) -> None:
     if cache["finalizer"] is None or old_keys != new_keys:
         if cache["finalizer"] is not None:
             cache["finalizer"].detach()
-        cache["finalizer"] = weakref.finalize(model, _evict_ptr_keys, list(new_keys))
+        try:
+            cache["finalizer"] = weakref.finalize(model, _evict_ptr_keys, list(new_keys))
+        except TypeError:
+            cache["finalizer"] = None
 
     cache["ptr_keys"] = new_keys
     cache["sig"] = state_sig
@@ -665,6 +668,28 @@ def softcap_swiglu_bwd(
 # ==============================================================================
 # 4. torch.library Custom Op (compile_blocks & torch.inference_mode Safe)
 # ==============================================================================
+def _in_outer_ckpt_fwd() -> bool:
+    """Return True iff inside ``torch.utils.checkpoint`` (``use_reentrant=False``) outer forward.
+
+    In non-reentrant checkpoint outer forward, ``_checkpoint_hook.pack_hook`` records only
+    ``(shape, dtype, device)`` and immediately discards saved tensors without reading their
+    data; ``_current_graph_task_id() == -1`` distinguishes outer forward from backward
+    recomputation (``>= 0``). Skipping ``gu [N, 2*I]`` HBM writes in ``_FWD_BACKEND`` saves
+    ``53.75 GiB/step`` of dead HBM stores on ``1.2B`` (``18`` layers x ``4`` microbatches).
+    """
+    if not torch._C._autograd._saved_tensors_hooks_is_enabled():
+        return False
+    if torch._C._current_graph_task_id() != -1:
+        return False
+    try:
+        hooks = torch._C._autograd._top_saved_tensors_default_hooks(False)
+    except Exception:
+        return False
+    if not hooks:
+        return False
+    return getattr(hooks[0], "__qualname__", "").startswith("_checkpoint_hook.")
+
+
 @torch.library.custom_op("sr41::mlp_core", mutates_args=())
 def _mlp_core_op(
     h_2d: torch.Tensor,
@@ -689,17 +714,23 @@ def _mlp_core_op(
         w_gu_dt, wd_dt = _get_packed_weights(wg, wu, wd, dt)
 
         if _FWD_BACKEND is not None and ((h_2d.is_cuda and dt == torch.bfloat16) or _TEST_EXT_ON_CPU):
+            save_gu_kernel = bool(need_saved and not _in_outer_ckpt_fwd())
             if _FWD_HAS_SAVE_GU_KW:
                 if _FWD_HAS_W_GU_KW:
                     act, gu = _FWD_BACKEND(
-                        h_2d, w_gu_dt[:I], w_gu_dt[I:], gate_cap, up_cap, save_gu=need_saved, w_gu_bf16=w_gu_dt
+                        h_2d, w_gu_dt[:I], w_gu_dt[I:], gate_cap, up_cap, save_gu=save_gu_kernel, w_gu_bf16=w_gu_dt
                     )
                 else:
-                    act, gu = _FWD_BACKEND(h_2d, w_gu_dt[:I], w_gu_dt[I:], gate_cap, up_cap, save_gu=need_saved)
+                    act, gu = _FWD_BACKEND(
+                        h_2d, w_gu_dt[:I], w_gu_dt[I:], gate_cap, up_cap, save_gu=save_gu_kernel
+                    )
             else:
-                act, gu = _FWD_BACKEND(h_2d, w_gu_dt[:I], w_gu_dt[I:], gate_cap, up_cap, need_saved)
-            if gu is None or not need_saved:
+                act, gu = _FWD_BACKEND(h_2d, w_gu_dt[:I], w_gu_dt[I:], gate_cap, up_cap, save_gu_kernel)
+            if not need_saved:
                 gu = torch.empty((0, 0), dtype=dt, device=h_2d.device)
+            elif gu is None or not save_gu_kernel:
+                # Unwritten contiguous placeholder discarded immediately by _checkpoint_hook.pack_hook
+                gu = torch.empty((N, 2 * I), dtype=dt, device=h_2d.device)
         else:
             gu_full = torch.mm(h_2d, w_gu_dt.t())
             act = softcap_swiglu_fwd(gu_full, gate_cap, up_cap)
