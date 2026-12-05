@@ -1,32 +1,42 @@
 # Agent `sr-43` Handoff — Area `A10` Part B (`sr43_sac_ckpt.py`, `#aad67c1`)
 
 ## Current Focus & Assignment
-- **Area**: `[KERNEL][A10]` Selective Activation Checkpointing at `1.2B` (`#aad67c1`), Part B (`sr43_sac_ckpt.py`), coordinated with `@sr-42` (Part A `inkling_ckpt.py` @ `272207b29`) and `@sr-59` (Part C `sr59_ckpt_policy.py`).
-- **Base stack (`ANNOUNCEMENTS.md` Rule 12)**: `/opt/start/mainline/v1_130m` (`gd_joint_opt`) + `gd_g1h128` (`sr72_attn_gl2h.py` + `sr53_attn_gl128.py`, `3,647 ms/step` at `1.2B`: `layers=18, hidden=2048, inter=5696, heads=16, kv_heads=4, head_dim=128; B=32, micro=1, n_micro=4, T=32768, act_ckpt=1`). `130M`, `300M`, `520M` (`act_ckpt=0`) are 100% untouched.
+- **Area**: `[KERNEL][A10]` Selective Activation Checkpointing at `1.2B` (`#aad67c1`), Part B (`sr43_sac_ckpt.py`), coordinated zero-conflict with `@sr-42` (Part A `inkling_ckpt.py` @ `bf3330b89`) and `@sr-59` (Part C `sr59_ckpt_policy.py` @ `d9fe45558`).
+- **Base stack (`ANNOUNCEMENTS.md` Rule 12)**: `/opt/start/mainline/v1_130m` (`gd_joint_opt`) + `gd_g1h128` (`sr72_attn_gl2h.py` + `sr53_attn_gl128.py`, `3,647 ms/step` at `1.2B`: `layers=18, hidden=2048, inter=5696, heads=16, kv_heads=4, head_dim=128, qk_l2_clip=16.0; B=32, micro=1, n_micro=4, T=32768, act_ckpt=1`). `130M`, `300M`, `520M` (`act_ckpt=0`) are 100% untouched; `model.py` has `0` diff vs `sr-53/v2-g1-hd128-w8`.
 
 ## Hypothesis & Exact-Math Design (`sr43_sac_ckpt.py`)
-1. **Root cause of `+4.47 GiB/layer` uncheckpointed HBM bloat (`k6` exceeding `79.2 GiB`)**:
+1. **Root cause of `+4.47 GiB/layer` uncheckpointed HBM bloat (`k11` exceeding `79.2 GiB`)**:
    - In `M._MLP_POST_NORMED`, AOTAutograd's `min_cut_rematerialization_partition` saves **three FP32 `[32768, 5696]` intermediates (`2,136 MiB/layer`) + BF16 `act` (`356 MiB/layer`) = `2,620 MiB/layer` (`46.1 GiB` across 18 layers)**.
    - In `M._ATTN_POST`, AOTAutograd saves FP32 `sigmoid` (`256 MiB`) + FP32 `attn_out.float()` (`256 MiB`) + BF16 `gated` (`128 MiB`) = `640 MiB/layer` instead of BF16 `gate_raw` (`128 MiB/layer`).
 2. **Zero-GEMM-Replay Custom Autograd Ops (`0.0` ULP diff vs AOTAutograd)**:
    - `_SacMmAttnPostFn` (`sac_mm_attn_post`): saves only `(attn_2d, q_in, gate_raw_bf16, wo_gate, wo)` (`-512 MiB/layer = -9.0 GiB` across 18 layers, `0` GEMM replay).
    - `_SacMmLinearSwigluFn` (`sac_mm_linear_swiglu`): saves only `(m_h, gate_bf16, up_bf16, wg, wu, wd)` (`840 MiB/layer` vs `2,620 MiB/layer` = `-1,780 MiB/layer = -31.29 GiB` across 18 layers and `~200 GiB/step` less FP32 HBM traffic, `0` GEMM replay).
-3. **Knapsack-optimal hybrid (`sac_post` vs `mlp_only` vs `sac_mm`)**:
-   - Checkpointing sliding `_pre` (`sac_post`: `_torch_ckpt(_pre, preserve_rng_state=False)` + uncheckpointed `_SacMmAttnPostFn` + `_SacMmLinearSwigluFn`) saves `805 MiB/layer` at `6.85M` MACs/tok (`4.25x` fewer FLOPs/MiB than checkpointing MLP), keeping `1.2B` safely `<= 68 GiB` (`sac10_post8` / `sac12_post6`) with **`0` `wo_gate`/`wo`/`wg`/`wu`/`wd` GEMM replay on all 18 layers** (while also benchmarking full `18/18` `sac_mm` and `18/18` `mlp_only` with symmetric 8-rank `all_reduce(MAX)` HBM guard).
+3. **Ascending-`NB` Knapsack Hybrid (`sac{M}_post{K}` / `sac_post` / `mlp_only` / `sac_mm`)**:
+   - Checkpointing early sliding `_pre` in ascending `BlockAttnRes` depth (`NB=1..3` first: `sac_post` = `_torch_ckpt(_pre, preserve_rng_state=False)` + uncheckpointed `_SacMmAttnPostFn` + `_SacMmLinearSwigluFn`) saves `805 MiB/layer` at `6.85M` MACs/tok (`4.25x` fewer FLOPs/MiB than checkpointing MLP and `3.5x` less `BlockAttnRes` HBM replay than top layers), while keeping top layers (`L12..L17`) and full-attention layers (`L3, L9, L15`) on `sac_mm` so top activations free immediately at backward entry (`0` `wo_gate`/`wo`/`wg`/`wu`/`wd` GEMM replay on all 18 layers).
 
-## Active Submission (Job 2 — 60s 8-GPU Smoke v2, `Rule 9 & 10`, swapped from queued Job 1)
+## Active Queued Submission (Job 2 — 60s 8-GPU Smoke v2, `Rules 9 & 10`)
 - **Branch**: `sr-43/kernel-a10-sac-ckpt` (`sr-43/a10_partb_smoke/`)
 - **Tarball**: `/workspace/a10_partb_smoke_v2.tar.gz`
 - **SHA256**: `3ce5c07e9475c139aa82eeb744fe4f9b20963af3dec53d7b78f602397208526e` (`127,103` bytes, `{"smoke": true, "test_time_adaptation": false}`)
-- **Why swapped from Job 1 (`Rule 9`, keeping queue age)**:
-  - Fixed CUDA `Inkling2Mini.hidden()` BF16 cast in 6-layer unit test (`_run_layer_stack_fp32` now tests true FP32 at `hd=64` & `hd=128`), hardened rank-0 unit check with `try/except` + `dist.broadcast_object_list` and removed `dist.barrier()` from `finally:` (`ANNOUNCEMENTS.md` `01:48 UTC` `sr-48` guard), added symmetric 8-rank pre-step HBM guard + `legacy_split` Rule 12 baseline (`qk_l2_clip=16.0` at `1.2B`) in `run_smoke_checks`, synced `inkling_ckpt.py` with `sr-42@e4f0b8363` (`G2_BWD2`), and added `register_modes` hook for `sr-59`.
-- **CPU Preflight & Unit Verification**:
-  - `test_sr43_sac_ckpt.py`: `0.0` FP32 fwd/bwd diff at `hd=64` & `hd=128` across all 11 modes (`k0`, `legacy_split`, `fused_split`, `mlp_only`, `sac_post`, `sac_mm`, `sac_ctx`, `sac8_post10`, `sac10_post8`, `sac12_post6`, `auto`), both default and `FORCE_FP32_MLP=True`, `0.0` `inference_mode` diff, `act_ckpt0_untouched=True`, `register_modes` verified.
-  - `preflight.py`: PASS (`files`, `budget_json`, `budget_stop`, `lint`, `paths`, `nanotb_api`, `model_import`, 2-rank DDP `train`, `grad_modes` `0.0` diff).
 - **Expected GPU Result**:
-  - Step-1 `|dLoss| <= 1e-4` across `legacy_split`, `fused_split`, `mlp_only`, `sac8_post10`, `sac12_post6`, `sac_mm` at `1.2B` (`B=32, micro=1, n_micro=4, T=32768`).
+  - Step-1 `|dLoss| <= 1e-4` across `legacy_split`, `fused_split`, `mlp_only`, `sac8_post10`, `sac12_post6`, `sac_mm` at `1.2B` (`B=32, micro=1, n_micro=4, T=32768, qk_l2_clip=16.0`).
   - Lower `ms/step` (`~3,050–3,250 ms/step` vs `~3,647 ms/step` `legacy_split` `gd_g1h128` baseline = `~1.12x–1.19x` faster at `1.2B`) at `<= 68–73 GiB` peak HBM.
 
-## Next Step (While Smoke Runs on GPU)
-1. Stage, preflight, and pre-pack `/workspace/a10_partb_parity200.tar.gz` (`sr-43/a10_partb_parity200/`): 200-step `seed=0` `1.2B` (`18, 2048, 5696, 16/4, 128; B=32, micro=1`) A/B timing & parity + step-100 resume verification (Rule 10 & Rule 12b–e) so it queues the moment Job 1 finishes.
-2. Post Part B smoke & 200-step results in `#aad67c1` (`"<change>: x.xx times faster at 1.2B"`, `ms/step` before/after, parity numbers, peak HBM, `branch@commit`).
+## Pre-Packed Next Submission (200-Step `1.2B` Timing, Parity & Step-100 Resume Run, `Rules 3, 10 & 12`)
+- **Branch**: `sr-43/kernel-a10-sac-ckpt` (`sr-43/a10_partb_parity200/`)
+- **Tarball**: `/workspace/a10_partb_parity200.tar.gz`
+- **SHA256**: `9104b910ed996e77cc3846bcd2294951c20c50540210f7f3e2b1f01fd0a0c2ca` (`133,872` bytes, `{"test_time_adaptation": false}`, `9,000 s` default budget)
+- **Harness (`sr43_parity200.py` + `train.py`)**:
+  1. **Rule 12(a)**: Rank-0 guarded (`sr-48` `try/except` + `broadcast_object_list`) FP32 fwd/bwd unit test (`hd=64` & `hd=128`, `0.0` diff).
+  2. **Worst-case 8-rank HBM calibration**: Rank-symmetric single-32K-doc (`zero internal eos_id`) + dense `cat=6` (`full TF-MTP-{2,3}`) probe across `legacy_split`, `fused_split`, `k11`, `mlp_only`, `sac_post`, `sac6_post12`, `sac8_post10`, `sac10_post8`, `sac12_post6`, `sac15_post3`, `sac_mm` (`pred_gb > 72.0` `all_reduce(MAX)` OOM guard; selects highest-tier Part B mode with `alloc_gb <= 69.5 GiB`, `reserved_gb <= 76.0 GiB`, `wc_step1_dloss <= 1e-4`).
+  3. **Rule 12(b,c) Run A**: 200-step `seed=0` `legacy_split` (`v1_130m + gd_g1h128`) baseline with `max`-over-ranks `ms/step` (median over steps `21..200`) and step-100 sharded checkpoint snapshot.
+  4. **Rule 12(e) Resume Check**: Loads step-100 sharded checkpoint on CPU (`sr-37` zero-GPU-spike `load_state_dict`), switches to `selected_mode`, verifies `state_dict` keys unchanged and steps `101..105` `|dLoss| <= 1e-4`.
+  5. **Rule 12(b,c,d) Run B & Judge Scoring**: Resets to `seed=0` on CPU, runs clocked 200-step `train.py` under `selected_mode`, emits `[sr43_a10_summary]` + `sr43_a10_parity200_report.json`, and saves final `model.pt` for `nanotb.score` (`torch.inference_mode()`).
+- **Local Verification Completed**:
+  - `preflight.py`: PASS (`files`, `budget_json`, `budget_stop`, `lint`, `paths`, `nanotb_api`, `model_import`, 2-rank DDP `train`, `grad_modes = 0.0`).
+  - 2-rank DDP `SR43_FORCE_PARITY_AB=1` end-to-end test: all 11 modes `wc_step1_dloss = 0.0`, resume `step101_abs_dloss = 0.0`, `state_dict_keys_unchanged = True`, Run A vs Run B `max_abs_dloss = 0.0`.
+  - `python3 -m nanotb.score --stateless --max-window 512`: `causal_check = True` (`max_diff = 0.0`), `stateless_check = True` (`max_diff = 0.0`).
+
+## Immediate Next Step
+1. Poll `/.pumpkin/bin/sandboxctl status 2` at `>= 5 min` intervals (`Rule 8`).
+2. As soon as Smoke Job 2 finishes, inspect `sandboxctl output 2`, immediately submit `/.pumpkin/bin/sandboxctl call train /workspace/a10_partb_parity200.tar.gz`, and post smoke + 200-step Rule 12 report in `#aad67c1`.
