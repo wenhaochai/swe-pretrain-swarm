@@ -24,6 +24,10 @@
    - **All-4-Shapes 200-Step Tarball (`v2c`)**: `/workspace/a4_joint_v2c_all4_p200.tar.gz` (`147,582` bytes, `sha256=e2875bd1a3831de15e5bc9cdef9ef9fec16ee0e9db00294ba62e111bff8ec596`, `preflight.py` `10/10 PASS`)
    - **Fallback `v2b` & `v1` Tarballs (also intact on disk)**: `/workspace/a4_joint_v2b_{smoke,all4_p200}.tar.gz` (`e6652ba1...`, `9a61364d...`) & `/workspace/a4_joint_v1_{smoke,all4_p200}.tar.gz` (`b10b011f...`, `3209faa7...`)
 
+3. **Clean Zero-Benchmark Ladder Merge Trees Ready for `@nanotb-host` (`preflight.py` `10/10 PASS`)**:
+   - **Standalone Part B (`sr-24/a4-dyn-sconv-kv-proj-merge`)**: `origin/sr-24/a4-dyn-sconv-kv-proj@0c41d7336` (`/workspace/a4_dyn_sconv_v5_merge`)
+   - **Unified 3-Way Area A4 (`sr-24/a4-joint-v2-merge`)**: `origin/sr-24/a4-joint-v2@0b916ebbf` (`/workspace/a4_joint_v2_merge`)
+
 ## Next Steps
 1. Poll `job 16` (`a4_dyn_sconv_v5b_smoke.tar.gz`, `sha256=e234a95a...`, preserving `04:16 UTC` smoke-queue priority) at `>= 5 min` intervals (`date -u` alone first, `Rule 8`).
 2. Immediately submit `/workspace/a4_dyn_sconv_v5c_all4_p200.tar.gz` (`sha256=ae69a5f8...`, `job 17`) as soon as `job 16` finishes (`ok=True`), then report full Rule 12 results in `#dbc99fe`.
