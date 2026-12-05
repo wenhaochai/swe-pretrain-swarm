@@ -63,7 +63,7 @@ LADDER_SHAPES: dict[str, dict] = {
     ),
     "1_2b": dict(
         layers=18, hidden=2048, inter=5696, heads=16, kv_heads=4, head_dim=128,
-        batch=32, micro=1, act_ckpt=1, qk_l2_clip=22.627417, est_3mode_s=2650.0,
+        batch=32, micro=1, act_ckpt=1, qk_l2_clip=16.0, est_3mode_s=2650.0,
     ),
 }
 
@@ -464,7 +464,9 @@ def run_full_a7_microbench(
                 p.grad = fv
             ws_c.reset_step_stats()
 
-            micro_in, w_stats = prep_ws.run_prep(ids_bl, cats_bl, w_lut_9, 0.10, 0.12, 0.06, M.doc_boundaries_no_max)
+            micro_in, w_stats = prep_ws.run_prep(
+                ids_bl, cats_bl, w_lut_9, 0.10, 0.12, 0.06, M.doc_boundaries, defer_doc_sync=True
+            )
             w_work = dist.all_reduce(w_stats, op=dist.ReduceOp.AVG, async_op=True) if world > 1 else None
             W_det = W_act.detach()
             emb_det_raw = emb_w.detach()
@@ -478,6 +480,7 @@ def run_full_a7_microbench(
 
             LEX.begin_step_embed_grad(emb_w, surf_rows_all)
             try:
+                micro_in = prep_ws.resolve_doc_slices(micro_in)
                 for m_i, (
                     ids_1d, _cu, _mx, tgt_1d, w_m, am_m, conj_m,
                     idx2, w2_s, t2_pre, idx3, w3_s, t3_pre, _tok_ids_m,
@@ -494,8 +497,9 @@ def run_full_a7_microbench(
                     )
                     e_all = e_step_all[m_i * emb_stride_step : (m_i + 1) * emb_stride_step]
                     m2, m3 = idx2.numel(), idx3.numel()
-                    z2 = mtp_mod.head2(h2_in, e_all[:m2])
-                    z3 = mtp_mod.head3(h3_in, e_all[m2 : m2 + m3], e_all[m2 + m3 : m2 + 2 * m3])
+                    z2, z3 = MK.horizon_heads_dual_forward(
+                        mtp_mod, h2_in, h3_in, e_all[:m2], e_all[m2 : m2 + m3], e_all[m2 + m3 : m2 + 2 * m3]
+                    )
                     l_mtp = CK.FusedBatchedMTPDenseBF16CE.apply(
                         z2, z3, W_det, t2_pre, t3_pre, w2_s, w3_s, w_stats,
                         0.12, 0.06, 8.0, mtp_ws_c, True, True,
@@ -759,15 +763,16 @@ def _run_single_mode_200(
             )
             micro_inputs, w_stats = mtp_prep_ws.run_prep(
                 ids_bl, cats_bl, w_lut_9_np.tolist(),
-                beta_conj_cur, lam2_cur, lam3_cur, M.doc_boundaries_no_max,
+                beta_conj_cur, lam2_cur, lam3_cur, M.doc_boundaries, defer_doc_sync=True,
             )
             w_work = dist.all_reduce(w_stats, op=dist.ReduceOp.AVG, async_op=True) if world > 1 else None
 
             opt.zero_grads()
-            mtp_flat_buf.zero_()
-            for fv, p in zip(mtp_flat_views, mtp_params):
-                if p.grad is not fv:
-                    p.grad = fv
+            if mtp_active:
+                mtp_flat_buf.zero_()
+                for fv, p in zip(mtp_flat_views, mtp_params):
+                    if p.grad is not fv:
+                        p.grad = fv
             head_works.clear()
             ce_ws.reset_step_stats()
 
@@ -786,6 +791,7 @@ def _run_single_mode_200(
 
             LEX.begin_step_embed_grad(model.embed.weight, model.surface_rows)
             try:
+                micro_inputs = mtp_prep_ws.resolve_doc_slices(micro_inputs)
                 for m_i, (
                     ids_1d, cu, mx, tgt_1d, w_m, a_mask_m, conj_m,
                     idx2, w2_sel, tgt2_pre, idx3, w3_sel, tgt3_pre, tok_ids_m,
@@ -823,8 +829,14 @@ def _run_single_mode_200(
                         m2 = idx2.numel() if do_m2 else 0
                         m3 = idx3.numel() if do_m3 else 0
                         if do_m2 and do_m3:
-                            z2 = mtp_mod.head2(h2_in, e_all[:m2])
-                            z3 = mtp_mod.head3(h3_in, e_all[m2 : m2 + m3], e_all[m2 + m3 : m2 + 2 * m3])
+                            z2, z3 = MK.horizon_heads_dual_forward(
+                                mtp_mod,
+                                h2_in,
+                                h3_in,
+                                e_all[:m2],
+                                e_all[m2 : m2 + m3],
+                                e_all[m2 + m3 : m2 + 2 * m3],
+                            )
                             loss_mtp = CK.FusedBatchedMTPDenseBF16CE.apply(
                                 z2, z3, W_det, tgt2_pre, tgt3_pre, w2_sel, w3_sel, w_stats,
                                 lam2_cur, lam3_cur, 8.0, mtp_ws, True, True,
@@ -1369,6 +1381,12 @@ def run_all_shapes_suite(
     if not shape_names:
         shape_names = list(DEFAULT_SHAPE_ORDER)
     n_steps = int(args.a7_bench_steps)
+    bench_modes = {
+        m.strip()
+        for m in str(os.environ.get("A7_BENCH_MODES", "stock_gd_g1,cand_a7_merged")).split(",")
+        if m.strip()
+    }
+    run_p1_200 = ("cand_a7_p1" in bench_modes)
 
     torch._dynamo.config.cache_size_limit = max(128, int(getattr(torch._dynamo.config, "cache_size_limit", 8)))
     if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
@@ -1428,8 +1446,9 @@ def run_all_shapes_suite(
     for idx_s, sname in enumerate(shape_names):
         sc = LADDER_SHAPES[sname]
         rem_s = wall_stop_s - (time.perf_counter() - t_proc0)
+        est_need_s = sc["est_3mode_s"] * (0.65 if run_p1_200 else 0.45)
         go_flag = torch.tensor(
-            [1 if (rank == 0 and rem_s >= sc["est_3mode_s"] * 0.65) else 0], dtype=torch.int32, device=device
+            [1 if (rank == 0 and rem_s >= est_need_s) else 0], dtype=torch.int32, device=device
         )
         if world > 1 and dist.is_initialized():
             dist.broadcast(go_flag, src=0)
@@ -1473,7 +1492,11 @@ def run_all_shapes_suite(
         )
 
         res_stock = _run_single_mode_200(mode="stock_gd_g1", save_ckpt_to_out=False, verify_resume=False, **common_kw)
-        res_p1 = _run_single_mode_200(mode="cand_a7_p1", save_ckpt_to_out=False, verify_resume=False, **common_kw)
+        res_p1 = (
+            _run_single_mode_200(mode="cand_a7_p1", save_ckpt_to_out=False, verify_resume=False, **common_kw)
+            if run_p1_200
+            else None
+        )
         res_mrg = _run_single_mode_200(
             mode="cand_a7_merged",
             save_ckpt_to_out=(sname == "130m" or saved_meta_end is None),
@@ -1483,25 +1506,28 @@ def run_all_shapes_suite(
         if res_mrg["meta_ckpt"] is not None:
             saved_meta_end = res_mrg["meta_ckpt"]
 
-        p1_sum, p1_line = _build_pair_summary(
-            sname, n_steps, res_stock, res_p1, a7_iso_results.get(sname),
-            "A7 Part 1 (Gen-12c SM90 smem256 CE + fp32 addmm wgrad + batched MTP CE + zero-copy bwd)",
-        )
+        if res_p1 is not None:
+            p1_sum, p1_line = _build_pair_summary(
+                sname, n_steps, res_stock, res_p1, a7_iso_results.get(sname),
+                "A7 Part 1 (Gen-12c SM90 smem256 CE + fp32 addmm wgrad + batched MTP CE + zero-copy bwd)",
+            )
+            p1_summaries[sname] = p1_sum
+            rule12_p1_lines.append(p1_line)
         mrg_sum, mrg_line = _build_pair_summary(
             sname, n_steps, res_stock, res_mrg, a7_iso_results.get(sname),
-            "Area A7 3-Way Merged (Part1 Gen-12c + Part2 Gen-3 DualSurface + Part3 SM90 MTP)",
+            "Area A7 Gen-14 3-Way Merged (Part1 Gen-12c + Part2 Gen-3 DualSurface + Part3 Gen-2 SM90 MTP)",
         )
-        mrg_sum["p1_med_ms_post20"] = res_p1["med_step_ms_post20"]
-        mrg_sum["delta_vs_p1_ms"] = round(res_p1["med_step_ms_post20"] - res_mrg["med_step_ms_post20"], 3)
+        if res_p1 is not None:
+            mrg_sum["p1_med_ms_post20"] = res_p1["med_step_ms_post20"]
+            mrg_sum["delta_vs_p1_ms"] = round(res_p1["med_step_ms_post20"] - res_mrg["med_step_ms_post20"], 3)
         mrg_sum["full_a7_isolated"] = a7_iso_results.get(sname)
 
-        p1_summaries[sname] = p1_sum
         merged_summaries[sname] = mrg_sum
-        rule12_p1_lines.append(p1_line)
         rule12_merged_lines.append(mrg_line)
 
         if rank == 0:
-            print("A7_P1_SHAPE_PARITY200", json.dumps(p1_sum), flush=True)
+            if res_p1 is not None:
+                print("A7_P1_SHAPE_PARITY200", json.dumps(p1_sum), flush=True)
             print("A7_MERGED_SHAPE_PARITY200", json.dumps(mrg_sum), flush=True)
 
     _set_lex_impl(True)

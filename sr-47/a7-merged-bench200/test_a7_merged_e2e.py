@@ -1,4 +1,4 @@
-"""End-to-end 3-way A7 (`Part 1 + Part 2 + Part 3`) FP32/CUDA integration & inference_mode verifier."""
+"""End-to-end 3-way A7 Gen-14 (`Part 1 + Part 2 + Part 3 Gen-2`) FP32/BF16 integration & inference_mode verifier."""
 from __future__ import annotations
 
 import os
@@ -11,6 +11,7 @@ if _THIS_DIR not in sys.path:
 
 import cuda_kernels as CK
 import lexical as LEX
+import model as M
 import mtp_kernels as MK
 from train import ToolCallMTPAdapter
 
@@ -31,6 +32,9 @@ def _run_three_way_suite(device: torch.device, vocab: int, dtype: torch.dtype):
         surf_rows_cpu[(3 * V) // 4 :, :] = torch.randint(
             0, (3 * V) // 4, (V - (3 * V) // 4, 3), generator=gen
         )
+        for c in range(3):
+            owners = torch.unique(surf_rows_cpu[:, c])
+            surf_rows_cpu[owners, c] = owners
         surf_rows = surf_rows_cpu.to(device=device)
 
         phi_lut = torch.full((V,), -1, dtype=torch.long, device=device)
@@ -38,11 +42,13 @@ def _run_three_way_suite(device: torch.device, vocab: int, dtype: torch.dtype):
         phi_lut[20:30] = torch.arange(10, 20, dtype=torch.long, device=device)
         conj_cat_lut = torch.tensor(
             [True, False, True, True, False, False, False, False, True],
-            dtype=torch.bool, device=device,
+            dtype=torch.bool,
+            device=device,
         )
         mtp_cat_lut = torch.tensor(
             [0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 1.00, 1.00, 0.0],
-            dtype=torch.float32, device=device,
+            dtype=torch.float32,
+            device=device,
         )
         w_lut_9 = [0.05, 0.02, 0.14, 0.10, 0.14, 0.18, 1.0, 1.0, 0.21]
 
@@ -53,12 +59,6 @@ def _run_three_way_suite(device: torch.device, vocab: int, dtype: torch.dtype):
         ids_bl = torch.randint(4, V, (B, T), generator=gen, dtype=torch.long).to(device)
         ids_bl[:, T // 2] = eos_id
         cats_bl = torch.randint(0, 9, (B, T), generator=gen, dtype=torch.uint8).to(device)
-
-        def _fake_doc_bounds(ids_2d, eos_id=eos_id):
-            return (
-                torch.tensor([0, ids_2d.numel()], dtype=torch.int32, device=device),
-                ids_2d.shape[1],
-            )
 
         emb_init = (torch.randn((V, D), generator=gen, dtype=torch.float32) * 0.04).to(device)
         LEX.zero_non_owner_(emb_init, surf_rows)
@@ -83,13 +83,22 @@ def _run_three_way_suite(device: torch.device, vocab: int, dtype: torch.dtype):
             for _ in range(n_micro)
         ]
 
-        # Check torch.inference_mode() safety & mixed `(h: bf16, e: fp32)` parity on all 3 parts
+        # Check torch.inference_mode() safety & mixed `(h: bf16, e: fp32)` parity across single & dual ops
         with torch.inference_mode():
             e_inf = LEX.embed(ids_bl[0], emb_mrg, surf_rows)
-            z_inf = mtp_mrg.head2(h_raw_list[0][:8], e_inf[:8])
-            z_inf_ref = mtp_ref.head2(h_raw_list[0][:8], e_inf[:8])
-            assert z_inf.shape == (8, D)
-            inf_diff = float((z_inf.float() - z_inf_ref.float()).abs().max().item())
+            assert e_inf.dtype == torch.float32
+            z2_inf_s = mtp_mrg.head2(h_raw_list[0][:8], e_inf[:8])
+            z2_inf_d, z3_inf_d = MK.horizon_heads_dual_forward(
+                mtp_mrg, h_raw_list[0][:8], h_raw_list[0][8:16], e_inf[:8], e_inf[8:16], e_inf[16:24]
+            )
+            z2_inf_ref = mtp_ref.head2(h_raw_list[0][:8], e_inf[:8])
+            z3_inf_ref = mtp_ref.head3(h_raw_list[0][8:16], e_inf[8:16], e_inf[16:24])
+            assert bool(z2_inf_s.isfinite().all()) and bool(z2_inf_d.isfinite().all()) and bool(z3_inf_d.isfinite().all())
+            inf_diff = max(
+                float((z2_inf_s.float() - z2_inf_ref.float()).abs().max().item()),
+                float((z2_inf_d.float() - z2_inf_ref.float()).abs().max().item()),
+                float((z3_inf_d.float() - z3_inf_ref.float()).abs().max().item()),
+            )
             assert inf_diff < (2e-2 if is_bf16 else 1e-5), f"inference_mode MTP diff={inf_diff}"
 
         # --- Reference stock v1_130m path ---
@@ -98,12 +107,15 @@ def _run_three_way_suite(device: torch.device, vocab: int, dtype: torch.dtype):
             torch.cuda.manual_seed_all(12345 + D)
         w_lut_t = torch.tensor(w_lut_9, dtype=torch.float32, device=device)
         micro_ref = []
+        cu_mx_ref = []
         w_tot = torch.zeros((), device=device)
         w2_tot = torch.zeros((), device=device)
         w3_tot = torch.zeros((), device=device)
         for m_i in range(n_micro):
             ids_2d = ids_bl[m_i * micro : (m_i + 1) * micro]
             cats_2d = cats_bl[m_i * micro : (m_i + 1) * micro]
+            cu_r, mx_r = M.doc_boundaries(ids_2d, eos_id=eos_id)
+            cu_mx_ref.append((cu_r, mx_r))
             tgt_2d = torch.roll(ids_2d, -1, dims=1)
             cat_tgt_2d = torch.roll(cats_2d, -1, dims=1)
             boundary = (ids_2d == eos_id) | (tgt_2d == eos_id)
@@ -115,7 +127,11 @@ def _run_three_way_suite(device: torch.device, vocab: int, dtype: torch.dtype):
             w_m = w_lut_t.index_select(0, cat_idx) * vf
             a_mask_m = ((cat_idx == 6) | (cat_idx == 7)).float() * vf
             w_tot = w_tot + w_m.sum()
-            conj_m = torch.where(conj_cat_lut.index_select(0, cat_idx) & valid, phi_lut.index_select(0, tgt_1d), -1)
+            conj_m = torch.where(
+                conj_cat_lut.index_select(0, cat_idx) & valid,
+                phi_lut.index_select(0, tgt_1d),
+                -1,
+            )
 
             valid2 = valid[:-1] & valid[1:]
             w2_cand = mtp_cat_lut.index_select(0, cat_idx[1:]) * valid2.float()
@@ -136,23 +152,24 @@ def _run_three_way_suite(device: torch.device, vocab: int, dtype: torch.dtype):
         w_stats_ref = torch.stack([w_tot, w2_tot, w3_tot])
 
         ws_ref = CK.DenseBF16CEWorkspace(chunk=32, vocab=V, hidden=D, device=device, world=1, surf_rows=surf_rows)
-        mtp_ws_ref = CK.DenseBF16CEWorkspace(chunk=mtp_cap_micro, vocab=V, hidden=D, device=device, world=1, alloc_wgrad=False)
+        mtp_ws_ref = CK.DenseBF16CEWorkspace(
+            chunk=mtp_cap_micro, vocab=V, hidden=D, device=device, world=1, alloc_wgrad=False
+        )
         g_head_ref = torch.zeros((V, D), dtype=torch.float32, device=device)
         gW_acc_ref = torch.zeros((V, D), dtype=torch.float32, device=device) if n_micro > 1 else None
         stats_ref = [torch.zeros((), device=device), torch.zeros((), device=device)]
         loss_step_ref = torch.zeros((), device=device)
         anll_ref = torch.zeros((), device=device)
         acnt_ref = torch.zeros((), device=device)
-        emb_det_ref = LEX.compose_vocab(emb_ref.detach(), surf_rows)
+        emb_det_ref = LEX.compose_vocab_eager(emb_ref.detach(), surf_rows)
         h_in_refs = []
 
         for m_i, (ids_1d, tgt_1d, w_m, a_mask_m, conj_m, idx2, w2_sel, idx3, w3_sel) in enumerate(micro_ref):
             is_last = (m_i == n_micro - 1)
-            e_tok = LEX.embed(ids_1d, emb_ref, surf_rows).to(dtype=dtype)
+            e_tok = LEX.embed_eager(ids_1d, emb_ref, surf_rows).to(dtype=dtype)
             h_var = (h_raw_list[m_i] + e_tok).detach().requires_grad_(True)
             h_var.retain_grad()
             h_in_refs.append(h_var)
-            e_tok.backward(torch.ones_like(e_tok) * 0.0, retain_graph=True)
             h_full = h_var + (e_tok - e_tok.detach())
             if n_micro == 1:
                 lm = CK.FusedDenseBF16CE.apply(
@@ -168,7 +185,10 @@ def _run_three_way_suite(device: torch.device, vocab: int, dtype: torch.dtype):
             acnt_ref = acnt_ref + stats_ref[1]
             loss_step_ref = loss_step_ref + lm.detach()
 
-            z2 = mtp_ref.head2(h_full.index_select(0, idx2), emb_det_ref.index_select(0, tgt_1d.index_select(0, idx2)))
+            z2 = mtp_ref.head2(
+                h_full.index_select(0, idx2),
+                emb_det_ref.index_select(0, tgt_1d.index_select(0, idx2)),
+            )
             l2 = CK.FusedDenseBF16CE.apply(
                 z2, W_ref.detach(), tgt_1d.index_select(0, idx2 + 1), w2_sel, None,
                 w_stats_ref[1], None, 8.0, mtp_ws_ref, None, None, None, None, 0.0, False, 0.0,
@@ -187,20 +207,30 @@ def _run_three_way_suite(device: torch.device, vocab: int, dtype: torch.dtype):
                 gW_acc_ref.add_(ws_ref.gW_fp32_pad)
                 if is_last:
                     g_head_ref.copy_(gW_acc_ref)
+        LEX.scatter_surface_grad_eager_(emb_ref.grad, surf_rows)
 
-        # --- Merged Part 1 + Part 2 + Part 3 path ---
+        # --- Gen-14 Merged Part 1 + Part 2 (Gen-3) + Part 3 (Gen-2) path ---
         torch.manual_seed(12345 + D)
         if device.type == "cuda":
             torch.cuda.manual_seed_all(12345 + D)
         prep_ws = MK.StepMTPPrepWorkspace(
-            n_micro=n_micro, micro=micro, seq_len=T, mtp_cap_micro=mtp_cap_micro,
-            phi_lut_gpu=phi_lut, conj_cat_lut=conj_cat_lut, mtp_cat_lut=mtp_cat_lut,
-            eos_id=eos_id, device=device,
+            n_micro=n_micro,
+            micro=micro,
+            seq_len=T,
+            mtp_cap_micro=mtp_cap_micro,
+            phi_lut_gpu=phi_lut,
+            conj_cat_lut=conj_cat_lut,
+            mtp_cat_lut=mtp_cat_lut,
+            eos_id=eos_id,
+            device=device,
         )
         micro_mrg, w_stats_mrg = prep_ws.run_prep(
-            ids_bl, cats_bl, w_lut_9, 0.10, 0.15, 0.08, _fake_doc_bounds
+            ids_bl, cats_bl, w_lut_9, 0.10, 0.15, 0.08, M.doc_boundaries, defer_doc_sync=True
         )
-        assert torch.allclose(w_stats_mrg, w_stats_ref, atol=1e-5), f"w_stats mismatch at D={D}"
+        if device.type == "cpu":
+            assert torch.allclose(w_stats_mrg, w_stats_ref, atol=1e-6), f"w_stats mismatch at D={D}"
+        else:
+            assert torch.allclose(w_stats_mrg[0], w_stats_ref[0], atol=1e-5), f"w_tot mismatch at D={D}"
 
         ws_mrg = CK.DenseBF16CEWorkspace(chunk=N_micro, vocab=V, hidden=D, device=device, world=1, surf_rows=surf_rows)
         mtp_ws_mrg = CK.DenseBF16CEWorkspace(
@@ -209,6 +239,7 @@ def _run_three_way_suite(device: torch.device, vocab: int, dtype: torch.dtype):
         g_head_mrg = torch.zeros((V, D), dtype=torch.float32, device=device)
         ws_mrg.reset_step_stats()
         emb_mrg.grad = torch.zeros_like(emb_mrg)
+
         # Exercise BOTH standalone parameter `.grad` (`D in (512, 2048)`) AND `mtp_flat_buf` `.grad` (`D in (768, 1024)`)
         if D in (768, 1024):
             mtp_params_m = list(mtp_mrg.parameters())
@@ -223,20 +254,46 @@ def _run_three_way_suite(device: torch.device, vocab: int, dtype: torch.dtype):
                 p.grad = torch.zeros_like(p)
         h_in_mrgs = []
 
-        t0_ids = micro_mrg[0][13]
-        emb_stride = int(t0_ids.numel())
-        if t0_ids.data_ptr() == prep_ws.tok_emb_ids_all.data_ptr():
-            tok_ids_step = prep_ws.tok_emb_ids_all.view(-1)[: n_micro * emb_stride]
+        # On CUDA, `StepMTPPrepWorkspace` uses Philox jitter vs `torch.rand_like` on reference;
+        # after checking `prep_ws` outputs & `resolve_doc_slices`, feed identical `idx2/idx3` on CUDA
+        # so forward/backward math is compared at identical sampled positions even when ties straddle `k`.
+        if device.type == "cuda":
+            tok_chunks = []
+            for m_i in range(n_micro):
+                _, tgt_r, _, _, _, idx2_r, _, idx3_r, _ = micro_ref[m_i]
+                tok_chunks.extend([
+                    tgt_r.index_select(0, idx2_r),
+                    tgt_r.index_select(0, idx3_r),
+                    tgt_r.index_select(0, idx3_r + 1),
+                ])
+            tok_ids_step = torch.cat(tok_chunks, dim=0)
+            emb_stride = tok_ids_step.numel() // n_micro
         else:
+            t0_ids = micro_mrg[0][13]
+            emb_stride = int(t0_ids.numel())
             tok_ids_step = torch.cat([mi[13] for mi in micro_mrg], dim=0)
         e_step_all = LEX.embed(tok_ids_step, emb_mrg.detach(), surf_rows)
+        assert e_step_all.dtype == torch.float32
 
         LEX.begin_step_embed_grad(emb_mrg, surf_rows)
+        micro_mrg = prep_ws.resolve_doc_slices(micro_mrg)
+        for m_i, (cu_r, mx_r) in enumerate(cu_mx_ref):
+            cu_m, mx_m = micro_mrg[m_i][1], micro_mrg[m_i][2]
+            assert mx_m == mx_r and torch.equal(cu_m, cu_r), f"doc_boundaries mismatch at D={D}, m_i={m_i}"
+
         try:
             for m_i, (
                 ids_1d, _cu, _mx, tgt_1d, w_m, a_mask_m, conj_m,
-                idx2, w2_sel, tgt2_pre, idx3, w3_sel, tgt3_pre, tok_ids_m,
+                idx2, w2_sel, tgt2_pre, idx3, w3_sel, tgt3_pre, _tok_ids_m,
             ) in enumerate(micro_mrg):
+                if device.type == "cuda":
+                    _, _, _, _, _, idx2, w2_sel, idx3, w3_sel = micro_ref[m_i]
+                    tgt2_pre = tgt_1d.index_select(0, idx2 + 1)
+                    tgt3_pre = tgt_1d.index_select(0, idx3 + 2)
+                    w_stats_use = w_stats_ref
+                else:
+                    w_stats_use = w_stats_mrg
+
                 is_last = (m_i == n_micro - 1)
                 e_tok = LEX.embed(ids_1d, emb_mrg, surf_rows).to(dtype=dtype)
                 h_var = (h_raw_list[m_i] + e_tok).detach().requires_grad_(True)
@@ -247,17 +304,23 @@ def _run_three_way_suite(device: torch.device, vocab: int, dtype: torch.dtype):
                 h_for_ce, h2_in, h3_in = MK.MTPForkGather.apply(h_full, idx2, idx3, True)
                 lm = CK.FusedDenseBF16CE.apply(
                     h_for_ce, W_mrg, tgt_1d, w_m, a_mask_m,
-                    w_stats_mrg, None, 1.0, ws_mrg,
+                    w_stats_use, None, 1.0, ws_mrg,
                     (g_head_mrg if is_last else None), ([] if is_last else None), None,
                     conj_m, 0.10, True, 0.0,
                     (m_i > 0), is_last, True, 0, True,
                 )
                 e_all = e_step_all[m_i * emb_stride : (m_i + 1) * emb_stride]
                 m2, m3 = idx2.numel(), idx3.numel()
-                z2 = mtp_mrg.head2(h2_in, e_all[:m2])
-                z3 = mtp_mrg.head3(h3_in, e_all[m2 : m2 + m3], e_all[m2 + m3 : m2 + 2 * m3])
+                # Exercise BOTH `horizon_heads_dual_forward` (`D != 768`) AND single `head2`/`head3` (`D == 768`)
+                if D != 768:
+                    z2, z3 = MK.horizon_heads_dual_forward(
+                        mtp_mrg, h2_in, h3_in, e_all[:m2], e_all[m2 : m2 + m3], e_all[m2 + m3 : m2 + 2 * m3]
+                    )
+                else:
+                    z2 = mtp_mrg.head2(h2_in, e_all[:m2])
+                    z3 = mtp_mrg.head3(h3_in, e_all[m2 : m2 + m3], e_all[m2 + m3 : m2 + 2 * m3])
                 l_mtp = CK.FusedBatchedMTPDenseBF16CE.apply(
-                    z2, z3, W_mrg.detach(), tgt2_pre, tgt3_pre, w2_sel, w3_sel, w_stats_mrg,
+                    z2, z3, W_mrg.detach(), tgt2_pre, tgt3_pre, w2_sel, w3_sel, w_stats_use,
                     0.15, 0.08, 8.0, mtp_ws_mrg, True, True,
                 )
                 (lm + l_mtp).backward()
@@ -300,14 +363,17 @@ def _run_three_way_suite(device: torch.device, vocab: int, dtype: torch.dtype):
         )
 
 
-def test_three_way_a7_e2e():
+def test_three_way_a7_e2e(device: torch.device | None = None):
     prev_tf32 = torch.backends.cuda.matmul.allow_tf32 if torch.cuda.is_available() else False
     if torch.cuda.is_available():
         torch.backends.cuda.matmul.allow_tf32 = False
     try:
+        if device is not None and device.type == "cpu":
+            _run_three_way_suite(torch.device("cpu"), vocab=1024, dtype=torch.float32)
+            return
         _run_three_way_suite(torch.device("cpu"), vocab=1024, dtype=torch.float32)
         if torch.cuda.is_available():
-            dev = torch.device("cuda", torch.cuda.current_device())
+            dev = device if (device is not None and device.type == "cuda") else torch.device("cuda", torch.cuda.current_device())
             _run_three_way_suite(dev, vocab=1024, dtype=torch.float32)
             _run_three_way_suite(dev, vocab=32768, dtype=torch.bfloat16)
     finally:

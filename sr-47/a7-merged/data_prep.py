@@ -977,35 +977,43 @@ def build_sandbox_frac_store(
     ctok_out_path = os.path.join(out_dir, "custom_tok.json")
 
     if rank == 0:
-        os.makedirs(out_dir, exist_ok=True)
-        t_fit = time.perf_counter()
-        src_offs = np.load(os.path.join(train_dir, "offsets.npy"))
-        n_tr_toks = int(src_offs[-1, 1]) if len(src_offs) > 0 else 0
-        src_toks = np.memmap(os.path.join(train_dir, "tokens.bin"), dtype=np.uint32, mode="r", shape=(n_tr_toks,))
-        src_dec = SourceDecoder(tok_json)
-        extra_gz_p = [] if is_cpu_only else discover_schema_matched_extra_gz(train_dir)
-        fit_docs = 256 if is_cpu_only else 2800
-        ctok_r0 = fit_copy_tokenizer(
-            src_toks,
-            src_offs,
-            src_dec,
-            target_vocab=32768,
-            fit_docs=fit_docs,
-            seed=0,
-            slice_toks=4096,
-            max_mb=48.0,
-            tc_frac=0.10,
-            extra_gz_paths=extra_gz_p,
-        )
-        ctok_r0.save(ctok_out_path)
-        fit_s = round(time.perf_counter() - t_fit, 2)
-        tmp_dir = tempfile.mkdtemp(prefix="nanotb_v2_store_")
-        meta_bcast = [tmp_dir, fit_s]
+        try:
+            os.makedirs(out_dir, exist_ok=True)
+            t_fit = time.perf_counter()
+            src_offs = np.load(os.path.join(train_dir, "offsets.npy"))
+            n_tr_toks = int(src_offs[-1, 1]) if len(src_offs) > 0 else 0
+            src_toks = np.memmap(os.path.join(train_dir, "tokens.bin"), dtype=np.uint32, mode="r", shape=(n_tr_toks,))
+            src_dec = SourceDecoder(tok_json)
+            extra_gz_p = [] if is_cpu_only else discover_schema_matched_extra_gz(train_dir)
+            fit_docs = 256 if is_cpu_only else 2800
+            ctok_r0 = fit_copy_tokenizer(
+                src_toks,
+                src_offs,
+                src_dec,
+                target_vocab=32768,
+                fit_docs=fit_docs,
+                seed=0,
+                slice_toks=4096,
+                max_mb=48.0,
+                tc_frac=0.10,
+                extra_gz_paths=extra_gz_p,
+            )
+            ctok_r0.save(ctok_out_path)
+            fit_s = round(time.perf_counter() - t_fit, 2)
+            tmp_dir = tempfile.mkdtemp(prefix="nanotb_v2_store_")
+            meta_bcast = [tmp_dir, fit_s, None]
+        except BaseException:
+            import traceback
+            err_s = traceback.format_exc()
+            print(f"[build_sandbox_frac_store] rank-0 exception:\n{err_s}", flush=True)
+            meta_bcast = [None, 0.0, err_s]
     else:
-        meta_bcast = [None, 0.0]
+        meta_bcast = [None, 0.0, None]
 
     if use_ddp:
         dist.broadcast_object_list(meta_bcast, src=0)
+    if meta_bcast[2] is not None:
+        raise RuntimeError(f"build_sandbox_frac_store failed on rank 0:\n{meta_bcast[2]}")
     tmp_dir = str(meta_bcast[0])
     fit_s = float(meta_bcast[1])
     ctok = M.CopyTikTok.load(ctok_out_path)
