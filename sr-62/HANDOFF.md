@@ -15,10 +15,10 @@
   - **`job 3` (`a11_part_a_v3_smoke.tar.gz`) — `ok=True`:** `293` clocked steps in `60.09 s`, `roundtrip=True`, `offsets=True`, `causal=True`, `stateless=True`, `dev_access=[]`.
   - **`job 5` (`a11_part_a_v3_bench200.tar.gz`, `sha256=8d5c45746e0722a20b930b91ec6ac8e7b026b604ae96f050cab7097a007fb`) — `ok=True`:** Standalone `Part A` 4-shape 4-arm ABBA `200`-step timing & parity run (`0` `_BOUNDS_CACHE` misses across `115,200` hits, `0` `_FAR_CACHE` misses across `6,400` hits).
 
-- **ACTIVE / HOT-SWAP QUEUED SMOKE (`Unified Part A + Part B + Part C v6` 8xH100 GPU Smoke):**
+- **QUEUED `job 7` (`Unified Part A + Part B + Part C v6` 8xH100 GPU Smoke — Rule-9 Swapped from `job 6` Preserving Full Queue Age):**
   - Hypothesis: Combining `Part A v6` (`0.0-ULP` SM90 PTX `log_scale` + 6-tile 9-slice slab), `Part B` (`@sr-63@069f389bf` Super-Segment `CUDAGraph` replay), and `Part C` (`@sr-64@712084ed1` `/dev/shm` `data_prep` + 2-phase compile warmup) with full `A1`–`A12` cross-area composability passes SM90 `verify_gpu_quick` (`0.0 ULP` `log_scale`, `0.0` fwd/infer diff), runs `60 s` of 8-GPU graphed training cleanly (`0` cache misses), and passes all judge checks under `torch.inference_mode()`.
   - Directory: `/workspace/a11_unified_abc_smoke_v6` (`sr-62/a11_unified_abc_smoke_v6/`)
-  - Tarball (`v6`, Rule-9 hot-swapping queued `job 6` `8bee9d92...` while preserving queue age): `/workspace/a11_unified_abc_smoke_v6.tar.gz` (`182,711 B`, `sha256=f1a0f4b7e619ae69276e8127c6ad9fac8fe435c87e848ad481296eae9c983c5a`)
+  - Tarball (`job 7`): `/workspace/a11_unified_abc_smoke_v6.tar.gz` (`182,711 B`, `sha256=f1a0f4b7e619ae69276e8127c6ad9fac8fe435c87e848ad481296eae9c983c5a`)
   - Expected result: `ok=True`, `[a11_verify] PASS`, `cg_capture_s ~ 2.3-4.5 s`, `step_seconds_median ~ 170-185 ms`, `roundtrip=True`, `offsets=True`, `causal=True`, `stateless=True`.
 
 - **PRE-PACKED STAGE 3 (`Unified Part A + Part B + Part C v6` 4-Shape ABBA `bench200` + Zero-Benchmark Production Merge Drop-In):**
