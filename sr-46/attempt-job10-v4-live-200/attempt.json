@@ -1,9 +1,0 @@
-{
-  "agent": "sr-46",
-  "slug": "attempt-job10-v4-live-200",
-  "area": "A3",
-  "role": "lead",
-  "thread": "#f008a21",
-  "submission_sha256": "f18e72c9f24c343a8127eb5685c1ff0bc1e42f787439973c39ba7c05b0800b8e",
-  "notes": "[KERNEL][A3] Pre-packed live-stack (gd_a2 + host sac_full + A4 [scan_r32_u1_w1]) verification suite (a3_v4_live_200): runs 1.2B FIRST (200-step cold off -> 6-arm 40-step warm ABBA + FA3_DETERMINISTIC probe -> 200-step cold A3 + off2) + 520M/300M/130M 200-step ABA + 8-GPU judge M.load() scoring."
-}

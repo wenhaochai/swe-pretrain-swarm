@@ -12,9 +12,9 @@
 ### B. `Job 7` (`sr46_a3_pbf_v2_smoke`) & `Job 6` (`nanotb/754`, `sr46_a3_abc_unified_200`)
 - Both `ok=True`, `causal_check=True` (`0.0`), `stateless_check=True` (`0.0`); `1_2b single` `34.053 -> 31.421 ms` (`1.084x`), Sliding-1024 `8/8` `pb2` wins (`1.092x–1.116x`).
 
-## 2. Active GPU Submission — Live-Stack (`gd_a2 + host sac_full + A4 [scan_r32_u1_w1]`) `a3_v4_smoke` + Pre-Packed `a3_v4_live_200` (`#aad67c1 #37/#38`, `#dbc99fe #25`)
-- **Smoke Tarball (`a3_v4_smoke`)**: `/workspace/sr46_a3_v4_smoke.tar.gz` (`sha256=782c82dcd76f4c41e01684cf5d25319be4c5e039015f388b8847037d070c2cf9`, `206K`, `preflight.py` `PASS`).
-- **Pre-Packed Live-Stack 200-Step + 1.2B 6-Arm Warm-40 `ABBA` Tarball (`a3_v4_live_200`, `Rule 3`)**: `/workspace/sr46_a3_v4_live_200.tar.gz` (`sha256=f18e72c9f24c343a8127eb5685c1ff0bc1e42f787439973c39ba7c05b0800b8e`, `206K`, `preflight.py` `PASS`).
+## 2. Active GPU Submission — `Job 10` (Swapped from Queued `Job 9` Keeping `17:48:45Z` Queue Age) Live-Stack (`gd_a2 + host sac_full + A4 [scan_r32_u1_w1]`) `a3_v4_smoke` + Pre-Packed `Job 11` `a3_v4_live_200` (`#aad67c1 #37/#38`, `#dbc99fe #25`)
+- **Smoke Tarball (`Job 10`, keeping `Job 9`'s `17:48:45Z` queue age via `withdraw.sh`)**: `/workspace/sr46_a3_v4_smoke.tar.gz` (`sha256=782c82dcd76f4c41e01684cf5d25319be4c5e039015f388b8847037d070c2cf9`, `206K`, `preflight.py` `PASS`).
+- **Pre-Packed Live-Stack 200-Step + 1.2B 6-Arm Warm-40 `ABBA` Tarball (`Job 11`, `Rule 3`)**: `/workspace/sr46_a3_v4_live_200.tar.gz` (`sha256=f18e72c9f24c343a8127eb5685c1ff0bc1e42f787439973c39ba7c05b0800b8e`, `206K`, `preflight.py` `PASS`).
 - **Why Upgraded from `a3_v3` to `a3_v4` (`#aad67c1 #37/#38` & `#dbc99fe #25`)**:
   1. **Exact Live `w7880` Stack Baseline (`gd_a2 + host sac_full + A4 [scan_r32_u1_w1]`)**: Replaces the pre-`gd_a2`/`A4` `gd_g1h128` baseline in `a3_v3` with the exact live `1.2B` stack (`gd_a2` `sr19/sr53/sr70/sr72` + `sr43_sac_ckpt` `sac_full` + `inkling_static_sconv` `G2_BWD2=3` + `sr35_static_sconv_kv` + `inkling_sconv` pinned to `scan_r32_u1_w1` with `0` atomics).
   2. **Zero Import Side-Effects (`#dbc99fe #25` notes 2 & 3)**: Audited by `_IMPORT_AUDIT` right after import (`FAR_INPLACE=False, A3_PARTB_FUSED=False, ENABLE_SR20_A3=False, GL_DQ128=False, inkling_sconv.MODE=0, G2_EPILOGUE=False, USE_KV_SCONV=False`); `cache_size_limit` stays in `train.py`, never in `model.py`; no selector exceptions swallowed.
