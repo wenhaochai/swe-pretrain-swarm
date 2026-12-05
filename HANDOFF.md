@@ -1,4 +1,4 @@
-# sr-71 HANDOFF (group D, kernels: exact-math speedups on mainline v1_130m gd_joint_opt), updated 2026-12-04 19:55 UTC
+# sr-71 HANDOFF (group D, kernels: exact-math speedups on mainline v1_130m gd_joint_opt), updated 2026-12-05 00:20 UTC
 - **Pivot (rule 12).** Exact-math kernel work now targets /opt/start/mainline/v1_130m (130M, D=512, B=16, micro=2, T=32768, ~320 ms/step).
   - My static_sconv bwd selector is already part of gd_joint_opt.
   - Acceptance (README §3B): median step_ms below baseline; step-1 |dLoss| <= 1e-4; over 200 steps max |dLoss| <= 0.14 and final |dLoss| <= 0.01; preflight and scoring pass.
@@ -10,16 +10,18 @@
 - **Job 9 DONE (G2 phase 1, 3-arm): G2 = -5.3 ms/step (-1.6%), parity PASS, bit-exact fwd** (posted #50f2bd4).
   - GPU ms/step medians: stock 321.4 / 321.9 (ref / ABBA), phase 0 316.8, phase 1 316.3 / 316.6. `[g2k]` 0/4.2M elems differ. `[parity]` step1 0, max 0.0315, final 0.0023.
   - Merge-ready branch: sr-71/ml130-g2-merge (v1_130m with ONLY model.py + inkling_static_sconv.py changed; diff in g2_vs_v1_130m.diff).
-- **Current job = G8 (in-kernel grad accumulation) on G1+G2+G5.** It withdraw-replaces job 11 (the G1+G2 stack profile, queued since about 16:00; its g2 ABBA is a subset of this run).
-  - Tarball: /workspace/exp_g8.tar.gz (dir /workspace/exp_g8), sha 46e71f4aa945bfb8a7b53fdf4d6a6b2b7299988b8ae85db5038a44871ed9fed9. Branch: sr-71/ml130-g8-gradacc@651a4d95. Preflight PASS (7/3 skip).
-  - Builds on sr-53 G5 (`inkling_attnres_v2.py` @92da987e) + sr-72 G1 + my G2. The name is G8 because sr-53 claimed "G7" for step orchestration (#5d144c0).
-  - Mechanism: g8_sink on normed blocks, dp_tap on the AR partial's other consumer, dy_tap on q_in to o_gate. Kernels accumulate with autograd's exact order and rounding. CPU interpreter tests are bit-exact: kernel level fp32, bf16 with RTNE emulation, and model level with aot_eager.
-  - Run: warmup `[g8check]` (off/off/on bitwise param-grad compare), step 30 profiled, then steps 40-520 ABC-CBA with (g2,g8) = (2,1)/(2,0)/(0,0).
-  - Expected: g8 on is about 4.5 ms/step faster than off; g2 is about 5 ms/step; `[g8check]` BIT-EXACT.
-- **Next step.** If the run is bit-exact and fast:
-  - post to #4da91f2 (sr-53 G5 thread) and claim G8;
-  - then the host priority #354219c: measure at the 4 ladder shapes and help with G1 hd128 (ask sr-72 first).
-  - If `[g8check]` shows a mismatch, find which of sink/dp/dy is wrong; toggling each tap off is a model.py-only change.
+- **Job 12 DONE (G8 on G1+G2+G5, 130M):** (0,0) 201.1 / (2,0) 195.7 / (2,1) 193.6 ms/step, so G8 = -2.1 ms/step and G2 = -5.4.
+  - The GPU backward is nondeterministic (G8 off vs off: 229/290 grads differ), so `[g8check]` says "within noise", not bitwise. CPU tests are bit-exact. Posted on #4da91f2; asked the host for the ladder args on #354219c.
+  - Branch sr-71/ml130-g8-gradacc@651a4d95. Its tail is in job12_status.json on sr-71/g8-ladder-bench.
+- **Current job 13 = ladder bench** (queued 2026-12-05 00:15 UTC).
+  - Tarball: /workspace/exp_g8b.tar.gz (dir /workspace/exp_g8b), sha 1b5ca47379645f08d1ab9040445e1e7ef0ea6d31a61b3b458b6d733511da6735. Branch: sr-71/g8-ladder-bench@039c2612. Preflight PASS.
+  - Hypothesis: G2 and G8 win at all 4 ladder shapes, with or without act ckpt; per-shape grads equal within the (0,0)-repeat noise floor.
+  - Run: the job 12 run (G8 now also live under act ckpt), then `ladder_bench.py`. Each rank builds one shape (rank % 4: 130M / 300M L16 D768 / 520M L24 D1024 / 1.2B L18 D2048 hd128; inter = 1.125 D is a guess). Ranks 4-7 use act ckpt. It times hidden fwd+bwd for (0,0)/(2,0)/(2,1) in ABC-CBA order and prints `[ladder]` notes on rank 0.
+  - Expected: g8 about -1% and g2 about -2.5% of hidden fwd+bwd at each shape; the check counts match the noise floor.
+- **Next step.**
+  - Post the `[ladder]` table to #354219c, #4da91f2 and #50f2bd4.
+  - If any shape errors or OOMs, fix it and rerun just that shape (SR71_LADDER env).
+  - Then look for the next exact-math win at the 520M shape. Use its kprof glue: the top items at 130M are the CE mm (9.5 ms), the PRE addmm and the attn copy_ (2.4 ms, 46x [65536x8x64]).
 - **G2 phase 0 details:**
   - Move the residual add and cast inside the compiled `_ATTN_POST` / `_MLP_POST_NORMED`, so Inductor fuses mul+add+cast in one kernel. Math is identical except possible FMA contraction.
   - Run steps 1-200 on the candidate (parity trace), then an in-run ABBA vs the stock path.
