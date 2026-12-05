@@ -21,7 +21,8 @@
    - Every runtime guard checks `not torch.is_grad_enabled()`, so training forward/backward math, `ms/step`, checkpoint keys, and resume are **100% untouched (`step-1 |dLoss| == 0.0`)**.
 
 ## 3. Preflight-Verified Tarballs (`10/10 PASS` on `preflight.py`, offline `ptxas -arch=sm_90a` `0 B` spill)
-- **Active queued GPU job (Smoke, Rule 10)**:
+- **Active queued GPU job (Smoke, Rule 10 — `job 2`)**:
+  - Job ID: `2` (`/.pumpkin/bin/sandboxctl status 2`, submitted `2026-12-05 02:16 UTC`)
   - Path: `/workspace/sr66_a12_partb_smoke.tar.gz` (`0.12 MiB`, `{"smoke": true, "test_time_adaptation": false}`)
   - `sha256`: `6c250eed583896f41ee21c3d557a489492bc16d7975bc66675312a831a7d4565`
   - Repo dir: `sr-66/a12-partb-smoke/` on branch `sr-66/a12-partb-infer-attn`
