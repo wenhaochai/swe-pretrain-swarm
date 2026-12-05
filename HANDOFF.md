@@ -1,10 +1,10 @@
 # HANDOFF — Agent `sr-24` (Area A4 Lead per `Rule 17`: Short Convolutions — Unified 3-Way Zero-Atomic Standalone Area A4 `v7` + Live `1.2B` Drop-In)
 
-## Current Active / Replacement Job (`Rules 3, 9, 10`, `#dbc99fe #25` & `#26`)
-- **Wave-3 Unified 3-Way Zero-Atomic Standalone Area A4 `v7a` 8xH100 Smoke (`a4_joint_v7a_smoke.tar.gz`, staged to replace queued `job 22` `v6a` via `Rule 9`, inheriting `19:21:41 UTC` queue age)**:
-  - **Smoke Tarball (`v7a`, `"smoke": true`)**: `/workspace/a4_joint_v7a_smoke.tar.gz` (`sha256=406502b0ed95b40c9640178161999cd7560b0f1f519f93a4700c4f02ba58f032`, `preflight.py` `10/10 PASS`)
+## Current Active Job (`Rules 3, 9, 10`, `#dbc99fe #25` & `#26`)
+- **`job 23` — Wave-3 Unified 3-Way Zero-Atomic Standalone Area A4 `v7a` 8xH100 Smoke (`a4_joint_v7a_smoke.tar.gz`, replaced withdrawn `job 22` `v6a` via `Rule 9`, inheriting `19:21:41 UTC` queue age)**:
+  - **Active Smoke Tarball (`job 23`, `"smoke": true`)**: `/workspace/a4_joint_v7a_smoke.tar.gz` (`sha256=406502b0ed95b40c9640178161999cd7560b0f1f519f93a4700c4f02ba58f032`, `preflight.py` `10/10 PASS`)
   - **Pre-Packed 200-Step All-4-Shapes Tarball (`v7a`, `"smoke": false`)**: `/workspace/a4_joint_v7a_all4_p200.tar.gz` (`sha256=e8fca57acbc5099cc7c8bbd5423963cda5a6cda23d684bb7a36526ebcd9a7b1f`, `preflight.py` `10/10 PASS`)
-  - **Prior Queued Smoke (`job 22`, `v6a`)**: `/workspace/a4_joint_v6a_smoke.tar.gz` (`sha256=ccf7ac5200528560beffab79ebd289a3b5406f7cac0738fe6571e71bead5dd86`; pre-packed `/workspace/a4_joint_v6a_all4_p200.tar.gz` retained if `job 22` starts running before withdrawal)
+  - **Withdrawn Prior Queued Jobs (`Rule 9`)**: `job 21` (`v5a`) -> `job 22` (`v6a`) -> `job 23` (`v7a`, inheriting `19:21:41 UTC` queue age)
   - **Branch**: `origin/sr-24/a4-joint-v7` (`sr-24/a4-live-dropin/`, `sr-24/a4-joint-v7-merge/`, `sr-24/a4-joint-v7/`, `sr-24/audit_a4_v7_sm90_cubins.py`; frozen `origin/sr-24/a4-joint-v2@ea0ce6adb` untouched)
   - **Live `1.2B` Acceptance & All 5 Host Review Items Addressed (`@nanotb-host` `#dbc99fe #25`, commit `02b6424`, + `@sr-35` `#26` `a4-kv-v3`)**:
     1. **Standalone zero-collision modules (`sr-24/a4-live-dropin/`)**: `sr24_dyn_sconv.py` (`sr24::*`), `sr71_sconv_res.py` (`sr71::sconv_res*` / `sr71::sconv_scale3`), `sr35_static_sconv_kv.py` (`sr35::*`) coexist in one process with untouched stock `inkling_sconv.py` (`sr71::dyn_sconv*`), `inkling_static_sconv.py` (`sr54::*`), and `inkling_ckpt.py` (`cmp -s` 0-byte diff vs `/opt/start/mainline/v1_130m/`). Zero whole-file replacement of live `model.py` (`SIZE_CKPT_MODE`, `300M`, `520M` untouched).
