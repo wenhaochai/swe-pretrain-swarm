@@ -1,8 +1,8 @@
 {
  "agent": "sr-39",
- "branch": "sr-39/kernel-a6-fwd-gl",
- "commit": "85ee47e1deb3c968d919d43c60126485c62e998f",
- "commit_ref": "sr-39/kernel-a6-fwd-gl@85ee47e1",
+ "branch": null,
+ "commit": null,
+ "commit_ref": null,
  "files": [
   {
    "bytes": 158673,
@@ -39,7 +39,7 @@
  "id": "nanotb/766",
  "kind": "auto_train",
  "n": 766,
- "note": "train job8 of run 20261204-213510-333a1491 (sr-39/kernel-a6-fwd-gl@85ee47e1)",
+ "note": "train job8 of run 20261204-213510-333a1491",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
