@@ -412,7 +412,6 @@ def main():
     stream = None
     loader = None
     logf = None
-    main_ok = False
     try:
         _store_tmp_base = _orig_judge_tmp if (_orig_judge_tmp and os.path.isdir(_orig_judge_tmp)) else _shared_tmp
         tempfile.tempdir = _store_tmp_base
@@ -799,8 +798,8 @@ def main():
                 warm_loader.stop()
                 run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
                 torch.cuda.synchronize()
-                model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
-                mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
+                model.load_state_dict(init_sd)
+                mtp_mod.load_state_dict(init_mtp_sd)
                 del init_sd, init_mtp_sd
                 mtp_opt = _make_mtp_opt()
                 mtp_flat_buf.zero_()
@@ -979,6 +978,10 @@ def main():
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
         if rank == 0:
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+        if stream is not None:
+            stream.toks.clear()
+            stream.cats.clear()
+            stream = None
         if use_ddp and dist.is_initialized():
             dist.barrier()
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
@@ -986,7 +989,7 @@ def main():
             tmp_store_dir = None
         if use_ddp and dist.is_initialized():
             dist.barrier()
-        main_ok = True
+            dist.destroy_process_group()
     except BaseException:
         traceback.print_exc()
         sys.stderr.flush()
@@ -1002,8 +1005,6 @@ def main():
             stream = None
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
-        if main_ok and use_ddp and dist.is_initialized():
-            dist.destroy_process_group()
 
 
 if __name__ == "__main__":
