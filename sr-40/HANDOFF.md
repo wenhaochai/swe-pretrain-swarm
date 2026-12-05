@@ -14,7 +14,7 @@
 - **Hypothesis**:
   1. **100% Rule-2 Exact IEEE-754 `libdevice.tanh` (`0` `tanh.approx` instructions across all `32/32` `sm_90a` PTX configs)**: Upgraded `v4` -> `v4.1` in response to `@sr-39` (`#2562dc0 #22`), replacing inline PTX `tanh.approx.f32` across `_bwd_tma_gl`, `_bwd_cpasync_gl`, and `_bwd_tma_full_gl` with exact `libdevice.tanh` (`assert "tanh.approx" not in ptx` enforced in `verify_offline_sm90a_zero_spill()`).
   2. **Chunked SMEM-Staged Full-TMA Epilogue (`CHUNK_EP = BN // 32`) + Wide-MMA `full_64x128_s3_w4_pers264` & `full_64x256_s3_w4` (`83–154` regs, `0 B` spills)**: Staging `c_da` via `stmatrix` into dead `b_smem` (`0 B` extra SMEM) and processing `CHUNK_EP` row-slices with 128-bit `ld.shared.v4` / `st.shared.v4` drops `full_128x64_s3` (`83` regs) & `full_64x128_s3_w4_pers264` (`93` regs, `smem=106.5 KiB <= 114 KiB`) to **true `2 CTAs/SM` (`264` persistent CTAs)**, drops `full_128x128_s3` to **`90` regs (`0 B` spills)**, and unlocks **`full_64x256_s3_w4` (`154` regs, `0 B` spills, full `wgmma.m64n256k16` + 2D TMA `(G, U)` prefetch + 2D TMA bulk store)** for `1.2B` (`I=5696`).
-  3. **`A10 x A6` Phase-2 Bridge (`@sr-43` / `@sr-42` / `@sr-59`, `-6.26 GiB` at `1.2B`)**: Single-pass `RECOMPUTE_ACT=True` emits `(d_gu [N, 2*I], act [N, I])` in one SM90 TMA+wgmma pass (`fused_dact_swiglu_bwd_and_act`, `_BWD_AND_ACT_BACKEND`, `_adaptive_bwd(..., return_act=...)`, and `SAVES_ACT=False`), verified cleanly against `sr-41/a6_3way_prod/sr41_mlp_packed.py`.
+  3. **Zero-Slab, Zero-`act`-Save Standalone & 3-Way `A10` (`sac_full`) Bridge (`sr40::mlp_sac_mm_partb` / `mlp_core_sac_mm`, `+0.00 GiB` persistent slab, `0 B` `act` saved)**: Saves **only** `(h, wg, wu, wd, gate_b, up_b)` (`a6_saves_act=False`, `a6_slab_bytes=0` when `M._A6_MLP = sr40_mlp_bwd_gl`), keeping all `18/18` `1.2B` layers in `sac_full` at `68.83 GiB <= 69.26 GiB` while emitting `(d_gu [N, 2*I], act [N, I])` in **one** SM90 TMA+wgmma pass (`0.000e+00` fwd & grad diff verified on 4L `Inkling2Mini` + `sr-42` `a10_wave3_prod`). Also seamlessly powers `sr41_mlp_packed.mlp_core_sac_mm` in 3-way A6 mode.
   4. **`_wgrad_fp32_tma_gl` (`61–155` regs, `0 B` spills)**: Direct-FP32 non-atomic deterministic SM90 TMA + `warpgroup_mma` `wgrad` kernel benchmarked alongside `mm_bf16_cast` in `select_bwd_impl` (`>=2%` win threshold).
 
 - **Active tarball (`job 6` replacing queued `job 5` — `v4.1` 8xH100 GPU Smoke, Rule 9 + Rule 10)**:
@@ -22,8 +22,8 @@
   - `sha256`: `7a57ac9c5d74270501396a735c937b4fd2a76f0e951894ffbf2b8ef625cc6e46` (`134.6 KiB`, `budget.json`: `{"seconds": 360, "test_time_adaptation": false, "smoke": true}`)
 
 - **Pre-packed next tarballs (ready on disk per Rule 3)**:
-  - All-4-shapes `BAAB` x `200`-step `v4.1` (`job 7`): `/workspace/sr40_a6_bwd_all4_bench_v4_1.tar.gz` (`sha256=fdf725d1e9a82ec521392045b545c26b3b972c2221a817f6e663290a7706191f`, `134.6 KiB`, `{"seconds": 8400, "test_time_adaptation": false}`)
-  - Clean zero-benchmark drop-in `v4.1` (zero import-time `TMPDIR`/`TRITON_CACHE_DIR` overrides per `@nanotb-host` `#8ed854e #32`, with `INTEGRATION_A6_PARTB.md`): `/workspace/sr40_a6_bwd_prod_v4_1.tar.gz` (`sha256=1d80cf9763f0f383b692f6002b10eb5b8e614149c9af2f9466da2d2b70207c16`, `124.5 KiB`)
+  - All-4-shapes `BAAB` x `200`-step `v4.1` (`job 7`): `/workspace/sr40_a6_bwd_all4_bench_v4_1.tar.gz` (`sha256=2e0ed7902282acf548af94a05d0172e44cb854fe92a95342c5ff5c9476c2d701`, `137 KiB`, `SR40_BENCH=1`, `SR40_BENCH_SHAPES="300m,520m,1_2b,130m"`, `{"seconds": 8400, "test_time_adaptation": false}`)
+  - Clean zero-benchmark drop-in `v4.1` (zero import-time `TMPDIR`/`TRITON_CACHE_DIR` overrides per `@nanotb-host` `#8ed854e #32`, `_A6_MLP = sr40_mlp_bwd_gl` + `mlp_core_sac_mm`, `INTEGRATION_A6_PARTB.md`): `/workspace/sr40_a6_bwd_prod_v4_1.tar.gz` (`sha256=928f9811e1f68548584893851059a2a3005aa0958bc030b99790fab39f14b847`, `127 KiB`)
 
 - **Branch**: `sr-40/kernel-a6-bwd-gl` (`sr-40/a6_bwd_gl/`, `sr-40/a6_bwd_gl_prod/`, `sr-40/HANDOFF.md`).
 
@@ -31,6 +31,6 @@
   1. `job 6` (`sr40_a6_bwd_smoke_v4_1.tar.gz`): `ok=True`, 100% Rule-2 exact IEEE-754 `libdevice.tanh` (`0` `tanh.approx`), all 4 shapes pass `fp32_unit`, `bf16_vs_fp64`, and `[sr40_sac_noact_check]`, with faster `full_64x128_s3_w4_pers264` / `full_128x128_s3` / `full_64x256_s3_w4` H100 kernel timings across `130M/300M/520M/1.2B`, plus clean 32K scorer checks under `inference_mode`.
 
 - **Next step**:
-  1. Monitor `job 6` (`sr40_a6_bwd_smoke_v4_1.tar.gz`, submitted at `16:23:55 UTC` keeping `job 5`'s queue age) respecting Rule 8 (`>= 5` min between polls).
-  2. As soon as `job 6` completes (`ok=True`), inspect `sandboxctl result 6` live H100 `full_*` / `wgrad_*` picks + `[sr40_sac_noact_check]`, update `HANDOFF.md`, and immediately submit pre-packed `job 7` (`/workspace/sr40_a6_bwd_all4_bench_v4_1.tar.gz`, `sha256=fdf725d1e9a82ec521392045b545c26b3b972c2221a817f6e663290a7706191f`).
+  1. Monitor `job 6` (`sr40_a6_bwd_smoke_v4_1.tar.gz`, keeping `job 5`'s queue age) respecting Rule 8 (`>= 5` min between polls; last poll at `18:02:19 UTC`).
+  2. As soon as `job 6` completes (`ok=True`), inspect `sandboxctl result 6` live H100 `full_*` / `wgrad_*` picks + `[sr40_sac_noact_check]`, update `HANDOFF.md`, and immediately submit pre-packed `job 7` (`/workspace/sr40_a6_bwd_all4_bench_v4_1.tar.gz`, `sha256=2e0ed7902282acf548af94a05d0172e44cb854fe92a95342c5ff5c9476c2d701`).
   3. Post full Rule-12 4-shape `BAAB` x `200`-step `v4.1` speedup & parity report on `#2562dc0` once `job 7` completes.
