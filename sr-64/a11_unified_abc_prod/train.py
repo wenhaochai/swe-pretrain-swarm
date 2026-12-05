@@ -118,6 +118,7 @@ def parse():
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--a11_pipeline", type=int, default=int(os.environ.get("NANOTB_A11_PIPELINE", "1")))
     ap.add_argument("--cuda_graphs", type=int, default=int(os.environ.get("NANOTB_CUDA_GRAPHS", "1")))
+    ap.add_argument("--cuda_graphs_ckpt", type=int, default=int(os.environ.get("NANOTB_CUDA_GRAPHS_CKPT", "1")))
     ap.add_argument("--ce_chunk", type=int, default=16384)
     ap.add_argument("--mtp_cap", type=int, default=3072)
     ap.add_argument("--log_every", type=int, default=50)
@@ -895,9 +896,15 @@ def main():
             return InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=start_step, pin=pin)
 
         # Untimed Part C v3 parallel `/dev/shm` compile warmup + Part B Super-Segment CUDAGraph capture (`lr=0`)
+        use_cg = bool(
+            args.cuda_graphs
+            and device.type == "cuda"
+            and (not bool(args.act_ckpt) or bool(args.cuda_graphs_ckpt))
+        )
+        M.USE_CUDA_GRAPHS = use_cg
         compile_stats = {}
         sample_ids_2d = None
-        if (args.compile or args.cuda_graphs) and device.type == "cuda":
+        if (args.compile or use_cg) and device.type == "cuda":
             mtp_opt, sample_ids_2d, compile_stats = SC.run_parallel_compile_warmup(
                 model=model,
                 mtp_mod=mtp_mod,
@@ -918,7 +925,7 @@ def main():
 
         cg_capture_s = 0.0
         cg_segments = 0
-        if args.cuda_graphs and device.type == "cuda" and sample_ids_2d is not None:
+        if use_cg and sample_ids_2d is not None:
             t_cg0 = time.perf_counter()
             if A11.ENABLED:
                 sample_cu, _ = A11.build_preseed_cu_gpu(
@@ -962,7 +969,7 @@ def main():
                 "compile_s": compile_s,
                 "compile_stats": compile_stats,
                 "a11_pipeline": int(bool(A11.ENABLED)),
-                "cuda_graphs": int(bool(args.cuda_graphs and device.type == "cuda")),
+                "cuda_graphs": int(use_cg),
                 "cg_capture_s": cg_capture_s,
                 "cg_segments": cg_segments,
                 "params": {
@@ -1105,7 +1112,7 @@ def main():
             "stop_reason": stop_reason,
             "kernel_set": kernel_set,
             "a11_pipeline": int(bool(A11.ENABLED)),
-            "cuda_graphs": int(bool(args.cuda_graphs and device.type == "cuda")),
+            "cuda_graphs": int(use_cg),
             "prep_s": prep_info.get("prep_total_s"),
             "compile_s": compile_s,
             "cg_capture_s": cg_capture_s,
@@ -1118,6 +1125,29 @@ def main():
             SC.seed_back_to_harness_cache()
             if bench_records:
                 print("SR63_A11_BENCH_FINAL " + json.dumps(bench_records), flush=True)
+                compact_rows = [
+                    {
+                        "sh": r["shape"],
+                        "st_ms": r["stock_median_ms"],
+                        "ca_ms": r["cand_median_ms"],
+                        "st_arms": r["stock_arm_medians_ms"],
+                        "ca_arms": r["cand_arm_medians_ms"],
+                        "sp_x": r["speedup_x"],
+                        "cap_s": r["cand_capture_s"],
+                        "d1": round(r["step1_abs_dloss"], 7),
+                        "dmax": round(r["max_abs_dloss"], 6),
+                        "dfin": round(r["final_abs_dloss"], 6),
+                        "bs_max": (round(r["base_self_max_dloss"], 6) if r["base_self_max_dloss"] is not None else None),
+                        "cs_max": (round(r["cand_self_max_dloss"], 6) if r["cand_self_max_dloss"] is not None else None),
+                        "x_min": round(r["cross_min_max_dloss"], 6),
+                        "x_max": round(r["cross_max_max_dloss"], 6),
+                        "res_d": round(r["resume_switch_abs_dloss"], 7),
+                        "keys_ok": r["ckpt_keys_unchanged"],
+                        "mem": [r["stock_peak_mem_gb"], r["cand_peak_mem_gb"]],
+                    }
+                    for r in bench_records
+                ]
+                print("SR63_A11_SUMMARY " + json.dumps(compact_rows), flush=True)
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
         if loader is not None:
             loader.stop()

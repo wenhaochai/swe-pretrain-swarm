@@ -32,18 +32,36 @@ try:
     import triton
     import triton.language as tl
     _HAS_TRITON = True
+    try:
+        from triton.language.extra import libdevice as _tl_libdevice
+        _HAS_TL_LIBDEVICE = hasattr(_tl_libdevice, "log")
+    except Exception:
+        _tl_libdevice = None
+        _HAS_TL_LIBDEVICE = False
 except Exception:
     triton = None
     tl = None
+    _tl_libdevice = None
     _HAS_TRITON = False
+    _HAS_TL_LIBDEVICE = False
 
 import inkling_attn_fused as _IAF
 
 # Master toggle used for stock (`ENABLED = False`) vs candidate (`ENABLED = True`) parity & timing verification.
 ENABLED: bool = os.environ.get("NANOTB_A11_DISABLE", "0") != "1"
 
-# Active (BM, BN) band-attention tiles across G1 Gluon (hd=64: 64x64) and v3 fallback (hd=128: 64x64, 32x32, 32x64).
-ACTIVE_BAND_TILES = ((64, 64), (32, 32), (32, 64))
+# Universal (BM, BN) band-attention tiles across G1/G1h128, Area A1 (`sr-72` 16x64), and Area A2 (`sr-19/53/70` 16x64..64x128).
+ACTIVE_BAND_TILES = ((64, 64), (32, 32), (32, 64), (16, 64), (16, 128), (64, 128))
+
+
+def bounds_slab_len_i32(n_tokens: int) -> int:
+    """Contiguous 9-slice int32 slab length `[kv64, qh64, kv32, qh32, kv32_64, kv16_64, kv16_128, kv64_128, qh128]`."""
+    n = int(n_tokens)
+    nb64 = (n + 63) // 64
+    nb32 = (n + 31) // 32
+    nb16 = (n + 15) // 16
+    nb128 = (n + 127) // 128
+    return 3 * nb64 + 3 * nb32 + 2 * nb16 + nb128
 
 
 def _align64(x: int) -> int:
@@ -156,6 +174,97 @@ def far_meta_from_cu_np(cu_np: np.ndarray, rel_ext: int = 1024) -> tuple[np.ndar
     return cu_u, cu_f, tot, mx
 
 
+def _is_a3_far_inplace() -> bool:
+    return bool(
+        getattr(getattr(_IAF, "InklingAttnFused", None), "FAR_INPLACE", False)
+        and getattr(_IAF, "KERNEL_SET", "gd_joint_opt") != "v2_base"
+    )
+
+
+def _pack_bounds_slab_np(
+    cu_np: np.ndarray,
+    n_tokens: int,
+    window: int,
+    out_row: np.ndarray | None = None,
+) -> np.ndarray:
+    """Pack exact 9-slice int32 bounds slab covering all 6 `ACTIVE_BAND_TILES` (`70 KiB` at `N=65,536`)."""
+    n_tokens = int(n_tokens)
+    window = int(window)
+    total = bounds_slab_len_i32(n_tokens)
+    row = np.empty(total, dtype=np.int32) if out_row is None else out_row
+    if total == 0:
+        return row
+    nb64 = (n_tokens + 63) // 64
+    nb32 = (n_tokens + 31) // 32
+    nb16 = (n_tokens + 15) // 16
+    nb128 = (n_tokens + 127) // 128
+
+    kv64, qh64 = block_bounds_from_cu_np(cu_np, n_tokens, True, window, 64, 64)
+    kv32, qh32 = block_bounds_from_cu_np(cu_np, n_tokens, True, window, 32, 32)
+    kv16_64, _ = block_bounds_from_cu_np(cu_np, n_tokens, True, window, 16, 64)
+    _, qh128 = block_bounds_from_cu_np(cu_np, n_tokens, True, window, 64, 128)
+
+    p = 0
+    row[p : p + nb64] = kv64
+    p += nb64
+    row[p : p + nb64] = qh64
+    p += nb64
+    row[p : p + nb32] = kv32
+    p += nb32
+    row[p : p + nb32] = qh32
+    p += nb32
+    np.bitwise_and(kv32, np.int32(-64), out=row[p : p + nb32])
+    p += nb32
+    row[p : p + nb16] = kv16_64
+    p += nb16
+    np.bitwise_and(kv16_64, np.int32(-128), out=row[p : p + nb16])
+    p += nb16
+    np.bitwise_and(kv64, np.int32(-128), out=row[p : p + nb64])
+    p += nb64
+    row[p : p + nb128] = qh128
+    return row
+
+
+def _slice_bounds_slab_gpu(
+    row: torch.Tensor,
+    n_tokens: int,
+    window: int,
+) -> dict[tuple[int, bool, int, int, int], tuple[torch.Tensor, torch.Tensor]]:
+    """View a 9-slice contiguous `int32` slab into `_IAF._BOUNDS_CACHE` entries for all 6 `ACTIVE_BAND_TILES`."""
+    n = int(n_tokens)
+    w = int(window)
+    nb64 = (n + 63) // 64
+    nb32 = (n + 31) // 32
+    nb16 = (n + 15) // 16
+    nb128 = (n + 127) // 128
+    p = 0
+    t_kv64 = row[p : p + nb64]
+    p += nb64
+    t_qh64 = row[p : p + nb64]
+    p += nb64
+    t_kv32 = row[p : p + nb32]
+    p += nb32
+    t_qh32 = row[p : p + nb32]
+    p += nb32
+    t_kv32_64 = row[p : p + nb32]
+    p += nb32
+    t_kv16_64 = row[p : p + nb16]
+    p += nb16
+    t_kv16_128 = row[p : p + nb16]
+    p += nb16
+    t_kv64_128 = row[p : p + nb64]
+    p += nb64
+    t_qh128 = row[p : p + nb128]
+    return {
+        (n, True, w, 64, 64): (t_kv64, t_qh64),
+        (n, True, w, 32, 32): (t_kv32, t_qh32),
+        (n, True, w, 32, 64): (t_kv32_64, t_qh64),
+        (n, True, w, 16, 64): (t_kv16_64, t_qh64),
+        (n, True, w, 16, 128): (t_kv16_128, t_qh128),
+        (n, True, w, 64, 128): (t_kv64_128, t_qh128),
+    }
+
+
 if _HAS_TRITON:
     @triton.jit
     def _build_doc_meta_kernel(
@@ -171,6 +280,7 @@ if _HAS_TRITON:
         N_FLOOR_F,
         ALPHA_F,
         BLOCK: tl.constexpr,
+        USE_LIBDEVICE: tl.constexpr,
     ):
         pid = tl.program_id(0)
         offs = pid * BLOCK + tl.arange(0, BLOCK)
@@ -195,8 +305,20 @@ if _HAS_TRITON:
         tl.store(DOC_END_PTR + offs, de, mask=mask)
 
         doc_pos_1 = (offs - ds + 1).to(tl.float32)
-        ratio = tl.maximum(doc_pos_1 / N_FLOOR_F, 1.0)
-        lscale = 1.0 + ALPHA_F * tl.math.log(ratio)
+        if USE_LIBDEVICE:
+            ratio = tl.maximum(tl.div_rn(doc_pos_1, N_FLOOR_F), 1.0)
+            lg = _tl_libdevice.log(ratio)
+            lscale = tl.inline_asm_elementwise(
+                "mul.rn.f32 $0, $1, $2;\n\tadd.rn.f32 $0, $0, 0f3F800000;",
+                "=f,f,f",
+                [ALPHA_F.to(tl.float32), lg],
+                dtype=tl.float32,
+                is_pure=True,
+                pack=1,
+            )
+        else:
+            ratio = tl.maximum(doc_pos_1 / N_FLOOR_F, 1.0)
+            lscale = 1.0 + ALPHA_F * tl.math.log(ratio)
         tl.store(LOG_SCALE_PTR + offs, lscale, mask=mask)
 
         m1 = offs < (N - 1)
@@ -260,6 +382,8 @@ def build_doc_meta_fast(
     CUDA graph capture to write into fixed-address static buffers when desired.
     """
     n_tokens = int(n_tokens)
+    if not torch.is_grad_enabled() and out_bufs is None and getattr(cu_seqlens, "_a12_single_doc", -1) == n_tokens:
+        return ref_fn(cu_seqlens, n_tokens, n_floor, alpha)
     k_segs = int(cu_seqlens.numel()) - 1
     if n_tokens <= 0 or k_segs <= 0 or k_segs > (1 << 20) or not _use_triton(cu_seqlens):
         res = ref_fn(cu_seqlens, n_tokens, n_floor, alpha)
@@ -283,6 +407,7 @@ def build_doc_meta_fast(
 
     BLOCK = 256
     grid = ((n_tokens + BLOCK - 1) // BLOCK,)
+    use_libdev = int(bool(_HAS_TL_LIBDEVICE and cu_c.is_cuda and os.environ.get("TRITON_INTERPRET") != "1"))
     _build_doc_meta_kernel[grid](
         cu_c,
         doc_start,
@@ -296,6 +421,7 @@ def build_doc_meta_fast(
         float(n_floor),
         float(alpha),
         BLOCK=BLOCK,
+        USE_LIBDEVICE=use_libdev,
         num_warps=4,
     )
     return doc_start, doc_end, log_scale, same1, same2, same3
@@ -349,35 +475,32 @@ def attach_preseed_from_cu_np(
     n_tokens: int,
     window: int = 1024,
     rel_ext: int = 1024,
+    mx: int | None = None,
 ) -> torch.Tensor:
-    """Standalone helper (for tests or external callers with CPU `cu_np`): attaches preseed metadata to `cu_gpu`."""
+    """Standalone helper (for tests or external callers with CPU `cu_np`): attaches 9-slice preseed metadata to `cu_gpu`."""
     n_tokens = int(n_tokens)
     dev = cu_gpu.device
-    kv64, qh64 = block_bounds_from_cu_np(cu_np, n_tokens, True, window, 64, 64)
-    kv32, qh32 = block_bounds_from_cu_np(cu_np, n_tokens, True, window, 32, 32)
-    cu_u, cu_f, tot, far_mx = far_meta_from_cu_np(cu_np, rel_ext=rel_ext)
+    flat_np = _pack_bounds_slab_np(cu_np, n_tokens, window)
+    flat_gpu = torch.from_numpy(flat_np).to(device=dev, non_blocking=False)
+    bounds_dict = _slice_bounds_slab_gpu(flat_gpu, n_tokens, window)
 
-    t_kv64 = torch.from_numpy(kv64).to(device=dev, non_blocking=False)
-    t_qh64 = torch.from_numpy(qh64).to(device=dev, non_blocking=False)
-    t_kv32 = torch.from_numpy(kv32).to(device=dev, non_blocking=False)
-    t_qh32 = torch.from_numpy(qh32).to(device=dev, non_blocking=False)
-    t_kv32_64 = torch.from_numpy(np.bitwise_and(kv32, np.int32(-64))).to(device=dev, non_blocking=False)
+    cu_u, cu_f, tot, far_mx = far_meta_from_cu_np(cu_np, rel_ext=rel_ext)
     t_cu_u = cu_gpu if np.array_equal(cu_u, cu_np) else torch.from_numpy(cu_u).to(device=dev, non_blocking=False)
     t_cu_f = torch.from_numpy(cu_f).to(device=dev, non_blocking=False)
+    if mx is None:
+        mx = int(np.diff(cu_np).max()) if cu_np.size > 1 else 0
 
     cu_gpu._a11_preseed = {
         "N": n_tokens,
         "window": int(window),
         "rel_ext": int(rel_ext),
-        "bounds": {
-            (n_tokens, True, int(window), 64, 64): (t_kv64, t_qh64),
-            (n_tokens, True, int(window), 32, 32): (t_kv32, t_qh32),
-            (n_tokens, True, int(window), 32, 64): (t_kv32_64, t_qh64),
-        },
+        "flat_bounds": flat_gpu,
+        "bounds": bounds_dict,
         "cu_u": t_cu_u,
         "cu_f": t_cu_f,
         "tot": int(tot),
         "far_mx": int(far_mx),
+        "mx": int(mx),
     }
     return cu_gpu
 
@@ -388,7 +511,7 @@ def build_preseed_cu_gpu(
     window: int,
     rel_ext: int,
 ) -> tuple[torch.Tensor, int]:
-    """Build `cu_gpu` with a contiguous 5-slice `_a11_preseed` slab so `StaticTrunkMeta.refresh` warms its exact runtime path."""
+    """Build `cu_gpu` with a contiguous 9-slice `_a11_preseed` slab so `StaticTrunkMeta.refresh` warms its exact runtime path."""
     dev = ids_2d.device
     ids_np = ids_2d.detach().cpu().numpy()
     n_tokens = int(ids_np.size)
@@ -396,38 +519,7 @@ def build_preseed_cu_gpu(
     cu_gpu = torch.from_numpy(cu_np).to(device=dev, non_blocking=False)
     if n_tokens <= 0:
         return cu_gpu, mx
-
-    nb64 = (n_tokens + 63) // 64
-    nb32 = (n_tokens + 31) // 32
-    kv64, qh64 = block_bounds_from_cu_np(cu_np, n_tokens, True, window, 64, 64)
-    kv32, qh32 = block_bounds_from_cu_np(cu_np, n_tokens, True, window, 32, 32)
-    kv32_64 = np.bitwise_and(kv32, np.int32(-64))
-    flat_np = np.concatenate([kv64, qh64, kv32, qh32, kv32_64], axis=0).astype(np.int32, copy=False)
-    flat_gpu = torch.from_numpy(flat_np).to(device=dev, non_blocking=False)
-    t_kv64 = flat_gpu[0:nb64]
-    t_qh64 = flat_gpu[nb64 : 2 * nb64]
-    t_kv32 = flat_gpu[2 * nb64 : 2 * nb64 + nb32]
-    t_qh32 = flat_gpu[2 * nb64 + nb32 : 2 * nb64 + 2 * nb32]
-    t_kv32_64 = flat_gpu[2 * nb64 + 2 * nb32 : 2 * nb64 + 3 * nb32]
-
-    cu_u, cu_f, tot, far_mx = far_meta_from_cu_np(cu_np, rel_ext=rel_ext)
-    t_cu_u = cu_gpu if np.array_equal(cu_u, cu_np) else torch.from_numpy(cu_u).to(device=dev, non_blocking=False)
-    t_cu_f = torch.from_numpy(cu_f).to(device=dev, non_blocking=False)
-
-    cu_gpu._a11_preseed = {
-        "N": n_tokens,
-        "window": int(window),
-        "rel_ext": int(rel_ext),
-        "bounds": {
-            (n_tokens, True, int(window), 64, 64): (t_kv64, t_qh64),
-            (n_tokens, True, int(window), 32, 32): (t_kv32, t_qh32),
-            (n_tokens, True, int(window), 32, 64): (t_kv32_64, t_qh64),
-        },
-        "cu_u": t_cu_u,
-        "cu_f": t_cu_f,
-        "tot": int(tot),
-        "far_mx": int(far_mx),
-    }
+    attach_preseed_from_cu_np(cu_np, cu_gpu, n_tokens, window=int(window), rel_ext=int(rel_ext), mx=int(mx))
     return cu_gpu, mx
 
 
@@ -444,15 +536,16 @@ def maybe_preseed_attn_bounds(
     if pre is None or int(pre.get("N", -1)) != int(n_tokens):
         return False
     entries = dict(pre["bounds"])
-    rel_ext = int(pre["rel_ext"])
-    far_val = build_far_index_from_meta(
-        pre["cu_u"],
-        pre["cu_f"],
-        pre["tot"],
-        pre["far_mx"],
-        rel_ext=rel_ext,
-    )
-    entries[("far", rel_ext)] = far_val
+    if not _is_a3_far_inplace():
+        rel_ext = int(pre["rel_ext"])
+        far_val = build_far_index_from_meta(
+            pre["cu_u"],
+            pre["cu_f"],
+            pre["tot"],
+            pre["far_mx"],
+            rel_ext=rel_ext,
+        )
+        entries[("far", rel_ext)] = far_val
     _IAF.preseed_bounds_cache(doc_start, doc_end, entries)
     return True
 
@@ -474,6 +567,8 @@ class _CpuPinnedSlab:
         self.N_micro = self.micro * self.T
         self.nb64 = (self.N_micro + 63) // 64
         self.nb32 = (self.N_micro + 31) // 32
+        self.nb16 = (self.N_micro + 15) // 16
+        self.nb128 = (self.N_micro + 127) // 128
 
         off = 0
         self.ids_off = off
@@ -481,7 +576,7 @@ class _CpuPinnedSlab:
         off = _align64(off + self.ids_nbytes)
 
         self.bounds_off = off
-        self.per_micro_bounds_i32 = 2 * self.nb64 + 3 * self.nb32
+        self.per_micro_bounds_i32 = bounds_slab_len_i32(self.N_micro)
         self.bounds_nbytes = self.n_micro * self.per_micro_bounds_i32 * 4
         off = _align64(off + self.bounds_nbytes)
 
@@ -608,27 +703,12 @@ class FastInklingLoader:
 
         var_cursor = 0
         metas: list[dict] = []
-        nb64 = slot.nb64
-        nb32 = slot.nb32
         N_micro = slot.N_micro
         for m_i in range(self.n_micro):
             ids_2d = slot.ids_np[m_i * self.micro : (m_i + 1) * self.micro]
             cu_np, mx = cu_seqlens_and_max_np(ids_2d, self.eos_id)
-            kv64, qh64 = block_bounds_from_cu_np(cu_np, N_micro, True, self.window, 64, 64)
-            kv32, qh32 = block_bounds_from_cu_np(cu_np, N_micro, True, self.window, 32, 32)
+            _pack_bounds_slab_np(cu_np, N_micro, self.window, out_row=slot.bounds_np[m_i])
             cu_u, cu_f, tot, far_mx = far_meta_from_cu_np(cu_np, rel_ext=self.rel_ext)
-
-            row = slot.bounds_np[m_i]
-            p0 = 0
-            row[p0 : p0 + nb64] = kv64
-            p0 += nb64
-            row[p0 : p0 + nb64] = qh64
-            p0 += nb64
-            row[p0 : p0 + nb32] = kv32
-            p0 += nb32
-            row[p0 : p0 + nb32] = qh32
-            p0 += nb32
-            row[p0 : p0 + nb32] = np.bitwise_and(kv32, np.int32(-64))
 
             cu_len = int(cu_np.shape[0])
             cu_off = var_cursor
@@ -716,17 +796,11 @@ class FastInklingLoader:
         )
         var_i32_gpu = gslot.buf[gslot.var_off : nbytes].view(torch.int32)
 
-        nb64 = gslot.nb64
-        nb32 = gslot.nb32
         N_micro = gslot.N_micro
         micro_cu_mx = []
         for m_i, m in enumerate(metas):
             row = bounds_all[m_i]
-            t_kv64 = row[0:nb64]
-            t_qh64 = row[nb64 : 2 * nb64]
-            t_kv32 = row[2 * nb64 : 2 * nb64 + nb32]
-            t_qh32 = row[2 * nb64 + nb32 : 2 * nb64 + 2 * nb32]
-            t_kv32_64 = row[2 * nb64 + 2 * nb32 : 2 * nb64 + 3 * nb32]
+            bounds_dict = _slice_bounds_slab_gpu(row, N_micro, self.window)
 
             cu_gpu = var_i32_gpu[m["cu_off"] : m["cu_off"] + m["cu_len"]]
             cu_u_gpu = (
@@ -740,15 +814,13 @@ class FastInklingLoader:
                 "N": N_micro,
                 "window": self.window,
                 "rel_ext": self.rel_ext,
-                "bounds": {
-                    (N_micro, True, self.window, 64, 64): (t_kv64, t_qh64),
-                    (N_micro, True, self.window, 32, 32): (t_kv32, t_qh32),
-                    (N_micro, True, self.window, 32, 64): (t_kv32_64, t_qh64),
-                },
+                "flat_bounds": row,
+                "bounds": bounds_dict,
                 "cu_u": cu_u_gpu,
                 "cu_f": cu_f_gpu,
                 "tot": m["tot"],
                 "far_mx": m["far_mx"],
+                "mx": int(m["mx"]),
             }
             micro_cu_mx.append((cu_gpu, m["mx"]))
 

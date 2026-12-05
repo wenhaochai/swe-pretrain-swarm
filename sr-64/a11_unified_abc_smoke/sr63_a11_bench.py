@@ -15,6 +15,7 @@ import copy
 import gc
 import json
 import os
+import sys
 import time
 
 import numpy as np
@@ -618,6 +619,13 @@ def run_shape_pair(
         if world > 1:
             dist.all_reduce(wall_dt, op=dist.ReduceOp.MAX)
 
+        loss_r0_np = loss_vec_r0.cpu().numpy()
+        loss_avg_np = loss_vec_avg.cpu().numpy()
+        wall_mean_val = float(wall_dt.item())
+        del losses_t, win_losses, loss_vec_r0, loss_vec_avg, evs, step_ms_local, step_ms_max, wall_dt
+        gc.collect()
+        torch.cuda.empty_cache()
+
         return {
             "steps_ran": steps_ran,
             "n_timed": n_timed,
@@ -625,12 +633,12 @@ def run_shape_pair(
             "mean_ms": float(np.mean(ms_np)),
             "p10_ms": float(np.percentile(ms_np, 10)),
             "p90_ms": float(np.percentile(ms_np, 90)),
-            "wall_mean_ms": float(wall_dt.item()),
+            "wall_mean_ms": wall_mean_val,
             "peak_mem_gb": peak_mem_gb,
             "capture_s": capture_s_max,
             "n_segments": n_segments,
-            "loss_r0": loss_vec_r0.cpu().numpy(),
-            "loss_avg": loss_vec_avg.cpu().numpy(),
+            "loss_r0": loss_r0_np,
+            "loss_avg": loss_avg_np,
             "folded_keys": folded_keys,
             "rank_state_keys": rank_state_keys,
         }
@@ -651,7 +659,29 @@ def run_shape_pair(
         cand_res2 = _run_arm(use_cuda_graphs=True)
         stock_res2 = _run_arm(use_cuda_graphs=False)
 
-    # Live DDP checkpoint save -> `load_rank_state_dict` resume -> eager vs graphed+PartA step-21 mode-switch check (`Rule 12(e)`)
+    if rank == 0:
+        print(
+            "SR63_A11_BENCH_ARMS "
+            + json.dumps(
+                {
+                    "shape": shape_name,
+                    "stock_medians_ms": [
+                        round(stock_res["median_ms"], 2),
+                        *([round(stock_res2["median_ms"], 2)] if stock_res2 is not None else []),
+                    ],
+                    "cand_medians_ms": [
+                        round(cand_res["median_ms"], 2),
+                        *([round(cand_res2["median_ms"], 2)] if cand_res2 is not None else []),
+                    ],
+                    "cand_capture_s": round(cand_res["capture_s"], 2),
+                    "stock_peak_mem_gb": round(stock_res["peak_mem_gb"], 2),
+                    "cand_peak_mem_gb": round(cand_res["peak_mem_gb"], 2),
+                }
+            ),
+            flush=True,
+        )
+
+    # Live DDP checkpoint save -> disk `torch.load` + `load_rank_state_dict` resume -> eager vs graphed+PartA step-21 mode-switch check (`Rule 12(e)`)
     def _verify_live_resume_switch() -> float:
         nonlocal mtp_opt
         CG.uninstall_graphed_trunk(model, opt)
@@ -664,6 +694,8 @@ def run_shape_pair(
         opt.reset_from_model()
         opt.zero_grads()
         model.train()
+        gc.collect()
+        torch.cuda.empty_cache()
         sample_pre_cu, _ = A11.build_preseed_cu_gpu(
             sample_ids_2d, eos_id=eos_id, window=mcfg["sliding_window_size"], rel_ext=mcfg["rel_extent"]
         )
@@ -675,19 +707,13 @@ def run_shape_pair(
         ld_r = _make_arm_loader(use_a11=True, start_step=19)
         try:
             ids_20, cats_20 = ld_r.next(device)
-            run_step(ids_20, cats_20, step_1idx=20, zero_lr=False)
+            l20, _, _ = run_step(ids_20, cats_20, step_1idx=20, zero_lr=False)
+            del l20
             torch.cuda.synchronize()
         finally:
             ld_r.stop()
         del ids_20, cats_20
-
-        ld_plain = _make_arm_loader(use_a11=False, start_step=20)
-        try:
-            ids_21_plain, cats_21_plain = ld_plain.next(device)
-            ids_21_plain = ids_21_plain.detach().clone()
-            cats_21_plain = cats_21_plain.detach().clone()
-        finally:
-            ld_plain.stop()
+        CG.uninstall_graphed_trunk(model, opt)
 
         def _to_cpu_tree(obj):
             if torch.is_tensor(obj):
@@ -708,10 +734,31 @@ def run_shape_pair(
             "w_act_tot", "head_act_pad", "adam_state",
             "swa_adam", "swa_late_adam", "ema_fast_adam", "ema_slow_adam",
         )
-        shared_obj = [{k: saved_rank_sd.get(k) for k in shared_keys} if rank == 0 else None]
+        os.makedirs(args.out, exist_ok=True)
+        tmp_shared_pt = os.path.join(args.out, f"_sr63_resume_shared_{shape_name}.pt")
+        save_err = 0
+        if rank == 0:
+            try:
+                torch.save({k: saved_rank_sd.get(k) for k in shared_keys}, tmp_shared_pt)
+            except Exception:
+                import traceback
+                traceback.print_exc(file=sys.stdout)
+                sys.stdout.flush()
+                save_err = 1
         if world > 1:
-            dist.broadcast_object_list(shared_obj, src=0)
-        saved_shared_sd = shared_obj[0]
+            err_t = torch.tensor([save_err], dtype=torch.int32, device=device)
+            dist.all_reduce(err_t, op=dist.ReduceOp.MAX)
+            if int(err_t.item()) != 0:
+                raise RuntimeError("rank 0 failed writing temporary resume checkpoint")
+            dist.barrier()
+        saved_shared_sd = torch.load(tmp_shared_pt, map_location="cpu", weights_only=False)
+        if world > 1:
+            dist.barrier()
+        if rank == 0:
+            try:
+                os.remove(tmp_shared_pt)
+            except OSError:
+                pass
 
         losses_21 = []
         for resume_graphed in (False, True):
@@ -727,6 +774,8 @@ def run_shape_pair(
             opt.load_rank_state_dict(copy.deepcopy(saved_rank_sd), copy.deepcopy(saved_shared_sd))
             opt.zero_grads()
             model.train()
+            gc.collect()
+            torch.cuda.empty_cache()
             if resume_graphed:
                 CG.install_graphed_trunk(
                     M, model, opt, N_micro=N_micro, eos_id=eos_id, sample_ids_1d=sample_ids_1d, sample_cu=sample_pre_cu
@@ -738,22 +787,31 @@ def run_shape_pair(
                     _seed_all(int(args.seed) + 21, rank, device)
                     l21, _, _ = run_step(ids_21_use, cats_21_use, step_1idx=21, zero_lr=False)
                     torch.cuda.synchronize()
+                    del ids_21_use, cats_21_use
                 finally:
                     ld_a11.stop()
             else:
-                _seed_all(int(args.seed) + 21, rank, device)
-                l21, _, _ = run_step(ids_21_plain, cats_21_plain, step_1idx=21, zero_lr=False)
-                torch.cuda.synchronize()
+                ld_plain = _make_arm_loader(use_a11=False, start_step=20)
+                try:
+                    ids_21_plain, cats_21_plain = ld_plain.next(device)
+                    _seed_all(int(args.seed) + 21, rank, device)
+                    l21, _, _ = run_step(ids_21_plain, cats_21_plain, step_1idx=21, zero_lr=False)
+                    torch.cuda.synchronize()
+                    del ids_21_plain, cats_21_plain
+                finally:
+                    ld_plain.stop()
             l21_avg = l21.detach().float().clone()
             if world > 1:
                 dist.all_reduce(l21_avg, op=dist.ReduceOp.AVG)
             losses_21.append(float(l21_avg.item()))
+            del l21, l21_avg
             if resume_graphed:
                 CG.uninstall_graphed_trunk(model, opt)
+            gc.collect()
+            torch.cuda.empty_cache()
         A11.ENABLED = False
         _clear_ia_bounds()
-        del saved_model_sd, saved_mtp_sd, saved_mtp_opt_sd, saved_rank_sd, saved_shared_sd, shared_obj
-        del ids_21_plain, cats_21_plain, sample_pre_cu
+        del saved_model_sd, saved_mtp_sd, saved_mtp_opt_sd, saved_rank_sd, saved_shared_sd, sample_pre_cu
         gc.collect()
         torch.cuda.empty_cache()
         return abs(losses_21[0] - losses_21[1])

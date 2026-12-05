@@ -107,9 +107,17 @@ class _RefInklingLoader:
 
 
 def verify_cu_and_bounds(device: torch.device):
+    assert len(A11.ACTIVE_BAND_TILES) == 6, f"Expected 6 active band tiles, got {A11.ACTIVE_BAND_TILES}"
     rng = np.random.default_rng(20261204)
     eos_id = 32758
     is_interp = os.environ.get("TRITON_INTERPRET") == "1"
+    # Verify Area A12 `_a12_single_doc` hook in `M.build_doc_meta` matches `_build_doc_meta_ref` bit-for-bit
+    cu_1doc = torch.tensor([0, 4096], dtype=torch.int32, device=device)
+    cu_1doc._a12_single_doc = True
+    m_a12 = M.build_doc_meta(cu_1doc, 4096, 2048, 0.25)
+    m_a12_ref = M._build_doc_meta_ref(torch.tensor([0, 4096], dtype=torch.int32, device=device), 4096, 2048, 0.25)
+    for t_a12, t_ref in zip(m_a12, m_a12_ref):
+        assert torch.allclose(t_a12.float(), t_ref.float(), atol=2e-7, rtol=0.0)
     shapes = [
         (1, 0),
         (1, 1),
@@ -162,7 +170,10 @@ def verify_cu_and_bounds(device: torch.device):
             assert torch.equal(s2_ref, s2_f), f"same2 mismatch ({B},{T},{mode})"
             assert torch.equal(s3_ref, s3_f), f"same3 mismatch ({B},{T},{mode})"
             max_ls_err = float((ls_ref - ls_f).abs().max().item())
-            assert max_ls_err <= 2e-7, f"log_scale diff {max_ls_err} > 2e-7 ({B},{T},{mode})"
+            if device.type == "cuda" and not is_interp:
+                assert max_ls_err == 0.0, f"CUDA SM90 PTX log_scale expected 0.0 ULP, got {max_ls_err} ({B},{T},{mode})"
+            else:
+                assert max_ls_err <= 2e-7, f"log_scale diff {max_ls_err} > 2e-7 ({B},{T},{mode})"
 
             with torch.inference_mode():
                 cu_inf = cu_ref.clone()
@@ -187,6 +198,8 @@ def verify_cu_and_bounds(device: torch.device):
                     if is_sl:
                         cu_ps = cu_ref.clone()
                         A11.attach_preseed_from_cu_np(cu_np, cu_ps, N, window=win, rel_ext=win)
+                        assert cu_ps._a11_preseed["flat_bounds"].numel() == A11.bounds_slab_len_i32(N)
+                        assert len(cu_ps._a11_preseed["bounds"]) == len(A11.ACTIVE_BAND_TILES)
                         for BM, BN in A11.ACTIVE_BAND_TILES:
                             IAF._BOUNDS_CACHE.clear()
                             kv_ref, qh_ref = IAF._block_bounds(ds_ref, de_ref, N, True, win, BM, BN)

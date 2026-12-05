@@ -514,8 +514,25 @@ def test_cross_area_composability():
         assert nf >= 4
         assert os.path.isfile(os.path.join(judge_tc, "import_time.cubin"))
         assert os.path.isfile(os.path.join(judge_tc, khash, "a12_score.cubin"))
-        assert not os.path.exists(os.path.join(judge_tc, "launcher.so"))
+        if SC._target_allows_exec(judge_tc):
+            assert os.path.isfile(os.path.join(judge_tc, "launcher.so"))
+            assert (os.stat(os.path.join(judge_tc, "launcher.so")).st_mode & 0o777) == 0o755
+        else:
+            assert not os.path.exists(os.path.join(judge_tc, "launcher.so"))
         assert (os.stat(judge_tc).st_mode & 0o777) == 0o755
+        # Also verify simulated `ST_NOEXEC` target mount skips `.so` while seeding `.cubin` + rewritten `__grp__`
+        judge_tc_noexec = os.path.join(td, "judge_triton_noexec")
+        orig_allows_exec = SC._target_allows_exec
+        try:
+            SC._ORIG_TRITON_CACHE_DIR = judge_tc_noexec
+            SC._target_allows_exec = lambda _p: False
+            nf_ne, _ = SC.seed_back_to_harness_cache(extra_src_dirs=[a12_pw])
+            assert nf_ne >= 3
+            assert os.path.isfile(os.path.join(judge_tc_noexec, khash, "a12_score.cubin"))
+            assert not os.path.exists(os.path.join(judge_tc_noexec, "launcher.so"))
+        finally:
+            SC._target_allows_exec = orig_allows_exec
+            SC._ORIG_TRITON_CACHE_DIR = judge_tc
         # Simulate `train.py` exiting (`atexit` deleting `/dev/shm` + `pw_root`), then `nanotb.score` probing Triton cache
         shutil.rmtree(a12_pw)
         shutil.rmtree(jit_root)
@@ -587,6 +604,48 @@ def test_cross_area_composability():
         assert fake_ia_r5._WS_PROBE[(5, 8, 2, 16, 128, 128, 1)] == ({(2, 240)}, "rc=0 ok")
         assert fake_sr20._FWD_PLAN_CACHE[("inplace_fwd", 65536)] == (True, 16, "b1_4d")
         assert fake_sr20._BWD_PLAN_CACHE[("inplace_bwd", 65536)] == (True, 8, "varlen_b1")
+
+        # 3. Area A3 `preselect_gl_state_rank0` signature-aware `cu_seqlens` / `max_seqlen` + Area A9 `_drain_opt_async`
+        import model as _M_test
+        seen_a3_kwargs = {}
+        def _fake_attn_fused(q, k, v, r, p_w, sinks, doc_start, doc_end, b_sl, b_win, r_ext, cu_seqlens=None, max_seqlen=0):
+            seen_a3_kwargs["cu_seqlens"] = cu_seqlens
+            seen_a3_kwargs["max_seqlen"] = max_seqlen
+            fake_ia._GL_STATE[("fwd", True, 64, 64, (16, 128))] = _a2_fwd_sr19
+            return (q.sum() + k.sum() + v.sum() + r.sum() + p_w.sum() + sinks.sum()) * 0.0 + q
+        fake_ia._GL_STATE = {}
+        fake_ia.inkling_attn_fused = _fake_attn_fused
+
+        class _FakeBlk:
+            is_sliding = False
+            window = 128
+            rel_ext = 64
+            rel_proj = torch.nn.Linear(16, 4, bias=False)
+
+        class _FakeModel:
+            layers = [_FakeBlk()]
+
+        mb_ids_test = torch.tensor([[1, 2, 7, 3, 4, 5, 6, 8]], dtype=torch.long)
+        mcfg_test = {"heads": 4, "kv_heads": 2, "head_dim": 64, "d_rel": 16, "eos_id": 7}
+        out_gl = SC.preselect_gl_state_rank0(
+            fake_ia, _FakeModel(), _M_test, mb_ids_test, mcfg_test, torch.device("cpu"), _force_cpu_dryrun=True,
+        )
+        assert seen_a3_kwargs["cu_seqlens"] is not None and seen_a3_kwargs["max_seqlen"] == 5
+        assert out_gl == {("fwd", True, 64, 64, (16, 128)): "_band_fwd_sr19_tma_ss_pipe_lag80_gqa4_w4"}
+
+        drain_order = []
+        class _FakeAG:
+            def finish_all(self):
+                drain_order.append("finish_all")
+        class _FakeZ1:
+            def wait_all_gather(self):
+                drain_order.append("wait_all_gather")
+        class _FakeOpt:
+            use_zero1_adam = True
+            _ag_engine = _FakeAG()
+            zero1_adam = _FakeZ1()
+        SC._drain_opt_async(_FakeOpt(), torch.device("cpu"))
+        assert drain_order == ["finish_all", "wait_all_gather"]
     finally:
         SC._ORIG_TRITON_CACHE_DIR = saved_orig_tc
         SC._ACTIVE_JIT_ENV.clear()

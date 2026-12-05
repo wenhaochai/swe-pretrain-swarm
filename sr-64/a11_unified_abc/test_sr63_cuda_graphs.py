@@ -282,6 +282,7 @@ def test_compiled_donated_buffers_cpu() -> None:
             (6, 64, False),   # K = 1
             (12, 64, False),  # K = 2 (multiple normed_blocks across segments!)
             (18, 128, True),  # K = 3 + split act_ckpt
+            (24, 128, True),  # K = 4 (1.2B-equivalent 24L geometry) + zero-copy segment outputs
         ):
             cfg = _make_test_cfg(
                 layers=layers,
@@ -311,7 +312,7 @@ def test_compiled_donated_buffers_cpu() -> None:
             m_cg.hidden(sample_ids, sample_cu, sample_mx).sum().backward()
             opt_cg.zero_grads()
 
-            CG.install_graphed_trunk(
+            eng = CG.install_graphed_trunk(
                 M,
                 m_cg,
                 opt_cg,
@@ -321,6 +322,14 @@ def test_compiled_donated_buffers_cpu() -> None:
                 sample_cu=sample_cu,
                 _dryrun_cpu_capture=True,
             )
+            assert getattr(M, "USE_CUDA_GRAPHS", False) is True
+            # Verify zero-copy inter-segment static buffer sharing (`seg[j+1].static_inputs[1:]` views `seg[0..j].static_outputs`)
+            for j in range(len(eng.segments) - 1):
+                nxt_in = eng.segments[j + 1].static_inputs
+                assert nxt_in[1].data_ptr() == eng.segments[j].static_outputs[5].data_ptr()
+                assert nxt_in[2].data_ptr() == eng.segments[j].static_outputs[6].data_ptr()
+                exp_nbs_ptrs = [t.data_ptr() for s in eng.segments[: j + 1] for t in s.static_outputs[7:]]
+                assert [t.data_ptr() for t in nxt_in[3:]] == exp_nbs_ptrs
 
             opt_ref.zero_grads()
             opt_cg.zero_grads()
@@ -343,6 +352,7 @@ def test_compiled_donated_buffers_cpu() -> None:
             assert max_h_diff <= 1e-5, f"CPU full capture {layers}L hidden diff {max_h_diff}"
             assert max_g_diff <= 5e-5, f"CPU full capture {layers}L grad diff {max_g_diff}"
             CG.uninstall_graphed_trunk(m_cg, opt_cg)
+            assert getattr(M, "USE_CUDA_GRAPHS", True) is False
     finally:
         (
             M._MLP_POST_NORMED,
@@ -694,17 +704,126 @@ def test_a5_a6_and_tuple_cu_compat_cpu() -> None:
             delattr(M, "G8_ACCUM")
 
 
+def test_a9_zero1_adam_and_ag_engine_compat_cpu() -> None:
+    """Verify Area A9 (`ZeRO1AdamController` + `_ag_engine` Head-Last overlap) + Area A3 (`_a3_far_inplace`) + Area A10 (`sac_full_attn_pre/post`)."""
+    import types
+
+    device = torch.device("cpu")
+    cfg = _make_test_cfg(layers=6, hidden=64, inter=96, heads=4, kv_heads=2, head_dim=64, act_ckpt=True, seq_len=128)
+    N_micro = 2 * 128
+    m_cg = M.Inkling2Mini(cfg).to(device=device, dtype=torch.float32)
+    m_cg.init_weights(seed=91)
+    opt_cg = OZ.ShardedInklingMuonH(m_cg, rank=0, world=1, horizon_b2=True, mom_warm_steps=10)
+
+    # 1. Mock Area A9 `ZeRO1AdamController` (`opt.use_zero1_adam` + `opt.zero1_adam`) and `_ag_engine` (`wait_trunk` leaving `_pending_head` intact)
+    emb_g = torch.zeros_like(opt_cg.emb, dtype=torch.float32)
+    non2d_gs = [torch.zeros_like(p, dtype=torch.float32) for p in opt_cg.non_2d]
+    trunk_waits = [0]
+
+    class _MockZ1:
+        emb_g_view = emb_g
+        _non2d_grad_views = non2d_gs
+
+        @staticmethod
+        def zero_grads():
+            emb_g.zero_()
+            for g in non2d_gs:
+                g.zero_()
+
+    class _MockAG:
+        def __init__(self):
+            self._pending_b0 = True
+            self._pending_head = True
+
+        def wait_b2(self):
+            pass
+
+        def wait_b1(self):
+            pass
+
+        def wait_b0(self):
+            trunk_waits[0] += 1
+            self._pending_b0 = False
+
+        def wait_b0_l0(self):
+            pass
+
+        def wait_b0_rest(self):
+            pass
+
+    opt_cg.use_zero1_adam = True
+    opt_cg.zero1_adam = _MockZ1()
+    ag = _MockAG()
+    opt_cg._ag_engine = ag
+
+    # 2. Mock Area A10 `sr43_sac_ckpt` (`sac_full_attn_pre` / `sac_full_attn_post`) via `inkling_ckpt._resolve_plan`
+    for li, blk in enumerate(m_cg.layers):
+        blk.layer_idx = li
+    sac_hits = [0, 0]
+    fake_sac = types.ModuleType("sr43_sac_ckpt")
+
+    def _sac_pre(M_mod, blk, hidden_states, normed_blocks, msg_g, meta, mode="sac_full"):
+        sac_hits[0] += 1
+        return inkling_ckpt._pre(M_mod, blk, hidden_states, normed_blocks, msg_g, meta)
+
+    def _sac_post(M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, msg_g, meta, mode="sac_full"):
+        sac_hits[1] += 1
+        return inkling_ckpt._post(M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, msg_g, meta)
+
+    fake_sac.sac_full_attn_pre = _sac_pre
+    fake_sac.sac_full_attn_post = _sac_post
+    saved_sac = sys.modules.get("sr43_sac_ckpt")
+    sys.modules["sr43_sac_ckpt"] = fake_sac
+    had_rp = hasattr(inkling_ckpt, "_resolve_plan")
+    old_rp = getattr(inkling_ckpt, "_resolve_plan", None)
+    plan_list = ["sac_full" if not blk.is_sliding else "ckpt" for blk in m_cg.layers]
+    inkling_ckpt._resolve_plan = lambda *_a, **_k: plan_list
+
+    try:
+        s_ids, s_cu, s_mx = _sample_varlen_batch(2, 128, cfg["vocab"], cfg["eos_id"], seed=701, device=device)
+        eng = CG.install_graphed_trunk(
+            M, m_cg, opt_cg, N_micro=N_micro, eos_id=cfg["eos_id"],
+            sample_ids_1d=s_ids, sample_cu=s_cu, warmup_iters=1, _dryrun_cpu_capture=True,
+        )
+        assert opt_cg.emb.grad is not None and opt_cg.emb.grad.data_ptr() == emb_g.data_ptr()
+        assert trunk_waits[0] >= 1 and ag._pending_b0 is False and ag._pending_head is True
+        assert sac_hits[0] >= 1 and sac_hits[1] >= 1
+
+        # Verify Area A3 `_a3_far_inplace` passthrough via `meta_full[8]`
+        ag._pending_b0 = True
+        s_cu_a3 = s_cu.clone()
+        s_cu_a3._a3_far_inplace = True
+        opt_cg.zero_grads()
+        h = eng.run_hidden(s_ids, s_cu_a3, s_mx)
+        assert ag._pending_b0 is False and ag._pending_head is True
+        h.sum().backward()
+        assert float(emb_g.abs().max().item()) > 0.0
+        CG.uninstall_graphed_trunk(m_cg, opt_cg)
+        assert not getattr(opt_cg, "_sr63_patched_zero_grads", False)
+    finally:
+        if saved_sac is None:
+            sys.modules.pop("sr43_sac_ckpt", None)
+        else:
+            sys.modules["sr43_sac_ckpt"] = saved_sac
+        if had_rp:
+            inkling_ckpt._resolve_plan = old_rp
+        elif hasattr(inkling_ckpt, "_resolve_plan"):
+            delattr(inkling_ckpt, "_resolve_plan")
+
+
 if __name__ == "__main__":
     test_static_trunk_meta_bit_exact(torch.device("cpu"))
     print("[PASS] test_static_trunk_meta_bit_exact (CPU, 0.0 ULP)")
     test_fp32_super_segments_fwd_bwd_and_ckpt_resume()
     print("[PASS] test_fp32_super_segments_fwd_bwd_and_ckpt_resume (K=0..4, hd=64/128, ckpt=0/1, n_micro=1/2, inference_mode, ckpt keys & resume)")
     test_compiled_donated_buffers_cpu()
-    print("[PASS] test_compiled_donated_buffers_cpu (AOTAutograd donated_buffer=True, act_ckpt=0/1)")
+    print("[PASS] test_compiled_donated_buffers_cpu (AOTAutograd donated_buffer=True, K=0..4, zero-copy views, act_ckpt=0/1)")
     test_post_accumulate_hooks_and_a10_dispatch_cpu()
     print("[PASS] test_post_accumulate_hooks_and_a10_dispatch_cpu (Area A8/A9 post_accumulate_grad_hooks + Area A10 dispatch_block)")
     test_a5_a6_and_tuple_cu_compat_cpu()
     print("[PASS] test_a5_a6_and_tuple_cu_compat_cpu (Area A5 _SR37/_G8_LIVE + Area A6 _A6_MLP cache refresh + tuple sample_cu)")
+    test_a9_zero1_adam_and_ag_engine_compat_cpu()
+    print("[PASS] test_a9_zero1_adam_and_ag_engine_compat_cpu (Area A9 ZeRO1Adam/AG Head-Last + Area A3 _a3_far_inplace + Area A10 sac_full_attn)")
     if torch.cuda.is_available():
         res = verify_gpu_quick(torch.device("cuda", 0))
         print("[PASS] verify_gpu_quick:", res)

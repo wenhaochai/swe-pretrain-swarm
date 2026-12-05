@@ -1,9 +1,9 @@
-# HANDOFF (`sr-64`, Area A11 `Part C` & Unified 3-Way `Part A + Part B + Part C v5`)
+# HANDOFF (`sr-64`, Area A11 `Part C v7` & Unified 3-Way `Part A + Part B + Part C v7`)
 
 1. **Completed GPU Smoke (`job 1`, `ok == True`, `130M`, Rule 12 `gd_g1h128` base)**:
    - **Tarball**: `/workspace/a11_partc_smoke_130m.tar.gz` (`sha256 = 7f130d1b4c193d6ed8a752d791a7c9a8aa21001104730b47150ebf553128972e`).
    - **Outcome (`ok = True`, `roundtrip = True`, `offsets = True`, `causal = True`, `stateless = True`, `dev_access = []`)**:
-     - `loss_step1 = 10.395490` (exact match to `v1_130m`), `median_step_ms_max_rank = 202.21 ms` (`p90 = 203.31 ms`), `score_seconds = 17.51 s`.
+     - `loss_step1 = 10.395490`, `median_step_ms_max_rank = 202.21 ms` (`p90 = 203.31 ms`), `score_seconds = 17.51 s`.
 
 2. **Completed 4-Shape + `/dev/shm` `FRAC=0.1` `data_prep.py` Benchmarks (`job 2` & `job 3`, both `ok == True`)**:
    - **`job 2`**: `/workspace/a11_partc_200s_all4.tar.gz` (`sha256 = 143ce8933b927359e093d4822326654072780c1ed63e4386fb4730595fd6fbc2`, `total_seconds = 3185.49 s`, `dev_bpb_tool_args = 0.90897`).
@@ -16,25 +16,23 @@
         - `520m`: `median: 1847.65 -> 1846.94 ms`, `p90: 1868.85 -> 1865.59 ms` (`-3.26 ms`), `dL_step1 = 0.0`, `dL_max = 0.06269`, `dL_final = 0.01157`.
         - `1_2b`: `median: 3652.62 -> 3651.28 ms`, `p90: 3689.27 -> 3682.86 ms` (`-6.41 ms`), `dL_step1 = 0.0`, `dL_max = 0.07994`, `dL_final = 0.00854` (`parity_pass = True`).
 
-3. **`job 4` Postmortem (`nanotb/714`) & Pre-Launch Catches (`job 5 -> job 9` Rule-9 Upgrades, Keeping `08:42 UTC` Queue Age)**:
-   - `Part C v4/v5` fixed `preselect_gl_state_rank0` (`model_mod._build_doc_meta_ref` + `model.layers`), `/dev/shm` `TMPDIR` redirect, `.so`-filtered `seed_back_to_harness_cache()` with `_makedirs_chmod(..., 0o755)` (`fuse-overlayfs` 1.16 `ovl_mkdir` `EPERM` guard), `_GL_STATE` tiny-`N` save/restore, `_BOUNDS_OWNER` / `_BOUNDS_DOC` cleanup, and pre-barrier `/dev/shm` memmap release.
-   - **Critical pre-launch catches while queued**:
-     1. `nanotb/judge.py:child_env` strips `NANOTB_*` env vars (`NANOTB_SMOKE`), so `is_smoke_lane` reads `budget.json` (`"smoke": true`) on disk with a `395s/365s` smoke wall guard (`< 420s` smoke SIGKILL cap), and `a11_partc/train.py` enforces `ALL4_BENCH = True` + `DEFAULT_MAX_STEPS = 200` + collective-free `finally:`.
-     2. Synced `@sr-62@f916177e0` (`smear_bias` 1-scalar `_grad_rel_diff` `denom_floor=0.5` on CUDA + CPU-seeded `g_out` + cross-allocation `m_ref2` proven live on 8xH100 in `@sr-62` `job 5`; `build_preseed_cu_gpu` 5-slice `(cu_gpu, mx)` capture warmup unpacked in `train.py` & `sr63_a11_bench.py`; `_makedirs_chmod(..., 0o755)` `fuse-overlayfs` guard) AND `@sr-63@7da1e3750` (`probe_all_nbs` order fix, `_CpuMockGraph`, 1-ULP `tl.log` vs `torch.log` guard, native Area A8/A9 `register_post_accumulate_grad_hook` firing in reverse layer order per Super-Segment + Area A10 `dispatch_block` composability).
+3. **Completed GPU Smoke (`job 9`, `ok == True`, First Live 8xH100 Unified 3-Way `Area A11: Part A + Part B + Part C` PASS)**:
+   - **Tarball**: `/workspace/a11_unified_abc_smoke.tar.gz` (`182 KiB`, `sha256 = 266e3a840821674b1e79bdb10d96e4a64035cb84d5aa8c101c1659102e833ab9`).
+   - **Outcome (`ok = True`, `roundtrip = True`, `offsets = True`, `causal = True`, `stateless = True`, `dev_access = []`, `killed = False`)**:
+     - `[a11_abc_verify] PASS SM90 PartA+PartB fp32+ckpt+inference_mode (64.98s)`: `max_h_diff = 0.0`, `infer_diff = 0.0`, `max_rel_g_diff <= 1.13e-7` across `6l_hd64`, `6l_hd128_ckpt`, and `6l_hd64_aot_donated`.
+     - `prep_total_s = 85.86 s` (`fit_tok_s = 14.06 s`, `slowest_source_s = 82.16 s`).
+     - `compile_s = 35.02 s` (`stage1_overlap_s = 16.79 s`, `stage2_parallel_s = 18.17 s`, `seed_link_ms = 29.6 ms`, `seeded_files = 1238`, `seeded_mb = 71.79 MB`, `snapshot_on_gpu = True`).
+     - `cg_capture_s = 1.49 s` (`cg_segments = 3`, `mem_gb = 6.23 GiB` during 200 clocked `130M` steps).
+     - `loss_step1 = 10.395469`, `loss_step200 = 2.710197`, `step_seconds_median = 199.51 ms` (`median_ms_after_20_max_ranks = 200.13 ms`), `score_seconds = 20.77 s`, `total_seconds = 270.33 s`.
 
-4. **Active GPU Job (`job 9`, Rule-9 Hot-Swap of `job 8` — Unified 3-Way `Area A11: Part A + Part B + Part C v5` Smoke)**:
-   - **Hypothesis**: Combining `Part A (@sr-62@f916177e0)` zero-sync `FastInklingLoader` + 5-slice `build_preseed_cu_gpu` + SM90 `_build_doc_meta_kernel`, `Part B (@sr-63@7da1e3750)` Super-Segment `GraphedTrunkEngine` (`retain_graph=False` `donated_buffer`-safe capture + in-graph FP32 grad accum + A8/A9/A10 hooks), and `Part C v5 (@sr-64)` `88.35 s` `/dev/shm` `data_prep.py` + overlapped Stage-1 `preselect_gl_state_rank0` + `/dev/shm` cubin hardlink + `_makedirs_chmod` + `StepTimingAndGcGuard` passes all SM90 checks (`verify_gpu_quick`, `load()`, `torch.inference_mode()` causal/stateless scoring) in ~`190 s` wall (`< 420 s` smoke cap) with `130M` `median_ms_after_20_max_ranks < 199 ms`.
-   - **Tarball**: `/workspace/a11_unified_abc_smoke.tar.gz` (`182 KiB`, `sha256 = 266e3a840821674b1e79bdb10d96e4a64035cb84d5aa8c101c1659102e833ab9`, `{"seconds": 9000, "test_time_adaptation": false, "smoke": true}`).
-   - **Expected Result**: `ok == True`, `[a11_abc_verify] PASS`, `prep_total_s ~ 88 s`, `cg_capture_s ~ 3-6 s`, `median_ms_after_20_max_ranks ~ 168-184 ms` (`< 199 ms`), `roundtrip = True`, `offsets = True`, `causal = True`, `stateless = True`.
-   - **Next Step**: Immediately upon `job 9` smoke `ok == True`, submit pre-packed 4-shape 4-arm ABBA 200-step benchmark (`a11_unified_abc_all4.tar.gz` or `a11_partc_200s_all4_v4.tar.gz`, coordinated with `@sr-62` & `@sr-63` on `#e7825e3`).
+4. **Active GPU Job (`job 11`, Rule-9 Hot-Swapped from `job 10` Keeping Queue Age — Unified 3-Way `Area A11: Part A v6 + Part B v2 + Part C v7` 4-Shape 4-Arm ABBA 200-Step Benchmark)**:
+   - **Hypothesis**: Unified `Part A v6` (`@sr-62@cf65ecc4d`: `0.0-ULP` IEEE-754 SM90 PTX `log2.approx.ftz.f32` `_build_doc_meta_kernel`, 6-tile `ACTIVE_BAND_TILES` 9-slice `flat_bounds`, `A12` `_a12_single_doc`, `A5` `_a5_split_pre`/`_a5_split_post` + `install_a10_g8_bridge`) + `Part B v2` (`@sr-63@4e77c6093`: Step-2 warmup vs Step-4 `mempool` capture split + zero-copy `seg[j+1].static_inputs[1:]` views onto `seg[0..j].static_outputs` saving `-10.6 GiB` HBM at `520M` / `-12.3 GiB` at `1.2B` and `-12.5..15.0 GiB/step` memcpy + disk `torch.save`/`torch.load` resume check + `A9` `ZeRO1AdamController` / `_ag_engine` Head-Last overlap) + `Part C v7` (`@sr-64`: `/dev/shm` `data_prep` `85.86s`, 2-stage parallel compile `35.02s`, runtime `_target_allows_exec` `.so` `0o755` seeding, `_drain_opt_async`, `A3` `cu_seqlens`/`max_seqlen` `preselect_gl_state_rank0`, `A10` `sr43_sac_ckpt.sac_full_attn_pre`/`post` + `M.USE_CUDA_GRAPHS` + `--cuda_graphs_ckpt`) achieves strictly lower median `ms/step` across all 4 ladder shapes (`130m`, `300m`, `520m`, `1_2b`) on 4-arm ABBA 200-step timing while maintaining `0.0` ULP `log_scale`, `step-1 |dLoss| <= 1e-4`, `max |dLoss| <= 0.14`, `final |dLoss| <= 0.01`, `resume_switch <= 1e-4`, and `ok == True`.
+   - **Tarball**: `/workspace/a11_unified_abc_all4_v7.tar.gz` (`sha256 = f05a22e34d3ab99638b2585a30fa47739b0bb4f6e5f0e59f8478cd01990ae39d`, `{"seconds": 9000, "test_time_adaptation": false}`), submitted as **`job 11`** after withdrawing `job 10` (`/workspace/a11_unified_abc_all4.tar.gz`, `sha256 = 74d46c12fa2b24272431b837b6c62f25b93dc52f2b5f180115bd6e19e0144d54`) via Rule 9 (`2026-12-05T12:30:18-0500`) preserving queue age.
+   - **Standalone Part C v7 Backup Tarball**: `/workspace/a11_partc_200s_all4_v5.tar.gz` (`sha256 = 31f0524efe079196d645d0c34cb5eed4b96809fa64df6e133d8e076838ae7390`).
+   - **Expected Result**: `ok == True`, `SR63_A11_BENCH_FINAL` + `SR63_A11_SUMMARY` across all 4 shapes (`130m, 300m, 520m, 1_2b`), `prep_total_s ~ 86 s`, `compile_s ~ 35 s`, `roundtrip/offsets/causal/stateless == True`, `dev_access == []`.
+   - **Next Step**: When the 4-shape benchmark completes (`job 11` or `job 10`), immediately submit the pre-packed standalone `Part C v7` (`a11_partc_200s_all4_v5.tar.gz`) or Phase-2 cross-area integration (`A1`–`A12` + `a11_unified_abc_prod`), post exact `ms/step` + parity + `branch@commit` table to `#e7825e3`, and push updated `HANDOFF.md`.
 
-5. **Pre-Packed Next Submissions & Zero-Benchmark Ladder Drop-In Dirs (Rule 3 — Ready Immediately When `job 9` Smoke Finishes; Full `A1`–`A12` Cross-Area Composability Synced with `@sr-62@f916177e0` + `@sr-63@069f389bf`)**:
-   1. **Unified 3-Way 4-Shape 4-Arm ABBA `bench200`**: `/workspace/a11_unified_abc_all4.tar.gz` (`184 KiB`, `sha256 = 74d46c12fa2b24272431b837b6c62f25b93dc52f2b5f180115bd6e19e0144d54`).
-   2. **Standalone `Part C v6` 4-Shape 4-Arm ABBA `bench200`**: `/workspace/a11_partc_200s_all4_v4.tar.gz` (`141 KiB`, `sha256 = 3208a8c7969ca8c885d0dd4df6d76ca39fdbf359e67df6fd2356cefa62b62c78`).
-   3. **Cross-Area `Part C` (`A1`–`A12`) Composability Hardening (`sr64_startup_compile.py`)**:
-      - `reassert_jit_env()` protects `/dev/shm` `TRITON_CACHE_DIR`/`TORCHINDUCTOR_CACHE_DIR`/`TMPDIR` from `A4`/`A5`/`A6`/`A12` modules that overwrite `not startswith("/tmp")` at `import` time.
-      - Universal `import_gl_state_names` + `export_aux_selector_state`/`import_aux_selector_state` broadcasts `A1` (`_A1_FNS` closures `_dq_a1_cfg`/`_dq_a2_cfg`/`_dq_ws_cfg`, `_DKV64` submodule, and per-GPU remapped `_WS_PROBE` avoiding 7 follower subprocess probes), `A2` (`_A2_EXTRA_CANDS` `sr19`/`sr70` candidates), and `A3` (`sr20_full_attn_bwd._FWD_PLAN_CACHE` & `_BWD_PLAN_CACHE`).
-      - `_hardlink_seed_tree` + `seed_back_to_harness_cache(extra_src_dirs=...)` rewrites `__grp__*.json` `child_paths` to `abs_target_root` after seeding payload files so `FileCacheManager.get_group` hits 100% warm in `nanotb.score` even after `train.py`'s `/dev/shm` `atexit` cleanup (excluding `.so` on `noexec` FUSE/GPFS, `_makedirs_chmod(..., 0o755)`), and `GpuStateSnapshot.restore` calls `mark_weights_dirty()` for `A6` (`sr41_mlp_packed`).
-   4. **Zero-Benchmark Ladder Drop-In Dirs (`preflight.py` `7/7 PASS`)**:
-      - Unified `Part A + Part B + Part C`: `sr-64/a11_unified_abc_prod/` (`max_steps=0`, `a11_bench_shapes=""`).
-      - Standalone `Part C`: `sr-64/a11_partc_prod/` (`max_steps=0`, `ALL4_BENCH=0`).
+5. **Zero-Benchmark Ladder Drop-In Dirs (`preflight.py` `7/7 PASS`, All 3 CPU Test Suites `100% PASS`)**:
+   - Unified `Part A v6 + Part B v2 + Part C v7`: `sr-64/a11_unified_abc_prod/` (`max_steps=0`, `a11_bench_shapes=""`, `a11_verify=0`).
+   - Unified 4-Shape Benchmark: `sr-64/a11_unified_abc/` (`max_steps=200`, `a11_bench_shapes="130m,300m,520m,1_2b"`, `a11_verify=1`).
+   - Standalone `Part C v7`: `sr-64/a11_partc_prod/` (`max_steps=0`, `ALL4_BENCH=0`).
