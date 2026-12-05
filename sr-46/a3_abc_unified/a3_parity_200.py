@@ -534,8 +534,11 @@ def run_trial(
     fwd_plans_cur = (
         {
             f"s{int(k[6])}m{k[8]}": [int(v[0]), int(v[1]), str(v[2])]
-            for k, v in _SR20._FWD_PLAN_CACHE.items()
-            if len(k) >= 9 and int(k[2]) == h_cur and int(k[4]) == hd_cur
+            for k, v in sorted(
+                (kv for kv in _SR20._FWD_PLAN_CACHE.items() if len(kv[0]) >= 9 and int(kv[0][2]) == h_cur and int(kv[0][4]) == hd_cur),
+                key=lambda kv: (int(kv[0][6]), int(kv[0][8])),
+                reverse=True,
+            )[:4]
         }
         if partc_on
         else {}
@@ -543,8 +546,11 @@ def run_trial(
     bwd_plans_cur = (
         {
             f"s{int(k[6])}m{k[7]}": [int(v[0]), int(v[1]), str(v[2])]
-            for k, v in _SR20._BWD_PLAN_CACHE.items()
-            if len(k) >= 8 and int(k[2]) == h_cur and int(k[4]) == hd_cur
+            for k, v in sorted(
+                (kv for kv in _SR20._BWD_PLAN_CACHE.items() if len(kv[0]) >= 8 and int(kv[0][2]) == h_cur and int(kv[0][4]) == hd_cur),
+                key=lambda kv: (int(kv[0][6]), int(kv[0][7])),
+                reverse=True,
+            )[:4]
         }
         if partc_on
         else {}
@@ -702,5 +708,54 @@ def run_preclock_suite(
     return records
 
 
+def _compact_cmp(c: dict | None) -> dict | None:
+    if not isinstance(c, dict):
+        return c
+    return {k: v for k, v in c.items() if k != "speedup_pct"}
+
+
+def _compact_rec(r: dict) -> dict:
+    drop = {
+        "steps", "warmup_steps_skipped", "far_inplace", "a3_partb", "a3_partc",
+        "loss_step50", "loss_step100", "vs_g1_base_2",
+    }
+    out = {}
+    for k, v in r.items():
+        if k in drop:
+            continue
+        if k in ("fwd_plans", "bwd_plans") and not v:
+            continue
+        if k in ("vs_g1_base", "vs_part_a", "vs_part_ab", "vs_abba_mean"):
+            v = _compact_cmp(v)
+        elif k == "abba_summary" and isinstance(v, dict):
+            v = {
+                "abba_base_med_ms": v.get("abba_base_med_ms"),
+                "base_self_spread": _compact_cmp(v.get("base_self_spread")),
+            }
+        out[k] = v
+    return out
+
+
 def lines(records: list[dict]) -> list[str]:
-    return ["A3_200STEP " + json.dumps(r, separators=(",", ":")) for r in records]
+    out = ["A3_200STEP " + json.dumps(_compact_rec(r), separators=(",", ":")) for r in records]
+    by_sz: dict[str, dict[str, dict]] = {}
+    for r in records:
+        by_sz.setdefault(str(r.get("size", "")), {})[str(r.get("mode", ""))] = r
+    for sz in ("130m", "300m", "520m", "1_2b"):
+        m = by_sz.get(sz)
+        if not m:
+            continue
+        row: dict = {"size": sz}
+        for mn in ("g1_base", "part_ab", "part_abc", "g1_base_2"):
+            if mn in m:
+                row[mn] = {"ms": m[mn].get("med_ms"), "mem": m[mn].get("peak_mem_gb")}
+        if "part_abc" in m:
+            row["abc_vs_g1"] = _compact_cmp(m["part_abc"].get("vs_g1_base"))
+            if "vs_part_ab" in m["part_abc"]:
+                row["abc_vs_ab"] = _compact_cmp(m["part_abc"].get("vs_part_ab"))
+            if "vs_abba_mean" in m["part_abc"]:
+                row["abc_vs_abba"] = _compact_cmp(m["part_abc"].get("vs_abba_mean"))
+        if "g1_base_2" in m and "vs_g1_base" in m["g1_base_2"]:
+            row["base_self"] = _compact_cmp(m["g1_base_2"]["vs_g1_base"])
+        out.append("A3_SUMMARY " + json.dumps(row, separators=(",", ":")))
+    return out
