@@ -19,7 +19,7 @@ Changes against data_ref_v2, all exact up to fp32 summation order:
     mismatch, an error, or if it is faster (_gl_pick). Same math as gd_joint_opt up to fp32 summation order.
   * [KERNEL][A1] (sr-72): one more dq candidate at head_dim 64, sr72_attn_dq64 (gl2's dq with the band / doc / window
     mask as one per-row bound, the qk / dp / dq wgmmas overlapped with the softmax and the lag-skew store, ds in its
-    own bf16 lag-skewed buffer; A1_DQ).
+    own bf16 lag-skewed buffer; A1_DQ lists the configs, each one more _gl_pick candidate).
 """
 import torch
 import triton
@@ -446,12 +446,12 @@ def _dq_gl2p(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, wind
     return dq, dr, dps.sum(0)
 
 
-def _dq_a1(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
+def _dq_a1(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext, cfg=(0, 1, 64, 1)):
     A = InklingAttnFused
     N, H, HD = q.shape
     KV, DR = k.shape[1], r.shape[-1]
     BM, BN, NW = A.GL_TILE
-    lim, asy, n_slots, dsb = A.A1_DQ
+    lim, asy, n_slots, dsb = cfg
     kv_lo, _ = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
     dq, dr = torch.empty_like(q), torch.empty_like(r)
     dps = torch.zeros((n_slots, rel_ext, DR), dtype=torch.float32, device=q.device)
@@ -462,6 +462,20 @@ def _dq_a1(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window
         GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN, LAGW=2 * BN,
         NW=NW, LIM=lim, ASYNC=asy, DPH=1, TB=1, DSB=dsb, num_warps=NW)
     return dq, dr, dps.sum(0)
+
+
+_A1_FNS = {}
+
+
+def _dq_a1_cfg(cfg):
+    """the A1 dq at one (LIM, ASYNC, n_slots, DSB) config, named after it (the _gl_pick log and the A/B picks)"""
+    fn = _A1_FNS.get(cfg)
+    if fn is None:
+        def fn(*args):
+            return _dq_a1(*args, cfg=cfg)
+        fn.__name__ = "_dq_a1_l%da%ds%dd%d" % cfg
+        _A1_FNS[cfg] = fn
+    return fn
 
 
 def _dkv_v3(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
@@ -578,7 +592,7 @@ def _ms(fn, reps):
 
 
 _GL_IMPLS = {"fwd": (_band_fwd_v3, _band_fwd_gl, _band_fwd_gl2, _band_fwd_gl2p),
-             "dq": (_dq_v3, _dq_gl, _dq_gl2, _dq_gl2p, _dq_a1), "dkv": (_dkv_v3, _dkv_gl, _dkv_gl2)}
+             "dq": (_dq_v3, _dq_gl, _dq_gl2, _dq_gl2p), "dkv": (_dkv_v3, _dkv_gl, _dkv_gl2)}
 
 
 def _gl_pick(op, args):
@@ -603,10 +617,11 @@ def _gl_check(op, args):
         return impls[0]
     if _GL is None or _GL2 is None:
         _gl_say(f"[gl] {op}: import failed {_GL_IMPORT_ERR}")
-    cands = [(name, f) for name, f, mod, on in (("gl", impls[1], _GL, True), ("gl2", impls[2], _GL2, A.GL2),
-                                                ("gl2p", impls[3] if len(impls) > 3 else None, _GL2, A.GL_HP > 1),
-                                                ("a1", impls[4] if len(impls) > 4 else None, _A1,
-                                                 A.A1_DQ is not None and _q_hd(args) == 64))
+    a1 = [("a1:%d%d/%d/%d" % c, _dq_a1_cfg(c), _A1, True) for c in (A.A1_DQ or ())] \
+        if op == "dq" and _q_hd(args) == 64 else []
+    cands = [(name, f) for name, f, mod, on in [("gl", impls[1], _GL, True), ("gl2", impls[2], _GL2, A.GL2),
+                                                ("gl2p", impls[3] if len(impls) > 3 else None, _GL2,
+                                                 A.GL_HP > 1)] + a1
              if mod is not None and on and f is not None]
     if not cands or not (args[0].is_cuda and torch.cuda.get_device_capability(args[0].device)[0] == 9):
         return impls[0]
@@ -843,7 +858,8 @@ class InklingAttnFused(torch.autograd.Function):
     GL_DKV = True
     GL2 = True
     GL_HP = 1       # gl2p (query heads of one KV group per CTA): off, slower than gl2 on H100 (job 9)
-    A1_DQ = (0, 1, 64, 1)   # A1 dq candidate at head_dim 64 (LIM, ASYNC, n_slots, DSB); None = off
+    # A1 dq candidates at head_dim 64, each (LIM, ASYNC, n_slots, DSB): _gl_pick checks and times them with the rest
+    A1_DQ = ((0, 1, 64, 1), (0, 0, 64, 1), (1, 1, 64, 0))  # None = off
     GL_TILE = (64, 64, 4)
     GL_TOL = (2e-2, 1e-1)
 
