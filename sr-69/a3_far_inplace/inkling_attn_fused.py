@@ -677,7 +677,7 @@ def _far_index(doc_start, doc_end, rel_ext):
     return res
 
 
-def _far_desc(doc_start, doc_end, cu_seqlens, N, rel_ext):
+def _far_desc(doc_start, doc_end, cu_seqlens, N, rel_ext, max_seqlen=None):
     """In-place far field (FAR_INPLACE, sr-69 A3): FA3 varlen over the unpacked q/k/v. Doc i's far queries start at
     cu[i] + REL and attend causally to its keys from cu[i], seqused = len - REL (0 when len <= REL), so the far
     problem needs no index, gather or index_add, and no host sync (the doc count is cu_seqlens' shape). far_rows
@@ -692,7 +692,8 @@ def _far_desc(doc_start, doc_end, cu_seqlens, N, rel_ext):
     used = (cu_k[1:] - cu_k[:-1] - rel_ext).clamp(min=0).contiguous()
     idx = torch.arange(N, device=doc_start.device, dtype=torch.int32)
     far_rows = (idx - doc_start.to(torch.int32)) >= rel_ext
-    _BOUNDS_CACHE[key] = res = (cu_q, cu_k, used, max(int(N) - int(rel_ext), 1), far_rows)
+    mx = max(min(int(max_seqlen or N), int(N)) - int(rel_ext), 1)     # FA3 grid bound: no doc is longer than max_seqlen
+    _BOUNDS_CACHE[key] = res = (cu_q, cu_k, used, mx, far_rows)
     return res
 
 
@@ -790,7 +791,7 @@ def _far_bwd(do_f, qf, kf, vf, out_f, lse_f, cu_f, mx, win_left):
 
 
 def _attn_fwd(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext,
-              cu_seqlens=None):
+              cu_seqlens=None, max_seqlen=None):
     """Forward of the band (+ far field). Returns out, lse, the tensors backward needs, and the band config."""
     q, k, v = q.contiguous(), k.contiguous(), v.contiguous()
     r = rel_states.to(q.dtype).contiguous()
@@ -811,7 +812,7 @@ def _attn_fwd(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sli
     out, lse = _band_fwd(q, k, v, r, P, sinks_f, doc_start, doc_end, b_sliding, b_window, rel_ext)
     saved_far, far_cfg = (), None
     if fa is not None:
-        cu_q, cu_k, used, mx, far_rows = _far_desc(doc_start, doc_end, cu_seqlens, q.shape[0], rel_ext)
+        cu_q, cu_k, used, mx, far_rows = _far_desc(doc_start, doc_end, cu_seqlens, q.shape[0], rel_ext, max_seqlen)
         win_left = -1 if not is_sliding else window - rel_ext - 1
         o_f, lse_f = _far_fwd_inplace(q, k, v, cu_q, cu_k, used, mx, win_left, fa)
         lse_ft = lse_f.t()
@@ -872,9 +873,10 @@ class InklingAttnFused(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding: bool, window: int,
-                rel_ext: int, cu_seqlens=None):
+                rel_ext: int, cu_seqlens=None, max_seqlen=None):
         out, lse, saved, far_cfg, b_sliding, b_window = _attn_fwd(
-            q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext, cu_seqlens)
+            q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext, cu_seqlens,
+            max_seqlen)
         if torch.is_grad_enabled() or not torch.is_inference_mode_enabled():
             q, k, v, r, P, sinks_f, saved_far = saved
             ctx.far = far_cfg
@@ -912,7 +914,7 @@ class InklingAttnFused(torch.autograd.Function):
                 dq.index_add_(0, idx_q, dq_f.to(dq.dtype))
                 dk.index_add_(0, idx_k, dk_f.to(dk.dtype))
                 dv.index_add_(0, idx_k, dv_f.to(dv.dtype))
-        return dq, dk, dv, dr.to(r_dtype), dP.to(p_dtype), dsinks.to(s_dtype), None, None, None, None, None, None
+        return dq, dk, dv, dr.to(r_dtype), dP.to(p_dtype), dsinks.to(s_dtype), None, None, None, None, None, None, None
 
 # ------------------------------------------------------------------ selectable legacy v2_base (nanotb/463) attention
 
@@ -1271,7 +1273,7 @@ def set_kernel_set(kernel_set: str) -> str:
 
 
 def inkling_attn_fused(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext,
-                       cu_seqlens=None):
+                       cu_seqlens=None, max_seqlen=None):
     if KERNEL_SET == "v2_base":
         if torch.is_inference_mode_enabled() or not torch.is_grad_enabled():
             return _v2_attn_fwd(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext)[0]
@@ -1281,7 +1283,8 @@ def inkling_attn_fused(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_en
     if torch.is_inference_mode_enabled() or not torch.is_grad_enabled():
         # scoring / eval: no autograd node, nothing saved for backward (safe under torch.inference_mode)
         return _attn_fwd(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext,
-                         cu_seqlens)[0]
+                         cu_seqlens, max_seqlen)[0]
     return InklingAttnFused.apply(
-        q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext, cu_seqlens
+        q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext, cu_seqlens,
+        max_seqlen
     )

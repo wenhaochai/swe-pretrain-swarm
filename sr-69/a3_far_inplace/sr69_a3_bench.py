@@ -55,13 +55,13 @@ def _one(shape, layout, device):
     A = F.InklingAttnFused
     res = {"shape": name, "layout": layout, "docs": int(cu.numel() - 1)}
 
-    def run(inplace, bwd, cold=True):
+    def run(inplace, bwd, cold=True, mxs=None):
         if cold:
             F._BOUNDS_CACHE.clear()
             F._BOUNDS_OWNER = (None, None, -1, -1)
         A.FAR_INPLACE = inplace
         qq, kk, vv = (t.detach().requires_grad_() for t in (q, k, v))
-        o = A.apply(qq, kk, vv, r, P, s, ds, de, False, REL, REL, cu if inplace else None)
+        o = A.apply(qq, kk, vv, r, P, s, ds, de, False, REL, REL, cu if inplace else None, mxs)
         if bwd:
             o.backward(go)
             return o.detach(), qq.grad, kk.grad, vv.grad
@@ -86,6 +86,10 @@ def _one(shape, layout, device):
             "fwdbwd_warm": _ms(lambda: run(ip, True, cold=False)),
             "infer": _ms(lambda: infer(ip)),
         }
+    mxl = max(LAYOUTS[layout])
+    res["inplace_fwdbwd_maxseqlen"] = _ms(lambda: run(True, True, mxs=mxl))
+    res["inplace_fwd_maxseqlen"] = _ms(lambda: run(True, False, mxs=mxl))
+    res["bitwise_maxseqlen"] = [bool(torch.equal(a, b)) for a, b in zip(ref, run(True, True, mxs=mxl))]
     for pg in (True, False):
         A.FAR_PACK_GQA = pg
         res["inplace_fwd_packgqa_%d" % pg] = _ms(lambda: run(True, False))

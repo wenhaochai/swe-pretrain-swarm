@@ -783,7 +783,7 @@ def _attn_call(blk, q, k, v, rel_states, sinks, meta):
     if _HAS_TRITON and q.is_cuda:
         return inkling_attn_fused.inkling_attn_fused(
             q, k, v, rel_states, blk.rel_proj.weight, sinks,
-            doc_start, doc_end, blk.is_sliding, blk.window, blk.rel_ext, cu_seqlens,
+            doc_start, doc_end, blk.is_sliding, blk.window, blk.rel_ext, cu_seqlens, meta[8],
         )
     return inkling_attn_ref(
         q, k, v, rel_states, blk.rel_proj.weight, sinks,
@@ -1299,7 +1299,9 @@ class Inkling2Mini(nn.Module):
             cu_seqlens, ids.numel(), self.c["log_scaling_n_floor"], self.c["log_scaling_alpha"]
         )
         act_dt = torch.bfloat16 if ids.is_cuda else torch.float32
-        bounds_sl, far_or_fl = None, None   # block bounds and the far-field index are cached inside inkling_attn_fused
+        # block bounds and the far-field index are cached inside inkling_attn_fused; slot 8 carries the host max doc
+        # length (FA3 grid bound of the in-place far field, sr-69 A3), None when the caller does not know it
+        bounds_sl, far_or_fl = None, (int(max_seqlen) if max_seqlen else None)
         meta = (doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_sl, far_or_fl)
 
         if self.surface_rows is not None and self.surface_rows.numel() > 0:
