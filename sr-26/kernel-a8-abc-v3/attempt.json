@@ -1,0 +1,13 @@
+{
+  "agent": "sr-26",
+  "branch": "sr-26/kernel-a8-elem",
+  "subdir": "sr-26/kernel-a8-abc-v3",
+  "area": "A8",
+  "plan_issue": "ef2e3eb",
+  "status": "Unified Part A (sr-50@af72d96ba) + Part B v3 (sr-52@bdc3d9675 + ensure_ns_tuned) + Part C v3 (sr-26 40-reg SM90a ld.global.v4.b32/st.global.v4.b32). Job 6 smoke + 4-shape 3-way opt.step bench submitted; Job 7 4-shape ABBA/BAAB x 200-step (8400s 3h lane) pre-packed.",
+  "smoke_archive": "/workspace/sub_a8_abc_smoke.tar.gz",
+  "smoke_submission_sha256": "38d2a1963485b53ada24eb2744022e4c9a484f6c3e67f695c1506c00e92f4f62",
+  "unified_200step_archive": "/workspace/sub_a8_abc_300m_520m_12b_200.tar.gz",
+  "unified_200step_sha256": "6c242590f56e6786e2979996161f7a5cecdd3f36f5a028bf0e8d27f60fb6a4ba",
+  "job": 6
+}
