@@ -296,8 +296,136 @@ def _worker(rank: int, world: int, init_file: str):
         opt_abc.close()
         assert ob_abc._rs_mgr is None and ob_abc.zero1_adam is None and mb_abc.embed.weight.grad is None
 
+        # 5. Real `Inkling2Mini` + `inkling_ckpt.split_block` verification of Attention-First (`b2 -> b1 -> b0`)
+        #    + Split `blk0` entry (`wait_b1 + wait_b2`) / post-`_attn_call` (`wait_b0`) hook timeline!
+        import model as M_REAL
+        import inkling_ckpt as ICKPT
+
+        tiny_cfg = dict(
+            vocab=64,
+            hidden=32,
+            inter=48,
+            layers=2,
+            heads=4,
+            kv_heads=2,
+            head_dim=8,
+            d_rel=4,
+            rel_extent=8,
+            sliding_window_size=8,
+            n_layers_per_attn_res_block=2,
+            loop_num_passes=1,
+            loop_start=0,
+            loop_end=0,
+            qk_l2_clip_threshold=16.0,
+        )
+        m_real_ref = M_REAL.Inkling2Mini(tiny_cfg)
+        m_real_ref.init_weights(seed=2026)
+        m_real_abc = copy.deepcopy(m_real_ref)
+
+        os.environ.pop("NANOTB_CPU_BF16_TEST", None)
+        or_ref = OZ_V1.ShardedInklingMuonH(m_real_ref, rank=rank, world=world, emb_wd=0.04, head_row_eq=0.15)
+        or_abc = OZ_ABC.ShardedInklingMuonH(
+            m_real_abc, rank=rank, world=world, rs_overlap=True, zero1_adam=True, emb_wd=0.04, head_row_eq=0.15
+        )
+        eng_r = or_abc._ag_engine
+        assert eng_r._b0_is_pure_mlp is True and eng_r._defer_mlp_ag is True, (
+            f"Expected pure-MLP deferred AG on real Inkling2Mini, got {eng_r._b0_is_pure_mlp}, {eng_r._defer_mlp_ag}"
+        )
+
+        # Verify split wait timeline on BOTH uncheckpointed `Block.forward` AND `inkling_ckpt.split_block`!
+        cu_r = torch.tensor([0, 8, 16], dtype=torch.int32)
+        for use_split in (False, True):
+            if use_split:
+                ICKPT.patch(M_REAL)
+                m_real_abc.c["grad_ckpt"] = True
+            else:
+                m_real_abc.c["grad_ckpt"] = False
+
+            seen_states = []
+            raw_ac = M_REAL._sr27_orig_attn_call
+            orig_mlp = M_REAL._MLP_POST
+
+            def _spy_attn_call(blk, *a, **kw):
+                if blk.layer_idx == 0:
+                    seen_states.append(("during_attn0", eng_r._pending_b2, eng_r._pending_b1, eng_r._pending_b0))
+                return raw_ac(blk, *a, **kw)
+
+            def _spy_mlp_post(*a, **kw):
+                seen_states.append(("at_mlp_post", eng_r._pending_b2, eng_r._pending_b1, eng_r._pending_b0))
+                return orig_mlp(*a, **kw)
+
+            # Re-install `_spy_attn_call` underneath `_sr27_post_attn_cb` wrapper
+            M_REAL._MLP_POST = _spy_mlp_post
+            M_REAL._sr27_orig_attn_call = _spy_attn_call
+            M_REAL._sr27_attn_call_hooked = False
+            from sr27_comm_ag import _ensure_model_attn_hooked
+            assert _ensure_model_attn_hooked(m_real_abc.layers[0]) is True
+
+            try:
+                eng_r._pending_b2 = True
+                eng_r._pending_b1 = True
+                eng_r._pending_b0 = True
+                eng_r._pending_head = True
+                ids_spy = torch.randint(0, 64, (16,), generator=torch.Generator().manual_seed(99 + int(use_split)))
+                m_real_abc.train(True)
+                h_spy = m_real_abc.hidden(ids_spy, cu_r, max_seqlen=8)
+                (h_spy.square().mean()).backward()
+                m_real_abc.zero_grad(set_to_none=True)
+            finally:
+                M_REAL._MLP_POST = orig_mlp
+                M_REAL._sr27_orig_attn_call = raw_ac
+                M_REAL._sr27_attn_call_hooked = False
+                _ensure_model_attn_hooked(m_real_abc.layers[0])
+
+            assert seen_states[0] == ("during_attn0", False, False, True), (
+                f"use_split={use_split}: expected b2/b1 waited & b0 still pending during attn0, got {seen_states}"
+            )
+            assert seen_states[1] == ("at_mlp_post", False, False, False), (
+                f"use_split={use_split}: expected b0 waited before MLP_POST, got {seen_states}"
+            )
+            assert not eng_r.has_pending()
+
+        m_real_abc.c["grad_ckpt"] = False
+        for step_r in range(1, 4):
+            gr = torch.Generator().manual_seed(8800 + step_r * 19 + rank)
+            ids_r = torch.randint(0, 64, (16,), generator=gr)
+
+            or_ref.zero_grads()
+            hr1 = m_real_ref.hidden(ids_r, cu_r, max_seqlen=8)
+            lgr1 = hr1 @ or_ref.head_act.t()
+            lsr1 = lgr1.square().mean()
+            lsr1.backward()
+            gwr1 = (2.0 * lgr1.detach().t() @ hr1.detach()) / float(lgr1.numel())
+            or_ref.step(0.015, 0.006, gwr1, [dist.all_reduce(gwr1, op=dist.ReduceOp.AVG, async_op=True)])
+
+            or_abc.zero_grads()
+            or_abc.begin_backward_comm()
+            hr2 = m_real_abc.hidden(ids_r, cu_r, max_seqlen=8)
+            lgr2 = hr2 @ or_abc.head_act.t()
+            lsr2 = lgr2.square().mean()
+            lsr2.backward()
+            gwr2 = (2.0 * lgr2.detach().t() @ hr2.detach()) / float(lgr2.numel())
+            or_abc.step(0.015, 0.006, gwr2, [dist.all_reduce(gwr2, op=dist.ReduceOp.AVG, async_op=True)])
+
+            assert abs(float(lsr1.item()) - float(lsr2.item())) <= 1e-6, (
+                f"Real Inkling2Mini step {step_r} loss diff: {lsr1.item()} vs {lsr2.item()}"
+            )
+            for (nr1, pr1), (_, pr2) in zip(m_real_ref.named_parameters(), m_real_abc.named_parameters()):
+                dr = float((pr1 - pr2).abs().max().item())
+                assert dr <= 1e-6, f"Real Inkling2Mini step {step_r} {nr1} diff: {dr}"
+
+        import sr27_comm_ag as SR27_MOD
+        v_res = SR27_MOD.verify_sr27_cuda(torch.device("cpu"))
+        assert v_res["unpack_max_diff"] == 0.0 and v_res["fold_max_diff"] == 0.0
+        or_abc._ag_engine.rebuild_head_fold()
+        or_abc.close()
+        assert or_abc._ag_engine.b2_sh_slab is None and or_abc._ag_engine.w_act_b2_slab is None
+        assert getattr(m_real_abc, "_sr27_eng_ref", None) is None
+        assert getattr(m_real_abc.layers[0], "_sr27_ag_cb", None) is None
+        assert getattr(m_real_abc.layers[0], "_sr27_post_attn_cb", None) is None
+
         if rank == 0:
-            print("ALL_8RANK_A9_ABC_V3_TESTS_PASSED", flush=True)
+            print("ALL_8RANK_A9_ABC_V4_TESTS_PASSED", flush=True)
     finally:
         dist.destroy_process_group()
 

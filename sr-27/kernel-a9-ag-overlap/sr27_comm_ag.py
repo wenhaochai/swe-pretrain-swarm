@@ -473,12 +473,15 @@ def _ensure_model_attn_hooked(blk0) -> bool:
 class SR27AsyncAllGatherEngine:
     """Manages 3-stage completion-ordered `PolarExpress -> AllGather` overlap + direct-slab Stage-2 Triton unpack & head fold."""
 
-    def __init__(self, opt, ag_pg=None):
+    def __init__(self, opt, ag_pg=None, enable_async_overlap: bool | None = None):
         self._opt_ref = weakref.ref(opt)
         self.dev = opt.dev
         self.ag_pg = ag_pg
         self.use_cuda = (self.dev.type == "cuda")
-        self.enable_async_overlap = (os.environ.get("SR27_DISABLE_AG_OVERLAP", "0") != "1")
+        if enable_async_overlap is None:
+            self.enable_async_overlap = (os.environ.get("SR27_DISABLE_AG_OVERLAP", "0") != "1")
+        else:
+            self.enable_async_overlap = bool(enable_async_overlap)
         self._cpu_triton_interpret = (os.environ.get("TRITON_INTERPRET", "0") == "1")
 
         # Largest-group-first execution order for Step 7: `(D, I)` (`71-73%`), `(D, D)` (`18-22%`), `rest` (`6-9%`)
@@ -651,6 +654,8 @@ class SR27AsyncAllGatherEngine:
         self.bucket2.refresh(self.opt)
         self._refresh_head_surface(self.opt)
 
+    rebuild_head_fold = refresh_metadata
+
     def _use_triton_kernels(self) -> bool:
         return _HAS_TRITON and (self.use_cuda or self._cpu_triton_interpret)
 
@@ -741,6 +746,30 @@ class SR27AsyncAllGatherEngine:
             self.wait_b0()
             self.wait_b1()
             self.wait_b2()
+
+    def close(self):
+        self.finish_all()
+        opt = self._opt_ref()
+        if opt is not None:
+            model = getattr(opt, "model", None)
+            if model is not None:
+                model._sr27_eng_ref = None
+                if len(model.layers) > 0:
+                    blk0 = model.layers[0]
+                    blk0._sr27_ag_cb = None
+                    blk0._sr27_post_attn_cb = None
+        self._b2_sh_dst_views.clear()
+        self._b2_sh_dst_3d_views.clear()
+        self._b2_tot_views.clear()
+        self._b2_slab_views.clear()
+        self.b2_sh_slab = None
+        self.w_act_b2_slab = None
+        self._use_b2_slab = False
+        self._b2_slab_authoritative = False
+        self._ag_srcs_keepalive.clear()
+        self._ag_works_keepalive.clear()
+        self._prelaunched_srcs.clear()
+        self._prelaunched_works.clear()
 
     def _install_model_hooks(self, model):
         _ensure_inkling_ckpt_hooked()
@@ -1277,3 +1306,87 @@ class SR27AsyncAllGatherEngine:
             opt.head.copy_(opt.head_act[:opt.head_vocab])
         elif opt.world == 1:
             opt.head.copy_(opt.head_sh[:opt.head_vocab])
+
+
+@torch.no_grad()
+def verify_sr27_cuda(device: torch.device) -> dict:
+    """Self-contained bit-exact unit verification for SM90 multi-tile unpack & active-quad `DualSurface` fold."""
+    gen = torch.Generator(device="cpu").manual_seed(20261205)
+    run_triton = _HAS_TRITON and (device.type == "cuda" or os.environ.get("TRITON_INTERPRET", "0") == "1")
+
+    specs = [(64, 64, False), (50, 70, True), (128, 96, True), (33, 65, False)]
+    srcs = [torch.randn((r, c), generator=gen, dtype=torch.float32).to(device=device, dtype=torch.bfloat16) for r, c, _ in specs]
+    dsts = [
+        torch.empty((c, r) if tr else (r, c), device=device, dtype=torch.bfloat16)
+        for r, c, tr in specs
+    ]
+    refs = [(s.T.contiguous() if tr else s.clone()) for s, (_, _, tr) in zip(srcs, specs)]
+
+    if run_triton:
+        cum = [0]
+        meta = []
+        for r, c, tr in specs:
+            tr_n = (r + BLOCK_UNPACK_M - 1) // BLOCK_UNPACK_M
+            tc_n = (c + BLOCK_UNPACK_N - 1) // BLOCK_UNPACK_N
+            cum.append(cum[-1] + tr_n * tc_n)
+            meta.extend([r, c, tc_n, 1 if tr else 0, 1])
+        total_tiles = cum[-1]
+        n_mats = len(specs)
+        log2_steps = max(1, (n_mats - 1).bit_length()) if n_mats > 1 else 1
+        src_ptrs = torch.tensor([int(t.data_ptr()) for t in srcs], dtype=torch.int64, device=device)
+        dst_ptrs = torch.tensor([int(t.data_ptr()) for t in dsts], dtype=torch.int64, device=device)
+        cum_t = torch.tensor(cum, dtype=torch.int32, device=device)
+        meta_t = torch.tensor(meta, dtype=torch.int32, device=device)
+        tpc = 4
+        grid = ((total_tiles + tpc - 1) // tpc,)
+        _bucket_unpack_multitile_kernel[grid](
+            src_ptrs,
+            dst_ptrs,
+            cum_t,
+            meta_t,
+            total_tiles,
+            N_MATS=n_mats,
+            LOG2_STEPS=log2_steps,
+            SRC_BF16=True,
+            ALL_DST_FP32=False,
+            BLOCK_M=BLOCK_UNPACK_M,
+            BLOCK_N=BLOCK_UNPACK_N,
+            TILES_PER_CTA=tpc,
+            num_warps=8,
+        )
+    else:
+        torch._foreach_copy_(dsts, [s.T if tr else s for s, (_, _, tr) in zip(srcs, specs)])
+
+    unpack_diff = max(float((d.float() - r.float()).abs().max().item()) for d, r in zip(dsts, refs))
+    if unpack_diff != 0.0:
+        raise AssertionError(f"verify_sr27_cuda unpack diff {unpack_diff} != 0.0")
+
+    V, D = 512, 128
+    base_idx = torch.arange(V, dtype=torch.long)
+    owners = (base_idx // 4) * 4
+    surf = torch.stack((owners, owners, owners), dim=1).to(device=device)
+    quads = build_active_surface_quads(surf, V=V, device=device)
+    w_ref = torch.randn((V, D), generator=gen, dtype=torch.float32).to(device=device, dtype=torch.bfloat16)
+    w_cand = w_ref.clone()
+    LEX.fold_surface_rows_(w_ref, surf)
+    if run_triton and int(quads.shape[0]) > 0:
+        s1, s2, s3 = D // 2, (3 * D) // 4, (7 * D) // 8
+        block_d = min(128, max(16, triton.next_power_of_2(s2 - s1)))
+        _fold_head_active_quads_kernel[(int(quads.shape[0]),)](
+            w_cand,
+            quads,
+            D_STRIDE=D,
+            S1=s1,
+            S2=s2,
+            S3=s3,
+            BLOCK_D=block_d,
+            num_warps=4,
+        )
+    else:
+        LEX.fold_surface_rows_(w_cand, surf)
+
+    fold_diff = float((w_cand.float() - w_ref.float()).abs().max().item())
+    if fold_diff != 0.0:
+        raise AssertionError(f"verify_sr27_cuda fold diff {fold_diff} != 0.0")
+    return {"unpack_max_diff": unpack_diff, "fold_max_diff": fold_diff, "active_quads": int(quads.shape[0])}
+

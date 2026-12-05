@@ -833,10 +833,12 @@ def main():
                 dist.barrier()
             torch.cuda.synchronize(device)
             for r_step in range(1, n_ref + 1):
-                ref_ev_pairs[r_step - 1][0].record(main_s)
                 r_ids, r_cats = ref_loader.next(device)
+                torch.cuda.synchronize(device)
+                ref_ev_pairs[r_step - 1][0].record(main_s)
                 r_loss, _, _, _ = run_step(r_ids, r_cats, step_1idx=r_step, zero_lr=False)
                 ref_ev_pairs[r_step - 1][1].record(main_s)
+                torch.cuda.synchronize(device)
                 ref_losses_r0.append(r_loss.detach().float().reshape(1))
                 del r_ids, r_cats
             torch.cuda.synchronize(device)
@@ -953,15 +955,16 @@ def main():
         n_log = 0
 
         while step < step_cap:
-            if cand_ev_pairs is not None:
-                cand_ev_pairs[step][0].record(torch.cuda.current_stream(device))
             ids_bl, cats_bl = loader.next(device)
             clock.start()
-            loss, args_nll_t, lr_fac, st = run_step(ids_bl, cats_bl, step_1idx=step + 1, zero_lr=False)
-            go = clock.stop()
             if cand_ev_pairs is not None:
+                cand_ev_pairs[step][0].record(torch.cuda.current_stream(device))
+            loss, args_nll_t, lr_fac, st = run_step(ids_bl, cats_bl, step_1idx=step + 1, zero_lr=False)
+            if cand_ev_pairs is not None:
+                opt.finish_async_ag()
                 cand_ev_pairs[step][1].record(torch.cuda.current_stream(device))
                 cand_losses_r0.append(loss.detach().float().reshape(1))
+            go = clock.stop()
             step += 1
             losses.append(loss)
             n_log += 1

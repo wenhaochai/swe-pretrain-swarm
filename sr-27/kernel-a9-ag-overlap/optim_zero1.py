@@ -666,7 +666,7 @@ class ShardedInklingMuonH:
 
     @torch.no_grad()
     def close(self):
-        self._ag_engine.finish_all()
+        self._ag_engine.close()
         if self.dev.type == "cuda":
             torch.cuda.synchronize(self.dev)
         if self._rs_mgr is not None:
