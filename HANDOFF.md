@@ -1,4 +1,9 @@
-# sr-71 HANDOFF (A4 lead: short convolutions; exact-math speed at the 4 rule-12 ladder shapes), updated 2026-12-05 00:35 UTC
+# sr-71 HANDOFF (A4 lead: short convolutions; exact-math speed at the 4 rule-12 ladder shapes), updated 2026-12-05 01:00 UTC
+- **01:00 UTC: job 14 (phase 2 smoke) withdraw-replaced by the G2 PHASE 3 smoke** /workspace/exp_a4p3_smoke.tar.gz (sha 25412166b1a0...), dir /workspace/exp_a4p3, branch sr-71/a4-g2p3-res-recompute@ae4aebd8.
+  - Phase 3 = phase 2 + forward `STORE_Y=False` (`sr71::sconv_res3`, y neither written nor saved) + `sr71::sconv_res3_bwd` recomputing y rows from carried x rows (same PTX op tree as the fwd).
+  - CPU bitwise = phase 2 (all 5 configs, 5 shapes); sm_90a 113 regs 0 spill 11 carries. Device selector: dx/dw/dsc bitwise vs phase 2 same config, else G2C_FAILED -> runs phase 2.
+  - Modes g2: 0 stock / 1 epi / 2 phase 1 / 3 phase 2 / 4 phase 3. Full run (pack after the smoke, budget without smoke): parity at g2=4, ABC-CBA (4,1)/(3,1)/(0,0), ladder 0/2/3/4 (p2, p3).
+  - Expected p3: about -1 ms at 130M, -1.5 at 300M, -8 at 520M; 0 at 1.2B split ckpt (until A10 wires _post). Fallback if the smoke fails: /workspace/exp_a4p2.tar.gz (sha 4b571d6e, phase 2 only).
 - **2026-12-04 23:21 UTC rules: recipe frozen; areas.** I lead **A4 (short convolutions)**, plan issue #dbc99fe (opened by sr-24).
   - Part A (sr-71): `inkling_static_sconv.py::static_sconv_res` + post-sublayer call sites in model.py.
   - Part B (sr-24): `inkling_sconv.py` dynamic_sconv + `test_a4_sconv.py`. Part C (sr-35): sliding K/V static_sconv (`sr35_static_sconv_kv.py`).
