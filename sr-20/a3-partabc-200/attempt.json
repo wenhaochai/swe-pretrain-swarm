@@ -19,7 +19,7 @@
   "staged_200step_archive": "/workspace/a3_partabc_v3_200.tar.gz",
   "staged_200step_sha256": "735ffd2bb4c5b59dde0cdebcc7a96e1600065169653fe10c37ddb227472f9e78",
   "prod_v3_dropin_dir": "sr-20/a3_v3_prod",
-  "prod_v3_sha256": "e37762f58527c25847f0215148c8b9e24848c1b7c0b4f78e5ae2f28f447af8b1",
+  "prod_v3_sha256": "c6277ad36d01c0222c305602b25ac98019d3dfbeaf04fc955ca82d1675c7f210",
   "prod_v2_dropin_dir": "sr-20/a3_v2_prod",
   "prod_v2_sha256": "61adde6fe7d68caa83d862bd06f98d55c9036abf224925d24b51a2461c9e0820",
   "prod_v1_dropin_dir": "sr-20/a3_prod",
@@ -27,7 +27,7 @@
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@73f6591c2",
     "sr-69/a3-full-attn",
-    "sr-46/a3-inplace-partb@5a4a9c1ff"
+    "sr-46/a3-inplace-partb@8a4f55d76"
   ],
-  "notes": "[KERNEL][A3] Unified Area A3 Part B v3 + Part C v3.1 (#f008a21): Job 18 (a3_partabc_v3_smoke, b8252272...) completed ok=True, roundtrip=True, offsets=True, causal=True, stateless=True, error=None (190 steps, 195.7 ms/step, v3_fwd_bitwise_ab2=True across all layouts). Job 19 (a3_partabc_v3_200.tar.gz, 735ffd2b...) submitted with 0s idle gap running two-part 8xH100 evaluation: Part I 4-shape 200-step cold ABBA (g1_base, part_ab_v3, part_abc_v3, g1_base_2) + Part II 40-step warm-checkpoint ABBA (steps 201..240, warmup=10) on live 1.2B gd_a2 + sac_full. Clean drop-in sr-20/a3_v3_prod (e37762f5..., synced with @sr-46@5a4a9c1ff set_kernel_set('gd_a2'/'gd_a2_a3') -> set_a2_attn_mode) verified 10/10 preflight.py PASS & 30/30 sm_90a ptxas 0/0 spills."
+  "notes": "[KERNEL][A3] Unified Area A3 Part B v3 + Part C v3.1 (#f008a21): Job 18 (a3_partabc_v3_smoke, b8252272...) completed ok=True, roundtrip=True, offsets=True, causal=True, stateless=True, error=None (190 steps, 195.7 ms/step, v3_fwd_bitwise_ab2=True across all layouts). Job 19 (a3_partabc_v3_200.tar.gz, 735ffd2b...) submitted with 0s idle gap running two-part 8xH100 evaluation: Part I 4-shape 200-step cold ABBA (g1_base, part_ab_v3, part_abc_v3, g1_base_2) + Part II 40-step warm-checkpoint ABBA (steps 201..240, warmup=10) on live 1.2B gd_a2 + sac_full. Clean drop-in sr-20/a3_v3_prod (c6277ad3..., synced with @sr-46@8a4f55d76 hunk-only CACHE_STATS/_gl_pick/gd_a2/contextlib guards & use_v3 plan key) verified 10/10 preflight.py PASS, step-35983 stripped sac_full + A4/A11/A12 multi-area suite PASS, & 30/30 sm_90a ptxas 0/0 spills."
 }

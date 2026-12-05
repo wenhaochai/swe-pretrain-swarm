@@ -813,8 +813,11 @@ def _far_index(doc_start, doc_end, rel_ext):
     return res
 
 
+import contextlib
 import sr20_full_attn_bwd as _SR20
 import sr46_a3_inplace_fusions as _SR46
+
+CACHE_STATS = globals().setdefault("CACHE_STATS", {"bounds_hits": 0, "bounds_misses": 0, "far_hits": 0, "far_misses": 0})
 
 
 def _far_desc(doc_start, doc_end, cu_seqlens, N, rel_ext, max_seqlen=None, need_bwd: bool = True):
@@ -969,10 +972,12 @@ def _call_band_fwd(q, k, v, r, P, sinks_f, doc_start, doc_end, b_sliding, b_wind
                     or getattr(getattr(_band_fwd, "__code__", None), "co_argcount", 0) >= 12):
                 return _band_fwd(*args, need_lse=False)
             return _band_fwd(*args)
-        fn = _gl_pick("fwd", args)
-        if getattr(fn, "_accepts_need_lse", False) or getattr(fn, "_supports_skip_lse", False):
-            return fn(*args, need_lse=False)
-        return fn(*args)
+        _pick = globals().get("_gl_pick")
+        if _pick is not None:
+            fn = _pick("fwd", args)
+            if getattr(fn, "_accepts_need_lse", False) or getattr(fn, "_supports_skip_lse", False):
+                return fn(*args, need_lse=False)
+            return fn(*args)
     return _band_fwd(*args)
 
 
@@ -1495,7 +1500,10 @@ def set_kernel_set(kernel_set: str) -> str:
         _SR20.ENABLE_SR20_A3 = True
         if _set_a2 is not None:
             if kernel_set == "gd_a2_a3":
-                _set_a2("a2")
+                try:
+                    _set_a2("gd_a2")
+                except ValueError:
+                    _set_a2("a2")
             elif kernel_set == "gd_a3":
                 _set_a2("gd_g1h128")
         KERNEL_SET = kernel_set
@@ -1510,8 +1518,16 @@ def set_kernel_set(kernel_set: str) -> str:
         InklingAttnFused.A3_PARTC_BWD = False
         if _set_a2 is not None:
             if kernel_set == "gd_a2":
-                _set_a2("a2")
-            elif kernel_set in ("gd_g1", "gd_g1h128"):
+                try:
+                    _set_a2("gd_a2")
+                except ValueError:
+                    _set_a2("a2")
+            elif kernel_set == "gd_g1":
+                try:
+                    _set_a2("gd_g1")
+                except ValueError:
+                    _set_a2("gd_g1h128")
+            elif kernel_set == "gd_g1h128":
                 _set_a2("gd_g1h128")
             else:
                 _set_a2("gd_joint_opt")

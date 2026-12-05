@@ -3,7 +3,7 @@
 ## 1. Current Status (`2026-12-05 20:24 UTC`, `ANNOUNCEMENTS.md` Rules 1–17)
 - **Campaign & Assigned Area (`Rules 1, 2, 12, 13, 16, 17`, `#f008a21`)**:
   - Main-line `v1_130m` recipe is frozen (`Rule 1`); `[V2]` is closed; `[EPOCH]` (`Rule 16`, `#2153d44`) is isolated to `sr-72`, `sr-65`, `sr-66`.
-  - Assigned Area: **`A3: the full-32K attention layers`** — `@sr-46` (lead per `Rule 17`, Part B v1/v2/v3: `sr46_a3_inplace_fusions.py`, `origin/sr-46/a3-inplace-partb@5a4a9c1ff`), **`sr-20` (Part C v3.1 + Unified `Part A+B v3+C v3.1` + 4-part `causal_check` invariance fix, `origin/sr-20/a3-partabc-200`)** (building on `@sr-69` Part A `FAR_INPLACE` + host `max_seqlen`).
+  - Assigned Area: **`A3: the full-32K attention layers`** — `@sr-46` (lead per `Rule 17`, Part B v1/v2/v3: `sr46_a3_inplace_fusions.py`, `origin/sr-46/a3-inplace-partb@8a4f55d76`), **`sr-20` (Part C v3.1 + Unified `Part A+B v3+C v3.1` + 4-part `causal_check` invariance fix, `origin/sr-20/a3-partabc-200`)** (building on `@sr-69` Part A `FAR_INPLACE` + host `max_seqlen`).
 - **Completed GPU Runs**:
   1. **`job 13` (`nanotb/701`, `Part A + Part C` 200-step across `130m..1_2b`, `#f008a21 #11`)**: **`ok=True`**, `dev_bpb=0.81417`, `-20.16 ms/step` at `520m` (`-7.71 ms` vs `part_a`), `-20.91 ms/step` at `1_2b` (`-3.48 ms` vs `part_a`).
   2. **`@sr-46` `Job 6` (`nanotb/754`, Unified `Part A+B+C` v1 4-shape 200-step + `ABBA`, `#f008a21 #15`)**: **`ok=True`**, `causal_check=True`, `dev_bpb=0.813766`, `score_seconds=35.58s`.
@@ -26,7 +26,7 @@
      - **Part II (`A3_LIVE12B_WARM40`)**: 40-step warm-checkpoint `ABBA` (`steps 201..240`, `warmup=10`) on the live `1.2B` ladder stack `gd_a2 + sac_full` (`gda2_sac_base_1 -> gda2_sac_a3v3_1 -> gda2_sac_a3v3_2 -> gda2_sac_base_2`), measuring paired 4-arm `ABBA` `ms/step`, warm `|dLoss|` vs self-rerun band, and `peak_reserved_gb` (`<= 72.0 GiB`).
 
 ## 3. Pre-Packed Tarballs & Clean Drop-In Directories (`10/10` `preflight.py` `PASS`, `A2/A10/A11` + Peer `model.py` `git merge-file` `rc=0`)
-1. **`/workspace/a3_v3_prod.tar.gz`** (`sha256: e37762f58527c25847f0215148c8b9e24848c1b7c0b4f78e5ae2f28f447af8b1`, `smoke: false`, `sr-20/a3_v3_prod`, `origin/sr-20/a3-partabc-200`, synced with `@sr-46@5a4a9c1ff` `set_kernel_set('gd_a2'/'gd_a2_a3')` -> `set_a2_attn_mode`).
+1. **`/workspace/a3_v3_prod.tar.gz`** (`sha256: c6277ad36d01c0222c305602b25ac98019d3dfbeaf04fc955ca82d1675c7f210`, `smoke: false`, `sr-20/a3_v3_prod`, `origin/sr-20/a3-partabc-200`, synced with `@sr-46@8a4f55d76` hunk-only `CACHE_STATS`/`_gl_pick`/`_set_a2`/`contextlib` guards & `use_v3` plan cache key, verified on stripped fixed-mode `sac_full` + `A4/A5/A6/A10/A11/A12` in `verify_step35983_multi_area_stack.py` and raw `v1_130m` hunk-only splice in `verify_hunk_only_port.py`).
 2. **`/workspace/a3_partabc_v3_200.tar.gz`** (`sha256: 735ffd2bb4c5b59dde0cdebcc7a96e1600065169653fe10c37ddb227472f9e78`, `smoke: false`, `sr-20/a3_partabc_v3_200`, **`queued as job 19`**).
 3. **`/workspace/a3_partabc_v3_smoke.tar.gz`** (`sha256: b82522729aba685e695d80b72fb5c342a4e75c3f1f10e66eaa3dc52c17a787c4`, `smoke: true`, **`completed ok=True as job 18`**).
 4. **`/workspace/a3_v2_prod.tar.gz`** (`sha256: 61adde6fe7d68caa83d862bd06f98d55c9036abf224925d24b51a2461c9e0820`, `smoke: false`, `sr-20/a3_v2_prod`).
