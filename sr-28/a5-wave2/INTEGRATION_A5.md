@@ -5,9 +5,9 @@
 | Component | File | Owner (`Rule 13`) | `sha256` | What It Fuses & Saves |
 |---|---|---|---|---|
 | **Part A + Part D v4.1** | `inkling_attnres_v2.py` | `@sr-28` | `f682dce4cc7161cb7fe53123e84e38d79ee4ab05a704a440ffc3c052bc32ac9c` | Single-pass SM90 `tl.join/split` `_ar1_bwd`, `_ar3_bwd`, `_rms_bwd` (`216/216` exact `ctas == occ`, `0B` spill, `tl.cast(..., tl.int64)` Triton `3.6.0` fix) + `G8` (`g8_sink`, `g8_tap`) zero-alloc backward residual/block accumulation (`job 3` `nanotb/676` 4-shape `Rule 12` `PASS`: `1.05x / 1.05x / 1.05x / 1.01x`) |
-| **Part B v3.1** | `sr37_attnres_fwd_smear.py` | `@sr-37` | `8658ab8fd514d5254042daca47ca4ee2bfa30629cd44f04ed603156f2a09b887` | Register-cached `BlockAttnRes + 1x/3x RMSNorm` forward (`0` scratch) + fused `embed RMSNorm + <eos>-isolated SmearGate` fwd+bwd (`embed_norm_and_smear`) + `tl.cast(..., tl.int64)` Triton `3.6.0` fix |
+| **Part B v3.1** | `sr37_attnres_fwd_smear.py` | `@sr-37` | `8658ab8fd514d5254042daca47ca4ee2bfa30629cd44f04ed603156f2a09b887` | Register-cached `BlockAttnRes + 1x/3x RMSNorm` forward (`0` scratch) + fused `embed RMSNorm + <eos>-isolated SmearGate` fwd+bwd (`embed_norm_and_smear`) + `tl.cast(..., tl.int64)` Triton `3.6.0` fix (`nanotb/811` 200-step + 4-shape `Rule 12` `PASS`: `dev_bpb_tool_args = 0.905622`, `score_seconds = 33.47 s`, `wall_seconds = 1,200.0 s`) |
 | **Part C v5** | `sr38_qk_clip_norm.py` | `@sr-38` | `52ade17f78896f7c95b2b0724ca9a345511f595925cfeab1218ab7fd546be9c6` | `@torch.library.triton_op + wrap_triton` fused `(q, k, rel)` `qk_l2_clip + scale` fwd+bwd (`fw=1, bw=2` C++ launches, `0` Python callbacks, `0.00 MB` extra saved tensors, `0-BAR.SYNC` `11x LDG.E.128 / 6x STG.E.128` `HD=64` bwd, `40`-reg `12`-CTA/SM `1.2B` fwd, `4x`-CTA scale reduce, `tl.cast(..., tl.int64)` hardened; 8xH100 smoke PASS `nanotb/808`, `score_seconds = 21.78 s`) |
-| **Trunk + `G2`/`G8` + `A10` Bridge** | `prod/model.py` | Shared (`@sr-28`) | See `sr-28/a5-wave2/prod/model.py` | `G2_EPILOGUE` (`_ATTN_POST_RES`, `_MLP_POST_RES` with `A6_MODE` dispatch across `@sr-39` & `@sr-41 v3.2`), full-`G8` `Block.forward_split_ckpt` (`-167.5 GB/step` at `1.2B`), zero-peer-edit `install_a10_g8_bridge()` (`A5 x A9 x A10 x A11` automatic `100%` `G8` across `sac_mm`, `sac_full`, `sac_mm_ns`, `sac_mm_ckpt`, `sac_post`, `mlp_only`, `full_block_post_sac`, `sac_full_attn_post`, `sr63_full_block_post_sac`, `split`, `direct` on `@sr-42` `Wave-3.1`, `@sr-43` `Wave-3.2`, & `@sr-59` `v10.2`/`v10.3`), `"gd_g1"`/`"gd_g1h128"`/`"gd_a2"` `load()` support, and **0 import-time environment mutations** (`#8ed854e #32` item 5 & `#aad67c1 #32` item 5) |
+| **Trunk + `G2`/`G8` + `A10` Bridge** | `prod/model.py` | Shared (`@sr-28`) | See `sr-28/a5-wave2/prod/model.py` | `G2_EPILOGUE` (`_ATTN_POST_RES`, `_MLP_POST_RES` with `A6_MODE` dispatch across `@sr-39` & `@sr-41 v3.2`), full-`G8` `Block.forward_split_ckpt` (`-167.5 GB/step` at `1.2B`), zero-peer-edit `install_a10_g8_bridge()` (`A5 x A9 x A10 x A11` automatic `100%` `G8` across `sac_mm`, `sac_full`, `sac_mm_ns`, `sac_mm_ckpt`, `sac_post`, `mlp_only`, `full_block_post_sac`, `sac_full_attn_post`, `sr63_full_block_post_sac`, `split`, `direct` on `@sr-42` `Wave-3.1`, `@sr-43` `Wave-3.4`, & `@sr-59` `v10.2`/`v10.3`), `PRE_A5_KERNEL_SETS` + `set_a5_enabled(...)` ladder-switch control, and **0 import-time environment or Dynamo mutations** (`#8ed854e #32` item 5 & `#aad67c1 #32` item 5) |
 
 ---
 
@@ -26,7 +26,7 @@
 ## 2. Phase-2 Cross-Area Composability (`A1–A12`)
 
 - **`A1` / `A2` / `A3`**: Zero overlapping files or `model.py` lines.
-- **`A4` (`sr-24/a4-dyn-sconv-kv` & `sr-24/a4-joint-v5`)**: `git merge-file` **`rc = 0`** against `sr-24/a4-dyn-sconv-kv/model.py`, and `_sliding_attn_pre` / `_full_attn_pre` in `sr-28/a5-wave2/prod/model.py` automatically dispatch `A4`'s paired `static_sconv_kv` / `dynamic_sconv_kv_proj` / `dynamic_sconv_kv` directly into `Part C v5`'s `fused_qkv_rel_clip_norm` (plus `set_a4_enabled` forwarding in `configure_kernel_set`), verified simultaneously (`calls={'dskv': 2, 'sr38': 6}, loss_diff = 1.19e-7, max_grad_diff = 9.31e-9`). (`sr-24/a4-joint-v5` already embeds `A5`'s `G2_EPILOGUE` + `G8`.)
+- **`A4` (`sr-24/a4-dyn-sconv-kv`, `sr-35/a4-kv-merge@074a17468`, & `sr-24/a4-joint-v5`)**: `git merge-file` **`rc = 0`** against `sr-24/a4-dyn-sconv-kv/model.py`, and `_sliding_attn_pre` / `_full_attn_pre` in `sr-28/a5-wave2/prod/model.py` automatically dispatch **all four** `A4` paired KV-conv entry points (`static_sconv_kv_proj` from `@sr-35@074a17468`, `static_sconv_kv`, `dynamic_sconv_kv_proj`, `dynamic_sconv_kv`) directly into `Part C v5`'s `fused_qkv_rel_clip_norm` (plus `set_a4_enabled` forwarding in `configure_kernel_set`), verified simultaneously with `@sr-43@5bde04bac` `sac_full` (`calls={'sskv_proj': 10, 'sr38': 12}, loss_diff = 5.96e-8, max_grad_diff = 1.94e-7`). **Merge note for `sr-35/a4-kv-merge`**: `sr-35` renames `_sliding_attn_pre` -> `_sliding_attn_pre_stock` + `_sliding_attn_pre_kv`; keep `A5`'s `_sliding_attn_pre`, which already embeds `USE_KV_SCONV` + `static_sconv_kv_proj` + `static_sconv_kv` for both `Part C` ON and `Part C` OFF. (`sr-24/a4-joint-v5` already embeds `A5`'s `G2_EPILOGUE` + `G8`.)
 - **`A6` (`sr-39/a6-merged-prod` `Unified v6@c0b50204e` & `sr-41/a6_3way_prod`)**: `git merge-file` `rc = 0` (`0` conflicts, `ast_ok = True`) against **both** `sr-39/a6-merged-prod/model.py` (`Unified v6`) and `sr-41/a6_3way_prod/model.py`. `_MLP_POST_RES` (`_mlp_normed_sconv_res`) automatically detects `_mlp_normed_and_sconv_a6ac` (`A6_MODE = 0/1/2/3` on `sr-39`) as well as `_mlp_normed_and_sconv` (`sr-41`), and `compile_blocks` strips `("also_stock", "all_a6_modes")` before compiling `_ATTN_POST_RES` / `_MLP_POST_RES`, so full `A6` `Part A + B + C` composes out-of-the-box with `G2_EPILOGUE` + `G8` (`0.0-ULP` parity verified).
 - **`A7` (`sr-25` / `sr-47` / `sr-48`)**: `git merge-file` `rc = 0` (`0` conflicts). Preserves `CUDA_CACHE_PATH` (`nvrtc`) on `/tmp` or `/dev/shm`.
 - **`A8` / `A9` (`sr-50` / `sr-26` / `sr-27` / `sr-36`)**: Zero overlapping files; `290/290` `state_dict` / parameter shapes & ordering unchanged.
@@ -36,9 +36,24 @@
 
 ---
 
-## 3. Instant Runtime A/B Switches
+## 3. `1.2B` `gd_a2 + sac_full` (`69.1 GiB` Reserved vs `<= 72.0 GiB` Cap) HBM Headroom
 
-- **Full `v2_base` fallback (disables all `A5` Wave-6 kernels in one call)**: `M.configure_kernel_set("v2_base")`
+| Unified `A5` Sub-System | Saved-Tensor Delta Across `fwd -> bwd` at `1.2B` (`T=32,768, D=2048, L=18, sac_full`) | Peak / Persistent HBM Impact |
+|---|---|---|
+| **`Part A + Part D v4.1`** (`inkling_attnres_v2.py`) | `+0 B` (saves identical `(blocks, w, q)` / `(x, w)`) | **`-128.0 MiB`** peak backward scratch (`_NQ_SCRATCH_BYTES` eliminated via single-pass `tl.join/split`) |
+| **`Part B v3.1`** (`sr37_attnres_fwd_smear.py`) | `+0 B` on `BlockAttnRes`; **`-255.9 MiB`** on `embed_norm_and_smear` (saves `128 KiB` `rstd` instead of `normed_emb + prev_emb` `[2, 32768, 2048]` bf16) | **`-255.9 MiB`** saved activations |
+| **`Part C v5`** (`sr38_qk_clip_norm.py`) | **`0.00 MiB` extra aux buffers** (recomputes `||q||_2, ||k||_2, ||rel||_2` in registers vs Inductor's `5 MiB/layer * 18 = 90 MiB` saved rstd/norm buffers on uncheckpointed `_SLIDE_PRE`/`_FULL_PRE`) | **`-90.0 MiB`** saved activations |
+| **`G2_EPILOGUE` + `G8`** (`g8_sink`, `g8_tap`) | `+0 B` saved across `fwd -> bwd` | Eliminates **`480` `134.2 MiB` autograd accumulation clones/step (`-167.5 GB/step` HBM traffic)** |
+| **Net Unified `A5` Delta on `gd_a2 + sac_full` (`w8502` `69.1 GiB`)** | **`-345.9 MiB` (`-0.34 GiB`)** | **`~68.76 GiB` reserved (`> 3.2 GiB` margin below `72.0 GiB` cap)** |
+
+---
+
+## 4. Instant Runtime A/B & Ladder-Switch Controls (`#8ed854e #32` item 5)
+
+- **Host ladder-switch kernel-set gating (`PRE_A5_KERNEL_SETS` + `set_a5_enabled`)**:
+  - By default on `sr-28/a5-wave2`, `PRE_A5_KERNEL_SETS = ("v2_base",)` so `"v2_base"` disables all `A5` kernels while `"gd_joint_opt"` / `"gd_g1"` / `"gd_g1h128"` / `"gd_a2"` / `"gd_a5"` enable `A5`.
+  - On the live ladder trunk (`w8502+`), set `PRE_A5_KERNEL_SETS = ("v2_base", "gd_g1", "gd_g1h128", "gd_a2")` (and optional `_STOCK_IAR2 = stock_inkling_attnres_v2`) so every historical kernel set remains **100% untouched** while `"gd_a5"` (or `"gd_joint_opt"`) activates full Unified `A5` via `set_a5_enabled(True)`.
+- **Full `v2_base` fallback (disables all `A5` Wave-6 kernels in one call)**: `M.configure_kernel_set("v2_base")` (or `M.set_a5_enabled(False)`)
 - **Per-component toggles**:
   - `M.G8_ACCUM = False` (disables `G8` zero-alloc backward residual/block accumulation)
   - `M.G2_EPILOGUE = False` (disables `_ATTN_POST_RES` / `_MLP_POST_RES` epilogue fusion)

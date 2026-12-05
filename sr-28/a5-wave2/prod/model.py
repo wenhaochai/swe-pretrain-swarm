@@ -78,6 +78,8 @@ if "USE_KV_SCONV" not in globals():
     USE_KV_SCONV = False
 if "static_sconv_kv" not in globals():
     static_sconv_kv = None
+if "static_sconv_kv_proj" not in globals():
+    static_sconv_kv_proj = None
 if "inkling_sconv" not in globals():
     inkling_sconv = None
 if "dynamic_sconv_kv" not in globals():
@@ -85,6 +87,8 @@ if "dynamic_sconv_kv" not in globals():
 if "dynamic_sconv_kv_proj" not in globals():
     dynamic_sconv_kv_proj = None
 
+PRE_A5_KERNEL_SETS = ("v2_base",)
+_A5_IAR2_DEFAULT = _IAR2
 A5_EAGER_RMS = True
 G2_EPILOGUE = True
 G8_ACCUM = True
@@ -1073,8 +1077,27 @@ def install_a10_g8_bridge() -> None:
             sac.sr63_full_block_post_sac = _a5_g8_sr63_full_block_post_sac
 
 
+def set_a5_enabled(enabled: bool, stock_iar2=None) -> None:
+    """Switch Unified Area A5 (`Part A+D`, `Part B`, `Part C`, `G2_EPILOGUE`, `G8`) on or off at runtime."""
+    global _IAR2, _BLOCK_AR, A5_EAGER_RMS, G2_EPILOGUE, G8_ACCUM
+    on = bool(enabled)
+    if on:
+        _IAR2 = _A5_IAR2_DEFAULT
+    elif stock_iar2 is not None:
+        _IAR2 = stock_iar2
+    if "_block_attn_res_impl" in globals():
+        _BLOCK_AR = _IAR2.block_attn_res if _IAR2 is not None else _block_attn_res_impl
+    A5_EAGER_RMS = on
+    G2_EPILOGUE = on
+    G8_ACCUM = on
+    if sr38_qk_clip_norm is not None:
+        sr38_qk_clip_norm.set_enabled(on)
+    if _SR37 is not None:
+        _SR37.ENABLED = on
+
+
 def configure_kernel_set(kernel_set: str = "auto", size: str | None = None) -> str:
-    global _InklingTritonAttn, ACTIVE_KERNEL_SET, A5_EAGER_RMS, G2_EPILOGUE, G8_ACCUM
+    global _InklingTritonAttn, ACTIVE_KERNEL_SET
     raw_ks = (kernel_set or "auto").strip()
     if raw_ks == "auto":
         env_ks = os.environ.get("OTINK_KERNEL_SET", "").strip()
@@ -1087,19 +1110,13 @@ def configure_kernel_set(kernel_set: str = "auto", size: str | None = None) -> s
         resolved = resolve_kernel_set(kernel_set, size=size)
     inkling_attn_fused.set_kernel_set(resolved)
     _InklingTritonAttn = inkling_attn_fused.ACTIVE_ATTN_CLS
-    use_a5 = resolved != "v2_base"
-    if not use_a5 and inkling_static_sconv is not None and hasattr(inkling_static_sconv, "BWD_IMPL"):
+    use_a5 = resolved not in PRE_A5_KERNEL_SETS
+    if resolved == "v2_base" and inkling_static_sconv is not None and hasattr(inkling_static_sconv, "BWD_IMPL"):
         inkling_static_sconv.BWD_IMPL.clear()
-    A5_EAGER_RMS = use_a5
-    G2_EPILOGUE = use_a5
-    G8_ACCUM = use_a5
-    if sr38_qk_clip_norm is not None:
-        sr38_qk_clip_norm.set_enabled(use_a5)
-    if _SR37 is not None:
-        _SR37.ENABLED = use_a5
+    set_a5_enabled(use_a5, stock_iar2=globals().get("_STOCK_IAR2"))
     _set_a4 = globals().get("set_a4_enabled")
     if callable(_set_a4):
-        _set_a4(use_a5)
+        _set_a4(resolved not in globals().get("PRE_A4_KERNEL_SETS", PRE_A5_KERNEL_SETS))
     ACTIVE_KERNEL_SET = resolved
     _ic_mod = sys.modules.get("inkling_ckpt")
     if _ic_mod is not None and hasattr(_ic_mod, "set_kernel_set"):
@@ -1235,13 +1252,19 @@ def _sliding_attn_pre(
         q_raw = F.linear(q_in, wq.to(dt)).view(N, H, hd)
         sinks = F.linear(q_in, wsink.to(dt)).float()
         rel_raw = F.linear(q_in, wrel.to(dt)).view(N, H, d_rel)
-        k_raw = F.linear(k_in, wk.to(dt))
-        v_raw = F.linear(v_in, wv.to(dt))
-        if USE_KV_SCONV and static_sconv_kv is not None:
+        if USE_KV_SCONV and static_sconv_kv_proj is not None:
+            k_conv_2d, v_conv_2d = static_sconv_kv_proj(k_in, v_in, wk, k_sconv_w, wv, v_sconv_w, same1, same2, same3)
+            k_conv = k_conv_2d.view(N, KV, hd)
+            v_conv = v_conv_2d.view(N, KV, hd)
+        elif USE_KV_SCONV and static_sconv_kv is not None:
+            k_raw = F.linear(k_in, wk.to(dt))
+            v_raw = F.linear(v_in, wv.to(dt))
             k_conv_2d, v_conv_2d = static_sconv_kv(k_raw, v_raw, k_sconv_w, v_sconv_w, same1, same2, same3)
             k_conv = k_conv_2d.view(N, KV, hd)
             v_conv = v_conv_2d.view(N, KV, hd)
         else:
+            k_raw = F.linear(k_in, wk.to(dt))
+            v_raw = F.linear(v_in, wv.to(dt))
             k_conv = static_sconv(k_raw, k_sconv_w, same1, same2, same3).view(N, KV, hd)
             v_conv = static_sconv(v_raw, v_sconv_w, same1, same2, same3).view(N, KV, hd)
         q, k, v, rel_states = sr38_qk_clip_norm.fused_qkv_rel_clip_norm(
