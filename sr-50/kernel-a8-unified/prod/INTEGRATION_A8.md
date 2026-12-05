@@ -76,3 +76,19 @@ SR26.install_into_optim_zero1(OZ)
     - **Mode 2 (`Part B v4 + Part C v4` + `Area A9 v7.4`)**: **`+0.30 GiB` net** (`sr54` RS omits `3.516 GiB` `g_tot_buf` + `sr36` ZeRO-1 Adam omits `0.378 GiB` replicated Adam states) -> **`~69.40 GiB <= 72.0 GiB`**.
   - **`A8 v4 x Area A6 (`sr41_mlp_packed` `v3.2`) x Area A7 (`lexical` Gen-5) x Unified A9 v9.3`**: `a8_unbumped_params = []`, `a8_a9_unbumped_params = []`, `_ws_dirty = True` across all parameters (`A8_A6_A7_A9_VERSION_CHECK`), plus `Area A12` (`not p.is_inference()` guard).
   - **8xH100 SM90 Hardware Unit & Step-0 Parity (`@sr-26` `Job 9` & `@sr-52` `Job 21` `nanotb/810`)**: `0` `misaligned address` errors across all 8 GPUs, `SR52.verify_fp32_all_shapes(check_tf32=True)` PASS, `A8V.verify_triton_unit_kernels` PASS, and 8-GPU `Step-0` exact parity (`s0_p < 5e-5`, `s0_h < 5e-5`, `s0_e < 5e-6`, `s0_mtp < 5e-6`, `s0_gn < 5e-5`, `5`-step `head = 2.98e-8` with live step-3 `rank_state_dict` resume) PASS.
+
+---
+
+## 3. In-Process `ABBA` Arm Toggle & Host Code-Review Checklist (`#8ed854e #32` item 5)
+
+- **In-process `Stock <-> Unified A8 v4` toggle (for 40-step live-checkpoint `ABBA` checks without swapping `optim_zero1.py`)**:
+  ```python
+  SR52_NS.set_sr52_enabled(OZ, not disable_a8)
+  if disable_a8:
+      SR52_NS.clear_workspaces()
+  os.environ["NANOTB_DISABLE_A8_OVERLAP"] = "1" if disable_a8 else "0"
+  os.environ["NANOTB_DISABLE_SR26"] = "1" if disable_a8 else "0"
+  opt = OZ.ShardedInklingMuonH(model, ...)
+  ```
+  When `disable_a8 = True`, `A8BackwardOverlapEngine` sets `enabled = False` (`0` hooks, `0` extra PGs, `0` overlap buffers), `SR26` leaves stock Adam / `RowEq-AdamH` / `pack_grads` / `unpack_params` active, and `SR52_NS` restores stock `OZ.polar_express_fp32` + Muon shard helpers — verified **`max_diff = 0.000e+00`** vs unmodified `/opt/start/mainline/v1_130m/optim_zero1.py` (`HOST_ABBA_IN_PROCESS_TOGGLE_EXACT_0_DIFF_PASS`).
+- **Import-time purity (`python3 -I`)**: `import a8_bwd_overlap, sr52_muon_ns, sr26_optim_elem, optim_zero1, model, data_prep` performs **`0`** mutations to `os.environ` (`TRITON_CACHE_DIR`, `TMPDIR`, etc.), `tempfile.tempdir`, `torch._dynamo.config`, or `torch._inductor.config`, and `prod/` contains **`0`** benchmark/test `.py` files (`19` production `.py` files total, `0` collectives in `finally:`).
