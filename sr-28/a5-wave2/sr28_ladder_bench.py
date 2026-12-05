@@ -853,7 +853,16 @@ def _bench_single_shape(
         inkling_static_sconv.BWD_IMPL.update(obj[0])
         torch.cuda.empty_cache()
 
+    if getattr(M, "_FA", None) is not None:
+        if hasattr(M._FA, "_GL_STATE"):
+            M._FA._GL_STATE.clear()
+        if hasattr(M._FA, "_BOUNDS_CACHE"):
+            M._FA._BOUNDS_CACHE.clear()
     if base_args.compile:
+        try:
+            torch._dynamo.reset()
+        except Exception:
+            pass
         M.compile_blocks()
         OZ.compile_optim_helpers()
 
