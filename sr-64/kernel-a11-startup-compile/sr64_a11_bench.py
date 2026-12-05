@@ -117,7 +117,8 @@ def _reset_cold_jit_state(jit_root: str, compile_threads: int, world: int) -> No
     shutil.rmtree(jit_root, ignore_errors=True)
     t_dir = os.path.join(jit_root, "triton")
     i_dir = os.path.join(jit_root, "inductor")
-    for d in (jit_root, t_dir, i_dir):
+    e_dir = os.path.join(jit_root, "torch_ext")
+    for d in (jit_root, t_dir, i_dir, e_dir):
         os.makedirs(d, mode=0o755, exist_ok=True)
         try:
             os.chmod(d, 0o755)
@@ -125,6 +126,9 @@ def _reset_cold_jit_state(jit_root: str, compile_threads: int, world: int) -> No
             pass
     os.environ["TRITON_CACHE_DIR"] = t_dir
     os.environ["TORCHINDUCTOR_CACHE_DIR"] = i_dir
+    os.environ["TORCH_EXTENSIONS_DIR"] = e_dir
+    if hasattr(icfg, "cpp_cache_precompile_headers"):
+        icfg.cpp_cache_precompile_headers = False
     icfg.compile_threads = max(1, int(compile_threads))
 
     if world > 1 and dist.is_initialized():
@@ -598,6 +602,7 @@ def run_all4_shapes_bench(
 
     saved_triton_dir = os.environ.get("TRITON_CACHE_DIR", f"{orig_jit_root}/triton")
     saved_inductor_dir = os.environ.get("TORCHINDUCTOR_CACHE_DIR", f"{orig_jit_root}/inductor")
+    saved_ext_dir = os.environ.get("TORCH_EXTENSIONS_DIR", f"{orig_jit_root}/torch_ext")
     saved_threads = int(icfg.compile_threads)
 
     surf_specials = (
@@ -711,6 +716,9 @@ def run_all4_shapes_bench(
         _clear_triton_inmem_caches()
         os.environ["TRITON_CACHE_DIR"] = saved_triton_dir
         os.environ["TORCHINDUCTOR_CACHE_DIR"] = saved_inductor_dir
+        os.environ["TORCH_EXTENSIONS_DIR"] = saved_ext_dir
+        if hasattr(icfg, "cpp_cache_precompile_headers"):
+            icfg.cpp_cache_precompile_headers = False
         icfg.compile_threads = saved_threads
         gc.collect()
         torch.cuda.empty_cache()

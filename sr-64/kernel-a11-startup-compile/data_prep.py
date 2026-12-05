@@ -18,6 +18,7 @@ At any `0 < FRAC <= 1.0`:
 """
 from __future__ import annotations
 
+import atexit
 import collections
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 import base64
@@ -1685,6 +1686,7 @@ def build_sandbox_frac_store(
     if is_cpu_only and not use_ddp:
         os.makedirs(out_dir, exist_ok=True)
         tmp_dir = tempfile.mkdtemp(prefix="nanotb_v2_store_")
+        atexit.register(shutil.rmtree, tmp_dir, True)
         t_fit = time.perf_counter()
         src_offs = np.load(os.path.join(train_dir, "offsets.npy"))
         n_tr_toks = int(src_offs[-1, 1]) if len(src_offs) > 0 else 0
@@ -1719,11 +1721,24 @@ def build_sandbox_frac_store(
     else:
         # Broadcast `tmp_dir` immediately (`t ~ 0.02s`) so Ranks 1..world-1 start streaming `.jsonl.gz`
         # via C++ `pyarrow.input_stream` while Rank 0 fits `CopyTikTok`.
+        # Prefer RAM-backed `/dev/shm` (`~500-1008 GiB` on 8xH100 nodes) over GPFS `jobtmp` to eliminate
+        # cross-process `scandir`/`rename`/write stalls on ~59 GiB of raw/encoded chunk + memmap I/O.
         if rank == 0:
             os.makedirs(out_dir, exist_ok=True)
             if os.path.exists(ctok_out_path):
                 os.unlink(ctok_out_path)
-            tmp_dir = tempfile.mkdtemp(prefix="nanotb_v2_store_")
+            store_base: str | None = None
+            min_free = max(8 << 30, int(max(0.05, float(frac)) * (640 << 30)))
+            for cand_d in (os.environ.get("NANOTB_STORE_DIR", ""), "/dev/shm", "/tmp"):
+                if cand_d and os.path.isdir(cand_d) and os.access(cand_d, os.W_OK):
+                    try:
+                        if shutil.disk_usage(cand_d).free >= min_free:
+                            store_base = cand_d
+                            break
+                    except OSError:
+                        pass
+            tmp_dir = tempfile.mkdtemp(prefix="nanotb_v2_store_", dir=store_base)
+            atexit.register(shutil.rmtree, tmp_dir, True)
             chunks_dir = os.path.join(tmp_dir, "chunks")
             os.makedirs(chunks_dir, exist_ok=True)
             init_bcast = [tmp_dir]

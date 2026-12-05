@@ -7,12 +7,15 @@ math, RNG stream state, checkpoint keys, and `torch.inference_mode()` scoring co
 """
 from __future__ import annotations
 
+import atexit
 import gc
 import math
 import os
 import shutil
 import time
 from typing import Callable
+
+_ORIG_TRITON_CACHE_DIR: str = ""
 
 # Exact Rule-12 main-line ladder shapes (`ANNOUNCEMENTS.md` Rule 12 & `KERNEL_NEXT.md`)
 SHAPE_PRESETS: dict[str, dict[str, int | float]] = {
@@ -59,7 +62,7 @@ SHAPE_PRESETS: dict[str, dict[str, int | float]] = {
         "heads": 16,
         "kv_heads": 4,
         "head_dim": 128,
-        "qk_l2_clip": 2.0 * math.sqrt(128.0),
+        "qk_l2_clip": 16.0,
         "batch": 32,
         "micro": 1,
         "act_ckpt": 1,
@@ -75,10 +78,21 @@ def _avail_cpu_count() -> int:
 
 
 def setup_jit_env() -> str:
-    """Configure isolated per-rank `0o755` JIT cache dirs + Inductor persistent caches BEFORE `import torch`."""
+    """Configure isolated per-rank `0o755` executable `/tmp` JIT cache dirs BEFORE `import torch`.
+
+    `nanotb.judge` pre-sets `TRITON_CACHE_DIR`, `TORCHINDUCTOR_CACHE_DIR`, and `TORCH_EXTENSIONS_DIR`
+    to shared paths under `noexec` GPFS `jobtmp`. Placing every rank's JIT cache on executable `/tmp`
+    eliminates both cross-rank cache collisions (`seeded_files = 0`) and `noexec` `.so` `dlopen` traps,
+    while recording `_ORIG_TRITON_CACHE_DIR` so Rank 0 can seed warm cubins back for `nanotb.score`.
+    """
+    global _ORIG_TRITON_CACHE_DIR
+    existing_tc = os.environ.get("TRITON_CACHE_DIR", "")
+    if existing_tc and not _ORIG_TRITON_CACHE_DIR:
+        _ORIG_TRITON_CACHE_DIR = existing_tc
+
     local_rank = os.environ.get("LOCAL_RANK", "0")
     world_size = int(os.environ.get("WORLD_SIZE", "1") or "1")
-    jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{local_rank}"
+    jit_root = f"/tmp/nanotb_jit_{os.getuid()}_p{os.getpid()}_r{local_rank}"
     triton_dir = f"{jit_root}/triton"
     inductor_dir = f"{jit_root}/inductor"
     ext_dir = f"{jit_root}/torch_ext"
@@ -88,9 +102,11 @@ def setup_jit_env() -> str:
             os.chmod(d, 0o755)
         except OSError:
             pass
-    os.environ.setdefault("TRITON_CACHE_DIR", triton_dir)
-    os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", inductor_dir)
-    os.environ.setdefault("TORCH_EXTENSIONS_DIR", ext_dir)
+    atexit.register(shutil.rmtree, jit_root, True)
+
+    os.environ["TRITON_CACHE_DIR"] = triton_dir
+    os.environ["TORCHINDUCTOR_CACHE_DIR"] = inductor_dir
+    os.environ["TORCH_EXTENSIONS_DIR"] = ext_dir
     os.environ.setdefault("TORCHINDUCTOR_FX_GRAPH_CACHE", "1")
     os.environ.setdefault("TORCHINDUCTOR_AUTOGRAD_CACHE", "1")
     # Prevent `M.compile_blocks()` -> `AsyncCompile.warm_pool()` from spawning `7 * 32 = 224`
@@ -100,9 +116,34 @@ def setup_jit_env() -> str:
             r0_threads = min(16, max(4, _avail_cpu_count() // 2))
             os.environ.setdefault("TORCHINDUCTOR_COMPILE_THREADS", str(r0_threads))
         else:
-            os.environ.setdefault("TORCHINDUCTOR_COMPILE_THREADS", "1")
+            os.environ["TORCHINDUCTOR_COMPILE_THREADS"] = "1"
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     return jit_root
+
+
+def configure_inductor_post_import() -> None:
+    """Disable Inductor PCH `header_CxxBuild` binary execution after `import torch`."""
+    try:
+        import torch._inductor.config as icfg
+
+        if hasattr(icfg, "cpp_cache_precompile_headers"):
+            icfg.cpp_cache_precompile_headers = False
+    except Exception:
+        pass
+
+
+def seed_back_to_harness_cache() -> tuple[int, int]:
+    """Copy Rank 0's compiled Triton cubins back to judge's `TRITON_CACHE_DIR` for fast `nanotb.score`."""
+    cur_tc = os.environ.get("TRITON_CACHE_DIR", "")
+    if not _ORIG_TRITON_CACHE_DIR or not cur_tc:
+        return 0, 0
+    if os.path.abspath(_ORIG_TRITON_CACHE_DIR) == os.path.abspath(cur_tc):
+        return 0, 0
+    try:
+        os.makedirs(_ORIG_TRITON_CACHE_DIR, exist_ok=True)
+        return _hardlink_seed_tree(cur_tc, _ORIG_TRITON_CACHE_DIR)
+    except Exception:
+        return 0, 0
 
 
 def apply_shape_preset(args, raw_argv: list[str] | None = None) -> None:

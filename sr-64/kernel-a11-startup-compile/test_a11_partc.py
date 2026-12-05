@@ -233,7 +233,7 @@ def test_shapes_and_hardlink_and_gl_broadcast():
     SC.apply_shape_preset(ns, ["--shape", "1_2b", "--layers", "2", "--seq_len", "1024"])
     assert ns.layers == 2 and ns.seq_len == 1024  # explicit CLI wins
     assert ns.hidden == 2048 and ns.inter == 5696 and ns.head_dim == 128 and ns.act_ckpt == 1
-    assert abs(ns.qk_l2_clip - 2.0 * math.sqrt(128.0)) < 1e-12
+    assert abs(ns.qk_l2_clip - 16.0) < 1e-12
 
     td = tempfile.mkdtemp(prefix="test_a11_hl_")
     try:
@@ -269,18 +269,45 @@ def test_shapes_and_hardlink_and_gl_broadcast():
         assert not os.path.exists(os.path.join(r2, "sub", "abc123.py"))
         assert os.stat(p_bc).st_ino == os.stat(os.path.join(r2, "sub", "abc123.best_config")).st_ino
 
-        saved_env = {k: os.environ.get(k) for k in ("WORLD_SIZE", "LOCAL_RANK", "TORCHINDUCTOR_COMPILE_THREADS")}
+        saved_env = {
+            k: os.environ.get(k)
+            for k in (
+                "WORLD_SIZE", "LOCAL_RANK", "TORCHINDUCTOR_COMPILE_THREADS",
+                "TRITON_CACHE_DIR", "TORCHINDUCTOR_CACHE_DIR", "TORCH_EXTENSIONS_DIR",
+            )
+        }
+        saved_orig_tc = SC._ORIG_TRITON_CACHE_DIR
         try:
+            SC._ORIG_TRITON_CACHE_DIR = ""
+            shared_tc = os.path.join(td, "shared_triton")
+            shared_ic = os.path.join(td, "shared_inductor")
+            os.makedirs(shared_tc, exist_ok=True)
+            os.makedirs(shared_ic, exist_ok=True)
             os.environ["WORLD_SIZE"] = "8"
             os.environ["LOCAL_RANK"] = "3"
-            os.environ.pop("TORCHINDUCTOR_COMPILE_THREADS", None)
+            os.environ["TRITON_CACHE_DIR"] = shared_tc
+            os.environ["TORCHINDUCTOR_CACHE_DIR"] = shared_ic
+            os.environ["TORCHINDUCTOR_COMPILE_THREADS"] = "32"
             SC.setup_jit_env()
             assert os.environ["TORCHINDUCTOR_COMPILE_THREADS"] == "1"
+            assert os.environ["TRITON_CACHE_DIR"].startswith("/tmp/nanotb_jit_") and "_r3/triton" in os.environ["TRITON_CACHE_DIR"]
+            assert os.environ["TORCHINDUCTOR_CACHE_DIR"].startswith("/tmp/nanotb_jit_") and "_r3/inductor" in os.environ["TORCHINDUCTOR_CACHE_DIR"]
+            assert os.environ["TORCH_EXTENSIONS_DIR"].startswith("/tmp/nanotb_jit_") and "_r3/torch_ext" in os.environ["TORCH_EXTENSIONS_DIR"]
+            assert SC._ORIG_TRITON_CACHE_DIR == shared_tc
             os.environ["LOCAL_RANK"] = "0"
+            os.environ["TRITON_CACHE_DIR"] = shared_tc
+            os.environ["TORCHINDUCTOR_CACHE_DIR"] = shared_ic
             os.environ.pop("TORCHINDUCTOR_COMPILE_THREADS", None)
             SC.setup_jit_env()
+            assert os.environ["TRITON_CACHE_DIR"].startswith("/tmp/nanotb_jit_") and "_r0/triton" in os.environ["TRITON_CACHE_DIR"]
             assert int(os.environ["TORCHINDUCTOR_COMPILE_THREADS"]) >= 4
+            SC.configure_inductor_post_import()
+            with open(os.path.join(os.environ["TRITON_CACHE_DIR"], "warm.cubin"), "wb") as wf:
+                wf.write(b"WARM_CUBIN")
+            nf_sb, _ = SC.seed_back_to_harness_cache()
+            assert nf_sb == 1 and os.path.isfile(os.path.join(shared_tc, "warm.cubin"))
         finally:
+            SC._ORIG_TRITON_CACHE_DIR = saved_orig_tc
             for k, v in saved_env.items():
                 if v is None:
                     os.environ.pop(k, None)

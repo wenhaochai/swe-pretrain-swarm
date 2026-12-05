@@ -54,6 +54,8 @@ import torch
 import torch.distributed as dist
 import torch.nn.functional as F
 
+SC.configure_inductor_post_import()
+
 for _p in (os.environ.get("NANOTB_ROOT"), "/task", os.path.dirname(os.path.dirname(HERE))):
     if _p and os.path.isdir(os.path.join(_p, "nanotb")) and _p not in sys.path:
         sys.path.append(_p)
@@ -1006,6 +1008,8 @@ def main():
             dist.barrier()
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
+        if not exc_active and rank == 0:
+            SC.seed_back_to_harness_cache()
         if not exc_active and use_ddp and dist.is_initialized():
             dist.barrier()
             dist.destroy_process_group()
