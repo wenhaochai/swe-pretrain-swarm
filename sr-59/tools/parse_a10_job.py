@@ -15,7 +15,7 @@ def main() -> None:
         return
     if "failure" in obj:
         print("FAILURE:", json.dumps(obj["failure"], indent=2))
-    res = obj.get("result") or obj
+    res = obj.get("returned") or obj.get("output") or obj.get("result") or obj
     keys = (
         "ok", "mode", "dev_bpb_tool_args", "dev_bpb", "train_seconds", "train_wall_seconds",
         "score_seconds", "total_seconds", "wall_seconds", "roundtrip_check", "causal_check",
@@ -32,7 +32,7 @@ def main() -> None:
         elif isinstance(v, list) and v and all(isinstance(x, str) for x in v):
             text_blobs.append(f"=== {k} ===\n" + "\n".join(v))
 
-    markers = ("[A10-STAGE]", "[A10-P3]", "[A10-REF DONE]", "[A10-200 PARITY]", "PLAN ", '"phase":', "SUMMARY ")
+    markers = ("[A10-", "PLAN ", '"phase":', "TRAIN_DONE", "SUMMARY")
     for blob in text_blobs:
         lines = blob.splitlines()
         print(lines[0], f"({len(lines) - 1} lines)")
