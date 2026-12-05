@@ -16,46 +16,6 @@ import os
 import re
 import sys
 
-# Ensure `TMPDIR`/`TORCHINDUCTOR_CACHE_DIR`/`TORCH_EXTENSIONS_DIR`/`CUDA_CACHE_PATH` point to node-local
-# executable `/tmp` or `/dev/shm` (`A11` `sr64_startup_compile`), while strictly preserving `TRITON_CACHE_DIR`
-# across `A12` (`publish_prewarm_triton_cache` `<sd>/tmp/triton`) and `A11` (`/dev/shm/.../triton`) unless
-# unset or pointing at an interactive `/.claude-code/` `noexec` FUSE mount.
-import atexit as _atexit
-import shutil as _shutil
-import tempfile as _tempfile
-
-def _is_local_exec_dir(_p: str) -> bool:
-    return _p.startswith("/tmp/") or _p.startswith("/dev/shm/")
-
-_m_jit_root = f"/tmp/nanotb_mjit_{os.getuid()}_p{os.getpid()}"
-_m_created = False
-if not _is_local_exec_dir(os.environ.get("TMPDIR") or ""):
-    os.makedirs(f"{_m_jit_root}/tmp", mode=0o755, exist_ok=True)
-    os.environ["TMPDIR"] = f"{_m_jit_root}/tmp"
-    os.environ["TEMP"] = f"{_m_jit_root}/tmp"
-    os.environ["TMP"] = f"{_m_jit_root}/tmp"
-    _tempfile.tempdir = f"{_m_jit_root}/tmp"
-    _m_created = True
-if not _is_local_exec_dir(os.environ.get("TORCHINDUCTOR_CACHE_DIR") or ""):
-    os.makedirs(f"{_m_jit_root}/inductor", mode=0o755, exist_ok=True)
-    os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_m_jit_root}/inductor"
-    _m_created = True
-if not _is_local_exec_dir(os.environ.get("TORCH_EXTENSIONS_DIR") or ""):
-    os.makedirs(f"{_m_jit_root}/torch_ext", mode=0o755, exist_ok=True)
-    os.environ["TORCH_EXTENSIONS_DIR"] = f"{_m_jit_root}/torch_ext"
-    _m_created = True
-if not _is_local_exec_dir(os.environ.get("CUDA_CACHE_PATH") or ""):
-    os.makedirs(f"{_m_jit_root}/nvrtc", mode=0o755, exist_ok=True)
-    os.environ["CUDA_CACHE_PATH"] = f"{_m_jit_root}/nvrtc"
-    _m_created = True
-_tc_cur = os.environ.get("TRITON_CACHE_DIR") or ""
-if not _tc_cur or "/.claude-code/" in _tc_cur:
-    os.makedirs(f"{_m_jit_root}/triton", mode=0o755, exist_ok=True)
-    os.environ["TRITON_CACHE_DIR"] = f"{_m_jit_root}/triton"
-    _m_created = True
-if _m_created:
-    _atexit.register(_shutil.rmtree, _m_jit_root, True)
-
 import numpy as np
 import torch
 import torch.nn as nn
@@ -769,6 +729,16 @@ def resolve_kernel_set(kernel_set: str = "auto", size: str | None = None) -> str
     return ks
 
 
+def set_a12_enabled(enabled: bool) -> None:
+    flag = bool(enabled) and (os.environ.get("OTINK_DISABLE_A12", "0") != "1")
+    if _A12L is not None:
+        _A12L.ENABLE_A12_PARTA = flag and (os.environ.get("OTINK_DISABLE_A12_PARTA", "0") != "1")
+    if _A12_INFER is not None:
+        _A12_INFER.ENABLE_A12_PARTB = flag and (os.environ.get("OTINK_DISABLE_A12_PARTB", "0") != "1")
+    if _A12T is not None:
+        _A12T.set_infer_trunk_enabled(flag and (os.environ.get("A12_DISABLE_INFER_TRUNK") != "1"))
+
+
 def configure_kernel_set(kernel_set: str = "auto", size: str | None = None) -> str:
     global _InklingTritonAttn, ACTIVE_KERNEL_SET
     resolved = resolve_kernel_set(kernel_set, size=size)
@@ -776,6 +746,7 @@ def configure_kernel_set(kernel_set: str = "auto", size: str | None = None) -> s
     _InklingTritonAttn = inkling_attn_fused.ACTIVE_ATTN_CLS
     if resolved == "v2_base" and inkling_static_sconv is not None and hasattr(inkling_static_sconv, "BWD_IMPL"):
         inkling_static_sconv.BWD_IMPL.clear()
+    set_a12_enabled(resolved != "v2_base")
     ACTIVE_KERNEL_SET = resolved
     return resolved
 
@@ -1378,17 +1349,6 @@ class Inkling2Mini(nn.Module):
         meta = (doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_sl, far_or_fl)
 
         use_ckpt = torch.is_grad_enabled() and self.c.get("checkpoint_loop", True)
-        if (
-            n_passes == 1
-            and not use_ckpt
-            and len(self.layers) > 0
-            and _A12T is not None
-            and _A12T.infer_embed_enabled(ids, self.training, self.emb_drop_p)
-            and _A12T.is_partc_w3_enabled()
-            and (_fused_ar(ids) or os.environ.get("A12_TRITON_INTERPRET") == "1")
-        ):
-            return _A12T.infer_hidden_single_pass(self, ids, meta, eps, _attn_call)
-
         if _A12T is not None and _A12T.infer_embed_enabled(ids, self.training, self.emb_drop_p):
             hidden_states = _A12T.infer_embed_smear(self, ids, doc_start, eps)
         else:

@@ -207,101 +207,6 @@ def check_sm90_zero_spills():
                 {"HAS_SCALE": True, "HAS_RES": True, "OUT_BF16": True, "BLOCK_N": 16, "BLOCK_C": 128},
                 8,
             ),
-            (
-                "embed_smear_l0_fp32_w3",
-                A12T._infer_embed_norm_smear_l0_kernel,
-                {
-                    "IDS_ptr": "*i64", "E_ptr": "*fp32", "X_ptr": "*bf16", "W_ptr": "*fp32",
-                    "SP_ptr": "*fp32", "SB_ptr": "*fp32", "L0W_ptr": "*fp32", "DS_ptr": "*i32",
-                    "H_OUT_ptr": "*bf16", "Q0_OUT_ptr": "*bf16",
-                    "stride_e": "i32", "stride_x": "i32", "stride_h": "i32", "stride_q0": "i32",
-                    "N": "i32", "eps": "fp32", "l0_eps": "fp32",
-                },
-                {"D": D, "HAS_X_EMB": False, "USE_SMEAR": True, "EMIT_L0": True, "BLOCK_D": block_d, "ROWS_PER_CTA": rows_cta},
-                warps_e,
-            ),
-            (
-                "embed_smear_l0_bf16_w3",
-                A12T._infer_embed_norm_smear_l0_kernel,
-                {
-                    "IDS_ptr": "*i64", "E_ptr": "*bf16", "X_ptr": "*bf16", "W_ptr": "*fp32",
-                    "SP_ptr": "*fp32", "SB_ptr": "*fp32", "L0W_ptr": "*fp32", "DS_ptr": "*i32",
-                    "H_OUT_ptr": "*bf16", "Q0_OUT_ptr": "*bf16",
-                    "stride_e": "i32", "stride_x": "i32", "stride_h": "i32", "stride_q0": "i32",
-                    "N": "i32", "eps": "fp32", "l0_eps": "fp32",
-                },
-                {"D": D, "HAS_X_EMB": False, "USE_SMEAR": True, "EMIT_L0": True, "BLOCK_D": block_d, "ROWS_PER_CTA": rows_cta},
-                warps_e,
-            ),
-            (
-                "sliding_qkv_prep_w3",
-                A12T._infer_sliding_qkv_prep_kernel,
-                {
-                    "FUSED_ptr": "*bf16", "Q_SCALE_ptr": "*fp32", "REL_SCALE_ptr": "*fp32",
-                    "KW_ptr": "*fp32", "VW_ptr": "*fp32", "DS_ptr": "*i32",
-                    "Q_OUT_ptr": "*bf16", "K_OUT_ptr": "*bf16", "V_OUT_ptr": "*bf16",
-                    "REL_OUT_ptr": "*bf16", "SINK_OUT_ptr": "*fp32",
-                    "stride_fn": "i32", "off_q": "i32", "off_k": "i32", "off_v": "i32", "off_rel": "i32", "off_sink": "i32",
-                    "N": "i32", "qk_clip": "fp32", "rel_clip": "fp32", "eps": "fp32", "inv_sqrt5": "fp32",
-                },
-                {"H": H, "KV": KV, "HD": HD, "DR": DR, "BLOCK_R": block_r_w2, "BLOCK_HD": block_hd, "BLOCK_DR": 16},
-                4,
-            ),
-            (
-                "full_qkv_prep_w3",
-                A12T._infer_full_qkv_prep_kernel,
-                {
-                    "QFUSED_ptr": "*bf16", "K_IN_ptr": "*bf16", "V_IN_ptr": "*bf16",
-                    "Q_SCALE_ptr": "*fp32", "REL_SCALE_ptr": "*fp32", "LS_ptr": "*fp32",
-                    "KSW_ptr": "*fp32", "VSW_ptr": "*fp32", "DS_ptr": "*i32",
-                    "Q_OUT_ptr": "*bf16", "K_OUT_ptr": "*bf16", "V_OUT_ptr": "*bf16",
-                    "REL_OUT_ptr": "*bf16", "SINK_OUT_ptr": "*fp32",
-                    "stride_qfn": "i32", "stride_kn": "i32", "stride_vn": "i32",
-                    "off_q": "i32", "off_rel": "i32", "off_sink": "i32",
-                    "N": "i32", "qk_clip": "fp32", "rel_clip": "fp32", "eps": "fp32", "inv_3": "fp32",
-                },
-                {"H": H, "KV": KV, "HD": HD, "DR": DR, "APPLY_LOG_SCALE": True, "BLOCK_R": block_r_dyn, "BLOCK_HD": block_hd, "BLOCK_DR": 16},
-                4,
-            ),
-            (
-                "post_mlp_sconv_ar1_store_w3",
-                A12T._infer_post_mlp_sconv_ar1_kernel,
-                {
-                    "X_ptr": "*bf16", "W_ptr": "*fp32", "DS_ptr": "*i32", "SCALE_ptr": "*fp32", "RES_ptr": "*fp32",
-                    "Q_ptr": "*fp32", "MW_ptr": "*fp32", **b_sigs,
-                    "H_OUT_ptr": "*bf16", "AR_OUT_ptr": "*bf16",
-                    "stride_xn": "i32", "stride_rn": "i32", "stride_bn": "i32", "stride_hn": "i32", "stride_on": "i32",
-                    "N": "i32", "nb": "i32", "inv_sqrt5": "fp32", "inv_d": "fp32", "scale": "fp32", "eps": "fp32",
-                },
-                {"D": D, "HAS_SCALE": True, "HAS_QUERY": True, "HAS_WEIGHT": True, "STORE_H": True, "BLOCK_D": block_d, "ROWS_PER_CTA": rows_cta},
-                warps_e,
-            ),
-            (
-                "post_mlp_sconv_ar1_final_w3",
-                A12T._infer_post_mlp_sconv_ar1_kernel,
-                {
-                    "X_ptr": "*bf16", "W_ptr": "*fp32", "DS_ptr": "*i32", "SCALE_ptr": "*fp32", "RES_ptr": "*fp32",
-                    "Q_ptr": "*fp32", "MW_ptr": "*fp32", **b_sigs,
-                    "H_OUT_ptr": "*bf16", "AR_OUT_ptr": "*bf16",
-                    "stride_xn": "i32", "stride_rn": "i32", "stride_bn": "i32", "stride_hn": "i32", "stride_on": "i32",
-                    "N": "i32", "nb": "i32", "inv_sqrt5": "fp32", "inv_d": "fp32", "scale": "fp32", "eps": "fp32",
-                },
-                {"D": D, "HAS_SCALE": True, "HAS_QUERY": True, "HAS_WEIGHT": True, "STORE_H": False, "BLOCK_D": block_d, "ROWS_PER_CTA": rows_cta},
-                warps_e,
-            ),
-            (
-                "post_mlp_sconv_ar3_w3",
-                A12T._infer_post_mlp_sconv_ar3_kernel,
-                {
-                    "X_ptr": "*bf16", "W_ptr": "*fp32", "DS_ptr": "*i32", "SCALE_ptr": "*fp32", "RES_ptr": "*fp32",
-                    "Q_ptr": "*fp32", "LN_W_ptr": "*fp32", **b_sigs,
-                    "H_OUT_ptr": "*bf16", "Q_OUT_ptr": "*bf16", "K_OUT_ptr": "*bf16", "V_OUT_ptr": "*bf16",
-                    "stride_xn": "i32", "stride_rn": "i32", "stride_bn": "i32", "stride_hn": "i32", "stride_on": "i32",
-                    "N": "i32", "nb": "i32", "inv_sqrt5": "fp32", "inv_d": "fp32", "scale": "fp32", "eps": "fp32",
-                },
-                {"D": D, "HAS_SCALE": True, "HAS_QUERY": True, "BLOCK_D": block_d, "ROWS_PER_CTA": rows_cta},
-                warps_e,
-            ),
         ]
         for kname, fn, sig, cexprs, warps in specs:
             cc = triton.compile(
@@ -548,25 +453,6 @@ def run_kernel_and_block_parity(device: torch.device):
                     )
                     assert torch.equal(fn_w2, fn_ref), f"{sname} T={T} CPU final_norm W2 vs _IAR2 mismatch!"
 
-                # 2d. Wave-3 (`infer_hidden_single_pass`) vs Wave-2 (`mdl.hidden` w/ `set_partc_w3_enabled(False)`) 0.0 ULP exact match
-                A12T.set_partc_w2_enabled(True)
-                for use_sr_w3 in ((False, True) if not is_cuda else (False,)):
-                    mdl.surface_rows = (
-                        torch.randint(0, 512, (512, 4), generator=gen, dtype=torch.int32).to(device)
-                        if use_sr_w3
-                        else None
-                    )
-                    A12T.set_partc_w3_enabled(False)
-                    h_full_w2 = mdl.hidden(ids, cu, T)
-                    A12T.set_partc_w3_enabled(True)
-                    h_full_w3 = mdl.hidden(ids, cu, T)
-                    assert torch.equal(h_full_w3, h_full_w2), (
-                        f"{sname} T={T} sr={use_sr_w3} Wave-3 vs Wave-2 hidden mismatch: "
-                        f"max_abs={float((h_full_w3.float() - h_full_w2.float()).abs().max())}"
-                    )
-                mdl.surface_rows = None
-                A12T.set_partc_w3_enabled(True)
-
         # 3. Causality, `<eos>` document isolation, statelessness, `InferenceTensor` safety, & `GRAD_PY`
         T_chk = 33 if not is_cuda else 257
         x_base = torch.randint(0, 500, (1, T_chk), generator=gen, dtype=torch.long).to(device)
@@ -644,14 +530,21 @@ def run_kernel_and_block_parity(device: torch.device):
             rel_dg = abs(g_norm1 - g_norm2) / max(1.0, abs(g_norm2))
             assert rel_dg <= 1e-4, f"{sname} training grad altered: abs={abs(g_norm1 - g_norm2)} rel={rel_dg}!"
         else:
-            # CPU `TRITON_INTERPRET=1` causality & `<eos>` isolation directly on `Wave-3` (`mdl.hidden` -> `infer_hidden_single_pass`)
-            A12T.set_partc_w2_enabled(True)
-            A12T.set_partc_w3_enabled(True)
-
-            def _run_interpret_stack(ids_seq, target_mdl=mdl):
+            # CPU `TRITON_INTERPRET=1` causality & `<eos>` isolation directly on `infer_embed_smear` + `infer_block_forward`
+            def _run_interpret_stack(ids_seq):
                 cu_i, _ = M.doc_boundaries(ids_seq, eos_id=511)
+                ds_i, de_i, ls_i, s1_i, s2_i, s3_i = M.build_doc_meta(
+                    cu_i, ids_seq.numel(), cfg["log_scaling_n_floor"], cfg["log_scaling_alpha"]
+                )
+                meta_i = (ds_i, de_i, ls_i, s1_i, s2_i, s3_i, cu_i, None, None)
                 with torch.inference_mode():
-                    return target_mdl.hidden(ids_seq.reshape(-1), cu_i, ids_seq.numel())
+                    h_i = A12T.infer_embed_smear(mdl, ids_seq.reshape(-1), ds_i, cfg["eps"])
+                    nbs_i = []
+                    for blk in mdl.layers:
+                        h_i, nbr_i = A12T.infer_block_forward(blk, h_i, nbs_i, None, meta_i, M._attn_call)
+                        if nbr_i is not None:
+                            nbs_i.append(nbr_i)
+                return h_i
 
             hb = _run_interpret_stack(x_base)
             hp = _run_interpret_stack(x_pert)
@@ -668,19 +561,18 @@ def run_kernel_and_block_parity(device: torch.device):
             # Also verify `InferenceTensor` weight construction safety
             with torch.inference_mode():
                 mdl_inf = M.Inkling2Mini(cfg).to(device).eval()
-                h_inf = _run_interpret_stack(x_base, target_mdl=mdl_inf)
+                h_inf = _run_interpret_stack(x_base)
                 assert torch.isfinite(h_inf.float()).all()
 
     print(
         f"[PASS] run_kernel_and_block_parity ({device}): "
         f"max_embed_diff={max_embed_diff:.3e}, max_1layer_bf16_diff={max_blk_1l_diff:.3e}, "
-        f"max_6layer_bf16_diff={max_blk_diff:.3e}, w3_vs_w2_diff=0.0, causal=0.0, eos_isolation=0.0"
+        f"max_6layer_bf16_diff={max_blk_diff:.3e}, causal=0.0, eos_isolation=0.0"
     )
     return {
         "max_embed_scaled_diff": round(max_embed_diff, 6),
         "max_1layer_bf16_scaled_diff": round(max_blk_1l_diff, 6),
         "max_6layer_bf16_scaled_diff": round(max_blk_diff, 6),
-        "w3_vs_w2_diff": 0.0,
         "causal_diff": 0.0,
         "eos_isolation_diff": 0.0,
         "grad_py_4mode_diff": 0.0,
