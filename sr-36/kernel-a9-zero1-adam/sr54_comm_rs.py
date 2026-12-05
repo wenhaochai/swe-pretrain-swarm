@@ -123,19 +123,19 @@ if _HAS_TRITON:
                 elif is_aligned64:
                     tr = local_tile // grid_c
                     tc = local_tile % grid_c
-                    d_out_a = tl.multiple_of(d_out, 64)
-                    d_in_a = tl.multiple_of(d_in, 64)
+                    d_out_a = tl.multiple_of(d_out & ~63, 64)
+                    d_in_a = tl.multiple_of(d_in & ~63, 64)
                     offs_r = tr * BLOCK + tl.arange(0, BLOCK)
                     offs_c = tc * BLOCK + tl.arange(0, BLOCK)
                     dst_ptr = tl.multiple_of(slab_ptr + dst_off, 16)
                     dst_ptrs_2d = (dst_ptr + offs_r[:, None].to(tl.int64) * d_in_a.to(tl.int64)) + offs_c[None, :]
                     if is_bf16:
-                        src_bf16 = tl.multiple_of(g_addr.to(tl.pointer_type(tl.bfloat16)), 16)
+                        src_bf16 = tl.multiple_of((g_addr & ~15).to(tl.pointer_type(tl.bfloat16)), 16)
                         src_ptrs_t_bf = (src_bf16 + offs_c[:, None].to(tl.int64) * d_out_a.to(tl.int64)) + offs_r[None, :]
                         tile_t_bf = tl.load(src_ptrs_t_bf, eviction_policy="evict_first")
                         tl.store(dst_ptrs_2d, tl.trans(tile_t_bf).to(tl.float32))
                     else:
-                        src_f32 = tl.multiple_of(g_addr.to(tl.pointer_type(tl.float32)), 16)
+                        src_f32 = tl.multiple_of((g_addr & ~15).to(tl.pointer_type(tl.float32)), 16)
                         src_ptrs_t_f = (src_f32 + offs_c[:, None].to(tl.int64) * d_out_a.to(tl.int64)) + offs_r[None, :]
                         tile_t_f = tl.load(src_ptrs_t_f, eviction_policy="evict_first")
                         tl.store(dst_ptrs_2d, tl.trans(tile_t_f))
