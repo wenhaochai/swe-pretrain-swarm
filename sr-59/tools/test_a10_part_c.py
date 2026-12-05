@@ -317,8 +317,36 @@ def test_window_exact_micro2_and_segment_resume():
           f"resume_dLoss={res['abs_dloss_resume']:.2e}, key_diff={res['key_diff']}")
 
 
+def test_one_line_install():
+    avail = CP.install(M, inkling_ckpt)
+    assert "sac_mm" in avail and "sac_post" in avail and "mlp_only" in avail
+    mcfg = dict(M.CONFIG)
+    mcfg.update(
+        vocab_size=256, seq_len=64, sliding_window_size=32, rel_extent=32, d_rel=16,
+        layers=6, hidden=128, inter=192, heads=4, kv_heads=2, head_dim=32,
+        full_attn_every=3, full_attn_offset=1, checkpoint_loop=False, loop_num_passes=1,
+        loop_start=0, loop_end=6,
+    )
+    m_nockpt = M.Inkling2Mini(mcfg).float().train()
+    m_nockpt.init_weights(7)
+    x = torch.randint(0, 255, (1, 64))
+    cu, mx = M.doc_boundaries(x, eos_id=255)
+    out_nockpt = m_nockpt.hidden(x.reshape(-1), cu, mx)
+    out_nockpt.sum().backward()
+
+    mcfg_ckpt = dict(mcfg, checkpoint_loop=True)
+    m_ckpt = M.Inkling2Mini(mcfg_ckpt).float().train()
+    m_ckpt.load_state_dict(m_nockpt.state_dict(), strict=True)
+    out_ckpt = m_ckpt.hidden(x.reshape(-1), cu, mx)
+    out_ckpt.sum().backward()
+    diff = float((out_nockpt.detach() - out_ckpt.detach()).abs().max().item())
+    assert diff == 0.0, f"install() fwd diff={diff}"
+    print(f"[PASS] one_line_install: avail={avail}, fwd_diff={diff}")
+
+
 if __name__ == "__main__":
     test_planner_invariants()
     test_fp32_fwd_bwd_and_inference_mode()
     test_window_exact_micro2_and_segment_resume()
+    test_one_line_install()
     print("ALL A10 PART C FP32 & RESUME TESTS PASSED")

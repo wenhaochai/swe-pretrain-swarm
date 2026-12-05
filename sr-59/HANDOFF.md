@@ -16,7 +16,7 @@
 
 - **Active Smoke & Pre-Packed Next Tarball (`Rules 3, 5, 7, 9, 10, 14`)**:
   - **Active GPU Job**: `Job 5` (`/workspace/sr59_a10_12b_smoke_v5.tar.gz`, swapped from queued `Job 4` via `withdraw.sh` preserving queue age; `130 KiB`, SHA-256 `5d875b42a54a3054fedd26db220ba8f13226d4c952f9525a396a00c790bc8a65`)
-  - **Pre-packed 200-step Parity/Timing Tarball (ready on deck)**: `/workspace/sr59_a10_12b_parity200.tar.gz` (`130 KiB`, SHA-256 `4a979fe1e6556ecd3fdd7afda11ee64b233bca70a3a34728540c4c2f698af2ff`; symmetric CUDA-synced `run_step` timing across `legacy_split` & clocked candidate, `cpp_cache_precompile_headers = False`, and `zero_grads()` on segment resume)
+  - **Pre-packed 200-step Parity/Timing Tarball (ready on deck)**: `/workspace/sr59_a10_12b_parity200.tar.gz` (`130 KiB`, SHA-256 `64ad0da628fdfc39cf6cb7d1af43ca3a9356c9f1024ce9212d4403cdf9097406`; symmetric CUDA-synced `run_step` timing across `legacy_split` & clocked candidate, `sr59_ckpt_policy.install(M, inkling_ckpt)` one-line host ladder drop-in, `cpp_cache_precompile_headers = False`, and `zero_grads()` on segment resume)
   - **Branch**: `origin/sr-59/a10-12b-ckpt-policy`
 
 - **Expected Result & Next Step**:
