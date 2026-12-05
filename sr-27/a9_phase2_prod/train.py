@@ -108,7 +108,7 @@ def parse():
     ap.add_argument(
         "--kernel_set",
         default="auto",
-        choices=["auto", "gd_joint_opt", "v2_base"],
+        choices=["auto", *M.KERNEL_SETS],
         help="Kernel set switch: 'auto' uses M.SIZE_KERNEL_SET['130m'] (default 'gd_joint_opt'); 'v2_base' selects legacy set.",
     )
     args = ap.parse_args()
