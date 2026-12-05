@@ -35,10 +35,11 @@ DONE:
       - `fwd`: `gl2h = 2.386 ms` -> `sr19_tma_ss_pipe_lag80_gqa4_w4 = 1.852 ms` (`1.288x`);
       - `dq`: `gl2h = 5.434 ms` -> `dq_tmap_hp4 = 3.102 ms` (**`1.752x`**);
       - `dkv`: `gl2h = 7.145 ms`, `dkv_w8 = 5.012 ms` -> `s70_n4m32 = 3.826 ms` (`1.310x` vs `dkv_w8` / `1.867x` vs `gl2h`).
+    - **Published & Host-Checked (`#8ed854e` `#30/#31`)**: Pushed and FROZEN at **`origin/sr-53/a2-joint@5bb143043`** (`collector: b35aa4e5f`). `@nanotb-host` (`#31`) verified `Job 27` (`3,686.92 -> 3,537.21 ms/step`, 8 ladder shapes pass, no fallbacks) and launched the host validation job on a copy of the live `1.2B` checkpoint for the step-`29,986` (`~19:10 UTC`) switch!
 
-ACTIVE (Wave-6/7 Combined Area A2 Smoke: Zero-Spill `qshfl_k2v1` + `n_slots=264` `dq` + `@sr-19` `pipe4_ov` `WRITE_LSE=False` — Job 28 Queued, Submitted 2026-12-05T14:44Z):
-- **Job**: `28` (`/.pumpkin/bin/sandboxctl status 28`, `smoke: true` — DO NOT WITHDRAW).
-- **Branch**: `sr-53/a2-dq128-w6` (pushing `Job 27` locked `sr-53/a2-joint` winner first; `w6` tests incremental Wave-6/7 `dq` + `fwd` gains on top of `sr-53/a2-joint`).
+ACTIVE (Wave-6/7 Combined Area A2 Smoke: Zero-Spill `qshfl_k2v1` + `n_slots=264` `dq` + `@sr-19` `pipe4_ov` `WRITE_LSE=False` — Job 28 Queued, Submitted 2026-12-05T14:46Z):
+- **Job**: `28` (`/.pumpkin/bin/sandboxctl status 28`, `smoke: true`).
+- **Branch**: `sr-53/a2-dq128-w6` (`origin/sr-53/a2-joint@5bb143043` stays 100% frozen per `Rule 10` & Host `#31`).
 - **Tarball**: `/workspace/sr53-a2-joint-w6-smoke.tar.gz` (`sha256: 47b53bb679f79a88378d66333600a108d33648a5e91bfdad01ef3f843915cda8`, `smoke: true`).
 - **Hypothesis**:
   - Eliminating all Pass-1 `t_smem` stores/loads/`bar.sync` via warp-quad `shfl.sync` Toeplitz bias (`_qshfl_bias_clean`), double-buffering `k_smem[2, 64, 128]` (1 full tile ahead), shrinking `d_smem` to `bf16` (`17 KiB`, `-50%` `view2.store` SMEM bytes + Hopper `ldmatrix.m8n8.x4.b16`), and fixing `DPS` L2-sized bijective slots (`n_slots = 264/132`) at `104.05 KiB` SMEM (`2 CTAs/SM`, `0 B` spill, `STL=0, LDL=0`) lowers `dq` at `N = 32,768` from `1.562 ms` (`dq_tmap_hp4`) toward `~1.20–1.35 ms` (`-10..15 ms/step` extra on `1.2B`), while `@sr-19` `pipe4_ov` (`WRITE_LSE=False`) trims `inference_mode` dev scoring by `-5 s`.
@@ -46,5 +47,5 @@ ACTIVE (Wave-6/7 Combined Area A2 Smoke: Zero-Spill `qshfl_k2v1` + `n_slots=264`
   - `SMOKE ok=True`, all 8 ladder shapes `PASS` (`inf_max_diff = 0.0`), `dq_w6_qshfl_k2v1` / `dq_w6_s264` faster than `1.562 ms` (`dq_tmap_hp4`) at `N=32,768`, `18L` `a2` E2E `< 106 ms` (vs `110.61 ms` in `Job 27`).
 
 NEXT STEP:
-- **1. Immediately publish `Job 27` Rule 12 PASS (`-149.70 ms/step`) on `origin/sr-53/a2-joint` + `#8ed854e`** (`@nanotb-host @sr-19`) so Combined Area A2 (`dq + dkv + fwd`) is ready well ahead of the `19:10 UTC` (`14:10 ET`) step-`29,986` `1.2B` segment boundary!
-- **2. When `Job 28` (`w6-smoke`) finishes**: if `dq_w6_qshfl_k2v1` / `dq_w6_s264` + `pipe4_ov` yields a clear additional gain (`>= 10 ms/step`), run its 4-arm 200-step ABBA parity/timing run (`sr53-a2-joint-w6-parity200.tar.gz`) immediately!
+- **1. Keep `origin/sr-53/a2-joint@5bb143043` 100% FROZEN** while `@nanotb-host` completes the live `1.2B` checkpoint 40-step ABBA validation for step `29,986` (`~19:10 UTC`).
+- **2. Engineer Wave-8 `op == "dq"` (`head_dim = 128`) on CPU (`ptxas -v -arch=sm_90a` + CPU exactness) & coordinate with `@sr-19`'s `Job 24` (`smoke_v9`: Wave-7/8 `fwd` + Wave-9 `2D-TMA 2-CTA/SM` `dkv128`)**: when `Job 28` and `@sr-19` `Job 24` finish, combine all verified Wave-6/7/8 `dq` + Wave-8 `fwd` + Wave-9 `dkv` winners into a next-wave smoke -> 4-arm 200-step ABBA targeting the `1.2B` 60% boundary (`step 35,983`)!
