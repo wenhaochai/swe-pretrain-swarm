@@ -1112,10 +1112,15 @@ class Block(nn.Module):
         tap_q = _IAR2.G8Tap() if g8 else None
         if self.is_sliding:
             if messages is None and _fused_ar(hidden_states):
-                q_in = k_in = v_in = _IAR2.block_attn_res_rms_norm(
-                    normed_blocks, hidden_states, self.attn_res_query, self.input_layernorm, self.eps, dtype,
-                    dp_tap=tap_h, dy_tap=tap_q,
-                )
+                if g8:
+                    q_in = k_in = v_in = _IAR2.block_attn_res_rms_norm(
+                        normed_blocks, hidden_states, self.attn_res_query, self.input_layernorm, self.eps, dtype,
+                        dp_tap=tap_h, dy_tap=tap_q,
+                    )
+                else:
+                    q_in = k_in = v_in = _IAR2.block_attn_res_rms_norm(
+                        normed_blocks, hidden_states, self.attn_res_query, self.input_layernorm, self.eps, dtype,
+                    )
             elif messages is None:
                 h_in = hidden_states if self.attn_res_query is None else _BLOCK_AR(
                     normed_blocks, hidden_states, self.attn_res_query, self.eps
@@ -1140,11 +1145,17 @@ class Block(nn.Module):
             )
         else:
             if messages is None and _fused_ar(hidden_states):
-                q_in, k_in, v_in = _IAR2.block_attn_res_rms_norm_3way(
-                    normed_blocks, hidden_states, self.attn_res_query,
-                    self.q_input_layernorm, self.k_input_layernorm, self.v_input_layernorm, self.eps, dtype,
-                    dp_tap=tap_h, dy_tap=tap_q,
-                )
+                if g8:
+                    q_in, k_in, v_in = _IAR2.block_attn_res_rms_norm_3way(
+                        normed_blocks, hidden_states, self.attn_res_query,
+                        self.q_input_layernorm, self.k_input_layernorm, self.v_input_layernorm, self.eps, dtype,
+                        dp_tap=tap_h, dy_tap=tap_q,
+                    )
+                else:
+                    q_in, k_in, v_in = _IAR2.block_attn_res_rms_norm_3way(
+                        normed_blocks, hidden_states, self.attn_res_query,
+                        self.q_input_layernorm, self.k_input_layernorm, self.v_input_layernorm, self.eps, dtype,
+                    )
             else:
                 if self.attn_res_query is None:
                     qh = kh = vh = hidden_states
