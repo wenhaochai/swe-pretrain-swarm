@@ -1,0 +1,182 @@
+"""sr-72 A1 part A: band attention dq / dr / dP at head_dim 64 (same math as sr72_attn_gl2._bwd_dq_kernel_gl2).
+
+One kernel, compile-time options:
+  LIM    the band / doc / window mask as one per-row limit: key n is valid iff 0 <= m - n <= lim_m (same mask)
+  ASYNC  qk and dp are issued as async wgmmas back to back; the softmax of qk runs while dp is on the tensor cores,
+         and dq += ds k runs while ds is written to the lag-skewed buffer for dr / dP
+  DPH    1: dP of the tile goes to the slot buffer with fp32 atomics (as gl2); timing ablations only: 2 = plain
+         stores in place of the atomics (wrong dP), 0 = no dP at all
+  TB     timing ablation only: 0 = no rel bias at all (no t, no dr, no dP)
+Only LIM / ASYNC with DPH=1, TB=1 are exact; the others exist to measure where the time goes.
+"""
+from triton.experimental import gluon
+from triton.experimental.gluon import language as gl
+from triton.experimental.gluon.language.nvidia.ampere import async_copy as cp
+from triton.experimental.gluon.language.nvidia.hopper import fence_async_shared, warpgroup_mma, warpgroup_mma_wait
+
+from sr72_attn_gl import acc_unpaired
+from sr72_attn_gl2 import _kv_fetch
+
+
+@gluon.jit
+def _bwd_dq_kernel_a1(Q, K, V, R, PB, DO, LSE, DELTA, DS, KVLO, DQ, DR_OUT, DPS,
+                      sqn, sqh, skn, skh, srn, srh, ssn, N, sm_scale, n_slots,
+                      GQA: gl.constexpr, HD: gl.constexpr, DR: gl.constexpr, REL: gl.constexpr,
+                      WINDOW: gl.constexpr, IS_SLIDING: gl.constexpr, BM: gl.constexpr, BN: gl.constexpr,
+                      LAGW: gl.constexpr, NW: gl.constexpr, LIM: gl.constexpr, ASYNC: gl.constexpr,
+                      DPH: gl.constexpr, TB: gl.constexpr):
+    gl.static_assert(BM == 16 * NW)
+    gl.static_assert(BM == BN)
+    gl.static_assert(LAGW == 2 * BN)
+    mma_s: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, BN, 16])
+    mma_o: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, HD, 16])
+    mma_t: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, LAGW, 16])
+    mma_r: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, DR, 16])
+    a_o: gl.constexpr = gl.DotOperandLayout(0, mma_o, 2)
+    a_r: gl.constexpr = gl.DotOperandLayout(0, mma_r, 2)
+    kv_l: gl.constexpr = gl.BlockedLayout([1, 8], [32 * 8 // HD, HD // 8], [NW, 1], [1, 0])
+    rl_l: gl.constexpr = gl.BlockedLayout([1, 8], [32 * 8 // DR, DR // 8], [NW, 1], [1, 0])
+    row_s: gl.constexpr = gl.SliceLayout(1, mma_s)
+    col_s: gl.constexpr = gl.SliceLayout(0, mma_s)
+    st_l: gl.constexpr = gl.PaddedSharedLayout.with_identity_for([[LAGW, 2], [2 * LAGW, 4]], [BM, LAGW], [1, 0])
+    vw_l: gl.constexpr = gl.PaddedSharedLayout.with_identity_for([[LAGW, 1], [2 * LAGW, 4]], [BM, LAGW], [1, 0])
+    tt_l: gl.constexpr = gl.PaddedSharedLayout.with_identity_for([[LAGW, 2], [2 * LAGW, 4]], [LAGW, BM], [0, 1])
+
+    pid_m = gl.program_id(0)
+    pid_h = gl.program_id(1)
+    kvh = pid_h // GQA
+    m0 = pid_m * BM
+
+    k_smem = gl.allocate_shared_memory(gl.bfloat16, [2, BN, HD], gl.NVMMASharedLayout(128, 16))
+    v_smem = gl.allocate_shared_memory(gl.bfloat16, [2, BN, HD], gl.NVMMASharedLayout(128, 16))
+    pw_smem = gl.allocate_shared_memory(gl.bfloat16, [2, LAGW, DR], gl.NVMMASharedLayout(32, 16))
+    t_smem = gl.allocate_shared_memory(gl.float32, [BM, LAGW], st_l)
+
+    offs_m = m0 + gl.arange(0, BM, layout=row_s)
+    mask_m = offs_m < N
+    ds_m = gl.load(DS + offs_m, mask=mask_m, other=N)
+    if LIM:     # largest valid lag of each query row (-1: none): key n is valid iff 0 <= m - n <= lim_m
+        lim_m = offs_m - ds_m
+        if IS_SLIDING:
+            lim_m = gl.minimum(lim_m, WINDOW - 1)
+        lim_m = gl.where(mask_m, lim_m, -1)
+    qm = m0 + gl.arange(0, BM, layout=gl.SliceLayout(1, kv_l))
+    qd = gl.arange(0, HD, layout=gl.SliceLayout(0, kv_l))
+    q_off = qm[:, None].to(gl.int64) * sqn + pid_h * sqh + qd[None, :]
+    q_smem = gl.allocate_shared_memory(gl.bfloat16, [BM, HD], gl.NVMMASharedLayout(128, 16),
+                                       gl.load(Q + q_off, mask=(qm < N)[:, None], other=0.0))
+    do_smem = gl.allocate_shared_memory(gl.bfloat16, [BM, HD], gl.NVMMASharedLayout(128, 16),
+                                        gl.load(DO + q_off, mask=(qm < N)[:, None], other=0.0))
+    rm = m0 + gl.arange(0, BM, layout=gl.SliceLayout(1, rl_l))
+    rc = gl.arange(0, DR, layout=gl.SliceLayout(0, rl_l))
+    r_smem = gl.allocate_shared_memory(gl.bfloat16, [BM, DR], gl.NVMMASharedLayout(32, 16),
+                                       gl.load(R + rm[:, None].to(gl.int64) * srn + pid_h * srh + rc[None, :],
+                                               mask=(rm < N)[:, None], other=0.0))
+    lse = gl.load(LSE + offs_m.to(gl.int64) * ssn + pid_h, mask=mask_m, other=0.0)
+    delta = gl.load(DELTA + offs_m.to(gl.int64) * ssn + pid_h, mask=mask_m, other=0.0)
+    dq = gl.zeros([BM, HD], gl.float32, mma_o)
+    dr = gl.zeros([BM, DR], gl.float32, mma_r)
+    carry = gl.zeros([BN, DR], gl.float32, mma_r)
+    slot = (pid_m * gl.num_programs(1) + pid_h) % n_slots
+    dps_base = DPS + slot * (REL * DR)
+    cj = gl.arange(0, BN, layout=gl.SliceLayout(1, mma_r))
+    cc = gl.arange(0, DR, layout=gl.SliceLayout(0, mma_r))
+    lo = gl.load(KVLO + pid_m)
+    hi = gl.minimum(N, m0 + BM)
+    kn = gl.arange(0, BN, layout=gl.SliceLayout(1, kv_l))
+    kd = gl.arange(0, HD, layout=gl.SliceLayout(0, kv_l))
+    kv_off = kn[:, None].to(gl.int64) * skn + kvh * skh + kd[None, :]
+    pj = gl.arange(0, LAGW, layout=gl.SliceLayout(1, rl_l))
+    _kv_fetch(K, V, PB, k_smem.index(0), v_smem.index(0), pw_smem.index(0), lo, m0, hi, skn, kv_off, kn, pj, rc,
+              BN, DR, REL)
+    for n0 in range(lo, hi, BN):
+        buf = ((n0 - lo) // BN) % 2
+        _kv_fetch(K, V, PB, k_smem.index(1 - buf), v_smem.index(1 - buf), pw_smem.index(1 - buf), n0 + BN, m0, hi,
+                  skn, kv_off, kn, pj, rc, BN, DR, REL)
+        cp.wait_group(1)
+        fence_async_shared()
+        gl.thread_barrier()
+        kb = k_smem.index(buf)
+        vb = v_smem.index(buf)
+        pwb = pw_smem.index(buf)
+        if TB:
+            band = n0 + BN > m0 - REL + 1
+        else:
+            band = False
+        if band:                        # T before the scores: its 64 registers / thread are free again for qk
+            t = warpgroup_mma(r_smem, pwb.permute([1, 0]), gl.zeros([BM, LAGW], gl.float32, mma_t), use_acc=False)
+            tb = gl.arange(0, LAGW, layout=gl.SliceLayout(0, mma_t))[None, :] - BN + \
+                gl.arange(0, BM, layout=gl.SliceLayout(1, mma_t))[:, None]
+            t_smem.store(gl.where((tb >= 0) & (tb < BN), t, 0.0))
+            gl.thread_barrier()
+        if ASYNC:
+            qk_tok = warpgroup_mma(q_smem, kb.permute([1, 0]), gl.zeros([BM, BN], gl.float32, mma_s), use_acc=False,
+                                   is_async=True)
+            dp_tok = warpgroup_mma(do_smem, vb.permute([1, 0]), gl.zeros([BM, BN], gl.float32, mma_s), use_acc=False,
+                                   is_async=True)
+            qk = warpgroup_mma_wait(1, deps=[qk_tok])
+        else:
+            qk = warpgroup_mma(q_smem, kb.permute([1, 0]), gl.zeros([BM, BN], gl.float32, mma_s), use_acc=False)
+        qk = qk * sm_scale
+        if band:
+            view = t_smem._reinterpret(gl.float32, [BM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
+            qk = qk + gl.convert_layout(view.load(acc_unpaired(BM, BN, NW)), mma_s, assert_trivial=True)
+        offs_n = n0 + gl.arange(0, BN, layout=col_s)
+        dist = offs_m[:, None] - offs_n[None, :]
+        if LIM:
+            valid = (dist >= 0) & (dist <= lim_m[:, None])
+        else:
+            valid = mask_m[:, None] & (offs_n < hi)[None, :] & (offs_n[None, :] >= ds_m[:, None]) & (dist >= 0)
+            if IS_SLIDING:
+                valid = valid & (dist < WINDOW)
+        qk = gl.where(valid, qk, -float("inf"))
+        p = gl.exp(qk - lse[:, None])
+        if ASYNC:
+            dp = warpgroup_mma_wait(0, deps=[dp_tok])
+        else:
+            dp = warpgroup_mma(do_smem, vb.permute([1, 0]), gl.zeros([BM, BN], gl.float32, mma_s), use_acc=False)
+        ds = p * (dp - delta[:, None])
+        if ASYNC:
+            dsb = gl.convert_layout(ds.to(gl.bfloat16), a_o)
+            dq_tok = warpgroup_mma(dsb, kb, dq, is_async=True)
+        else:
+            dq = warpgroup_mma(gl.convert_layout(ds.to(gl.bfloat16), a_o), kb, dq)
+        if band:
+            gl.thread_barrier()
+            view = t_smem._reinterpret(gl.float32, [BM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
+            view.store(gl.convert_layout(ds, acc_unpaired(BM, BN, NW), assert_trivial=True))
+            gl.thread_barrier()
+            if ASYNC:
+                dq, dsb = warpgroup_mma_wait(0, deps=[dq_tok, dsb])
+            dr = warpgroup_mma(t_smem.load(a_r).to(gl.bfloat16), pwb, dr)
+            if DPH != 0:
+                tt = t_smem._reinterpret(gl.float32, [LAGW, BM], tt_l)
+                for half in gl.static_range(2):
+                    dph = warpgroup_mma(tt.slice(half * BN, BN, dim=0).load(a_r).to(gl.bfloat16), r_smem,
+                                        gl.zeros([BN, DR], gl.float32, mma_r), use_acc=False)
+                    if half == 0:
+                        lag_c = m0 - n0 + BN - cj
+                        lag_ok = ((lag_c >= 0) & (lag_c < REL))[:, None]
+                        if DPH == 1:
+                            # relaxed: dps is only read by a later kernel (the default acq_rel orders every atomic)
+                            gl.atomic_add(dps_base + lag_c[:, None] * DR + cc[None, :], dph + carry, mask=lag_ok,
+                                          sem="relaxed")
+                        else:
+                            gl.store(dps_base + lag_c[:, None] * DR + cc[None, :], dph + carry, mask=lag_ok)
+                    else:
+                        carry = dph
+        elif ASYNC:
+            dq, dsb = warpgroup_mma_wait(0, deps=[dq_tok, dsb])
+        gl.thread_barrier()
+    cp.wait_group(0)
+    if DPH == 1:
+        lag_c = m0 - (hi - 1) // BN * BN - cj
+        gl.atomic_add(dps_base + lag_c[:, None] * DR + cc[None, :], carry,
+                      mask=((lag_c >= 0) & (lag_c < REL))[:, None], sem="relaxed")
+    om = m0 + gl.arange(0, BM, layout=gl.SliceLayout(1, mma_o))
+    od = gl.arange(0, HD, layout=gl.SliceLayout(0, mma_o))
+    gl.store(DQ + om[:, None].to(gl.int64) * sqn + pid_h * sqh + od[None, :], (dq * sm_scale).to(gl.bfloat16),
+             mask=(om < N)[:, None])
+    rm2 = m0 + gl.arange(0, BM, layout=gl.SliceLayout(1, mma_r))
+    gl.store(DR_OUT + rm2[:, None].to(gl.int64) * srn + pid_h * srh + cc[None, :], dr.to(gl.bfloat16),
+             mask=(rm2 < N)[:, None])
