@@ -182,7 +182,9 @@ def _default_fwd_cfg(N: int, num_heads: int, hd: int, paired: bool = False) -> t
         nm = FWD_IMPL.get((int(N), int(num_heads), int(hd))) or FWD_IMPL.get((int(num_heads), int(hd)))
     if nm in FWD_VARIANTS:
         return FWD_VARIANTS[nm]
-    return FWD_VARIANTS["scan_r32_u4_w1" if hd <= 64 else "scan_r32_u4_w2"]
+    if paired:
+        return FWD_VARIANTS["scan_r32_u8_w1" if hd <= 64 else "scan_r16_u4_w1"]
+    return FWD_VARIANTS["scan_r16_u4_w1"]
 
 
 def _default_bwd_cfg(N: int, num_heads: int, hd: int, paired: bool = False) -> tuple:
@@ -197,7 +199,13 @@ def _default_bwd_cfg(N: int, num_heads: int, hd: int, paired: bool = False) -> t
         nm = BWD_IMPL.get((int(N), int(num_heads), int(hd))) or BWD_IMPL.get((int(num_heads), int(hd)))
     if nm in BWD_VARIANTS:
         return BWD_VARIANTS[nm]
-    return BWD_VARIANTS["pipe_r32_w1_at" if hd <= 64 else "pipe_r64_w2_at"]
+    if paired:
+        if hd > 64:
+            return BWD_VARIANTS["scan_r64_w1_at"]
+        return BWD_VARIANTS["scan_r64_u1_w1" if int(N) * int(num_heads) >= 200000 else "scan_r32_u1_w1"]
+    if hd > 64 or int(N) * int(num_heads) >= 200000:
+        return BWD_VARIANTS["pipe_r64_w1_at"]
+    return BWD_VARIANTS["pipe_r32_u1_w1" if int(N) >= 65536 else "pipe_r32_w1_at"]
 
 
 if _HAS_TRITON:
@@ -1853,15 +1861,20 @@ def select_impl(
                 ((a.float() - b.float()).norm() / a.float().norm().clamp(min=1e-12)).item()
                 for a, b in zip(u_out, p_out)
             )
-            wk_all_f32 = torch.cat((wk_f.bfloat16().float(), kwp_f.bfloat16().float()), dim=0)
-            wv_all_f32 = torch.cat((wv_f.bfloat16().float(), vwp_f.bfloat16().float()), dim=0)
-            dki_f32 = F.linear(pk_dk.float(), wk_all_f32.t())
-            dvi_f32 = F.linear(pk_dv.float(), wv_all_f32.t())
+            wk_all_b = torch.cat((wk_f.bfloat16(), kwp_f.bfloat16()), dim=0)
+            wv_all_b = torch.cat((wv_f.bfloat16(), vwp_f.bfloat16()), dim=0)
+            ka_chk = F.linear(ki, wk_all_b)
+            va_chk = F.linear(vi, wv_all_b)
+            dka_chk, _, dva_chk, _ = _triton_kv_packed_bwd_launch(
+                gy, ka_chk, sw, vgy, va_chk, vsw, s1, s2, s3, num_heads, cfg=b_cfg_best
+            )
+            dki_f32 = F.linear(dka_chk.float(), wk_all_b.float().t())
+            dvi_f32 = F.linear(dva_chk.float(), wv_all_b.float().t())
             pk_rel_f32 = max(
                 ((p_out[2].float() - dki_f32).norm() / dki_f32.norm().clamp(min=1e-12)).item(),
                 ((p_out[3].float() - dvi_f32).norm() / dvi_f32.norm().clamp(min=1e-12)).item(),
             )
-            del wk_all_f32, wv_all_f32, dki_f32, dvi_f32
+            del wk_all_b, wv_all_b, ka_chk, va_chk, dka_chk, dva_chk, dki_f32, dvi_f32
             pk_y_ulp = int((u_out[0] != p_out[0]).sum().item()) + int((u_out[1] != p_out[1]).sum().item())
             t_unpacked = _bench(_e2e_unpacked)
             t_packed = _bench(_e2e_packed)
