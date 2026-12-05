@@ -573,11 +573,21 @@ def run_remaining_ladder_shapes(
         if not bool(go_flag.item()):
             break
 
+        _iaf = getattr(M, "inkling_attn_fused", None)
+        if _iaf is not None:
+            if hasattr(_iaf, "_GL_STATE"):
+                _iaf._GL_STATE.clear()
+            if hasattr(_iaf, "_BOUNDS_CACHE"):
+                _iaf._BOUNDS_CACHE.clear()
+            if hasattr(_iaf, "_BOUNDS_OWNER"):
+                _iaf._BOUNDS_OWNER = (None, None, -1, -1)
         gc.collect()
         if device.type == "cuda":
             torch.cuda.empty_cache()
             torch._dynamo.reset()
-            torch._dynamo.config.cache_size_limit = 128
+            torch._dynamo.config.cache_size_limit = 256
+            if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
+                torch._dynamo.config.accumulated_cache_size_limit = 1024
 
         B = max(world, int(B_cfg))
         if B % world != 0:
@@ -1003,6 +1013,13 @@ def run_remaining_ladder_shapes(
         fixed_batches = mtp_flat_views = mtp_params = mtp_zero_amask = args_stats_out = head_works = None
         _step_fn = _reset_state = None
         model = opt = mtp_mod = mtp_opt = mtp_ws = ce_ws = gW_acc = mtp_flat_buf = None
+        if _iaf is not None:
+            if hasattr(_iaf, "_GL_STATE"):
+                _iaf._GL_STATE.clear()
+            if hasattr(_iaf, "_BOUNDS_CACHE"):
+                _iaf._BOUNDS_CACHE.clear()
+            if hasattr(_iaf, "_BOUNDS_OWNER"):
+                _iaf._BOUNDS_OWNER = (None, None, -1, -1)
         gc.collect()
         if device.type == "cuda":
             torch.cuda.empty_cache()

@@ -453,7 +453,9 @@ def main():
             else:
                 inkling_static_sconv.BWD_IMPL.clear()
         if args.compile and device.type == "cuda":
-            torch._dynamo.config.cache_size_limit = 128
+            torch._dynamo.config.cache_size_limit = 256
+            if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
+                torch._dynamo.config.accumulated_cache_size_limit = 1024
             M.compile_blocks()
             OZ.compile_optim_helpers()
 
@@ -1114,11 +1116,19 @@ def main():
                 }
                 print("A7_P2_130M_CURVE", json.dumps(curve_pts), flush=True)
 
-            # Free ALL `130M` GPU tensors before running `300M`, `520M`, `1.2B` ladder benchmarks
+            # Free ALL `130M` GPU tensors (including `inkling_attn_fused` bounds/Gluon caches) before `300M`, `520M`, `1.2B`
             abba_batches = _abba_130m = _reset_130m_state = run_step = None
             loss = st = losses = mtp_flat_buf = mtp_flat_views = mtp_params = None
             mtp_zero_amask = args_stats_out = head_works = None
             model = opt = mtp_mod = mtp_opt = mtp_ws = ce_ws = gW_acc = None
+            _iaf = getattr(M, "inkling_attn_fused", None)
+            if _iaf is not None:
+                if hasattr(_iaf, "_GL_STATE"):
+                    _iaf._GL_STATE.clear()
+                if hasattr(_iaf, "_BOUNDS_CACHE"):
+                    _iaf._BOUNDS_CACHE.clear()
+                if hasattr(_iaf, "_BOUNDS_OWNER"):
+                    _iaf._BOUNDS_OWNER = (None, None, -1, -1)
             gc.collect()
             if device.type == "cuda":
                 torch.cuda.empty_cache()

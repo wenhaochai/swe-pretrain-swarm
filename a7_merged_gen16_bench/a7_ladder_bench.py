@@ -106,7 +106,7 @@ def _reset_dynamo_for_shape(args, device: torch.device, M_mod, OZ_mod, inkling_s
     torch._dynamo.reset()
     torch._dynamo.config.cache_size_limit = 256
     if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
-        torch._dynamo.config.accumulated_cache_size_limit = 512
+        torch._dynamo.config.accumulated_cache_size_limit = 1024
 
     if device.type == "cuda":
         if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv_mod, "select_bwd_impl"):
