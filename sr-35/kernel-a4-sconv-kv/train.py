@@ -32,6 +32,9 @@ os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 # Default `FRAC = 0.1` (~11,994 steps, ~6.29B CopyTikTok tokens, ~1.4 h on 8xH100).
 FRAC = float(os.environ.get("V2_FRAC", "0.1"))
 
+# Area A4 Part C (`sr-35`) 4-shape DDP paired benchmark + 200-step `seed=0` parity suite (`False` for normal/smoke runs).
+A4_KV_BENCH_SUITE = os.environ.get("A4_KV_BENCH_SUITE", "0") == "1"
+
 import argparse
 import datetime
 import json
@@ -393,8 +396,30 @@ def main():
         inkling_sconv.patch(M)
         inkling_static_sconv.patch(M)
         inkling_ckpt.patch(M)
+        a4_suite_active = (
+            bool(A4_KV_BENCH_SUITE)
+            and device.type == "cuda"
+            and bool(args.compile)
+            and kernel_set == "gd_joint_opt"
+            and os.environ.get("NANOTB_SMOKE") != "1"
+        )
+        a4_pre_suite = None
         sconv_bwd_choice = {}
-        if device.type == "cuda":
+        if a4_suite_active:
+            import sr35_a4_kv_bench_parity as A4B
+            a4_pre_suite = A4B.run_pre_clock_suite(
+                args=args,
+                ctok=ctok,
+                phi_arr=phi_arr,
+                canon_lut=canon_lut,
+                stream=stream,
+                device=device,
+                rank=rank,
+                world=world,
+                train_mod=sys.modules[__name__],
+            )
+            sconv_bwd_choice = {int(k): v for k, v in a4_pre_suite["kcfg_130m"]["stock_bwd_impl"].items()}
+        elif device.type == "cuda":
             if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
                 cs_list = sorted({int(args.hidden), int(args.kv_heads) * int(args.head_dim)})
                 obj = [None, []]
@@ -434,10 +459,10 @@ def main():
             if os.environ.get("NANOTB_SMOKE") == "1":
                 if rank == 0:
                     import sr35_sconv_kv_verify
-                    sr35_sconv_kv_verify.run_smoke_checks(device, args.out)
+                    sr35_sconv_kv_verify.run_smoke_checks(device, args.out, compile_pre=False, emit_atexit=True)
                 if world > 1:
                     dist.barrier()
-        if args.compile and device.type == "cuda":
+        if args.compile and device.type == "cuda" and not a4_suite_active:
             M.compile_blocks()
             OZ.compile_optim_helpers()
 
@@ -535,8 +560,20 @@ def main():
         conj_cat_lut = torch.tensor([True, False, True, True, False, False, False, False, True], dtype=torch.bool, device=device)
         phi_lut_gpu = torch.from_numpy(phi_arr).to(device=device, dtype=torch.long)
         has_conj_vocab = bool(np.sum(phi_arr >= 0) > 0)
+        ev_fwd_130m = torch.cuda.Event(enable_timing=True) if a4_suite_active else None
+        ev_bwd_130m = torch.cuda.Event(enable_timing=True) if a4_suite_active else None
+        ev_opt_130m = torch.cuda.Event(enable_timing=True) if a4_suite_active else None
+        ev_end_130m = torch.cuda.Event(enable_timing=True) if a4_suite_active else None
 
-        def run_step(ids_bl: torch.Tensor, cats_bl: torch.Tensor, step_1idx: int, zero_lr: bool = False):
+        def run_step(
+            ids_bl: torch.Tensor,
+            cats_bl: torch.Tensor,
+            step_1idx: int,
+            zero_lr: bool = False,
+            rec_ev: bool = False,
+        ):
+            if rec_ev and ev_fwd_130m is not None:
+                ev_fwd_130m.record()
             t_frac, lr_cur, af_cur, mom_cd_cur = step_wsd_schedule(
                 step_1idx=step_1idx,
                 total_steps=total_steps,
@@ -697,7 +734,12 @@ def main():
                         )
                         tot_m = tot_m + lam3_cur * loss3
 
+                if rec_ev and n_micro == 1 and ev_bwd_130m is not None:
+                    ev_bwd_130m.record()
                 tot_m.backward()
+
+            if rec_ev and ev_opt_130m is not None:
+                ev_opt_130m.record()
 
             mtp_work = None
             if mtp_active and world > 1:
@@ -725,6 +767,8 @@ def main():
                         grp["lr"] = mtp_lr
                     mtp_opt.step()
 
+            if rec_ev and ev_end_130m is not None:
+                ev_end_130m.record()
             args_nll = float((args_nll_sum / args_cnt_sum.clamp(min=1.0)).item())
             return loss_step, args_nll, lr_cur / max(1e-12, peak_lr), st
 
@@ -738,6 +782,8 @@ def main():
             warm_loader.stop()
             run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
             torch.cuda.synchronize()
+            if a4_suite_active:
+                A4B._sync_gl_choices(world)
             model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
             mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
             del init_sd, init_mtp_sd
@@ -745,6 +791,9 @@ def main():
             mtp_flat_buf.zero_()
             opt.reset_from_model()
             opt.zero_grads()
+            if a4_suite_active:
+                torch.cuda.empty_cache()
+                torch.cuda.reset_peak_memory_stats(device)
         compile_s = round(time.perf_counter() - t_comp0, 2)
 
         # Deterministic per-rank training RNG (`train_ot_ink.py` exact seed formula)
@@ -758,13 +807,15 @@ def main():
         declared_budget = os.environ.get("NANOTB_BUDGET_DECLARED") == "1"
         is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
         if is_smoke_lane:
-            hard_wall_s = 460.0
+            hard_wall_s = 420.0
+            wall_stop_s = max(30.0, hard_wall_s - 25.0)
         elif declared_budget:
             hard_wall_s = raw_budget_s
+            wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
         else:
             job_s = float(os.environ.get("NANOTB_JOB_SECONDS") or (10800.0 if raw_budget_s <= 9000.0 else 23400.0))
             hard_wall_s = max(raw_budget_s, job_s - 600.0)
-        wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
+            wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
 
         pc = model.param_counts()
         tok_step = B * T
@@ -809,21 +860,46 @@ def main():
         loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=(device.type == "cuda"))
         model.train()
         step = 0
+        stop_step_cap = min(total_steps, 200) if a4_suite_active else total_steps
         stop_reason = "completed_frac"
         losses = []
         t_log = time.perf_counter()
         n_log = 0
+        a4_step_ms: list[float] = []
+        a4_fwd_ms: list[float] = []
+        a4_bwd_ms: list[float] = []
+        a4_opt_ms: list[float] = []
+        a4_loss_gpu = torch.zeros(stop_step_cap, dtype=torch.float32, device=device) if a4_suite_active else None
 
-        while step < total_steps:
+        while step < stop_step_cap:
             ids_bl, cats_bl = loader.next(device)
+            rec_130m = bool(a4_suite_active and (step + 1) > 20)
+            c0_130m = float(clock.total()) if rec_130m else 0.0
             clock.start()
-            loss, args_nll, lr_fac, st = run_step(ids_bl, cats_bl, step_1idx=step + 1, zero_lr=False)
+            loss, args_nll, lr_fac, st = run_step(
+                ids_bl, cats_bl, step_1idx=step + 1, zero_lr=False, rec_ev=rec_130m
+            )
             go = clock.stop()
+            dt_130m_ms = (float(clock.total()) - c0_130m) * 1000.0 if rec_130m else 0.0
             step += 1
+            if a4_loss_gpu is not None:
+                a4_loss_gpu[step - 1] = loss
+            if rec_130m:
+                a4_step_ms.append(dt_130m_ms)
+                opt_t_130m = float(ev_opt_130m.elapsed_time(ev_end_130m))
+                if n_micro == 1:
+                    fwd_t_130m = float(ev_fwd_130m.elapsed_time(ev_bwd_130m))
+                    bwd_t_130m = float(ev_bwd_130m.elapsed_time(ev_opt_130m))
+                else:
+                    fwd_t_130m = 0.0
+                    bwd_t_130m = float(ev_fwd_130m.elapsed_time(ev_opt_130m))
+                a4_fwd_ms.append(fwd_t_130m)
+                a4_bwd_ms.append(bwd_t_130m)
+                a4_opt_ms.append(opt_t_130m)
             losses.append(loss)
             n_log += 1
 
-            if step % args.log_every == 0 or step <= 3 or step == total_steps or not go:
+            if step % args.log_every == 0 or step <= 3 or step == stop_step_cap or not go:
                 ls = torch.stack(losses).float().mean().item()
                 dt = (time.perf_counter() - t_log) / max(1, n_log)
                 if rank == 0:
@@ -852,8 +928,8 @@ def main():
             if not go:
                 stop_reason = "clock_budget"
                 break
-            if step >= total_steps:
-                stop_reason = "completed_frac"
+            if step >= stop_step_cap:
+                stop_reason = "a4_bench_200" if a4_suite_active else "completed_frac"
                 break
             if step % 10 == 0:
                 w_flag = torch.tensor(
@@ -869,6 +945,40 @@ def main():
 
         loader.stop()
         loader = None
+
+        if a4_suite_active and a4_pre_suite is not None and a4_loss_gpu is not None and len(a4_step_ms) > 0:
+            opt_130m = A4B.summarize_timed_arrays(
+                a4_step_ms, a4_fwd_ms, a4_bwd_ms, a4_opt_ms, a4_loss_gpu[:step], device, world
+            )
+            comp_130m = A4B.compare_pair("130M", a4_pre_suite["base_130m"], opt_130m, kcfg=a4_pre_suite["kcfg_130m"])
+            A4B.emit_a4_kv("shape_130M_200step", comp_130m, rank=rank)
+            all_pairs = {"130M": comp_130m, **a4_pre_suite["pairs"]}
+            gates = {
+                "gate_a_fp32_unit": bool(
+                    a4_pre_suite["op_verify"] is None or a4_pre_suite["op_verify"]["unit_tests"]["fp32_op_max_dx"] <= 5e-6
+                ),
+                "gate_b_step1_dloss_le_1e4": bool(comp_130m["step1_dloss"] <= 1e-4),
+                "gate_b_200step_max_dloss_le_0p14": bool(comp_130m["max_dloss"] <= 0.14),
+                "gate_b_200step_final_dloss_le_0p01": bool(comp_130m["final_dloss"] <= 0.01),
+                "gate_e_ckpt_keys_resume": bool(a4_pre_suite["ddp_resume_fp32"]["ok"]),
+            }
+            A4B.emit_a4_kv("gates", gates, rank=rank)
+            for sh_key in ("130M", "300M", "520M", "1.2B"):
+                if sh_key in all_pairs:
+                    A4B.emit_a4_kv(f"rule12_{sh_key}", all_pairs[sh_key]["rule12_line"], rank=rank)
+            if rank == 0:
+                os.makedirs(args.out, exist_ok=True)
+                with open(os.path.join(args.out, "a4_kv_bench_parity.json"), "w", encoding="utf-8") as f:
+                    json.dump(
+                        {
+                            "gates": gates,
+                            "ddp_resume_fp32": a4_pre_suite["ddp_resume_fp32"],
+                            "pairs": all_pairs,
+                            "pre_clock_wall_s": a4_pre_suite["pre_clock_wall_s"],
+                        },
+                        f,
+                        indent=2,
+                    )
 
         meta_end = {
             "variant": "v1_130m",

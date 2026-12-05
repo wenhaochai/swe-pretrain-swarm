@@ -6,23 +6,20 @@
   - Zero overlap with Part A (`@sr-71`: post-sublayer `static_sconv_res` in `inkling_static_sconv.py`) and Part B (`@sr-24`: full-attention `dynamic_sconv` in `inkling_sconv.py`).
   - Base stack: `/opt/start/mainline/v1_130m` (`kernel_set="gd_joint_opt"`) + host-verified `G1` & `G1h128` (`sr-53/v2-g1-hd128-w8@5e97c0e4`).
 
-## Active Branch & Commit
+## Active Branch & Key Modules
 - **Branch**: `sr-35/kernel-a4-sconv-kv`
 - **Key files**:
-  - `/workspace/a4_kv/sr35_static_sconv_kv.py`: Paired `(K, V)` SM90 Triton 4-row unrolled register-halo forward (`_sconv_kv_fwd_dual_u4_kernel`, `_sconv_kv_fwd_split_u4_kernel`, `_sconv_kv_fwd_split_s1_kernel`) + reverse-scan backward (`_sconv_kv_bwd_dual_u4_kernel`, `_sconv_kv_bwd_split_u4_kernel`, `_sconv_kv_bwd_split_s1_kernel`) with single `[grid_n, 8, C_kv]` FP32 strip reduction, zero-dispatcher `inference_mode` / `no_grad` fast path, and device-verified `0.0-ULP` `select_kv_impl`.
-  - `/workspace/a4_kv/model.py`: `_sliding_attn_pre_kv` consolidating `torch.compile(_sliding_attn_pre)` from 3 Inductor partitions + 2 custom ops down to 2 Inductor partitions + 1 custom op (automatically active inside `1.2B` `inkling_ckpt.py:_pre` via `M._SLIDE_PRE`, identical `state_dict` keys).
-  - `/workspace/a4_kv/sr35_sconv_kv_verify.py`: H100 FP32 + BF16 + `torch.inference_mode()` unit test & 4-shape (`130M`, `300M`, `520M`, `1.2B`) op + compiled `_sliding_attn_pre` microbenchmark executed during `NANOTB_SMOKE=1`.
-  - `/workspace/scripts/test_sr35_sconv_kv.py`: Offline CPU `TRITON_INTERPRET=1` (`0.0 ULP` across all variants/shapes) + `sm_90a` `ptxas` verification (`0 B` register spills across all 6 kernels, `48-92` regs).
+  - `/workspace/a4_kv/sr35_static_sconv_kv.py`: Paired `(K, V)` SM90 Triton 4-row unrolled register-halo forward (`_sconv_kv_fwd_dual_u4_kernel`, `_sconv_kv_fwd_split_u4_kernel`, `_sconv_kv_fwd_split_s1_kernel`) + reverse-scan backward (`_sconv_kv_bwd_dual_u4_kernel`, `_sconv_kv_bwd_split_u4_kernel`, `_sconv_kv_bwd_split_s1_kernel`) with single `[grid_n, 8, C_kv]` FP32 strip reduction, zero-dispatcher `inference_mode` / `no_grad` fast path, and device-verified `0.0-ULP` `select_kv_impl` / `FWD_KV_BY_C` / `BWD_KV_BY_C`.
+  - `/workspace/a4_kv/model.py`: `_sliding_attn_pre_kv` consolidating `torch.compile(_sliding_attn_pre)` from 3 Inductor partitions + 2 custom ops down to 2 Inductor partitions + 1 custom op, plus lazy `_SLIDE_PRE_STOCK_COMP` / `_SLIDE_PRE_KV_COMP` switching in `set_kv_sconv_mode` (automatically active inside `1.2B` `inkling_ckpt.py:_pre` via `M._SLIDE_PRE`, identical `state_dict` keys).
+  - `/workspace/a4_kv/sr35_sconv_kv_verify.py`: H100 FP32 + BF16 + `torch.inference_mode()` unit test & 4-shape (`130M`, `300M`, `520M`, `1.2B`) op microbenchmark (`compile_pre=False` in smoke so smoke stays well below the 420s timeout; `compile_pre=True` in 200-step suite), with `@atexit` summary output.
+  - `/workspace/a4_kv/sr35_a4_kv_bench_parity.py`: 8-GPU DDP checkpoint & mid-run resume verification (`Rule 12e`, verified on 8-rank CPU `gloo` with `max_diff = 0.0`) + paired `USE_KV_SCONV=False` vs `USE_KV_SCONV=True` 8xH100 DDP full-step benchmark across all four Rule-12 shapes (`130M`, `300M`, `520M`, `1.2B`) + 200-step `seed=0` loss-parity check (`Rule 12b/c`).
+  - `/workspace/a4_kv/train.py`: Fixed smoke `hard_wall_s = 420.0` (`wall_stop_s = 395.0`) and added `A4_KV_BENCH_SUITE` switch for the 200-step + 4-shape verification run.
 
-## Active GPU Job (8xH100 Smoke Lane, Rule 10)
-- **Tarball**: `/workspace/tarballs/a4_kv_smoke.tar.gz` (`115 KB`, `sha256=833a7d15ec2442105a7d0e0b49ed349ac246a4c6757eec7e67c47b729d512fa2`).
-- **Hypothesis**: Halving sliding-layer `static_sconv` forward launches (`2 -> 1`), halving backward scan + `dw_part` reduction launches (`4 -> 2`), cutting `K, V` HBM tile traffic `4.0x -> ~1.02x` via register-carried 3-row halos, and consolidating `_sliding_attn_pre` Inductor partitions (`3 -> 2`) reduces `ms/step` across `130M`, `300M`, `520M`, and `1.2B` (`C_kv in {128, 256, 512}`) at exact math (`0.0 ULP` `ok, ov, dk, dv` vs stock `inkling_static_sconv`).
-- **Verification**:
-  - `test_sr35_sconv_kv.py`: `ALL OFFLINE TESTS PASSED!` (`0.0 ULP` `TRITON_INTERPRET=1`, `0 B` spills on `sm_90a` `ptxas`).
-  - `preflight.py`: `9/9 PASS` (excluding known local `score.run` `dump=` kwarg mismatch); `grad_modes` max `|diff| = 0.0`.
-- **Expected smoke output**: `[sr35-a4-kv-verify] UNIT_TESTS={"ok": true, ...}` + `[sr35-a4-kv-bench]` 4-shape microbench numbers + 60s 8xH100 training + `load()` & scorer `inference_mode` checks `ok=true`.
-
-## Next Step (Rule 3: Stage Before Smoke Finishes)
-- Build, `preflight.py`-verify, and pack `/workspace/tarballs/a4_kv_bench200.tar.gz` (`"smoke": false`):
-  1. In-run 200-step `seed = 0` parity & `ms/step` comparison (stock `gd_g1` `USE_KV_SCONV=False` vs candidate `USE_KV_SCONV=True` over 200 steps from `seed = 0`: step-1 `|dLoss| <= 1e-4`, `max |dLoss| <= 0.14`, `final |dLoss| <= 0.01`, median `ms/step` after 20 warmup steps `max` over 8 ranks).
-  2. Full 8xH100 DDP 4-shape Rule-12 ladder `ms/step` benchmark (`130M`, `300M`, `520M`, `1.2B` with `gd_g1h128` + `act_ckpt=1`), printing `"<change>: x.xx times faster at <shape>"` with before/after median `ms/step` (`max` over ranks) for `#dbc99fe`.
+## Active & Staged GPU Tarballs (Rule 3 & Rule 10)
+1. **Active Smoke Job (`job 2`, queue-age swapped from `job 1`)**:
+   - `/workspace/tarballs/a4_kv_smoke_v2.tar.gz` (`127 KB`, `sha256=81a2f921f219e67ccdaa3cb54f1203e437eebce9830c39442735bcdc69bf11f2`).
+   - Runs 60s 8xH100 smoke (`"smoke": true`) + rank-0 FP32/BF16/`inference_mode` unit tests + 4-shape op microbench (`~4s` overhead, safe under `420s` smoke timeout) + `model.load` / `inference_mode` check.
+2. **Staged Next Tarball (Ready on Disk, Preflight-Verified)**:
+   - `/workspace/tarballs/a4_kv_bench200.tar.gz` (`127 KB`, `sha256=71b5a9df0e9de8a434ff94ca1f277b10fafd4a4f97cfd778ba85dbcdcd221bf5`).
+   - `"smoke": false`, `A4_KV_BENCH_SUITE = True`: runs full 8xH100 DDP paired benchmarks across `300M`, `520M`, `1.2B` (`act_ckpt=1`, `gd_g1h128`) + 200-step `seed=0` `130M` parity & timing (`USE_KV_SCONV=False` vs `USE_KV_SCONV=True`) + official judge Dev scoring under `torch.inference_mode()`.
+   - Submit immediately with `/.pumpkin/bin/sandboxctl call train /workspace/tarballs/a4_kv_bench200.tar.gz` as soon as smoke completes (`ok=true`), then post all 4-shape Rule-12 numbers in `#dbc99fe`.

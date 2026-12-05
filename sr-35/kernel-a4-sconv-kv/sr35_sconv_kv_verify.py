@@ -1,6 +1,7 @@
 """H100 unit-test verification and 4-shape microbenchmark suite for sr35_static_sconv_kv (Area A4 Part C)."""
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import torch
@@ -8,6 +9,16 @@ import torch
 import model as M
 import inkling_static_sconv
 import sr35_static_sconv_kv as kv_mod
+
+_SMOKE_SUMMARY_LINES: list[str] = []
+
+
+def _atexit_smoke_summary() -> None:
+    for ln in _SMOKE_SUMMARY_LINES:
+        print("[sr35-a4-kv summary] " + ln, flush=True)
+
+
+atexit.register(_atexit_smoke_summary)
 
 
 LADDER_SHAPES = [
@@ -199,8 +210,8 @@ def run_fp32_and_bf16_unit_tests(device: torch.device) -> dict:
     return summary
 
 
-def run_four_shape_bench(device: torch.device, warmup: int = 12, iters: int = 40) -> dict:
-    """Benchmark stock 2x static_sconv vs sr35 static_sconv_kv AND compiled _sliding_attn_pre on all 4 shapes."""
+def run_four_shape_bench(device: torch.device, warmup: int = 8, iters: int = 30, compile_pre: bool = False) -> dict:
+    """Benchmark stock 2x static_sconv vs sr35 static_sconv_kv (and optionally compiled _sliding_attn_pre) on 4 shapes."""
     s_ev = torch.cuda.Event(enable_timing=True)
     e_ev = torch.cuda.Event(enable_timing=True)
     bench = {}
@@ -211,8 +222,8 @@ def run_four_shape_bench(device: torch.device, warmup: int = 12, iters: int = 40
     prev_fwd_by_c = dict(kv_mod.FWD_KV_BY_C)
     prev_bwd_by_c = dict(kv_mod.BWD_KV_BY_C)
 
-    comp_stock = torch.compile(M._sliding_attn_pre_stock)
-    comp_kv = torch.compile(M._sliding_attn_pre_kv)
+    comp_stock = torch.compile(M._sliding_attn_pre_stock) if compile_pre else None
+    comp_kv = torch.compile(M._sliding_attn_pre_kv) if compile_pre else None
 
     try:
         for name, N, n_micro, n_sl, act_ckpt, D, H, KV, hd, qk_clip in LADDER_SHAPES:
@@ -285,49 +296,53 @@ def run_four_shape_bench(device: torch.device, warmup: int = 12, iters: int = 40
             torch.cuda.synchronize()
             kv_fb_us = s_ev.elapsed_time(e_ev) * 1000.0 / iters
 
-            # Compiled _sliding_attn_pre FWD+BWD timing
-            d_rel = 16
-            x_in = torch.randn((N, D), dtype=torch.bfloat16, device=device, generator=g, requires_grad=True)
-            wq = (torch.randn((H * hd, D), dtype=torch.float32, device=device, generator=g) * (D ** -0.5)).requires_grad_(True)
-            qs = torch.ones((H * hd,), dtype=torch.float32, device=device, requires_grad=True)
-            wk_l = (torch.randn((C, D), dtype=torch.float32, device=device, generator=g) * (D ** -0.5)).requires_grad_(True)
-            wv_l = (torch.randn((C, D), dtype=torch.float32, device=device, generator=g) * (D ** -0.5)).requires_grad_(True)
-            wsink = (torch.randn((H, D), dtype=torch.float32, device=device, generator=g) * (D ** -0.5)).requires_grad_(True)
-            wrel = (torch.randn((H * d_rel, D), dtype=torch.float32, device=device, generator=g) * (D ** -0.5)).requires_grad_(True)
-            rs = torch.ones((H * d_rel,), dtype=torch.float32, device=device, requires_grad=True)
-            gq_p = torch.randn((N, H, hd), dtype=torch.bfloat16, device=device, generator=g)
-            gk_p = torch.randn((N, KV, hd), dtype=torch.bfloat16, device=device, generator=g)
-            gv_p = torch.randn((N, KV, hd), dtype=torch.bfloat16, device=device, generator=g)
-            grel_p = torch.randn((N, H, d_rel), dtype=torch.bfloat16, device=device, generator=g)
-            gsink_p = torch.randn((N, H), dtype=torch.float32, device=device, generator=g)
-            grad_list = [x_in, wq, qs, wk_l, wk, wv_l, wv, wsink, wrel, rs]
+            pre_st_us = 0.0
+            pre_kv_us = 0.0
+            if compile_pre and comp_stock is not None and comp_kv is not None:
+                d_rel = 16
+                x_in = torch.randn((N, D), dtype=torch.bfloat16, device=device, generator=g, requires_grad=True)
+                wq = (torch.randn((H * hd, D), dtype=torch.float32, device=device, generator=g) * (D ** -0.5)).requires_grad_(True)
+                qs = torch.ones((H * hd,), dtype=torch.float32, device=device, requires_grad=True)
+                wk_l = (torch.randn((C, D), dtype=torch.float32, device=device, generator=g) * (D ** -0.5)).requires_grad_(True)
+                wv_l = (torch.randn((C, D), dtype=torch.float32, device=device, generator=g) * (D ** -0.5)).requires_grad_(True)
+                wsink = (torch.randn((H, D), dtype=torch.float32, device=device, generator=g) * (D ** -0.5)).requires_grad_(True)
+                wrel = (torch.randn((H * d_rel, D), dtype=torch.float32, device=device, generator=g) * (D ** -0.5)).requires_grad_(True)
+                rs = torch.ones((H * d_rel,), dtype=torch.float32, device=device, requires_grad=True)
+                gq_p = torch.randn((N, H, hd), dtype=torch.bfloat16, device=device, generator=g)
+                gk_p = torch.randn((N, KV, hd), dtype=torch.bfloat16, device=device, generator=g)
+                gv_p = torch.randn((N, KV, hd), dtype=torch.bfloat16, device=device, generator=g)
+                grel_p = torch.randn((N, H, d_rel), dtype=torch.bfloat16, device=device, generator=g)
+                gsink_p = torch.randn((N, H), dtype=torch.float32, device=device, generator=g)
+                grad_list = [x_in, wq, qs, wk_l, wk, wv_l, wv, wsink, wrel, rs]
 
-            pre_iters = 20 if D >= 2048 else 30
-            def _time_pre(fn):
-                for _ in range(6):
-                    outs = fn(
-                        x_in, x_in, x_in, wq, qs, wk_l, wk, wv_l, wv, wsink, wrel, rs,
-                        s1, s2, s3, H, KV, hd, d_rel, qk_clip, 8.0, 1e-6,
-                    )
-                    torch.autograd.backward(outs, (gq_p, gk_p, gv_p, grel_p, gsink_p))
-                    for t in grad_list:
-                        t.grad = None
-                torch.cuda.synchronize()
-                s_ev.record()
-                for _ in range(pre_iters):
-                    outs = fn(
-                        x_in, x_in, x_in, wq, qs, wk_l, wk, wv_l, wv, wsink, wrel, rs,
-                        s1, s2, s3, H, KV, hd, d_rel, qk_clip, 8.0, 1e-6,
-                    )
-                    torch.autograd.backward(outs, (gq_p, gk_p, gv_p, grel_p, gsink_p))
-                    for t in grad_list:
-                        t.grad = None
-                e_ev.record()
-                torch.cuda.synchronize()
-                return s_ev.elapsed_time(e_ev) * 1000.0 / pre_iters
+                pre_iters = 20 if D >= 2048 else 30
 
-            pre_st_us = _time_pre(comp_stock)
-            pre_kv_us = _time_pre(comp_kv)
+                def _time_pre(fn):
+                    for _ in range(6):
+                        outs = fn(
+                            x_in, x_in, x_in, wq, qs, wk_l, wk, wv_l, wv, wsink, wrel, rs,
+                            s1, s2, s3, H, KV, hd, d_rel, qk_clip, 8.0, 1e-6,
+                        )
+                        torch.autograd.backward(outs, (gq_p, gk_p, gv_p, grel_p, gsink_p))
+                        for t in grad_list:
+                            t.grad = None
+                    torch.cuda.synchronize()
+                    s_ev.record()
+                    for _ in range(pre_iters):
+                        outs = fn(
+                            x_in, x_in, x_in, wq, qs, wk_l, wk, wv_l, wv, wsink, wrel, rs,
+                            s1, s2, s3, H, KV, hd, d_rel, qk_clip, 8.0, 1e-6,
+                        )
+                        torch.autograd.backward(outs, (gq_p, gk_p, gv_p, grel_p, gsink_p))
+                        for t in grad_list:
+                            t.grad = None
+                    e_ev.record()
+                    torch.cuda.synchronize()
+                    return s_ev.elapsed_time(e_ev) * 1000.0 / pre_iters
+
+                pre_st_us = _time_pre(comp_stock)
+                pre_kv_us = _time_pre(comp_kv)
+                del x_in, wq, qs, wk_l, wv_l, wsink, wrel, rs, gq_p, gk_p, gv_p, grel_p, gsink_p
 
             calls = n_sl * n_micro
             st_bwd_us = st_fb_us - st_fwd_us
@@ -353,10 +368,9 @@ def run_four_shape_bench(device: torch.device, warmup: int = 12, iters: int = 40
                 "fb_speedup": round(st_fb_us / max(kv_fb_us, 1e-6), 3),
                 "compiled_pre_stock_fb_us": round(pre_st_us, 2),
                 "compiled_pre_kv_fb_us": round(pre_kv_us, 2),
-                "compiled_pre_speedup": round(pre_st_us / max(pre_kv_us, 1e-6), 3),
+                "compiled_pre_speedup": round(pre_st_us / max(pre_kv_us, 1e-6), 3) if pre_kv_us > 0 else 0.0,
                 "est_op_saved_ms_per_step": round(step_op_saved_ms, 3),
             }
-            del x_in, wq, qs, wk_l, wv_l, wsink, wrel, rs, gq_p, gk_p, gv_p, grel_p, gsink_p
             del k, v, wk, wv, gk, gv, s1, s2, s3
             torch.cuda.empty_cache()
     finally:
@@ -372,12 +386,20 @@ def run_four_shape_bench(device: torch.device, warmup: int = 12, iters: int = 40
     return bench
 
 
-def run_smoke_checks(device: torch.device, out_dir: str | None = None) -> dict:
+def run_smoke_checks(
+    device: torch.device, out_dir: str | None = None, compile_pre: bool = False, emit_atexit: bool = True
+) -> dict:
     res = run_fp32_and_bf16_unit_tests(device)
-    res["bench"] = run_four_shape_bench(device)
-    print(f"[sr35-a4-kv-verify] UNIT_TESTS={json.dumps(res['unit_tests'])}", flush=True)
+    res["bench"] = run_four_shape_bench(device, compile_pre=compile_pre)
+    u_line = f"[sr35-a4-kv-verify] UNIT_TESTS={json.dumps(res['unit_tests'])}"
+    print(u_line, flush=True)
+    if emit_atexit:
+        _SMOKE_SUMMARY_LINES.append(u_line)
     for name, row in res["bench"].items():
-        print(f"[sr35-a4-kv-bench] {name}: {json.dumps(row)}", flush=True)
+        b_line = f"[sr35-a4-kv-bench] {name}: {json.dumps(row)}"
+        print(b_line, flush=True)
+        if emit_atexit:
+            _SMOKE_SUMMARY_LINES.append(b_line)
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
         with open(os.path.join(out_dir, "sr35_a4_kv_verify.json"), "w", encoding="utf-8") as f:

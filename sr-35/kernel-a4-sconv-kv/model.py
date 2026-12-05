@@ -1030,6 +1030,8 @@ def _mlp_normed_and_sconv(
 
 
 _SLIDE_PRE = _sliding_attn_pre
+_SLIDE_PRE_STOCK_COMP = None
+_SLIDE_PRE_KV_COMP = None
 _FULL_PRE = _full_attn_pre
 _ATTN_POST = _attn_out_and_sconv
 _MLP_POST = _mlp_and_sconv
@@ -1040,16 +1042,28 @@ def set_kv_sconv_mode(enabled: bool) -> None:
     """Switch sliding-layer K/V short-conv between sr35 paired kernel (`True`) and stock (`False`)."""
     global USE_KV_SCONV, _SLIDE_PRE
     USE_KV_SCONV = bool(enabled) and (sr35_static_sconv_kv is not None)
+    if _COMPILE_KW is not None:
+        if USE_KV_SCONV and _SLIDE_PRE_KV_COMP is not None:
+            _SLIDE_PRE = _SLIDE_PRE_KV_COMP
+            return
+        if (not USE_KV_SCONV) and _SLIDE_PRE_STOCK_COMP is not None:
+            _SLIDE_PRE = _SLIDE_PRE_STOCK_COMP
+            return
     fn = _sliding_attn_pre_kv if USE_KV_SCONV else _sliding_attn_pre_stock
     _SLIDE_PRE = torch.compile(fn, **_COMPILE_KW) if _COMPILE_KW is not None else _sliding_attn_pre
 
 
 def compile_blocks(**kw):
     """Compile the fixed-shape dense projection/norm/short-conv/gate stages; Triton attention runs directly."""
-    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _MLP_POST_NORMED, _COMPILE_KW
+    global _SLIDE_PRE, _SLIDE_PRE_STOCK_COMP, _SLIDE_PRE_KV_COMP
+    global _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _MLP_POST_NORMED, _COMPILE_KW
     _COMPILE_KW = dict(kw)
     _MLP_POST_NORMED = torch.compile(_mlp_normed_and_sconv, **kw)
-    _SLIDE_PRE = torch.compile(_sliding_attn_pre_kv if USE_KV_SCONV else _sliding_attn_pre_stock, **kw)
+    _SLIDE_PRE_STOCK_COMP = torch.compile(_sliding_attn_pre_stock, **kw)
+    _SLIDE_PRE_KV_COMP = (
+        torch.compile(_sliding_attn_pre_kv, **kw) if sr35_static_sconv_kv is not None else _SLIDE_PRE_STOCK_COMP
+    )
+    _SLIDE_PRE = _SLIDE_PRE_KV_COMP if USE_KV_SCONV else _SLIDE_PRE_STOCK_COMP
     _FULL_PRE = torch.compile(_full_attn_pre, **kw)
     _ATTN_POST = torch.compile(_attn_out_and_sconv, **kw)
     _MLP_POST = torch.compile(_mlp_and_sconv, **kw)
