@@ -363,6 +363,12 @@ def _worker(rank: int, world: int, store_path: str):
                 rs_layers_per_bucket=lpb_cfg, rs_tail_l0=tail_cfg,
             )
             o_sw.reset_from_model()
+            # Verify `_Zero1GradBufProxy` (`Area A11` `GraphedTrunkEngine` `opt.adam_flat_buf.zero_()` contract)
+            o_sw.zero1_adam.emb_g_view.fill_(7.0)
+            o_sw.zero1_adam.non2d_g_pad.fill_(3.0)
+            o_sw.adam_flat_buf.zero_()
+            assert float(o_sw.zero1_adam.emb_g_view.abs().max().item()) == 0.0
+            assert float(o_sw.zero1_adam.non2d_g_pad.abs().max().item()) == 0.0
             o_sw._ag_engine.step_has_sync_barrier = (lpb_cfg == 6)
             for s in (1, 2, 3):
                 ls, _ = _step_model(m_sw, o_sw, rank, world, s, n_micro=1, pure_fp32=False)
@@ -370,6 +376,16 @@ def _worker(rank: int, world: int, store_path: str):
                     f"lpb={lpb_cfg} tail={tail_cfg} step={s}: {ls} vs {ref_bf16_losses[s - 1]}"
                 )
             o_sw._ag_engine.step_has_sync_barrier = False
+
+        # Verify toggling BACK to `(False, False, False)` after `(True, True, True)` steps unsharded `opt.adam` cleanly
+        m_sw.load_state_dict(init_sd)
+        o_sw.set_a9_mode(rs_overlap=False, ag_overlap=False, zero1_adam=False)
+        o_sw.reset_from_model()
+        for s in (1, 2, 3):
+            ls, _ = _step_model(m_sw, o_sw, rank, world, s, n_micro=1, pure_fp32=False)
+            assert abs(ls - ref_bf16_losses[s - 1]) <= 1e-6, (
+                f"toggle OFF step={s}: {ls} vs {ref_bf16_losses[s - 1]}"
+            )
 
         folded_sd = o_sw.export_folded_eval_state_dict(use_ema_slow=False)
         o_sw.close()

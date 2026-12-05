@@ -1,16 +1,18 @@
 """8x ZeRO-1 Hopper SM90 Optimizer Engine (`ShardedInklingMuonH`) for Scaled Inkling 2 Mini + Group B Averaging.
 
-Unified Area A9 Optimizer Stack (`#07bb46e`):
+Unified Area A9 Optimizer Stack (`#07bb46e`, `v9.2`):
   - **Part A v4 (`sr-54`, `sr54_comm_rs.py`)**: Reverse-layer bucketed FP32 `reduce_scatter_tensor` overlapped with
     `tot_m.backward()`, LPT bucket-balanced `8/8`-rank ZeRO-1 ownership (`5.07x -> 1.03x` RS bytes at `1.2B`, `0.0`-ULP
     Stock `rank_state_dict` bijection), single-layer `L0` tail bucket, and SM90 `64x64` `v4.b32` + `L1::evict_first` pack.
-  - **Part B v7.1 (`sr-27`, `sr27_comm_ag.py`)**: EDF `Head-Last`/`Head-First` placement, shape-adaptive `Largest-First`
+  - **Part B v7.3 (`sr-27`, `sr27_comm_ag.py`)**: EDF `Head-Last`/`Head-First` placement, shape-adaptive `Largest-First`
     (`< 384 MiB`) / `Attention-First` (`>= 384 MiB`), pre-`_MLP_POST` wait + split `bucket0_l0`/`bucket0_rest` SM90
-    `v4.b32` unpack, coalesced `w_act_b2_slab`, and cross-area `A6` (`sr41_mlp_packed`) + `A10` (`sr43_sac_ckpt`) hooks.
-  - **Part C v3 (`sr-36`, `sr36_zero1_adam.py`)**: 8x ZeRO-1 sharded `embed.weight` + `non_2d` AdamW/Adam (`-1.54 GB`/GPU
+    `v4.b32` unpack, coalesced `w_act_b2_slab`, lazy zero-allocation `ag_overlap=False` init, `TensorImpl::_version`
+    C++ bump (`_bump_param_versions`), and cross-area `A6` (`sr41_mlp_packed`), `A7` (`mtp_kernels`), `A8`
+    (`sr52_muon_ns` + `sr26_optim_elem`), `A10` (`sr43_sac_ckpt`), `A11` (`sr63_cuda_graphs`), and `A12` hooks.
+  - **Part C v3.1 (`sr-36`, `sr36_zero1_adam.py`)**: 8x ZeRO-1 sharded `embed.weight` + `non_2d` AdamW/Adam (`-1.54 GB`/GPU
     at `1.2B`) on a dedicated `self._adam_stream` parallel to `PolarExpress` (`0` `main_stream` wait), 64B-aligned zero-copy
-    `non_2d` `p.data` slab views (`300 -> 0` `_foreach_copy_`/step), SM90 Triton 2-group FP64 norm + fused clipped `AdamW`,
-    coalesced `pg_adam` backward RS + AG, and isolated `pg_ctrl` scalar reductions.
+    `non_2d` `p.data` slab views (`300 -> 0` `_foreach_copy_`/step) with `_bump_adam_param_versions()`, SM90 Triton 2-group
+    FP64 norm + fused clipped `AdamW`, coalesced `pg_adam` backward RS + AG, and isolated `pg_ctrl` scalar reductions.
 """
 import gc
 import math
@@ -20,8 +22,7 @@ import torch.distributed as dist
 
 import lexical as LEX
 import sr54_comm_rs
-import sr27_comm_ag
-from sr27_comm_ag import SR27AsyncAllGatherEngine
+from sr27_comm_ag import SR27AsyncAllGatherEngine, _bump_param_versions
 from sr36_zero1_adam import ZeRO1AdamController, get_a9_process_groups
 
 PE_COEFFS = (
@@ -209,13 +210,28 @@ def compile_optim_helpers(**kw):
 enable_compiled_helpers = compile_optim_helpers
 
 
+class _Zero1GradBufProxy:
+    """Zero-allocation grad-buffer proxy so Area A11 (`GraphedTrunkEngine`) composes seamlessly with Part C."""
+
+    __slots__ = ("_z1",)
+
+    def __init__(self, z1: ZeRO1AdamController):
+        self._z1 = z1
+
+    def zero_(self):
+        self._z1.zero_grads()
+        return self
+
+
 class ShardedInklingMuonH:
     """8x ZeRO-1 Canonical-Bucket PE-NorMuonH + Sharded `lm_head` RowEq-AdamH + ZeRO-1 Adam/AdamW + SWA/EMA."""
 
     TAIL_ONLY_ZERO: bool = True
     RS_OVERLAP: bool = True
     RS_BUCKET_BALANCE: bool = True
+    AG_OVERLAP: bool = True
     ZERO1_ADAM: bool = True
+    DUAL_PG: bool = True
 
     def __init__(
         self,
@@ -276,6 +292,17 @@ class ShardedInklingMuonH:
         else:
             self.use_zero1_adam = bool(zero1_adam)
 
+        if ag_overlap is None:
+            env_ag = os.environ.get("OTINK_A9_AG_OVERLAP", "").strip()
+            if env_ag:
+                self.use_ag_overlap = env_ag.lower() not in ("0", "false", "no", "off")
+            elif os.environ.get("SR27_DISABLE_AG_OVERLAP", "0") == "1":
+                self.use_ag_overlap = False
+            else:
+                self.use_ag_overlap = bool(ShardedInklingMuonH.AG_OVERLAP)
+        else:
+            self.use_ag_overlap = bool(ag_overlap)
+
         self.rank, self.world = int(rank), int(world)
         self.m_target = float(momentum)
         self.b1, self.b2, self.eps, self.mgn = float(beta1), float(beta2), float(eps), float(max_grad_norm)
@@ -299,7 +326,16 @@ class ShardedInklingMuonH:
 
         # Dedicated NCCL sub-groups (`pg_adam`, `pg_ctrl`) for Part C ZeRO-1 Adam + scalar control plane
         self._pg_adam_raw, self._pg_ctrl_raw = get_a9_process_groups(self.world)
-        use_dpg = self.use_zero1_adam if dual_pg is None else bool(dual_pg)
+        if dual_pg is None:
+            env_dpg = os.environ.get("OTINK_DUAL_PG", "").strip()
+            use_dpg = (
+                (env_dpg.lower() not in ("0", "false", "no", "off"))
+                if env_dpg
+                else bool(self.use_zero1_adam and ShardedInklingMuonH.DUAL_PG)
+            )
+        else:
+            use_dpg = bool(dual_pg)
+        self._use_dual_pg = use_dpg
         self.pg_adam = self._pg_adam_raw if use_dpg else None
         self.pg_ctrl = self._pg_ctrl_raw if use_dpg else None
 
@@ -487,17 +523,12 @@ class ShardedInklingMuonH:
         if self.use_zero1_adam:
             self._ensure_zero1_adam()
             self.adam = self.zero1_adam.adam
-            self._adam_flat_views = [self.zero1_adam.emb_g_view] + list(self.zero1_adam._non2d_grad_views)
         else:
             self._ensure_unsharded_adam()
             self.adam = self._unsharded_adam
 
         self.clear_avgs()
-        self._ag_engine = SR27AsyncAllGatherEngine(self)
-        if ag_overlap is not None:
-            self._ag_engine.enable_async_overlap = bool(ag_overlap)
-            if not self._ag_engine.enable_async_overlap:
-                self._ag_engine.sync_b2_slab_to_w_act_tot()
+        self._ag_engine = SR27AsyncAllGatherEngine(self, enable_async_overlap=self.use_ag_overlap)
 
     def _ensure_zero1_adam(self):
         if self.zero1_adam is None:
@@ -512,11 +543,13 @@ class ShardedInklingMuonH:
                 b1=self.b1,
                 b2=self.b2,
                 mgn=self.mgn,
-                pg_adam=self._pg_adam_raw,
+                pg_adam=(self._pg_adam_raw if self._use_dual_pg else None),
             )
+        self.adam_flat_buf = _Zero1GradBufProxy(self.zero1_adam)
+        self._adam_flat_views = [self.zero1_adam.emb_g_view, *self.zero1_adam._non2d_grad_views]
 
     def _ensure_unsharded_adam(self):
-        if self.adam_flat_buf is None:
+        if not isinstance(self.adam_flat_buf, torch.Tensor):
             if self.emb_wd > 0.0:
                 self._adam_groups_spec = [
                     {"params": [self.emb], "lr": 0.0, "lr_scale": 1.0, "weight_decay": self.emb_wd},
@@ -584,7 +617,8 @@ class ShardedInklingMuonH:
                 rs_cfg_changed = True
 
         self.use_rs_overlap = bool(rs_overlap)
-        self._ag_engine.enable_async_overlap = bool(ag_overlap)
+        self.use_ag_overlap = bool(ag_overlap)
+        self._ag_engine.set_async_overlap(self.use_ag_overlap)
 
         if self.use_rs_overlap:
             self.g_tot_buf.clear()
@@ -610,15 +644,17 @@ class ShardedInklingMuonH:
             self._ensure_zero1_adam()
             self.zero1_adam.set_v2_mode(part_c_v2)
             self.zero1_adam.reset_from_model()
-            self._adam_flat_views = [self.zero1_adam.emb_g_view] + list(self.zero1_adam._non2d_grad_views)
+            self._adam_flat_views = [self.zero1_adam.emb_g_view, *self.zero1_adam._non2d_grad_views]
             self.use_zero1_adam = True
             self.adam = self.zero1_adam.adam
-            self.pg_adam = self._pg_adam_raw
-            self.pg_ctrl = self._pg_ctrl_raw
+            self.pg_adam = self._pg_adam_raw if self._use_dual_pg else None
+            self.pg_ctrl = self._pg_ctrl_raw if self._use_dual_pg else None
         else:
             if self.zero1_adam is not None:
                 self.zero1_adam.close()
                 self.zero1_adam = None
+            self.adam_flat_buf = None
+            self._adam_flat_views = []
             self._ensure_unsharded_adam()
             self._init_adam()
             self.use_zero1_adam = False
@@ -632,13 +668,13 @@ class ShardedInklingMuonH:
         if self.dev.type == "cuda":
             torch.cuda.empty_cache()
 
+    def wait_head_ready(self):
+        self._ag_engine.wait_head()
+
     def finish_async_ag(self):
         self._ag_engine.finish_all()
         if self.use_zero1_adam and self.zero1_adam is not None:
             self.zero1_adam.wait_all_gather()
-
-    def wait_head_ready(self):
-        self._ag_engine.wait_head()
 
     @torch.no_grad()
     def warmup_compiled_helpers(self):
@@ -714,6 +750,10 @@ class ShardedInklingMuonH:
         self._ag_engine.refresh_metadata()
         if self.head_surface_rows is not None:
             self._ag_engine.fold_head_surface_inplace()
+        else:
+            _bump_param_versions([self.head_act, self.head])
+        _bump_param_versions(self.muon_params)
+        self._ag_engine._mark_model_weights_dirty()
         D = self.head.shape[1]
         self.head_priv_dim = (D // 2) if (self.head_surface_rows is not None) else D
         self.head_r0_priv = max(
@@ -746,10 +786,6 @@ class ShardedInklingMuonH:
             self._init_adam()
             self.adam = self._unsharded_adam
         self.clear_avgs()
-        self._ag_engine._mark_model_weights_dirty()
-        sr27_comm_ag._bump_param_versions(self.muon_params)
-        sr27_comm_ag._bump_param_versions(self.adam_params)
-        sr27_comm_ag._bump_param_versions([self.head_act, self.head])
 
     @torch.no_grad()
     def clear_avgs(self):
@@ -919,7 +955,7 @@ class ShardedInklingMuonH:
                 h_sh.double().square().sum(),
             ))
             if use_dist:
-                dist.all_reduce(sq, op=dist.ReduceOp.SUM)
+                dist.all_reduce(sq, op=dist.ReduceOp.SUM, group=self.pg_ctrl)
             h_scale = (sq[0].clamp(min=1e-24).sqrt() / sq[1].clamp(min=1e-24).sqrt()).float()
             h_sh = h_sh * h_scale
         if use_dist:
@@ -938,7 +974,8 @@ class ShardedInklingMuonH:
         else:
             for p, acc in zip(self.adam_params, adam_src):
                 p.copy_(acc.to(p.dtype))
-        self.model._ws_dirty = True
+        _bump_param_versions([self.head_act, self.head])
+        self._ag_engine._mark_model_weights_dirty()
         return True
 
     @torch.no_grad()
@@ -1089,7 +1126,8 @@ class ShardedInklingMuonH:
         else:
             self.head.copy_(self.head_sh[:V])
             row_nu = self.h_nu_sh[:V].mean(dim=-1).clone()
-        self.model._ws_dirty = True
+        _bump_param_versions([self.head_act, self.head])
+        self._ag_engine._mark_model_weights_dirty()
         return row_nu
 
     @torch.no_grad()
@@ -1178,6 +1216,8 @@ class ShardedInklingMuonH:
 
             all_rs_in_flight = (self._rs_mgr._next_bucket >= self._rs_mgr.num_buckets)
             if use_z1 and all_rs_in_flight:
+                # Area A9 Part C v3.1 (`sr-36`): Launch `_adam_stream` IMMEDIATELY ahead of `lm_head` AdamH & `sq_muon` AR
+                # so `pg_adam` norm + SM90 Triton AdamW + coalesced AG get a head start before Stage-0 `PolarExpress` & Muon AG!
                 self.zero1_adam.step_and_launch_ag(
                     adam_lr=adam_lr, b1=self.b1, b2_eff=b2_head_eff, stats=stats
                 )
@@ -1362,7 +1402,7 @@ class ShardedInklingMuonH:
             )
             zero1_adam_stepped = True
 
-        # 6-8. Area A9 Part B v7.1 (`sr-27`): EDF `Head-Last`/`Head-First` + shape-adaptive `AllGather` & SM90 Triton unpack
+        # 6-8. Area A9 Part B v7.2 (`sr-27`): EDF `Head-Last`/`Head-First` + shape-adaptive `AllGather` & SM90 Triton unpack
         self._ag_engine.run_post_rs_phase(
             use_dist=use_dist,
             is_gloo=is_gloo,
@@ -1625,14 +1665,15 @@ class ShardedInklingMuonH:
             self._ag_engine.unpack_all_sync()
         elif self._param_copy_dsts:
             torch._foreach_copy_(self._param_copy_dsts, self._param_copy_srcs)
-            sr27_comm_ag._bump_param_versions(self.muon_params)
+            _bump_param_versions(self.muon_params)
+            self._ag_engine._mark_model_weights_dirty()
         if self.head_surface_rows is None:
             self.head.copy_(self.head_act[:self.head_vocab])
         elif self.world == 1:
             self.head.copy_(self.head_sh[:self.head_vocab])
-        self._ag_engine._mark_model_weights_dirty()
-        sr27_comm_ag._bump_param_versions(self.adam_params)
-        sr27_comm_ag._bump_param_versions([self.head_act, self.head])
+        _bump_param_versions([self.head_act, self.head])
+        if not use_z1:
+            _bump_param_versions(self.adam_params)
         self._final_adam_backup = None
 
     @torch.no_grad()

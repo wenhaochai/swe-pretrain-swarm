@@ -9,13 +9,13 @@
   "v9_smoke_archive": "/workspace/sr36_a9_v9_smoke.tar.gz",
   "v9_smoke_sha256": "28ef7777a3e6e1e5a95fab19b5b8d4f935b2654e982666f5dcd0946ce682d722",
   "v9_bench_archive": "/workspace/sr36_a9_v9_bench.tar.gz",
-  "v9_bench_sha256": "d5241dd87daf7d53962cdb1243a28230c439546515953b1cc43c79ca484496e1",
+  "v9_bench_sha256": "3a2e983a37f2754393488db6c225d18a668df400ce54a9919d65c74a77663562",
   "partc_prod_dropin_dir": "sr-36/kernel-a9-zero1-adam/a9_part_c_prod",
   "unified_dropin_dir": "sr-36/kernel-a9-zero1-adam/a9_ladder_dropin",
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@5e97c0e45",
-    "sr-54/kernel-a9-abc-unified@ff6ec7bfa",
-    "sr-27/kernel-a9-ag-overlap@ac6bbf38f"
+    "sr-54/kernel-a9-abc-unified@022161605",
+    "sr-27/kernel-a9-ag-overlap@f8601239f"
   ],
-  "notes": "[KERNEL][A9] Job 7 8xH100 Rule-12 PASS: Part C v2.1 1.0058x (-21.28 ms, -0.376 GiB) & Unified A9 1.0059x (-21.60 ms) at 1.2B, 1.0018x (-3.24 ms) at 520M, 200-step seed=0 parity PASS (step1=0.0, final=0.00108); upgraded branch & drop-ins to Part C v3.1 (_adam_stream pre-PolarExpress launch + 0-copy 64B-aligned non_2d binding + TensorImpl::_version cache invalidation + _adam_flat_views A11 GraphedTrunkEngine hook + coalesced pg_adam RS/AG) + Unified v9.1 (Part A v4 + Part B v7.2 + Part C v3.1)."
+  "notes": "[KERNEL][A9] Job 7 8xH100 Rule-12 PASS: Part C v2.1 1.0058x (-21.28 ms, -0.376 GiB) & Unified A9 1.0059x (-21.60 ms) at 1.2B, 1.0018x (-3.24 ms) at 520M, 200-step seed=0 parity PASS (step1=0.0, final=0.00108); synced Unified v9.2 (Part A v4 + Part B v7.3 @sr-27@f8601239f + Part C v3.1 with early pre-AdamH _adam_stream launch, _Zero1GradBufProxy, lazy 0-alloc ag_overlap=False, real A6 dict cache fix, 0-copy 64B-aligned non_2d binding, not is_inference() _version bump, and coalesced pg_adam RS/AG)."
 }
