@@ -1,5 +1,5 @@
 {
   "submission_sha256": "388841c847b88100163745f3b81efd913c766e7cf0c4f9313ed09e75ae77f702",
-  "smoke_sha256": "5f53e838cc23288af7f0460b2119215d0b3181f519d2e156ac7f2274592fd7c0",
+  "smoke_sha256": "78eecb522fb0eb904fe63ea1033a861871eef71bfa8c135c20c81c85170a5bc9",
   "notes": "Area A4 Part B Gen-5: horizontal [wk; k_wproj] + [wv; v_wproj] single-GEMM + zero-copy strided dyn_sconv_kv_packed (sr24::dyn_sconv_kv_packed / sr24::dyn_sconv_kv_packed_bwd) with DDP-stateless H100 select_impl auto-gating."
 }
