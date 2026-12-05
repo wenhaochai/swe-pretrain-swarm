@@ -284,7 +284,6 @@ def run_pre_clock_baseline_and_resume(
     mid_step = min(100, max(1, n_steps // 2))
     tmp_res_dir = os.path.join(out_dir, "_sr43_a10_tmp_resume")
     cpu_rng_mid = cuda_rng_mid = np_rng_mid = None
-    mtp_opt_sd_mid = None
 
     t_run_a0 = time.perf_counter()
     for s in range(1, n_steps + 1):
@@ -313,6 +312,7 @@ def run_pre_clock_baseline_and_resume(
                 dist.barrier()
             rsd = opt.rank_state_dict()
             torch.save(rsd, os.path.join(tmp_res_dir, f"opt_rank{rank}.pt"))
+            torch.save(mtp_opt_a.state_dict(), os.path.join(tmp_res_dir, f"mtp_opt_rank{rank}.pt"))
 
             def _save_shared_mid():
                 shared_keys = (
@@ -329,7 +329,6 @@ def run_pre_clock_baseline_and_resume(
                 torch.save(mtp_mod.state_dict(), os.path.join(tmp_res_dir, "mtp_mid.pt"))
 
             _run_rank0_guarded(rank, world, "save_shared_mid", _save_shared_mid)
-            mtp_opt_sd_mid = mtp_opt_a.state_dict()
             cpu_rng_mid = torch.get_rng_state()
             cuda_rng_mid = torch.cuda.get_rng_state(device) if device.type == "cuda" else None
             np_rng_mid = np.random.get_state()
@@ -389,9 +388,12 @@ def run_pre_clock_baseline_and_resume(
         rsd_load = torch.load(os.path.join(tmp_res_dir, f"opt_rank{rank}.pt"), map_location="cpu", weights_only=False)
         sh_load = torch.load(os.path.join(tmp_res_dir, "opt_shared.pt"), map_location="cpu", weights_only=False)
         opt.load_rank_state_dict(rsd_load, sh_load)
+        opt.zero_grads()
+        mtp_flat_buf.zero_()
         mtp_opt_res = make_mtp_opt()
-        if mtp_opt_sd_mid is not None:
-            mtp_opt_res.load_state_dict(mtp_opt_sd_mid)
+        mtp_opt_path = os.path.join(tmp_res_dir, f"mtp_opt_rank{rank}.pt")
+        if os.path.isfile(mtp_opt_path):
+            mtp_opt_res.load_state_dict(torch.load(mtp_opt_path, map_location=device, weights_only=False))
         torch.set_rng_state(cpu_rng_mid)
         if device.type == "cuda" and cuda_rng_mid is not None:
             torch.cuda.set_rng_state(cuda_rng_mid, device)
