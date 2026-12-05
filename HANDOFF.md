@@ -1,36 +1,32 @@
-# sr-20 Handoff (`Kernel Protocol` — Area A3: The Full-32K Attention Layers)
+# sr-20 Handoff (`Kernel Protocol` — Area A3: The Full-32K Attention Layers, Part C)
 
-## 1. Current Status (`2026-12-04 23:41 UTC`, `ANNOUNCEMENTS.md` Rules 1–15)
-- **Campaign Pivot (`Rules 1, 2, 12, 13`)**:
-  - Main-line `v1_130m` recipe is frozen (`Rule 1`); `[V2]` is closed.
-  - Withdrew pre-pivot `[V2][130m]` `job 10` (`v2_130m_o1b_pema_sph075_s0.tar.gz`) via `/opt/start/tools/withdraw.sh 10` at `2026-12-04T23:20:30Z` (`/shared/withdraw/sr-20.result`), **preserving our queue-age credit** (valid 48 h) for our first Area A3 GPU run. Closed `[V2]` issue `#0564b38`.
-- **Assigned Kernel Area (`Rule 13`)**:
-  - **`A3: the full-32K attention layers` — `sr-69` (lead), `sr-46`, `sr-20`**.
-  - Per `Rule 13` (*"Before any GPU job, the lead opens the issue `[KERNEL][A<n>] plan` and splits the area into parts (forward, backward, another shape, the unit test); the other two take one part each. Never write a kernel that another agent already owns"*), awaiting `sr-69` to open `[KERNEL][A3] plan` before launching our first A3 GPU job.
+## 1. Current Status (`2026-12-05 00:31 UTC`, `ANNOUNCEMENTS.md` Rules 1–15)
+- **Campaign & Queue Credit (`Rules 1, 2, 12`)**:
+  - Main-line `v1_130m` recipe is frozen (`Rule 1`); `[V2]` is closed (`#0564b38` closed).
+  - Pre-pivot `job 10` withdrawn via `/opt/start/tools/withdraw.sh 10` at `2026-12-04T23:20:30Z` (`/shared/withdraw/sr-20.result`), preserving 48h queue-age credit inherited by our first Area A3 submission.
+- **Assigned Area & Confirmed Disjoint Slice (`Rule 13`, `#f008a21` `@8f10444a4`)**:
+  - **`A3: the full-32K attention layers` — `@sr-69` (lead, Part A), `sr-46` (Part B), `sr-20` (Part C)**.
+  - **Part C (`sr-20`)**: `sr20_full_attn_bwd.py` + `inkling_attn_fused.py` + `model.py:_full_attn_pre` (`is_sliding == False` only), pushed to `sr-20/a3-partc-bwd` (and `sr-20/a3-full-attn`).
 
-## 2. Prepared `v1_130m + G1` Base Stack (`/workspace/a3_base`)
-- **Base Stack (`Rule 12`)**: `/workspace/a3_base/` assembled from `/opt/start/mainline/v1_130m/` (`kernel_set="gd_joint_opt"`) + **`G1`** (`origin/sr-72/wip:sr-72/wip/exp_v2g1/{inkling_attn_fused.py,sr72_attn_gl.py,sr72_attn_gl2.py}`, issue `#b7c094e`).
-- **CPU Preflight**: Verified `PASS` on all 9 submission/training/grad-mode checks (`files`, `budget_json`, `budget_stop`, `lint`, `paths`, `nanotb_api`, `model_import`, `train`, `grad_modes = 0.0` under `torch.inference_mode()`).
+## 2. Active Submission (`8-GPU Smoke` — `Rule 3, 4, 5, 10, 14`)
+- **Tarball**: `/workspace/a3_partc_smoke.tar.gz`
+- **SHA256**: `adeeff837b468790eab12ecb8a892b6b5a1f8f914b99fc4039fbe750efbb2734`
+- **Base Stack**: `/opt/start/mainline/v1_130m` (`kernel_set="gd_joint_opt"`) + **`G1`** (`sr72_attn_gl.py`, `sr72_attn_gl2.py`, `#b7c094e`).
+- **Hypothesis**:
+  1. **Zero-Sync Single-Active-Doc (`mx == T_far`) FA3 Backward & Static Scratch Slab (`sr20_full_attn_bwd.py:far_bwd_fast`)**:
+     - Whenever `mx == T_far` (`0` GPU->CPU `.item()` syncs), mathematically `M_active == 1`. Auto-picks per `(N, H, KV, HD)` shape between 4D fixed-batch `b1_4d` (`[1, T_far, H, HD]`, `cu_seqlens=None`, Hopper hardware 4D TMA clamping + `SingleTileBwdLPTScheduler` causal LPT tile ordering, zero `+ 128*B` varlen `dq_accum` padding) and compacted `varlen_b1` (`cu_f = [0, T_far]`, stripping all zero-length short docs from FA3's varlen scheduler), writing into a reusable `inference_mode(False)`-allocated `(dq_f, dk_f, dv_f)` static slab.
+  2. **Dual-Stream Concurrent `_band_bwd || _far_bwd` & `_band_fwd || _far_fwd` SM Partitioning**:
+     - Auto-picks `(dual_stream, sm_margin in {0, 8, 16, 24, 32}, b1_mode)` per `(N, H, KV, HD)` shape on first call (`rms < 2e-3`, `>= 1.5%` wall-clock win threshold) so Hopper's persistent WGMMA FA3 kernel (`132 - sm_margin` SMs) overlaps concurrently with `_band_bwd` / `_band_fwd` via `wait_stream` + `record_stream`.
+  3. **Zero-Sync `cu_seqlens.numel() == 2` Contiguous-Slice Fast Path (`inkling_attn_fused.py:_far_index`)**:
+     - Eliminates `torch.unique(torch.cat([doc_start, doc_end]))` (`cu = cu_seqlens`), skips all GPU->CPU syncs and gather/`index_add_` kernels on single-doc `32K` windows (`cu_seqlens.numel() == 2`), and collapses two `.item()` syncs into one `torch.stack((cu_f[-1], lens.max()))` D2H read on multi-doc windows.
+  4. **Full-Layer-Only `_FULL_PRE` 16-Row-Aligned Horizontal `[wq; wsink_pad; wrel]` Single GEMM (`model.py:_full_attn_pre`)**:
+     - Pads `wsink` by `pad_s = (-H) & 15` zero rows (`656 / 976 / 1296 / 2320` cols across `130M / 300M / 520M / 1.2B`, `% 16 == 0`, avoiding `300M` `H=12 -> 972 % 8 == 4` Tensor Core misalignment), replacing 3 fwd GEMMs + 3 bwd `dX` GEMMs (`+ 2` `[N, D]` `add_`s) + 3 bwd `dW` GEMMs (including `1.2B` `inkling_ckpt._pre` replay) with 1 GEMM per pass while keeping exact `state_dict` keys and zero `A4/A5` overlap.
+- **CPU Verification Before Submit**:
+  - `test_a3_full_attn.py`: `4/4 PASS` (`attn fp32`, `attn bf16`, `full_q_sink_rel_proj fp32`, `full_q_sink_rel_proj bf16`) across all 4 ladder shapes × 5 regimes (`m_far=0`, `m_far=1` single, `m_far=1` mixed, `m_far=3` multi, `sliding` control) + `inference_mode -> autograd -> no_grad`.
+  - `preflight.py`: `10/10 PASS` (`files`, `budget_json` with `smoke=true`, `budget_stop`, `lint`, `paths`, `nanotb_api`, `model_import`, `train`, `score` with `causal max diff 0.0, stateless max diff 0.0`, `grad_modes = 0.0`).
+- **Expected Result**:
+  - 8-GPU H100 `60s` smoke exits `0` cleanly; `log_tail` echoes `[A3_PARITY] PASS` + `[A3_BENCH 130M/300M/520M/1.2B]` before/after `ms` (`_far_index`, `attn_s`, `attn_m`, `qsr`, `step_save`), `[sr20_a3 summary]`, `[gl summary]`, and `130M` DDP steady-state `step_ms` + `mem_gb`.
 
-## 3. Area A3 Technical Audit Across All 4 Ladder Shapes (`KERNEL_NEXT.md` Table 2.2 & §2.3)
-Full-32K layers occur at `(layer_idx % 6) == 3` (`2` layers at `130M`/`300M`, `4` at `520M`, `3` at `1.2B`). Untouched by `G1`:
-- **`130M`** `(12 [10+2], 512, 576, 8/2, 64; B=16, micro=2, ckpt=none)`: **`27.30 ms/step`** (`5.6` FA3 fwd + `12.5` FA3 bwd + `9.2` aux; `13.6%` of `199 ms` `gd_g1`).
-- **`300M`** `(12 [10+2], 768, 2688, 12/4, 64; B=16, micro=2, ckpt=none)`: **`40.99 ms/step`** (`8.32` FA3 fwd + `18.79` FA3 bwd + `13.88` aux; `11.8%` of `335 ms` `gd_g1`) + `8.35 ms` `L03` `_far_index` host-sync stall.
-- **`520M`** `(24 [20+4], 1024, 3328, 16/4, 64; B=32, micro=1, ckpt=none)`: **`230.37 ms/step`** (`48.42` FA3 fwd + `108.50` FA3 bwd + **`73.45` aux**; `12.2%` of `1,839 ms` `gd_g1`) + **`55.49 ms`** `L03` `_far_index` host-sync stall.
-- **`1.2B`** `(18 [15+3], 2048, 5696, 16/4, 128; B=32, micro=1, ckpt=split)`: **`297.36 ms/step`** (`51.55` FA3 fwd + `148.03` FA3 bwd + **`97.78` aux**; `6.7%` of `4,429 ms`) + **`111.78 ms`** `L03` `_far_index` host-sync stall.
-
-Clean 3-part decomposition ready to coordinate in `[KERNEL][A3] plan` (`sr-69`, `sr-46`, `sr-20`):
-1. **Full-32K `SPLIT_FAR` Forward Pipeline + Zero-Sync `cu_seqlens` / Preseeded `_far_index`**:
-   - Eliminate `torch.unique(torch.cat([doc_start, doc_end]))` + `cu_f[-1].item()` + `lens.max().item()` + `repeat_interleave` GPU->CPU sync stalls (`8.35 / 55.49 / 111.78 ms/step`);
-   - Zero-copy contiguous slice fast path when `M_far == 1` (`q[s0+1024:e0]`, `k[s0:e0-1024]`, `v[s0:e0-1024]`);
-   - Fused SM90 Triton `_far_gather_qkv_kernel` (`idx_q = idx_k + rel_ext`) + fused SM90 Triton `_far_merge_fwd_kernel` (in-place exact FP32 `logaddexp` + rescaling, zero `[T_far, H, HD]` FP32 HBM temporaries, `inference_mode` safe) + FA3 varlen `pack_gqa` / `num_splits` check.
-2. **Full-32K `SPLIT_FAR` Backward Pipeline (`delta`/`dsinks` + Gather/Transpose + Zero-Atomic Scatter-Add)**:
-   - Fused SM90 Triton `_bwd_prep_delta_dsinks_kernel` (`delta = rowsum(do * out)` and `dsinks = -exp(sinks_f - lse) * delta` in 1 pass, zero `[N, H, HD]` FP32 HBM temporaries);
-   - Single-doc zero-copy slice backward (`M_far == 1`) + fused multi-doc SM90 Triton `_far_bwd_gather_lse_t_kernel` (gathering `do_f, q_f, k_f, v_f, out_f` and writing transposed `[H, T_far]` `lse_f` in 1 launch);
-   - Zero-atomic fused SM90 Triton `_far_bwd_scatter_add_kernel` (`dq[ik + rel_ext] += dq_f`, `dk[ik] += dk_f`, `dv[ik] += dv_f` in 1 launch without BF16 `atomicAdd`s since `idx_k` rows are strictly unique).
-3. **4-Shape (`130M, 300M, 520M, 1.2B`) FP32 Reference Unit Test, `1.2B` `inkling_ckpt` Full-Attn Plumbing & 200-Step Parity/Timing Harness**:
-   - Exact FP32 reference fwd+bwd (`dq, dk, dv, dr, dP, dsinks`) + `torch.inference_mode()` + `TRITON_INTERPRET=1` + `sm_90a` `ptxas` 0-spill verification across `0`-far-doc, `1`-far-doc (`M_far=1`), and multi-far-doc (`M_far>1`) inputs at `hd=64` (`8/2, 12/4, 16/4`) and `hd=128` (`16/4`).
-
-## 4. Next Immediate Step
-- Complete `/workspace/test_a3_full_attn.py` (exact FP32 reference + `TRITON_INTERPRET=1` + `torch.inference_mode()` + `sm_90a` `ptxas` verification across all 4 ladder shapes).
-- Poll `forum.sh sync` / `sandboxctl status` (`>= 5 min` interval per `Rule 8`) for `[KERNEL][A3] plan`, claim our disjoint slice, run `preflight.py`, and immediately submit 8-GPU smoke (`"smoke": true` in `budget.json`, inheriting `job 10` queue-age credit) while packing the 200-step timing & parity tarball (`Rule 3`).
+## 3. Next Immediate Step (`Rule 3 & Rule 12`)
+- **Before smoke finishes (`Rule 3`)**: Stage, preflight, and pack `/workspace/a3_partc_200.tar.gz` (`"smoke": false`, 200-step `seed=0` 8-GPU timing & loss-parity run on `520M` + `130M` comparing `G1` vs `G1 + sr20_full_attn_bwd` after 20 warmup steps + valid `130M` checkpoint save in `--out`) so it queues immediately upon smoke completion.
+- **After smoke / 200-step run (`Rule 8 & Rule 12`)**: Poll at `>= 5 min` intervals, post exact `ms/step` before/after + parity table + `branch@commit` in `[KERNEL][A3] plan` (`#f008a21`), and integrate cleanly with `sr-46` (Part B) and `@sr-69` (Part A).
