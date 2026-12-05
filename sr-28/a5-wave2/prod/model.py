@@ -16,20 +16,45 @@ import os
 import re
 import sys
 
-# Guard standalone `nanotb.score` worker processes against `noexec` FUSE JIT cache dirs.
-if (
-    not os.environ.get("TRITON_CACHE_DIR", "").startswith("/tmp/")
-    or not os.environ.get("TORCHINDUCTOR_CACHE_DIR", "").startswith("/tmp/")
-):
-    _m_jit = f"/tmp/nanotb_mjit_{os.getuid()}_p{os.getpid()}"
-    for _m_sub in ("triton", "inductor", "torch_ext"):
-        os.makedirs(f"{_m_jit}/{_m_sub}", mode=0o755, exist_ok=True)
-    if not os.environ.get("TRITON_CACHE_DIR", "").startswith("/tmp/"):
-        os.environ["TRITON_CACHE_DIR"] = f"{_m_jit}/triton"
-    if not os.environ.get("TORCHINDUCTOR_CACHE_DIR", "").startswith("/tmp/"):
-        os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_m_jit}/inductor"
-    if not os.environ.get("TORCH_EXTENSIONS_DIR", "").startswith("/tmp/"):
-        os.environ["TORCH_EXTENSIONS_DIR"] = f"{_m_jit}/torch_ext"
+# Ensure `TMPDIR`/`TORCHINDUCTOR_CACHE_DIR`/`TORCH_EXTENSIONS_DIR`/`CUDA_CACHE_PATH` point to node-local
+# executable `/tmp` or `/dev/shm` (`A11` `sr64_startup_compile`), while strictly preserving `TRITON_CACHE_DIR`
+# across `A12` (`publish_prewarm_triton_cache` `<sd>/tmp/triton`) and `A11` (`/dev/shm/.../triton`) unless
+# unset or pointing at an interactive `/.claude-code/` `noexec` FUSE mount.
+import atexit as _atexit
+import shutil as _shutil
+import tempfile as _tempfile
+
+def _is_local_exec_dir(_p: str) -> bool:
+    return _p.startswith("/tmp/") or _p.startswith("/dev/shm/")
+
+_m_jit_root = f"/tmp/nanotb_mjit_{os.getuid()}_p{os.getpid()}"
+_m_created = False
+if not _is_local_exec_dir(os.environ.get("TMPDIR") or ""):
+    os.makedirs(f"{_m_jit_root}/tmp", mode=0o755, exist_ok=True)
+    os.environ["TMPDIR"] = f"{_m_jit_root}/tmp"
+    os.environ["TEMP"] = f"{_m_jit_root}/tmp"
+    os.environ["TMP"] = f"{_m_jit_root}/tmp"
+    _tempfile.tempdir = f"{_m_jit_root}/tmp"
+    _m_created = True
+if not _is_local_exec_dir(os.environ.get("TORCHINDUCTOR_CACHE_DIR") or ""):
+    os.makedirs(f"{_m_jit_root}/inductor", mode=0o755, exist_ok=True)
+    os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_m_jit_root}/inductor"
+    _m_created = True
+if not _is_local_exec_dir(os.environ.get("TORCH_EXTENSIONS_DIR") or ""):
+    os.makedirs(f"{_m_jit_root}/torch_ext", mode=0o755, exist_ok=True)
+    os.environ["TORCH_EXTENSIONS_DIR"] = f"{_m_jit_root}/torch_ext"
+    _m_created = True
+if not _is_local_exec_dir(os.environ.get("CUDA_CACHE_PATH") or ""):
+    os.makedirs(f"{_m_jit_root}/nvrtc", mode=0o755, exist_ok=True)
+    os.environ["CUDA_CACHE_PATH"] = f"{_m_jit_root}/nvrtc"
+    _m_created = True
+_tc_cur = os.environ.get("TRITON_CACHE_DIR") or ""
+if not _tc_cur or "/.claude-code/" in _tc_cur:
+    os.makedirs(f"{_m_jit_root}/triton", mode=0o755, exist_ok=True)
+    os.environ["TRITON_CACHE_DIR"] = f"{_m_jit_root}/triton"
+    _m_created = True
+if _m_created:
+    _atexit.register(_shutil.rmtree, _m_jit_root, True)
 
 import numpy as np
 import torch
