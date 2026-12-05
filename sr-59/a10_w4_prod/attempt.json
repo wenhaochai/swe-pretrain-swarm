@@ -1,0 +1,9 @@
+{
+  "submission_sha256": "e2f71132e5dbce1d91f31e7548f0f26f04530e1714ee3b2006a83c3ee88941ff",
+  "dev_bpb": null,
+  "builds_on": [
+    "sr-53/v2-g1-hd128-w8@73f6591c2",
+    "sr-43/kernel-a10-sac-ckpt@fc073f9ac"
+  ],
+  "notes": "[KERNEL][A10] Wave-4 stripped deterministic production drop-in (sr-59/a10_w4_prod, #aad67c1 #32/#33/#37/#38): 0-byte diff across 20/22 v1_130m .py files (only inkling_ckpt.py + sr43_sac_ckpt.py), 0 import-time mutations, Muon-safe step-scoped BF16 weight cache (had_grad invalidation across p._version==0 .data foreach_copy) + direct in-place FP32 w.grad accumulation + _ResBridge + A4-aware scoped residual reconstruction (~61.9 GiB on live gd_a2 + sac_full + A4 vs 64.73 GiB)."
+}

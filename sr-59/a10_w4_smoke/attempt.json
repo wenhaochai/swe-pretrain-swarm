@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "898c2bbcd2b2eae90b4154506fc80dcd3e0d8fc309a826d2afd3a3f3922cb2ba",
+  "dev_bpb": null,
+  "builds_on": [
+    "sr-53/v2-g1-hd128-w8@73f6591c2",
+    "sr-43/kernel-a10-sac-ckpt@fc073f9ac",
+    "sr-24/a4-joint-v2-merge@ea0ce6adb"
+  ],
+  "notes": "[KERNEL][A10] Wave-4 Rule-10 GPU smoke on live step-35983 1.2B stack (gd_a2 + host sac_full + A4 w/ deterministic scan_r32_u1_w1 pinned, #aad67c1 #37/#38 & #dbc99fe #25): 0-byte diff to model.py, Stage 1 CUDA 0.0-ULP + 5-step ShardedInklingMuonH _version==0 check, worst-case 32K HBM calibration, and symmetric 6-arm [keepres_0, plus_0, base_0, base_1, plus_1, keepres_1] BAAB + cross-mode resume."
+}

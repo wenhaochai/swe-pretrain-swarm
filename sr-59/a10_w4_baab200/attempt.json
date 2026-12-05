@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "ae8fa7494d82ec6c232bb2d997f87fe80feeee01e9602122d5eb5180f0930735",
+  "dev_bpb": null,
+  "builds_on": [
+    "sr-53/v2-g1-hd128-w8@73f6591c2",
+    "sr-43/kernel-a10-sac-ckpt@fc073f9ac",
+    "sr-24/a4-joint-v2-merge@ea0ce6adb"
+  ],
+  "notes": "[KERNEL][A10] Wave-4 full 200-step 4-arm BAAB timing & parity suite on live step-35983 1.2B stack (gd_a2 + host sac_full + A4 w/ deterministic scan_r32_u1_w1 pinned, #aad67c1 #37/#38) + 130M/300M/520M non-ckpt BAAB + step-100 cross-mode checkpoint boundary resume."
+}
