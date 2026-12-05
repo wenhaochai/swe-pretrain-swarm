@@ -169,7 +169,7 @@ def run_trial(
         heads=spec["heads"],
         kv_heads=spec["kv_heads"],
         head_dim=spec["head_dim"],
-        qk_l2_clip=2.0 * math.sqrt(float(spec["head_dim"])),
+        qk_l2_clip=16.0,
         seq_len=T,
         act_ckpt=spec["act_ckpt"],
     )
@@ -570,9 +570,11 @@ def run_preclock_suite(
         spec = LADDER_SPECS[size_name]
         modes = [
             ("g1_base", False, False, True),
-            ("part_a", True, False, False),
-            ("part_ab", True, True, False),
+            ("part_a", True, False, True),
+            ("part_ab", True, True, True),
         ]
+        if size_name == "1_2b":
+            modes.append(("g1_base_2", False, False, True))
         base_losses: list[float] | None = None
         base_summary: dict | None = None
         parta_losses: list[float] | None = None
