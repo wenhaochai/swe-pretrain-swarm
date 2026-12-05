@@ -1,37 +1,25 @@
-"""Area A6 (Part B, sr-40): SM90 Hopper Gluon Fused MLP Backward + Auto-Tuned SM90 wgrad (`v3`).
+"""Area A6 (Part B, sr-40): SM90 Hopper Gluon Fused MLP Backward + Direct-FP32 SM90 wgrad (`v4`).
 
 Exact-math Hopper SM90 acceleration of the Inkling 2 Mini gated-softcap MLP backward pass
 (``#2562dc0`` Part B, strictly disjoint from ``@sr-39`` Part A ``sr39_mlp_fwd_gl.py`` and
 ``@sr-41`` Part C ``sr41_mlp_packed.py``):
 
-  1. SM90 Hopper Gluon ``ss``-mode overlapped ``warpgroup_mma(..., is_async=True)`` +
-     ``warpgroup_mma_wait(num_outstanding=1)`` + Hardware 2D TMA (``_bwd_tma_gl``) and
-     16-byte ``cp.async`` (``_bwd_cpasync_gl``) kernels across ``NW = 4 / 8`` warps (up to
-     ``2`` warpgroups/CTA, ``3`` CTAs/SM at ``58`` regs on ``128x64`` and ``2`` CTAs/SM at
-     ``90`` regs on ``128x128``, plus ``256x128`` / ``128x256`` large-tile candidates at
-     ``154-159`` regs, ``0 B`` register spills across all 15 ``sm_90a`` configs) fusing:
-       ``da = (dout @ wd_bf16).float()`` -> FP32 ``softcap_swiglu_bwd``
-       (hardware MUFU ``tanh.approx.f32`` + ``1 / (1 + exp(-g))``) -> ``(dg, du)`` / ``d_gu`` BF16,
-     with 128-bit vectorized ``ld.global.v4.b32`` / ``st.global.v4.b32`` loads and stores.
-     Eliminates the ``d_act [N, I]`` HBM write + read round-trip (``53.8 GB/step`` at ``1.2B``,
-     ``24.5 GB/step`` at ``520M``) and standalone elementwise backward kernel launch.
-  2. Deterministic SM90 Stream-K ``wgrad`` (``mm_bf16_cast``) + Contiguous ``[2*I, D]`` Slab:
-     - On Hopper SM90 at ``K = 32768..65536``, ``aten.mm.dtype(..., torch.float32)`` (``CUDA_R_32F``)
-       dispatches cuBLASLt ``cudaMemsetAsync`` + non-deterministic global FP32 ``atomicAdd`` Split-K
-       (``red.global.add.f32``), inflating 200-step self-rerun ``max |dLoss|`` ``3x-5x`` and adding
-       ``14-142 ms/step`` of L2 atomic RMW overhead. Locking ``wgrad`` to ``torch.mm(a, b).to(fp32)``
-       (``CUDA_R_16BF``) uses deterministic cuBLASLt Stream-K with zero ``memset`` and zero global
-       atomics while preserving contiguous ``[2*I, D]`` ``dw_gu`` views for zero-copy ``reduce_scatter``.
-  3. Dual integration:
-     - ``register_into(sr41_mlp_packed)``: plugs ``fused_dact_swiglu_bwd`` and
-       ``fused_mlp_wgrad_fp32`` directly into ``@sr-41``'s Part C hooks for 3-way ``A6`` merge.
-     - ``patch(M)``: ``fullgraph=True`` Inductor-transparent standalone Part B patch via
-       ``sr40::mlp_down_partb`` (``register_autograd``), packing the forward BF16 weight cast into
-       one zero-extra-memory ``w_gu_dt [2*I, D]`` slab (0.0 ULP bit-identical ``wg_dt``/``wu_dt``
-       views in forward; single contiguous ``dh = d_gu @ w_gu_dt`` + ``dw_gu = d_gu.T @ h`` in
-       backward), fusing forward ``softcap*sigmoid*softcap`` with ``0`` FP32 ``tanh``/``sigmoid``
-       saves (``6 B/elem`` vs stock ``14 B/elem``), ``checkpoint(use_reentrant=False)`` and
-       ``torch.inference_mode()`` safe.
+  1. Full-TMA Zero-Bounce SM90 Gluon Backward (``_bwd_tma_full_gl``) + TMA/cp.async Fallbacks:
+     - Prefetches ``G, U`` via 2D TMA before ``kt = 0`` (hiding ``100%`` of ``G/U`` HBM latency
+       behind the ``D``-dimension ``warpgroup_mma(..., is_async=True)`` loop), keeps ``da`` in
+       ``mma`` registers (``0`` SMEM bounce), loads ``g, u`` via ``ldmatrix``, computes FP32
+       ``softcap_swiglu_bwd`` (and optional single-pass ``act`` for ``@sr-43`` A10 ``-6.26 GiB``
+       ``1.2B`` SAC!), stores ``dg, du`` via ``stmatrix`` + 2D TMA bulk store, and supports
+       persistent CTA scheduling (``pers264`` / ``pers132``).
+  2. Deterministic Direct-FP32 SM90 Gluon ``wgrad`` (``_wgrad_fp32_tma_gl``) vs ``mm_bf16_cast``:
+     - ``Split-K=1`` SM90 ``wgmma`` + 2-slice / 4-slice direct-FP32 TMA store (``0`` ``memset``,
+       ``0`` ``atomicAdd``, ``0`` BF16 output rounding, ``0`` ``.float()`` cast kernel), benchmarked
+       head-to-head against ``torch.mm(...).float()`` per ``(M, N, K)`` in ``select_bwd_impl``.
+  3. Dual ``A6`` + ``A10`` integration:
+     - ``register_into(sr41_mlp_packed)``: registers ``fused_dact_swiglu_bwd``,
+       ``fused_dact_swiglu_bwd_and_act`` (``-6.26 GiB`` ``1.2B`` SAC), and ``fused_mlp_wgrad_fp32``.
+     - ``patch(M)``: ``fullgraph=True`` Inductor-transparent standalone Part B patch, ``SAVES_ACT``
+       configurable via ``set_saves_act(bool)``, ``checkpoint`` and ``torch.inference_mode()`` safe.
 """
 
 from __future__ import annotations
@@ -90,12 +78,21 @@ LADDER_MLP_SHAPES = (
 
 # Populated via rank-0 `select_bwd_impl` + broadcast:
 #   (D, I, packed_in)                -> Gluon candidate name or "cublas_inductor"
-#   ("wgrad", M, N, K_bucket)        -> "mm_fp32" | "mm_bf16_cast"
+#   ("recompute_act", D, I, packed_in) -> Full-TMA Gluon candidate name or "cublas_inductor"
+#   ("wgrad", M, N, K_bucket)        -> "wgrad_*" | "mm_fp32" | "mm_bf16_cast"
 #   ("partb_packed_out", D, I, N_bkt)-> "packed" | "split"
 BWD_IMPL: dict[Any, str] = {}
 
-# Cached NVMMASharedLayout host objects keyed by (rows, cols)
-_SMEM_LAYOUT_CACHE: dict[tuple[int, int], object] = {}
+# Module-level flag inspected by A10 (`sr43_sac_ckpt`) & configurable via `set_saves_act(bool)`
+SAVES_ACT: bool = os.environ.get("SR40_SAVE_ACT", "1") != "0"
+
+# Cached NVMMASharedLayout host objects keyed by (dtype_tag, rows, cols)
+_SMEM_LAYOUT_CACHE: dict[tuple[str, int, int], object] = {}
+
+
+def set_saves_act(enabled: bool) -> None:
+    global SAVES_ACT
+    SAVES_ACT = bool(enabled)
 
 
 def _k_bucket(k: int) -> int:
@@ -113,13 +110,45 @@ def _default_wgrad_mode(m_dim: int, n_dim: int, k_dim: int) -> str:
 
 
 def _get_nvmma_bf16_layout(rows: int, cols: int):
-    key = (rows, cols)
+    key = ("bf16", rows, cols)
     lay = _SMEM_LAYOUT_CACHE.get(key)
     if lay is None:
         fn = getattr(gl.NVMMASharedLayout.get_default_for, "fn", gl.NVMMASharedLayout.get_default_for)
         lay = fn([rows, cols], gl.bfloat16)
         _SMEM_LAYOUT_CACHE[key] = lay
     return lay
+
+
+def _get_nvmma_fp32_layout(rows: int, cols: int):
+    key = ("fp32", rows, cols)
+    lay = _SMEM_LAYOUT_CACHE.get(key)
+    if lay is None:
+        fn = getattr(gl.NVMMASharedLayout.get_default_for, "fn", gl.NVMMASharedLayout.get_default_for)
+        lay = fn([rows, cols], gl.float32)
+        _SMEM_LAYOUT_CACHE[key] = lay
+    return lay
+
+
+def _fast_tdesc(base: torch.Tensor, shape: list[int], strides: list[int], block_shape: list[int], layout) -> Any:
+    if TRITON_INTERPRET:
+        return TensorDescriptor(base, shape, strides, block_shape, layout)
+    td = object.__new__(TensorDescriptor)
+    td.base = base
+    td.shape = shape
+    td.strides = strides
+    td.block_shape = block_shape
+    td.layout = layout
+    td.padding = "zero"
+    return td
+
+
+def _is_16b_aligned_2d(t: torch.Tensor) -> bool:
+    return (
+        t.ndim == 2
+        and t.stride(1) == 1
+        and (t.data_ptr() & 15) == 0
+        and ((t.stride(0) * t.element_size()) & 15) == 0
+    )
 
 
 def _is_sm90_cuda(dev: torch.device) -> bool:
@@ -536,25 +565,322 @@ if _HAS_GLUON:
                 else:
                     gl.store(DU_PTR + out_off, du)
 
+    @gluon.jit
+    def _bwd_tma_full_gl(
+        a_desc,
+        b_desc,
+        g_desc,
+        u_desc,
+        dg_desc,
+        du_desc,
+        act_desc,
+        N,
+        D: gl.constexpr,
+        I: gl.constexpr,
+        gate_cap,
+        inv_gate_cap,
+        up_cap,
+        inv_up_cap,
+        BM: gl.constexpr,
+        BN: gl.constexpr,
+        BK: gl.constexpr,
+        STAGES: gl.constexpr,
+        NW: gl.constexpr,
+        GROUP_M: gl.constexpr,
+        PERSISTENT: gl.constexpr,
+        NUM_CTAS: gl.constexpr,
+        RECOMPUTE_ACT: gl.constexpr,
+    ):
+        mma: gl.constexpr = gl.NVMMADistributedLayout(
+            version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, BN, 16]
+        )
+        a_sl: gl.constexpr = gl.NVMMASharedLayout.get_default_for([BM, BK], gl.bfloat16)
+        b_sl: gl.constexpr = gl.NVMMASharedLayout.get_default_for([BK, BN], gl.bfloat16)
+        c_sl: gl.constexpr = gl.NVMMASharedLayout.get_default_for([BM, BN], gl.bfloat16)
+
+        a_smem = gl.allocate_shared_memory(gl.bfloat16, [STAGES, BM, BK], a_sl)
+        b_smem = gl.allocate_shared_memory(gl.bfloat16, [STAGES, BK, BN], b_sl)
+        gu_smem = gl.allocate_shared_memory(gl.bfloat16, [2, BM, BN], c_sl)
+        bars = gl.allocate_shared_memory(gl.int64, [STAGES, 1], mbarrier.MBarrierLayout())
+        gu_bar = gl.allocate_shared_memory(gl.int64, [1], mbarrier.MBarrierLayout())
+
+        for s in gl.static_range(STAGES):
+            mbarrier.init(bars.index(s), count=1)
+        mbarrier.init(gu_bar, count=1)
+        fence_async_shared()
+        gl.thread_barrier()
+
+        start_pid = gl.program_id(0)
+        num_pid_m = gl.cdiv(N, BM)
+        num_pid_n = gl.cdiv(I, BN)
+        num_tiles = num_pid_m * num_pid_n
+        num_pid_in_group = GROUP_M * num_pid_n
+        STEP_PID: gl.constexpr = NUM_CTAS if PERSISTENT else 1
+        end_pid = num_tiles if PERSISTENT else (start_pid + 1)
+
+        n_tiles: gl.constexpr = D // BK
+        PREFETCH: gl.constexpr = STAGES - 2
+        tx_bytes: gl.constexpr = (BM * BK + BK * BN) * 2
+        gu_bytes: gl.constexpr = 2 * BM * BN * 2
+
+        kt_global = 0
+        gu_phase = 0
+
+        for tile_id in range(start_pid, end_pid, STEP_PID):
+            group_id = tile_id // num_pid_in_group
+            first_pid_m = group_id * GROUP_M
+            group_size_m = gl.minimum(num_pid_m - first_pid_m, GROUP_M)
+            pid_m = first_pid_m + ((tile_id % num_pid_in_group) % group_size_m)
+            pid_n = (tile_id % num_pid_in_group) // group_size_m
+            m0 = pid_m * BM
+            n0 = pid_n * BN
+
+            if PERSISTENT:
+                tma.store_wait(pendings=0)
+                gl.thread_barrier()
+
+            mbarrier.expect(gu_bar, gu_bytes)
+            tma.async_copy_global_to_shared(g_desc, [m0, n0], gu_bar, gu_smem.index(0))
+            tma.async_copy_global_to_shared(u_desc, [m0, n0], gu_bar, gu_smem.index(1))
+
+            for s in gl.static_range(PREFETCH):
+                slot = (kt_global + s) % STAGES
+                mbarrier.expect(bars.index(slot), tx_bytes)
+                tma.async_copy_global_to_shared(a_desc, [m0, s * BK], bars.index(slot), a_smem.index(slot))
+                tma.async_copy_global_to_shared(b_desc, [s * BK, n0], bars.index(slot), b_smem.index(slot))
+
+            acc = gl.zeros([BM, BN], gl.float32, mma)
+
+            for kt in range(0, n_tiles - PREFETCH):
+                g_kt = kt_global + kt
+                buf = g_kt % STAGES
+                phase = (g_kt // STAGES) & 1
+                nxt_g = g_kt + PREFETCH
+                nxt = nxt_g % STAGES
+                k_next = (kt + PREFETCH) * BK
+
+                mbarrier.expect(bars.index(nxt), tx_bytes)
+                tma.async_copy_global_to_shared(a_desc, [m0, k_next], bars.index(nxt), a_smem.index(nxt))
+                tma.async_copy_global_to_shared(b_desc, [k_next, n0], bars.index(nxt), b_smem.index(nxt))
+
+                mbarrier.wait(bars.index(buf), phase=phase, deps=(a_smem.index(buf), b_smem.index(buf)))
+                acc = warpgroup_mma(a_smem.index(buf), b_smem.index(buf), acc, is_async=True)
+                acc = warpgroup_mma_wait(num_outstanding=1, deps=(acc,))
+                gl.thread_barrier()
+
+            for rem in gl.static_range(PREFETCH):
+                g_rem = kt_global + (n_tiles - PREFETCH + rem)
+                buf = g_rem % STAGES
+                phase = (g_rem // STAGES) & 1
+                mbarrier.wait(bars.index(buf), phase=phase, deps=(a_smem.index(buf), b_smem.index(buf)))
+                acc = warpgroup_mma(a_smem.index(buf), b_smem.index(buf), acc, is_async=True)
+                acc = warpgroup_mma_wait(num_outstanding=1 if (rem + 1) < PREFETCH else 0, deps=(acc,))
+                gl.thread_barrier()
+
+            kt_global += n_tiles
+
+            mbarrier.wait(gu_bar, phase=gu_phase, deps=(gu_smem.index(0), gu_smem.index(1)))
+            gu_phase = gu_phase ^ 1
+
+            da = acc.to(gl.bfloat16).to(gl.float32)
+            g = gu_smem.index(0).load(mma).to(gl.float32)
+            u = gu_smem.index(1).load(mma).to(gl.float32)
+
+            tg = gl.inline_asm_elementwise(
+                "tanh.approx.f32 $0, $1;", "=f,f", [g * inv_gate_cap],
+                dtype=gl.float32, is_pure=True, pack=1,
+            )
+            sg = 1.0 / (1.0 + gl.exp(-g))
+            tu = gl.inline_asm_elementwise(
+                "tanh.approx.f32 $0, $1;", "=f,f", [u * inv_up_cap],
+                dtype=gl.float32, is_pure=True, pack=1,
+            )
+            sc_g = tg * gate_cap
+            sc_u = tu * up_cap
+            csg = sc_g * sg
+
+            du = (da * csg * (1.0 - tu * tu)).to(gl.bfloat16)
+            dg = (da * sc_u * sg * ((1.0 - tg * tg) + sc_g * (1.0 - sg))).to(gl.bfloat16)
+            if RECOMPUTE_ACT:
+                act_bf16 = (csg * sc_u).to(gl.bfloat16)
+
+            gl.thread_barrier()
+            gu_smem.index(0).store(dg)
+            gu_smem.index(1).store(du)
+            if RECOMPUTE_ACT:
+                act_smem = a_smem._reinterpret(gl.bfloat16, [BM, BN], c_sl)
+                act_smem.store(act_bf16)
+            fence_async_shared()
+            gl.thread_barrier()
+
+            tma.async_copy_shared_to_global(dg_desc, [m0, n0], gu_smem.index(0))
+            tma.async_copy_shared_to_global(du_desc, [m0, n0], gu_smem.index(1))
+            if RECOMPUTE_ACT:
+                tma.async_copy_shared_to_global(act_desc, [m0, n0], act_smem)
+
+        tma.store_wait(pendings=0)
+        gl.thread_barrier()
+        for s in gl.static_range(STAGES):
+            mbarrier.invalidate(bars.index(s))
+        mbarrier.invalidate(gu_bar)
+        fence_async_shared()
+
+    @gluon.jit
+    def _wgrad_fp32_tma_gl(
+        a_desc,
+        b_desc,
+        c_desc,
+        M,
+        N,
+        K_tok,
+        BM: gl.constexpr,
+        BN: gl.constexpr,
+        BK: gl.constexpr,
+        STAGES: gl.constexpr,
+        NW: gl.constexpr,
+        GROUP_M: gl.constexpr,
+    ):
+        mma: gl.constexpr = gl.NVMMADistributedLayout(
+            version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, BN, 16]
+        )
+        a_sl: gl.constexpr = gl.NVMMASharedLayout.get_default_for([BK, BM], gl.bfloat16)
+        b_sl: gl.constexpr = gl.NVMMASharedLayout.get_default_for([BK, BN], gl.bfloat16)
+
+        a_smem = gl.allocate_shared_memory(gl.bfloat16, [STAGES, BK, BM], a_sl)
+        b_smem = gl.allocate_shared_memory(gl.bfloat16, [STAGES, BK, BN], b_sl)
+        bars = gl.allocate_shared_memory(gl.int64, [STAGES, 1], mbarrier.MBarrierLayout())
+
+        for s in gl.static_range(STAGES):
+            mbarrier.init(bars.index(s), count=1)
+        fence_async_shared()
+        gl.thread_barrier()
+
+        pid = gl.program_id(0)
+        num_pid_m = gl.cdiv(M, BM)
+        num_pid_n = gl.cdiv(N, BN)
+        num_pid_in_group = GROUP_M * num_pid_n
+        group_id = pid // num_pid_in_group
+        first_pid_m = group_id * GROUP_M
+        group_size_m = gl.minimum(num_pid_m - first_pid_m, GROUP_M)
+        pid_m = first_pid_m + ((pid % num_pid_in_group) % group_size_m)
+        pid_n = (pid % num_pid_in_group) // group_size_m
+
+        m0 = pid_m * BM
+        n0 = pid_n * BN
+        n_tiles = gl.cdiv(K_tok, BK)
+        PREFETCH: gl.constexpr = STAGES - 2
+        tx_bytes: gl.constexpr = (BK * BM + BK * BN) * 2
+
+        for s in gl.static_range(PREFETCH):
+            mbarrier.expect(bars.index(s), tx_bytes)
+            tma.async_copy_global_to_shared(a_desc, [s * BK, m0], bars.index(s), a_smem.index(s))
+            tma.async_copy_global_to_shared(b_desc, [s * BK, n0], bars.index(s), b_smem.index(s))
+
+        acc = gl.zeros([BM, BN], gl.float32, mma)
+
+        for kt in range(0, n_tiles - PREFETCH):
+            buf = kt % STAGES
+            phase = (kt // STAGES) & 1
+            nxt = (kt + PREFETCH) % STAGES
+            k_next = (kt + PREFETCH) * BK
+
+            mbarrier.expect(bars.index(nxt), tx_bytes)
+            tma.async_copy_global_to_shared(a_desc, [k_next, m0], bars.index(nxt), a_smem.index(nxt))
+            tma.async_copy_global_to_shared(b_desc, [k_next, n0], bars.index(nxt), b_smem.index(nxt))
+
+            mbarrier.wait(bars.index(buf), phase=phase, deps=(a_smem.index(buf), b_smem.index(buf)))
+            a_t = a_smem.index(buf).permute((1, 0))
+            acc = warpgroup_mma(a_t, b_smem.index(buf), acc, is_async=True)
+            acc = warpgroup_mma_wait(num_outstanding=1, deps=(acc,))
+            gl.thread_barrier()
+
+        for rem in gl.static_range(PREFETCH):
+            kt_rem = n_tiles - PREFETCH + rem
+            buf = kt_rem % STAGES
+            phase = (kt_rem // STAGES) & 1
+            mbarrier.wait(bars.index(buf), phase=phase, deps=(a_smem.index(buf), b_smem.index(buf)))
+            a_t = a_smem.index(buf).permute((1, 0))
+            acc = warpgroup_mma(a_t, b_smem.index(buf), acc, is_async=True)
+            acc = warpgroup_mma_wait(num_outstanding=1 if (rem + 1) < PREFETCH else 0, deps=(acc,))
+            gl.thread_barrier()
+
+        for s in gl.static_range(STAGES):
+            mbarrier.invalidate(bars.index(s))
+        fence_async_shared()
+
+        HALF_N: gl.constexpr = BN // 2
+        if BM * HALF_N * 4 <= STAGES * BK * BM * 2 and BM * HALF_N * 4 <= STAGES * BK * BN * 2:
+            c_half_sl: gl.constexpr = gl.NVMMASharedLayout.get_default_for([BM, HALF_N], gl.float32)
+            ep_half: gl.constexpr = gl.BlockedLayout([1, 4], [32 // (HALF_N // 4), HALF_N // 4], [NW, 1], [1, 0])
+            acc_l, acc_r = gl.split(acc.reshape([BM, 2, HALF_N]).permute((0, 2, 1)))
+            c_l = a_smem._reinterpret(gl.float32, [BM, HALF_N], c_half_sl)
+            c_r = b_smem._reinterpret(gl.float32, [BM, HALF_N], c_half_sl)
+            c_l.store(gl.convert_layout(acc_l, ep_half))
+            c_r.store(gl.convert_layout(acc_r, ep_half))
+            fence_async_shared()
+            gl.thread_barrier()
+            tma.async_copy_shared_to_global(c_desc, [m0, n0], c_l)
+            tma.async_copy_shared_to_global(c_desc, [m0, n0 + HALF_N], c_r)
+        else:
+            QUART_N: gl.constexpr = BN // 4
+            c_q_sl: gl.constexpr = gl.NVMMASharedLayout.get_default_for([BM, QUART_N], gl.float32)
+            ep_q: gl.constexpr = gl.BlockedLayout([1, 4], [32 // (QUART_N // 4), QUART_N // 4], [NW, 1], [1, 0])
+            acc_l, acc_r = gl.split(acc.reshape([BM, 2, HALF_N]).permute((0, 2, 1)))
+            q0, q1 = gl.split(acc_l.reshape([BM, 2, QUART_N]).permute((0, 2, 1)))
+            q2, q3 = gl.split(acc_r.reshape([BM, 2, QUART_N]).permute((0, 2, 1)))
+            c_a = a_smem._reinterpret(gl.float32, [BM, QUART_N], c_q_sl)
+            c_b = b_smem._reinterpret(gl.float32, [BM, QUART_N], c_q_sl)
+
+            c_a.store(gl.convert_layout(q0, ep_q))
+            c_b.store(gl.convert_layout(q1, ep_q))
+            fence_async_shared()
+            gl.thread_barrier()
+            tma.async_copy_shared_to_global(c_desc, [m0, n0], c_a)
+            tma.async_copy_shared_to_global(c_desc, [m0, n0 + QUART_N], c_b)
+            tma.store_wait(pendings=0)
+            gl.thread_barrier()
+
+            c_a.store(gl.convert_layout(q2, ep_q))
+            c_b.store(gl.convert_layout(q3, ep_q))
+            fence_async_shared()
+            gl.thread_barrier()
+            tma.async_copy_shared_to_global(c_desc, [m0, n0 + 2 * QUART_N], c_a)
+            tma.async_copy_shared_to_global(c_desc, [m0, n0 + 3 * QUART_N], c_b)
+        tma.store_wait(pendings=0)
+
 
 # Candidate table:
 # name -> (family, BM, BN, BK, STAGES, SUB, NW, ASYNC_WGMMA, GROUP_M, min_n, min_i)
+# For family == "full", SUB encodes NUM_CTAS when ASYNC_WGMMA (PERSISTENT) is True (0 = non-persistent).
 _CANDIDATES: dict[str, tuple[str, int, int, int, int, int, int, bool, int, int, int]] = {
+    "full_128x64_s3": ("full", 128, 64, 64, 3, 264, 8, False, 8, 0, 0),
+    "full_128x64_s3_pers264": ("full", 128, 64, 64, 3, 264, 8, True, 8, 4096, 0),
+    "full_128x64_s4": ("full", 128, 64, 64, 4, 132, 8, False, 8, 0, 0),
+    "full_128x128_s3": ("full", 128, 128, 64, 3, 132, 8, False, 8, 0, 512),
+    "full_128x128_s3_pers132": ("full", 128, 128, 64, 3, 132, 8, True, 8, 4096, 512),
+    "full_128x128_s4": ("full", 128, 128, 64, 4, 132, 8, False, 8, 0, 1024),
+    "full_128x128_s4_pers132": ("full", 128, 128, 64, 4, 132, 8, True, 8, 4096, 1024),
     "tma_async_128x64_s3": ("tma", 128, 64, 64, 3, 2, 8, True, 8, 0, 0),
     "tma_async_128x64_s4": ("tma", 128, 64, 64, 4, 2, 8, True, 8, 0, 0),
-    "tma_128x64_s3": ("tma", 128, 64, 64, 3, 2, 8, False, 8, 0, 0),
     "tma_async_128x128_s3": ("tma", 128, 128, 64, 3, 4, 8, True, 8, 0, 512),
     "tma_async_128x128_s4": ("tma", 128, 128, 64, 4, 4, 8, True, 8, 0, 1024),
-    "tma_128x128_s3": ("tma", 128, 128, 64, 3, 4, 8, False, 8, 0, 512),
     "tma_async_256x128_s3": ("tma", 256, 128, 64, 3, 4, 8, True, 8, 8192, 2048),
     "tma_async_128x256_s3": ("tma", 128, 256, 64, 3, 4, 8, True, 8, 8192, 2048),
     "tma_async_64x128_s3": ("tma", 64, 128, 64, 3, 2, 4, True, 8, 0, 0),
     "tma_64x64_s3": ("tma", 64, 64, 64, 3, 2, 4, False, 8, 0, 0),
     "cp_async_128x64_s3": ("cp", 128, 64, 64, 3, 2, 8, True, 8, 0, 0),
     "cp_async_128x128_s3": ("cp", 128, 128, 64, 3, 4, 8, True, 8, 0, 512),
-    "cp_async_128x128_s4": ("cp", 128, 128, 64, 4, 4, 8, True, 8, 0, 1024),
     "cp_128x128_s3": ("cp", 128, 128, 64, 3, 4, 8, False, 8, 0, 512),
-    "cp_64x64_s3": ("cp", 64, 64, 64, 3, 2, 4, False, 8, 0, 0),
+}
+
+# Direct-FP32 SM90 wgrad candidates:
+# name -> (BM, BN, BK, STAGES, NW, GROUP_M, slice_cols, min_m, min_n)
+_WGRAD_CANDIDATES: dict[str, tuple[int, int, int, int, int, int, int, int, int]] = {
+    "wgrad_128x64_s3": (128, 64, 64, 3, 8, 8, 32, 0, 0),
+    "wgrad_128x128_s3": (128, 128, 64, 3, 8, 8, 64, 0, 512),
+    "wgrad_128x128_s4": (128, 128, 64, 4, 8, 8, 64, 0, 512),
+    "wgrad_256x128_s3": (256, 128, 64, 3, 8, 8, 32, 2048, 768),
+    "wgrad_128x256_s3": (128, 256, 64, 3, 8, 8, 64, 768, 2048),
 }
 
 
@@ -593,16 +919,47 @@ def _ref_swiglu_bwd_packed(
     return torch.cat([dg, du], dim=-1)
 
 
+def _ref_swiglu_bwd_and_act_split_to_packed(
+    dact: torch.Tensor, gate_b: torch.Tensor, up_b: torch.Tensor, gate_cap: float, up_cap: float
+) -> tuple[torch.Tensor, torch.Tensor]:
+    dt = dact.dtype
+    da = dact.float()
+    g = gate_b.float()
+    u = up_b.float()
+    tg = torch.tanh(g / gate_cap)
+    sg = torch.sigmoid(g)
+    tu = torch.tanh(u / up_cap)
+    sc_g = tg * gate_cap
+    sc_u = tu * up_cap
+    csg = sc_g * sg
+    act = (csg * sc_u).to(dt)
+    du = (da * csg * (1.0 - tu * tu)).to(dt)
+    dg = (da * (sc_u * sg) * ((1.0 - tg * tg) + sc_g * (1.0 - sg))).to(dt)
+    return torch.cat([dg, du], dim=-1), act
+
+
+def _ref_swiglu_bwd_and_act_packed(
+    dact: torch.Tensor, gu: torch.Tensor, gate_cap: float, up_cap: float
+) -> tuple[torch.Tensor, torch.Tensor]:
+    I = dact.shape[-1]
+    return _ref_swiglu_bwd_and_act_split_to_packed(dact, gu[:, :I], gu[:, I:], gate_cap, up_cap)
+
+
 _COMPILED_SWIGLU_SPLIT = None
 _COMPILED_SWIGLU_SPLIT_TO_PACKED = None
 _COMPILED_SWIGLU_PACKED = None
+_COMPILED_SWIGLU_AND_ACT_SPLIT = None
+_COMPILED_SWIGLU_AND_ACT_PACKED = None
 
 
 def reset_compiled_fallbacks() -> None:
     global _COMPILED_SWIGLU_SPLIT, _COMPILED_SWIGLU_SPLIT_TO_PACKED, _COMPILED_SWIGLU_PACKED
+    global _COMPILED_SWIGLU_AND_ACT_SPLIT, _COMPILED_SWIGLU_AND_ACT_PACKED
     _COMPILED_SWIGLU_SPLIT = None
     _COMPILED_SWIGLU_SPLIT_TO_PACKED = None
     _COMPILED_SWIGLU_PACKED = None
+    _COMPILED_SWIGLU_AND_ACT_SPLIT = None
+    _COMPILED_SWIGLU_AND_ACT_PACKED = None
 
 
 def _get_compiled_swiglu_split():
@@ -626,6 +983,20 @@ def _get_compiled_swiglu_packed():
     return _COMPILED_SWIGLU_PACKED
 
 
+def _get_compiled_swiglu_and_act_split():
+    global _COMPILED_SWIGLU_AND_ACT_SPLIT
+    if _COMPILED_SWIGLU_AND_ACT_SPLIT is None:
+        _COMPILED_SWIGLU_AND_ACT_SPLIT = torch.compile(_ref_swiglu_bwd_and_act_split_to_packed)
+    return _COMPILED_SWIGLU_AND_ACT_SPLIT
+
+
+def _get_compiled_swiglu_and_act_packed():
+    global _COMPILED_SWIGLU_AND_ACT_PACKED
+    if _COMPILED_SWIGLU_AND_ACT_PACKED is None:
+        _COMPILED_SWIGLU_AND_ACT_PACKED = torch.compile(_ref_swiglu_bwd_and_act_packed)
+    return _COMPILED_SWIGLU_AND_ACT_PACKED
+
+
 def _can_run_gluon(dout_2d: torch.Tensor, wd_dt: torch.Tensor) -> bool:
     if not _is_sm90_cuda(dout_2d.device):
         return False
@@ -635,7 +1006,54 @@ def _can_run_gluon(dout_2d: torch.Tensor, wd_dt: torch.Tensor) -> bool:
     D_w, I = wd_dt.shape
     if N <= 0 or D != D_w or D < 256 or (D % 64) != 0 or (I % 8) != 0:
         return False
-    return True
+    return _is_16b_aligned_2d(dout_2d) and _is_16b_aligned_2d(wd_dt)
+
+
+def _can_run_wgrad_gluon(a_km: torch.Tensor, b_kn: torch.Tensor) -> bool:
+    if not _is_sm90_cuda(a_km.device):
+        return False
+    if a_km.dtype != torch.bfloat16 or b_kn.dtype != torch.bfloat16:
+        return False
+    if a_km.ndim != 2 or b_kn.ndim != 2:
+        return False
+    k_tok, m_dim = a_km.shape
+    k_b, n_dim = b_kn.shape
+    if k_tok != k_b or k_tok < 256 or m_dim < 64 or n_dim < 64 or (m_dim % 8) != 0 or (n_dim % 8) != 0:
+        return False
+    return _is_16b_aligned_2d(a_km) and _is_16b_aligned_2d(b_kn)
+
+
+def _launch_wgrad_gluon_candidate(
+    wname: str,
+    a_km: torch.Tensor,
+    b_kn: torch.Tensor,
+    out_fp32: torch.Tensor,
+) -> None:
+    BM, BN, BK, STAGES, NW, GROUP_M, slice_cols, _min_m, _min_n = _WGRAD_CANDIDATES[wname]
+    k_tok, m_dim = a_km.shape
+    n_dim = b_kn.shape[1]
+    a_sl = _get_nvmma_bf16_layout(BK, BM)
+    b_sl = _get_nvmma_bf16_layout(BK, BN)
+    c_sl = _get_nvmma_fp32_layout(BM, slice_cols)
+    a_desc = _fast_tdesc(a_km, [k_tok, m_dim], [a_km.stride(0), 1], [BK, BM], a_sl)
+    b_desc = _fast_tdesc(b_kn, [k_tok, n_dim], [b_kn.stride(0), 1], [BK, BN], b_sl)
+    c_desc = _fast_tdesc(out_fp32, [m_dim, n_dim], [out_fp32.stride(0), 1], [BM, slice_cols], c_sl)
+    grid = (triton.cdiv(m_dim, BM) * triton.cdiv(n_dim, BN),)
+    _wgrad_fp32_tma_gl[grid](
+        a_desc,
+        b_desc,
+        c_desc,
+        m_dim,
+        n_dim,
+        k_tok,
+        BM=BM,
+        BN=BN,
+        BK=BK,
+        STAGES=STAGES,
+        NW=NW,
+        GROUP_M=GROUP_M,
+        num_warps=NW,
+    )
 
 
 def _launch_gluon_candidate(
@@ -650,27 +1068,77 @@ def _launch_gluon_candidate(
     up_cap: float,
     packed_in: bool,
     packed_out: bool = True,
+    out_act: Optional[torch.Tensor] = None,
 ) -> None:
     family, BM, BN, BK, STAGES, SUB, NW, ASYNC_WGMMA, GROUP_M, _min_n, _min_i = _CANDIDATES[cand_name]
     N, D = dout_2d.shape
     I = wd_bf16.shape[1]
-    mask_m = (N % BM) != 0
-    mask_n = (I % BN) != 0
-    grid = (triton.cdiv(N, BM) * triton.cdiv(I, BN),)
     gc_f = float(gate_cap)
     uc_f = float(up_cap)
     inv_gc = 1.0 / gc_f
     inv_uc = 1.0 / uc_f
 
+    if family == "full":
+        g_t = g_ptr_t[:, :I] if packed_in else g_ptr_t
+        u_t = g_ptr_t[:, I:] if packed_in else u_ptr_t
+        dg_t = dg_ptr_t[:, :I] if packed_out else dg_ptr_t
+        du_t = dg_ptr_t[:, I:] if packed_out else du_ptr_t
+        a_sl = _get_nvmma_bf16_layout(BM, BK)
+        b_sl = _get_nvmma_bf16_layout(BK, BN)
+        c_sl = _get_nvmma_bf16_layout(BM, BN)
+        a_desc = _fast_tdesc(dout_2d, [N, D], [dout_2d.stride(0), 1], [BM, BK], a_sl)
+        b_desc = _fast_tdesc(wd_bf16, [D, I], [wd_bf16.stride(0), 1], [BK, BN], b_sl)
+        g_desc = _fast_tdesc(g_t, [N, I], [g_t.stride(0), 1], [BM, BN], c_sl)
+        u_desc = _fast_tdesc(u_t, [N, I], [u_t.stride(0), 1], [BM, BN], c_sl)
+        dg_desc = _fast_tdesc(dg_t, [N, I], [dg_t.stride(0), 1], [BM, BN], c_sl)
+        du_desc = _fast_tdesc(du_t, [N, I], [du_t.stride(0), 1], [BM, BN], c_sl)
+        recompute_act = out_act is not None
+        act_desc = (
+            _fast_tdesc(out_act, [N, I], [out_act.stride(0), 1], [BM, BN], c_sl)
+            if recompute_act
+            else dg_desc
+        )
+        num_tiles = triton.cdiv(N, BM) * triton.cdiv(I, BN)
+        pers = bool(ASYNC_WGMMA) and (num_tiles > SUB)
+        num_ctas = SUB if pers else num_tiles
+        _bwd_tma_full_gl[(num_ctas,)](
+            a_desc,
+            b_desc,
+            g_desc,
+            u_desc,
+            dg_desc,
+            du_desc,
+            act_desc,
+            N,
+            D=D,
+            I=I,
+            gate_cap=gc_f,
+            inv_gate_cap=inv_gc,
+            up_cap=uc_f,
+            inv_up_cap=inv_uc,
+            BM=BM,
+            BN=BN,
+            BK=BK,
+            STAGES=STAGES,
+            NW=NW,
+            GROUP_M=GROUP_M,
+            PERSISTENT=pers,
+            NUM_CTAS=SUB,
+            RECOMPUTE_ACT=recompute_act,
+            num_warps=NW,
+        )
+        return
+
+    assert out_act is None, f"RECOMPUTE_ACT requires full TMA candidate, got {cand_name}"
+    mask_m = (N % BM) != 0
+    mask_n = (I % BN) != 0
+    grid = (triton.cdiv(N, BM) * triton.cdiv(I, BN),)
+
     if family == "tma":
         a_sl = _get_nvmma_bf16_layout(BM, BK)
         b_sl = _get_nvmma_bf16_layout(BK, BN)
-        a_desc = TensorDescriptor(
-            dout_2d, shape=[N, D], strides=[dout_2d.stride(0), 1], block_shape=[BM, BK], layout=a_sl
-        )
-        b_desc = TensorDescriptor(
-            wd_bf16, shape=[D, I], strides=[wd_bf16.stride(0), 1], block_shape=[BK, BN], layout=b_sl
-        )
+        a_desc = _fast_tdesc(dout_2d, [N, D], [dout_2d.stride(0), 1], [BM, BK], a_sl)
+        b_desc = _fast_tdesc(wd_bf16, [D, I], [wd_bf16.stride(0), 1], [BK, BN], b_sl)
         _bwd_tma_gl[grid](
             a_desc,
             b_desc,
@@ -730,10 +1198,10 @@ def _launch_gluon_candidate(
         )
 
 
-def _default_cand(D: int, I: int) -> str:
-    if I >= 2048 and (I % 128) == 0:
-        return "tma_async_128x128_s3"
-    return "tma_async_128x64_s4"
+def _default_cand(D: int, I: int, recompute_act: bool = False) -> str:
+    if I >= 2048:
+        return "full_128x128_s3"
+    return "full_128x64_s3"
 
 
 def _bench_cuda_fn(fn, device: torch.device, warmup: int, iters: int) -> float:
@@ -810,6 +1278,8 @@ def select_bwd_impl(
                     timings: dict[str, float] = {"cublas_inductor": round(base_ms, 4)}
                     best_name = "cublas_inductor"
                     best_ms = base_ms
+                    best_full_name = "cublas_inductor"
+                    best_full_ms = base_ms
                     denom = max(1e-4, float(ref_out.float().abs().max().item()))
 
                     for cname, cspec in _CANDIDATES.items():
@@ -841,12 +1311,16 @@ def select_bwd_impl(
                             if c_ms < best_ms:
                                 best_ms = c_ms
                                 best_name = cname
+                            if cspec[0] == "full" and c_ms < best_full_ms:
+                                best_full_ms = c_ms
+                                best_full_name = cname
                             del out_dgu
                         except Exception as exc:
                             timings[cname] = -1.0
                             lines.append(f"[sr40_mlp_bwd] skip {cname} ({D}x{I}, packed_in={packed_in}): {exc}")
 
                     chosen[key] = best_name
+                    chosen[("recompute_act", D, I, bool(packed_in))] = best_full_name
                     sp = base_ms / max(1e-6, best_ms)
                     lines.append(
                         "[sr40_mlp_bwd] "
@@ -857,6 +1331,7 @@ def select_bwd_impl(
                                 "I": I,
                                 "packed_in": packed_in,
                                 "picked": best_name,
+                                "picked_recompute_act": best_full_name,
                                 "best_ms": round(best_ms, 4),
                                 "cublas_inductor_ms": round(base_ms, 4),
                                 "speedup": round(sp, 3),
@@ -871,48 +1346,84 @@ def select_bwd_impl(
 
                 k_bkt = _k_bucket(N)
                 chosen[("partb_packed_out", D, I, k_bkt)] = "packed"
-                if ALLOW_ATOMIC_FP32_WGRAD:
-                    wgrad_log: dict[str, Any] = {"N": N, "D": D, "I": I}
-                    try:
-                        h_b = torch.randn((N, D), device=device, dtype=torch.bfloat16)
-                        act_b = torch.randn((N, I), device=device, dtype=torch.bfloat16)
-                        dgu_b = torch.randn((N, 2 * I), device=device, dtype=torch.bfloat16)
-                        for wtag, mw, nw, lhs_w, rhs_w in (
-                            ("dwd", D, I, dout.t(), act_b),
-                            ("dw_gu", 2 * I, D, dgu_b.t(), h_b),
-                        ):
-                            wkey = ("wgrad", mw, nw, k_bkt)
+                chosen[("wgrad", I, D, k_bkt)] = "mm_bf16_cast"
+                wgrad_log: dict[str, Any] = {"N": N, "D": D, "I": I}
+                try:
+                    h_b = torch.randn((N, D), device=device, dtype=torch.bfloat16)
+                    act_b = torch.randn((N, I), device=device, dtype=torch.bfloat16) * 0.25
+                    dgu_b = torch.randn((N, 2 * I), device=device, dtype=torch.bfloat16) * 0.25
+                    for wtag, mw, nw, a_km, b_kn in (
+                        ("dwd", D, I, dout, act_b),
+                        ("dw_gu", 2 * I, D, dgu_b, h_b),
+                    ):
+                        wkey = ("wgrad", mw, nw, k_bkt)
+                        ref_w = torch.mm(a_km.t(), b_kn).float()
+                        w_denom = max(1e-3, float(ref_w.abs().max().item()))
+                        bf16_ms = _bench_cuda_fn(
+                            lambda: torch.mm(a_km.t(), b_kn).float(),
+                            device,
+                            w_warm,
+                            w_iters,
+                        )
+                        w_timings: dict[str, float] = {"mm_bf16_cast": round(bf16_ms, 4)}
+                        w_pick = "mm_bf16_cast"
+                        w_best = bf16_ms
+
+                        if ALLOW_ATOMIC_FP32_WGRAD:
                             fp32_ms = _bench_cuda_fn(
-                                lambda: torch.ops.aten.mm.dtype(lhs_w, rhs_w, torch.float32),
+                                lambda: torch.ops.aten.mm.dtype(a_km.t(), b_kn, torch.float32),
                                 device,
                                 w_warm,
                                 w_iters,
                             )
-                            bf16_ms = _bench_cuda_fn(
-                                lambda: torch.mm(lhs_w, rhs_w).float(),
-                                device,
-                                w_warm,
-                                w_iters,
-                            )
-                            w_pick = "mm_bf16_cast" if bf16_ms <= fp32_ms else "mm_fp32"
-                            chosen[wkey] = w_pick
-                            wgrad_log[wtag] = {
-                                "pick": w_pick,
-                                "mm_fp32_ms": round(fp32_ms, 4),
-                                "mm_bf16_cast_ms": round(bf16_ms, 4),
-                            }
-                        del h_b, act_b, dgu_b
-                        lines.append("[sr40_wgrad_cfg] " + json.dumps(wgrad_log))
-                    except Exception as exc:
-                        lines.append(f"[sr40_wgrad_cfg] skip ({N}x{D}x{I}): {exc}")
-                else:
+                            w_timings["mm_fp32"] = round(fp32_ms, 4)
+                            if fp32_ms < w_best:
+                                w_best = fp32_ms
+                                w_pick = "mm_fp32"
+
+                        if _can_run_wgrad_gluon(a_km, b_kn):
+                            for wname, wspec in _WGRAD_CANDIDATES.items():
+                                if mw < wspec[7] or nw < wspec[8]:
+                                    continue
+                                try:
+                                    out_w = torch.empty((mw, nw), device=device, dtype=torch.float32)
+                                    _launch_wgrad_gluon_candidate(wname, a_km, b_kn, out_w)
+                                    torch.cuda.synchronize(device)
+                                    w_err = float((out_w - ref_w).abs().max().item())
+                                    if w_err / w_denom > 1.5e-2:
+                                        w_timings[wname] = -1.0
+                                        continue
+                                    g_ms = _bench_cuda_fn(
+                                        lambda: _launch_wgrad_gluon_candidate(wname, a_km, b_kn, out_w),
+                                        device,
+                                        w_warm,
+                                        w_iters,
+                                    )
+                                    w_timings[wname] = round(g_ms, 4)
+                                    # Require >= 2% margin over cuBLAS Stream-K + cast to justify custom_op
+                                    if g_ms < w_best * 0.98:
+                                        w_best = g_ms
+                                        w_pick = wname
+                                    del out_w
+                                except Exception as wexc:
+                                    w_timings[wname] = -1.0
+                                    lines.append(f"[sr40_wgrad_cfg] skip {wname} ({mw}x{nw}x{N}): {wexc}")
+
+                        chosen[wkey] = w_pick
+                        wgrad_log[wtag] = {
+                            "pick": w_pick,
+                            "best_ms": round(w_best, 4),
+                            "mm_bf16_cast_ms": round(bf16_ms, 4),
+                            "speedup": round(bf16_ms / max(1e-6, w_best), 3),
+                            "all_ms": w_timings,
+                        }
+                        del ref_w
+                    del h_b, act_b, dgu_b
+                    lines.append("[sr40_wgrad_cfg] " + json.dumps(wgrad_log))
+                except Exception as exc:
                     chosen[("wgrad", D, I, k_bkt)] = "mm_bf16_cast"
                     chosen[("wgrad", 2 * I, D, k_bkt)] = "mm_bf16_cast"
-                    chosen[("wgrad", I, D, k_bkt)] = "mm_bf16_cast"
-                    lines.append(
-                        "[sr40_wgrad_cfg] "
-                        + json.dumps({"N": N, "D": D, "I": I, "mode": "mm_bf16_cast_deterministic"})
-                    )
+                    lines.append(f"[sr40_wgrad_cfg] fallback mm_bf16_cast ({N}x{D}x{I}): {exc}")
 
                 del dout, wd_b
     finally:
@@ -947,6 +1458,47 @@ def _mm_fp32_op(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
 @_mm_fp32_op.register_fake
 def _(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
     return a.new_empty((a.shape[0], b.shape[1]), dtype=torch.float32)
+
+
+@torch.library.custom_op("sr40::wgrad_fp32_tma", mutates_args=())
+def _wgrad_fp32_tma_op(a_km: torch.Tensor, b_kn: torch.Tensor) -> torch.Tensor:
+    k_tok, m_dim = a_km.shape
+    n_dim = b_kn.shape[1]
+    if k_tok == 0 or m_dim == 0 or n_dim == 0:
+        return torch.zeros((m_dim, n_dim), dtype=torch.float32, device=a_km.device)
+    if a_km.is_cuda:
+        with torch.cuda.device(a_km.device):
+            a_c = a_km if a_km.is_contiguous() else a_km.contiguous()
+            b_c = b_kn if b_kn.is_contiguous() else b_kn.contiguous()
+            if _can_run_wgrad_gluon(a_c, b_c):
+                wmode = BWD_IMPL.get(("wgrad", m_dim, n_dim, _k_bucket(k_tok)), "")
+                if wmode in _WGRAD_CANDIDATES:
+                    out_w = torch.empty((m_dim, n_dim), dtype=torch.float32, device=a_c.device)
+                    _launch_wgrad_gluon_candidate(wmode, a_c, b_c, out_w)
+                    return out_w
+            if a_c.dtype == torch.bfloat16 and b_c.dtype == torch.bfloat16:
+                return torch.mm(a_c.t(), b_c).float()
+            return torch.mm(a_c.float().t(), b_c.float())
+    return torch.mm(a_km.float().t(), b_kn.float())
+
+
+@_wgrad_fp32_tma_op.register_fake
+def _(a_km: torch.Tensor, b_kn: torch.Tensor) -> torch.Tensor:
+    return a_km.new_empty((a_km.shape[1], b_kn.shape[1]), dtype=torch.float32)
+
+
+def _dispatch_wgrad(a_km: torch.Tensor, b_kn: torch.Tensor, out_dtype: torch.dtype) -> torch.Tensor:
+    """Compute ``a_km.T @ b_kn`` in ``out_dtype`` using the auto-selected SM90 backend."""
+    if out_dtype == torch.float32 and a_km.dtype == torch.bfloat16 and b_kn.dtype == torch.bfloat16:
+        k_tok = int(a_km.shape[0])
+        m_dim = int(a_km.shape[1])
+        n_dim = int(b_kn.shape[1])
+        wmode = BWD_IMPL.get(("wgrad", m_dim, n_dim, _k_bucket(k_tok)), "mm_bf16_cast")
+        if wmode in _WGRAD_CANDIDATES:
+            return _wgrad_fp32_tma_op(a_km, b_kn)
+        if wmode == "mm_fp32" and ALLOW_ATOMIC_FP32_WGRAD:
+            return _mm_fp32_op(a_km.t(), b_kn)
+    return torch.mm(a_km.t(), b_kn).to(out_dtype)
 
 
 @torch.library.custom_op("sr40::dact_swiglu_bwd_packed", mutates_args=())
@@ -1111,6 +1663,124 @@ def _(
     return dout_2d.new_empty((n_rows, i_cols)), dout_2d.new_empty((n_rows, i_cols))
 
 
+@torch.library.custom_op("sr40::dact_swiglu_bwd_and_act_packed", mutates_args=())
+def _dact_swiglu_bwd_and_act_packed_op(
+    dout_2d: torch.Tensor,
+    wd_dt: torch.Tensor,
+    gu: torch.Tensor,
+    gate_cap: float,
+    up_cap: float,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    N = dout_2d.shape[0]
+    I = wd_dt.shape[1]
+    if N == 0 or I == 0:
+        return (
+            torch.empty((N, 2 * I), dtype=dout_2d.dtype, device=dout_2d.device),
+            torch.empty((N, I), dtype=dout_2d.dtype, device=dout_2d.device),
+        )
+    if dout_2d.is_cuda:
+        with torch.cuda.device(dout_2d.device):
+            dout_c = dout_2d.contiguous()
+            wd_c = wd_dt.contiguous()
+            gu_c = gu.contiguous()
+            if _can_run_gluon(dout_c, wd_c):
+                D = dout_c.shape[1]
+                impl = BWD_IMPL.get(("recompute_act", D, I, True))
+                if impl is None:
+                    base_impl = BWD_IMPL.get((D, I, True))
+                    impl = base_impl if (base_impl in _CANDIDATES and _CANDIDATES[base_impl][0] == "full") else _default_cand(D, I, True)
+                if impl != "cublas_inductor":
+                    out_dgu = torch.empty((N, 2 * I), dtype=torch.bfloat16, device=dout_c.device)
+                    out_act = torch.empty((N, I), dtype=torch.bfloat16, device=dout_c.device)
+                    _launch_gluon_candidate(
+                        impl, dout_c, wd_c, gu_c, gu_c, out_dgu, out_dgu, gate_cap, up_cap, True, True, out_act=out_act
+                    )
+                    return out_dgu, out_act
+            dact = torch.mm(dout_c, wd_c)
+            if dout_c.dtype == torch.bfloat16:
+                return _get_compiled_swiglu_and_act_packed()(dact, gu_c, gate_cap, up_cap)
+            return _ref_swiglu_bwd_and_act_packed(dact, gu_c, gate_cap, up_cap)
+    dout_c = dout_2d.contiguous()
+    wd_c = wd_dt.contiguous()
+    gu_c = gu.contiguous()
+    dact = torch.mm(dout_c, wd_c)
+    return _ref_swiglu_bwd_and_act_packed(dact, gu_c, gate_cap, up_cap)
+
+
+@_dact_swiglu_bwd_and_act_packed_op.register_fake
+def _(
+    dout_2d: torch.Tensor,
+    wd_dt: torch.Tensor,
+    gu: torch.Tensor,
+    gate_cap: float,
+    up_cap: float,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    n_rows = dout_2d.shape[0]
+    i_cols = wd_dt.shape[1]
+    return dout_2d.new_empty((n_rows, 2 * i_cols)), dout_2d.new_empty((n_rows, i_cols))
+
+
+@torch.library.custom_op("sr40::dact_swiglu_bwd_and_act_split_in", mutates_args=())
+def _dact_swiglu_bwd_and_act_split_in_op(
+    dout_2d: torch.Tensor,
+    wd_dt: torch.Tensor,
+    gate_2d: torch.Tensor,
+    up_2d: torch.Tensor,
+    gate_cap: float,
+    up_cap: float,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    N = dout_2d.shape[0]
+    I = wd_dt.shape[1]
+    if N == 0 or I == 0:
+        return (
+            torch.empty((N, 2 * I), dtype=dout_2d.dtype, device=dout_2d.device),
+            torch.empty((N, I), dtype=dout_2d.dtype, device=dout_2d.device),
+        )
+    if dout_2d.is_cuda:
+        with torch.cuda.device(dout_2d.device):
+            dout_c = dout_2d.contiguous()
+            wd_c = wd_dt.contiguous()
+            g_c = gate_2d.contiguous()
+            u_c = up_2d.contiguous()
+            if _can_run_gluon(dout_c, wd_c):
+                D = dout_c.shape[1]
+                impl = BWD_IMPL.get(("recompute_act", D, I, False))
+                if impl is None:
+                    base_impl = BWD_IMPL.get((D, I, False))
+                    impl = base_impl if (base_impl in _CANDIDATES and _CANDIDATES[base_impl][0] == "full") else _default_cand(D, I, True)
+                if impl != "cublas_inductor":
+                    out_dgu = torch.empty((N, 2 * I), dtype=torch.bfloat16, device=dout_c.device)
+                    out_act = torch.empty((N, I), dtype=torch.bfloat16, device=dout_c.device)
+                    _launch_gluon_candidate(
+                        impl, dout_c, wd_c, g_c, u_c, out_dgu, out_dgu, gate_cap, up_cap, False, True, out_act=out_act
+                    )
+                    return out_dgu, out_act
+            dact = torch.mm(dout_c, wd_c)
+            if dout_c.dtype == torch.bfloat16:
+                return _get_compiled_swiglu_and_act_split()(dact, g_c, u_c, gate_cap, up_cap)
+            return _ref_swiglu_bwd_and_act_split_to_packed(dact, g_c, u_c, gate_cap, up_cap)
+    dout_c = dout_2d.contiguous()
+    wd_c = wd_dt.contiguous()
+    g_c = gate_2d.contiguous()
+    u_c = up_2d.contiguous()
+    dact = torch.mm(dout_c, wd_c)
+    return _ref_swiglu_bwd_and_act_split_to_packed(dact, g_c, u_c, gate_cap, up_cap)
+
+
+@_dact_swiglu_bwd_and_act_split_in_op.register_fake
+def _(
+    dout_2d: torch.Tensor,
+    wd_dt: torch.Tensor,
+    gate_2d: torch.Tensor,
+    up_2d: torch.Tensor,
+    gate_cap: float,
+    up_cap: float,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    n_rows = dout_2d.shape[0]
+    i_cols = wd_dt.shape[1]
+    return dout_2d.new_empty((n_rows, 2 * i_cols)), dout_2d.new_empty((n_rows, i_cols))
+
+
 def fused_dact_swiglu_bwd(
     dout_2d: torch.Tensor,
     wd_dt: torch.Tensor,
@@ -1123,6 +1793,32 @@ def fused_dact_swiglu_bwd(
     return _dact_swiglu_bwd_packed_op(dout_2d, wd_dt, gu, float(gate_cap), float(up_cap))
 
 
+def fused_dact_swiglu_bwd_and_act(
+    dout_2d: torch.Tensor,
+    wd_dt: torch.Tensor,
+    gu: torch.Tensor,
+    gate_cap: float = 4.0,
+    up_cap: float = 25.0,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Single-pass Part B + A10 SAC backend (``@sr-43`` ``-6.26 GiB`` ``1.2B`` bridge):
+    computes ``(d_gu [N, 2*I], act [N, I])`` in one SM90 TMA+wgmma pass with zero ``act`` save."""
+    return _dact_swiglu_bwd_and_act_packed_op(dout_2d, wd_dt, gu, float(gate_cap), float(up_cap))
+
+
+def fused_dact_swiglu_bwd_split_and_act(
+    dout_2d: torch.Tensor,
+    wd_dt: torch.Tensor,
+    gate_2d: torch.Tensor,
+    up_2d: torch.Tensor,
+    gate_cap: float = 4.0,
+    up_cap: float = 25.0,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Split-input single-pass ``(d_gu [N, 2*I], act [N, I])`` backend for ``sr43_sac_ckpt`` / ``Part B``."""
+    return _dact_swiglu_bwd_and_act_split_in_op(
+        dout_2d, wd_dt, gate_2d, up_2d, float(gate_cap), float(up_cap)
+    )
+
+
 def fused_mlp_wgrad_fp32(
     dout_2d: torch.Tensor,
     act: Optional[torch.Tensor],
@@ -1132,34 +1828,32 @@ def fused_mlp_wgrad_fp32(
     wd_dtype: torch.dtype = torch.float32,
 ) -> tuple[Optional[torch.Tensor], Optional[torch.Tensor], Optional[torch.Tensor]]:
     """Part B plug-in backend for ``sr41_mlp_packed.register_wgrad_backend``:
-    computes ``(dwg, dwu, dwd)`` in FP32 via deterministic SM90 BF16 Stream-K ``torch.mm`` + cast,
-    returning contiguous ``dw_gu[:I]`` / ``dw_gu[I:]`` views for zero-copy ``as_strided``."""
+    computes ``(dwg, dwu, dwd)`` in FP32 via auto-selected direct-FP32 SM90 Gluon TMA+wgmma or
+    deterministic SM90 BF16 Stream-K ``torch.mm`` + cast, preserving contiguous ``dw_gu[:I]``/``[I:]``."""
     ctx_mgr = torch.cuda.device(dout_2d.device) if dout_2d.is_cuda else contextlib.nullcontext()
     with ctx_mgr:
         dwg = dwu = None
         if d_gu is not None and h_2d is not None:
             I = d_gu.shape[1] // 2
-            if wg_dtype == torch.float32 and ALLOW_ATOMIC_FP32_WGRAD:
-                dw_gu = _mm_fp32_op(d_gu.t(), h_2d)
-            else:
-                dw_gu = torch.mm(d_gu.t(), h_2d).to(wg_dtype)
+            dw_gu = _dispatch_wgrad(d_gu, h_2d, wg_dtype)
             dwg = dw_gu[:I]
             dwu = dw_gu[I:]
 
         dwd = None
         if act is not None:
-            if wd_dtype == torch.float32 and ALLOW_ATOMIC_FP32_WGRAD:
-                dwd = _mm_fp32_op(dout_2d.t(), act)
-            else:
-                dwd = torch.mm(dout_2d.t(), act).to(wd_dtype)
+            dwd = _dispatch_wgrad(dout_2d, act, wd_dtype)
 
         return dwg, dwu, dwd
 
 
 def register_into(packed_mlp_mod) -> None:
-    """Register Part B fused backward and deterministic Stream-K wgrad into ``sr41_mlp_packed``."""
+    """Register Part B fused backward, single-pass ``(d_gu, act)`` SAC bridge, and SM90 wgrad."""
     packed_mlp_mod.register_bwd_backend(fused_dact_swiglu_bwd)
     packed_mlp_mod.register_wgrad_backend(fused_mlp_wgrad_fp32)
+    if hasattr(packed_mlp_mod, "register_bwd_and_act_backend"):
+        packed_mlp_mod.register_bwd_and_act_backend(fused_dact_swiglu_bwd_and_act)
+    else:
+        packed_mlp_mod._BWD_AND_ACT_BACKEND = fused_dact_swiglu_bwd_and_act
 
 
 # ==============================================================================
@@ -1269,37 +1963,23 @@ def _mlp_down_partb_bwd(ctx, dout: torch.Tensor):
         dh = None
 
     if d_gu is not None and need_dwg and need_dwu and ctx.wg_dtype == ctx.wu_dtype:
-        if ctx.wg_dtype == torch.float32 and ALLOW_ATOMIC_FP32_WGRAD:
-            dw_gu = _mm_fp32_op(d_gu.t(), h_2d)
-        else:
-            dw_gu = torch.mm(d_gu.t(), h_2d).to(ctx.wg_dtype)
+        dw_gu = _dispatch_wgrad(d_gu, h_2d, ctx.wg_dtype)
         dwg = dw_gu[:I]
         dwu = dw_gu[I:]
     else:
         if need_dwg:
             dg_c = d_gu[:, :I].contiguous() if d_gu is not None else (dg if dg.is_contiguous() else dg.contiguous())
-            dwg = (
-                _mm_fp32_op(dg_c.t(), h_2d)
-                if (ctx.wg_dtype == torch.float32 and ALLOW_ATOMIC_FP32_WGRAD)
-                else torch.mm(dg_c.t(), h_2d).to(ctx.wg_dtype)
-            )
+            dwg = _dispatch_wgrad(dg_c, h_2d, ctx.wg_dtype)
         else:
             dwg = None
         if need_dwu:
             du_c = d_gu[:, I:].contiguous() if d_gu is not None else (du if du.is_contiguous() else du.contiguous())
-            dwu = (
-                _mm_fp32_op(du_c.t(), h_2d)
-                if (ctx.wu_dtype == torch.float32 and ALLOW_ATOMIC_FP32_WGRAD)
-                else torch.mm(du_c.t(), h_2d).to(ctx.wu_dtype)
-            )
+            dwu = _dispatch_wgrad(du_c, h_2d, ctx.wu_dtype)
         else:
             dwu = None
 
     if need_dwd:
-        if ctx.wd_dtype == torch.float32 and ALLOW_ATOMIC_FP32_WGRAD:
-            dwd = _mm_fp32_op(dout_2d.t(), act_2d)
-        else:
-            dwd = torch.mm(dout_2d.t(), act_2d).to(ctx.wd_dtype)
+        dwd = _dispatch_wgrad(dout_2d, act_2d, ctx.wd_dtype)
     else:
         dwd = None
 
@@ -1308,6 +1988,119 @@ def _mlp_down_partb_bwd(ctx, dout: torch.Tensor):
 
 torch.library.register_autograd(
     "sr40::mlp_down_partb", _mlp_down_partb_bwd, setup_context=_mlp_down_partb_setup
+)
+
+
+@torch.library.custom_op("sr40::mlp_down_partb_noact", mutates_args=())
+def _mlp_down_partb_noact_op(
+    h: torch.Tensor,
+    wg: torch.Tensor,
+    wu: torch.Tensor,
+    wd: torch.Tensor,
+    w_gu_dt: torch.Tensor,
+    wd_dt: torch.Tensor,
+    gate_b: torch.Tensor,
+    up_b: torch.Tensor,
+    act: torch.Tensor,
+    gate_cap: float,
+    up_cap: float,
+) -> torch.Tensor:
+    return F.linear(act, wd_dt)
+
+
+@_mlp_down_partb_noact_op.register_fake
+def _(
+    h: torch.Tensor,
+    wg: torch.Tensor,
+    wu: torch.Tensor,
+    wd: torch.Tensor,
+    w_gu_dt: torch.Tensor,
+    wd_dt: torch.Tensor,
+    gate_b: torch.Tensor,
+    up_b: torch.Tensor,
+    act: torch.Tensor,
+    gate_cap: float,
+    up_cap: float,
+) -> torch.Tensor:
+    return act.new_empty((*act.shape[:-1], wd_dt.shape[0]))
+
+
+def _mlp_down_partb_noact_setup(ctx, inputs, output):
+    h, wg, wu, wd, w_gu_dt, wd_dt, gate_b, up_b, _act, gate_cap, up_cap = inputs
+    # Zero `act` saved: saves 356 MiB/layer (`6.26 GiB` across all 18 `1.2B` layers under A10 SAC)!
+    ctx.save_for_backward(h, w_gu_dt, wd_dt, gate_b, up_b)
+    ctx.gate_cap = float(gate_cap)
+    ctx.up_cap = float(up_cap)
+    ctx.wg_dtype = wg.dtype
+    ctx.wu_dtype = wu.dtype
+    ctx.wd_dtype = wd.dtype
+    ctx.inter = int(wg.shape[0])
+
+
+def _mlp_down_partb_noact_bwd(ctx, dout: torch.Tensor):
+    h, w_gu_dt, wd_dt, gate_b, up_b = ctx.saved_tensors
+    need_dh = bool(ctx.needs_input_grad[0])
+    need_dwg = bool(ctx.needs_input_grad[1])
+    need_dwu = bool(ctx.needs_input_grad[2])
+    need_dwd = bool(ctx.needs_input_grad[3])
+
+    orig_shape = h.shape
+    D = int(orig_shape[-1])
+    I = ctx.inter
+    N = int(h.numel() // D)
+
+    if N == 0:
+        return (
+            torch.zeros_like(h) if need_dh else None,
+            torch.zeros((I, D), dtype=ctx.wg_dtype, device=w_gu_dt.device) if need_dwg else None,
+            torch.zeros((I, D), dtype=ctx.wu_dtype, device=w_gu_dt.device) if need_dwu else None,
+            torch.zeros_like(wd_dt, dtype=ctx.wd_dtype) if need_dwd else None,
+            None, None, None, None, None, None, None,
+        )
+
+    dout_2d = dout.contiguous().view(N, D)
+    h_2d = h.contiguous().view(N, D)
+    gate_2d = gate_b.contiguous().view(N, I)
+    up_2d = up_b.contiguous().view(N, I)
+
+    need_gu = need_dh or need_dwg or need_dwu
+    if need_gu and need_dwd:
+        d_gu, act_2d = _dact_swiglu_bwd_and_act_split_in_op(
+            dout_2d, wd_dt, gate_2d, up_2d, ctx.gate_cap, ctx.up_cap
+        )
+    elif need_gu:
+        d_gu = _dact_swiglu_bwd_split_in_op(
+            dout_2d, wd_dt, gate_2d, up_2d, ctx.gate_cap, ctx.up_cap
+        )
+        act_2d = None
+    elif need_dwd:
+        d_gu = None
+        gf = gate_2d.float()
+        uf = up_2d.float()
+        act_2d = (
+            (torch.tanh(gf / ctx.gate_cap) * ctx.gate_cap)
+            * torch.sigmoid(gf)
+            * (torch.tanh(uf / ctx.up_cap) * ctx.up_cap)
+        ).to(dout_2d.dtype)
+    else:
+        d_gu = act_2d = None
+
+    dh = torch.mm(d_gu, w_gu_dt).view(orig_shape) if (need_dh and d_gu is not None) else None
+
+    if d_gu is not None and need_dwg and need_dwu and ctx.wg_dtype == ctx.wu_dtype:
+        dw_gu = _dispatch_wgrad(d_gu, h_2d, ctx.wg_dtype)
+        dwg = dw_gu[:I]
+        dwu = dw_gu[I:]
+    else:
+        dwg = _dispatch_wgrad(d_gu[:, :I].contiguous(), h_2d, ctx.wg_dtype) if (need_dwg and d_gu is not None) else None
+        dwu = _dispatch_wgrad(d_gu[:, I:].contiguous(), h_2d, ctx.wu_dtype) if (need_dwu and d_gu is not None) else None
+
+    dwd = _dispatch_wgrad(dout_2d, act_2d, ctx.wd_dtype) if (need_dwd and act_2d is not None) else None
+    return dh, dwg, dwu, dwd, None, None, None, None, None, None, None
+
+
+torch.library.register_autograd(
+    "sr40::mlp_down_partb_noact", _mlp_down_partb_noact_bwd, setup_context=_mlp_down_partb_noact_setup
 )
 
 
@@ -1321,7 +2114,7 @@ def mlp_core_partb(
 ) -> torch.Tensor:
     """Exact gated-softcap MLP forward (`fullgraph=True` Inductor-fused `softcap*sigmoid*softcap`,
     `0` FP32 `tanh`/`sigmoid` saves, zero-extra-memory `w_gu_dt [2*I, D]` forward cast slab)
-    + SM90 Hopper Gluon Part B backward + deterministic BF16 Stream-K wgrad."""
+    + SM90 Hopper Gluon Part B backward + auto-selected direct-FP32 / Stream-K wgrad."""
     dt = h.dtype
     if (not torch.is_grad_enabled()) or not (
         h.requires_grad or wg.requires_grad or wu.requires_grad or wd.requires_grad
@@ -1350,7 +2143,11 @@ def mlp_core_partb(
         * torch.sigmoid(gate)
         * (torch.tanh(up / up_cap) * up_cap)
     ).to(dt)
-    return _mlp_down_partb_op(
+    if SAVES_ACT:
+        return _mlp_down_partb_op(
+            h, wg, wu, wd, w_gu_dt, wd_dt, gate_b, up_b, act, float(gate_cap), float(up_cap)
+        )
+    return _mlp_down_partb_noact_op(
         h, wg, wu, wd, w_gu_dt, wd_dt, gate_b, up_b, act, float(gate_cap), float(up_cap)
     )
 
@@ -1449,8 +2246,8 @@ def patch(M) -> None:
 # 5. Offline sm_90a Zero-Spill Verification, CPU FP32 Tests & H100 Smoke Suite
 # ==============================================================================
 def verify_offline_sm90a_zero_spill() -> list[dict]:
-    """Compile all 15 SM90 Hopper Gluon kernel tiles via Triton + bundled sm_90a ptxas,
-    asserting 0 B register spills and verifying async wgmma + hardware tanh + v4.b32 loads/stores."""
+    """Compile all SM90 Hopper Gluon kernel tiles (`_bwd_tma_full_gl`, `_wgrad_fp32_tma_gl`,
+    `_bwd_tma_gl`, `_bwd_cpasync_gl`) via Triton + bundled sm_90a ptxas, asserting 0 B spills."""
     assert _HAS_GLUON, "Gluon unavailable"
     from triton.backends.compiler import GPUTarget
     from triton.experimental.gluon._runtime import GluonASTSource
@@ -1459,23 +2256,133 @@ def verify_offline_sm90a_zero_spill() -> list[dict]:
     target = GPUTarget("cuda", 90, 32)
     records = []
 
+    full_configs = [
+        # (name, D, I, BM, BN, BK, STAGES, NW, PERS, NUM_CTAS, RECOMPUTE_ACT)
+        ("full_128x64_s3", 512, 576, 128, 64, 64, 3, 8, False, 264, False),
+        ("full_128x64_s3_pers264", 2048, 5696, 128, 64, 64, 3, 8, True, 264, False),
+        ("full_128x64_s3_act", 2048, 5696, 128, 64, 64, 3, 8, False, 264, True),
+        ("full_128x64_s3_pers264_act", 2048, 5696, 128, 64, 64, 3, 8, True, 264, True),
+        ("full_128x64_s4", 2048, 5696, 128, 64, 64, 4, 8, False, 132, False),
+        ("full_128x128_s3", 1024, 3328, 128, 128, 64, 3, 8, False, 132, False),
+        ("full_128x128_s3_pers132", 2048, 5696, 128, 128, 64, 3, 8, True, 132, False),
+        ("full_128x128_s3_act", 2048, 5696, 128, 128, 64, 3, 8, False, 132, True),
+        ("full_128x128_s3_pers132_act", 2048, 5696, 128, 128, 64, 3, 8, True, 132, True),
+        ("full_128x128_s4", 768, 2688, 128, 128, 64, 4, 8, False, 132, False),
+        ("full_128x128_s4_pers132", 2048, 5696, 128, 128, 64, 4, 8, True, 132, False),
+    ]
+    for cname, D, I, BM, BN, BK, STAGES, NW, PERS, NCTAS, REC_ACT in full_configs:
+        a_sl = _get_nvmma_bf16_layout(BM, BK)
+        b_sl = _get_nvmma_bf16_layout(BK, BN)
+        c_sl = _get_nvmma_bf16_layout(BM, BN)
+        src = GluonASTSource(
+            fn=_bwd_tma_full_gl,
+            signature={
+                "a_desc": f"tensordesc<bf16[{BM}, {BK}], {a_sl!r}>",
+                "b_desc": f"tensordesc<bf16[{BK}, {BN}], {b_sl!r}>",
+                "g_desc": f"tensordesc<bf16[{BM}, {BN}], {c_sl!r}>",
+                "u_desc": f"tensordesc<bf16[{BM}, {BN}], {c_sl!r}>",
+                "dg_desc": f"tensordesc<bf16[{BM}, {BN}], {c_sl!r}>",
+                "du_desc": f"tensordesc<bf16[{BM}, {BN}], {c_sl!r}>",
+                "act_desc": f"tensordesc<bf16[{BM}, {BN}], {c_sl!r}>",
+                "N": "i32",
+                "gate_cap": "fp32",
+                "inv_gate_cap": "fp32",
+                "up_cap": "fp32",
+                "inv_up_cap": "fp32",
+            },
+            constexprs={
+                "D": D,
+                "I": I,
+                "BM": BM,
+                "BN": BN,
+                "BK": BK,
+                "STAGES": STAGES,
+                "NW": NW,
+                "GROUP_M": 8,
+                "PERSISTENT": PERS,
+                "NUM_CTAS": NCTAS,
+                "RECOMPUTE_ACT": REC_ACT,
+            },
+        )
+        cc = triton.compile(src, target=target, options={"num_warps": NW})
+        ptx = cc.asm["ptx"]
+        assert "wgmma.mma_async.sync.aligned" in ptx and "wgmma.wait_group.sync.aligned 1" in ptx
+        assert "tanh.approx.f32" in ptx
+        assert "ldmatrix.sync.aligned.m8n8.x4.shared.b16" in ptx
+        assert "stmatrix.sync.aligned.m8n8.x4.shared.b16" in ptx
+        assert "cp.async.bulk.tensor.2d.global.shared::cta" in ptx
+        if PERS:
+            assert "cp.async.bulk.wait_group.read" in ptx
+        with tempfile.NamedTemporaryFile(suffix=".ptx", mode="w") as f:
+            f.write(ptx)
+            f.flush()
+            res = subprocess.run(
+                [ptxas, "-v", "--gpu-name=sm_90a", f.name, "-o", "/dev/null"],
+                capture_output=True, text=True, check=True,
+            )
+        assert "0 bytes spill stores, 0 bytes spill loads" in res.stderr, (
+            f"Non-zero register spill in {cname}: {res.stderr}"
+        )
+        reg_line = [ln.strip() for ln in res.stderr.splitlines() if "registers" in ln]
+        records.append({
+            "name": cname, "family": "full", "D": D, "I": I,
+            "tile": f"{BM}x{BN}x{BK}_s{STAGES}", "nw": NW,
+            "smem_bytes": int(cc.metadata.shared),
+            "ptxas_regs": reg_line[0] if reg_line else "",
+        })
+
+    for wname, (BM, BN, BK, STAGES, NW, GROUP_M, slice_cols, _mm, _mn) in _WGRAD_CANDIDATES.items():
+        a_sl = _get_nvmma_bf16_layout(BK, BM)
+        b_sl = _get_nvmma_bf16_layout(BK, BN)
+        c_sl = _get_nvmma_fp32_layout(BM, slice_cols)
+        src = GluonASTSource(
+            fn=_wgrad_fp32_tma_gl,
+            signature={
+                "a_desc": f"tensordesc<bf16[{BK}, {BM}], {a_sl!r}>",
+                "b_desc": f"tensordesc<bf16[{BK}, {BN}], {b_sl!r}>",
+                "c_desc": f"tensordesc<fp32[{BM}, {slice_cols}], {c_sl!r}>",
+                "M": "i32",
+                "N": "i32",
+                "K_tok": "i32",
+            },
+            constexprs={
+                "BM": BM, "BN": BN, "BK": BK, "STAGES": STAGES, "NW": NW, "GROUP_M": GROUP_M,
+            },
+        )
+        cc = triton.compile(src, target=target, options={"num_warps": NW})
+        ptx = cc.asm["ptx"]
+        assert "wgmma.mma_async.sync.aligned" in ptx and "wgmma.wait_group.sync.aligned 1" in ptx
+        assert "cp.async.bulk.tensor.2d.global.shared::cta" in ptx
+        with tempfile.NamedTemporaryFile(suffix=".ptx", mode="w") as f:
+            f.write(ptx)
+            f.flush()
+            res = subprocess.run(
+                [ptxas, "-v", "--gpu-name=sm_90a", f.name, "-o", "/dev/null"],
+                capture_output=True, text=True, check=True,
+            )
+        assert "0 bytes spill stores, 0 bytes spill loads" in res.stderr, (
+            f"Non-zero register spill in {wname}: {res.stderr}"
+        )
+        reg_line = [ln.strip() for ln in res.stderr.splitlines() if "registers" in ln]
+        records.append({
+            "name": wname, "family": "wgrad", "tile": f"{BM}x{BN}x{BK}_s{STAGES}",
+            "nw": NW, "smem_bytes": int(cc.metadata.shared),
+            "ptxas_regs": reg_line[0] if reg_line else "",
+        })
+
     configs = [
         # (name, fam, D, I, BM, BN, BK, STAGES, SUB, NW, ASYNC_WGMMA, MASK_M, MASK_N, PACKED_IN, PACKED_OUT)
         ("tma_async_128x64_s3", "tma", 512, 576, 128, 64, 64, 3, 2, 8, True, False, False, False, True),
         ("tma_async_128x64_s4", "tma", 2048, 5696, 128, 64, 64, 4, 2, 8, True, False, False, True, True),
-        ("tma_128x64_s3", "tma", 512, 576, 128, 64, 64, 3, 2, 8, False, False, False, True, True),
         ("tma_async_128x128_s3", "tma", 1024, 3328, 128, 128, 64, 3, 4, 8, True, False, False, False, False),
         ("tma_async_128x128_s3_mN", "tma", 2048, 5696, 128, 128, 64, 3, 4, 8, True, False, True, True, True),
         ("tma_async_128x128_s4", "tma", 768, 2688, 128, 128, 64, 4, 4, 8, True, False, False, True, True),
-        ("tma_128x128_s3", "tma", 2048, 5696, 128, 128, 64, 3, 4, 8, False, False, True, False, True),
         ("tma_async_256x128_s3", "tma", 2048, 5696, 256, 128, 64, 3, 4, 8, True, False, True, True, True),
         ("tma_async_128x256_s3", "tma", 2048, 5696, 128, 256, 64, 3, 4, 8, True, False, True, True, True),
         ("tma_async_64x128_s3", "tma", 768, 2688, 64, 128, 64, 3, 2, 4, True, True, False, True, True),
         ("tma_64x64_s3", "tma", 512, 576, 64, 64, 64, 3, 2, 4, False, False, False, True, True),
         ("cp_async_128x64_s3", "cp", 512, 576, 128, 64, 64, 3, 2, 8, True, False, False, False, False),
         ("cp_async_128x128_s3", "cp", 1024, 3328, 128, 128, 64, 3, 4, 8, True, False, False, True, True),
-        ("cp_async_128x128_s4", "cp", 1024, 3328, 128, 128, 64, 4, 4, 8, True, False, False, False, True),
-        ("cp_128x128_s3", "cp", 2048, 5696, 128, 128, 64, 3, 4, 8, False, False, True, True, True),
     ]
 
     for (
@@ -1658,7 +2565,7 @@ def run_unit_tests(device: torch.device = torch.device("cpu")) -> list[dict]:
                 if lmode == "packed":
                     out_records.append(rec)
 
-            # Verify plug-in API (fused_dact_swiglu_bwd + fused_mlp_wgrad_fp32)
+            # Verify plug-in API (fused_dact_swiglu_bwd + fused_dact_swiglu_bwd_and_act + fused_mlp_wgrad_fp32)
             gu_f = torch.cat([F.linear(h0.detach(), wg0.detach()), F.linear(h0.detach(), wu0.detach())], dim=-1)
             act_f = (
                 (torch.tanh(gu_f[:, :I] / 4.0) * 4.0)
@@ -1666,10 +2573,30 @@ def run_unit_tests(device: torch.device = torch.device("cpu")) -> list[dict]:
                 * (torch.tanh(gu_f[:, I:] / 25.0) * 25.0)
             )
             d_gu_plug = fused_dact_swiglu_bwd(dy, wd0.detach(), gu_f, 4.0, 25.0)
-            dwg_p, dwu_p, dwd_p = fused_mlp_wgrad_fp32(dy, act_f, d_gu_plug, h0.detach())
+            d_gu_act, act_rec = fused_dact_swiglu_bwd_and_act(dy, wd0.detach(), gu_f, 4.0, 25.0)
+            assert float((d_gu_act - d_gu_plug).abs().max().item()) <= 2e-5
+            assert float((act_rec - act_f).abs().max().item()) <= 2e-5
+            dwg_p, dwu_p, dwd_p = fused_mlp_wgrad_fp32(dy, act_rec, d_gu_act, h0.detach())
             assert float((dwg_p - wg0.grad).abs().max().item()) <= 2e-5
             assert float((dwu_p - wu0.grad).abs().max().item()) <= 2e-5
             assert float((dwd_p - wd0.grad).abs().max().item()) <= 2e-5
+
+            # Verify zero-act-save mode (SAVES_ACT=False, -6.26 GiB at 1.2B under A10 SAC)
+            prev_sa = SAVES_ACT
+            try:
+                set_saves_act(False)
+                hs = h0.detach().clone().requires_grad_(True)
+                wgs = wg0.detach().clone().requires_grad_(True)
+                wus = wu0.detach().clone().requires_grad_(True)
+                wds = wd0.detach().clone().requires_grad_(True)
+                ys = mlp_core_partb(hs, wgs, wus, wds)
+                ys.backward(dy)
+                assert float((ys - y_ref).abs().max().item()) <= 2e-5
+                assert float((hs.grad - h0.grad).abs().max().item()) <= 2e-5
+                assert float((wgs.grad - wg0.grad).abs().max().item()) <= 2e-5
+                assert float((wds.grad - wd0.grad).abs().max().item()) <= 2e-5
+            finally:
+                set_saves_act(prev_sa)
 
         # Edge token counts (N in {0, 1, 17, 200}), fullgraph aot_eager, checkpoint, and inference_mode
         torch._dynamo.config.cache_size_limit = max(64, torch._dynamo.config.cache_size_limit)
@@ -1781,6 +2708,54 @@ def run_cuda_smoke_suite(device: torch.device, out_dir: Optional[str] = None) ->
             }
             bf16_parity.append(rec_b)
             del h64, wg64, wu64, wd64, dy64, y64, hb, wgb, wub, wdb, dyb, hb_r, wgb_r, wub_r, wdb_r, yr, yc
+
+    # Verify single-pass `(d_gu, act)` SM90 TMA+wgmma (`RECOMPUTE_ACT=True`, `-6.26 GiB` 1.2B A10 SAC bridge)
+    sac_checks = []
+    prev_sa = SAVES_ACT
+    try:
+        for name, _L, D, I, _Nm, _nm, _ck in LADDER_MLP_SHAPES:
+            n_sac = 1024
+            h_s = torch.randn((n_sac, D), device=device, dtype=torch.bfloat16, requires_grad=True)
+            wg_s = (torch.randn((I, D), device=device, dtype=torch.float32) * (D ** -0.5)).requires_grad_(True)
+            wu_s = (torch.randn((I, D), device=device, dtype=torch.float32) * (D ** -0.5)).requires_grad_(True)
+            wd_s = (torch.randn((D, I), device=device, dtype=torch.float32) * (I ** -0.5)).requires_grad_(True)
+            dy_s = torch.randn((n_sac, D), device=device, dtype=torch.bfloat16)
+
+            set_saves_act(True)
+            y_sa1 = mlp_core_partb(h_s, wg_s, wu_s, wd_s)
+            y_sa1.backward(dy_s)
+            dh1, dwg1, dwd1 = h_s.grad.clone(), wg_s.grad.clone(), wd_s.grad.clone()
+
+            h_s.grad = wg_s.grad = wu_s.grad = wd_s.grad = None
+            set_saves_act(False)
+            y_sa0 = mlp_core_partb(h_s, wg_s, wu_s, wd_s)
+            y_sa0.backward(dy_s)
+
+            gu_p = torch.cat([F.linear(h_s.detach(), wg_s.detach().bfloat16()), F.linear(h_s.detach(), wu_s.detach().bfloat16())], dim=-1)
+            dgu_1 = fused_dact_swiglu_bwd(dy_s, wd_s.detach().bfloat16(), gu_p, 4.0, 25.0)
+            dgu_2, act_2 = fused_dact_swiglu_bwd_and_act(dy_s, wd_s.detach().bfloat16(), gu_p, 4.0, 25.0)
+            act_ref_bf16 = (
+                (torch.tanh(gu_p[:, :I].float() / 4.0) * 4.0)
+                * torch.sigmoid(gu_p[:, :I].float())
+                * (torch.tanh(gu_p[:, I:].float() / 25.0) * 25.0)
+            ).bfloat16()
+            sac_rec = {
+                "shape": name,
+                "d_out": float((y_sa0.float() - y_sa1.float()).abs().max().item()),
+                "d_dh": float((h_s.grad.float() - dh1.float()).abs().max().item()),
+                "d_dwg": float((wg_s.grad - dwg1).abs().max().item()),
+                "d_dwd": float((wd_s.grad - dwd1).abs().max().item()),
+                "d_dgu_packed": float((dgu_2.float() - dgu_1.float()).abs().max().item()),
+                "d_act_packed": float((act_2.float() - act_ref_bf16.float()).abs().max().item()),
+            }
+            assert sac_rec["d_out"] == 0.0
+            assert sac_rec["d_dh"] <= 2e-2 and sac_rec["d_dwg"] <= 5e-2 and sac_rec["d_dwd"] <= 5e-2
+            assert sac_rec["d_dgu_packed"] <= 2e-2 and sac_rec["d_act_packed"] <= 2e-2
+            sac_checks.append(sac_rec)
+            del h_s, wg_s, wu_s, wd_s, dy_s, y_sa1, y_sa0, dh1, dwg1, dwd1, gu_p, dgu_1, dgu_2, act_2, act_ref_bf16
+        print("[sr40_sac_noact_check] " + json.dumps(sac_checks), flush=True)
+    finally:
+        set_saves_act(prev_sa)
 
     # Full-layer compiled MLP fwd+bwd timing across all 4 ladder shapes
     stock_comp = torch.compile(_ref_mlp)
