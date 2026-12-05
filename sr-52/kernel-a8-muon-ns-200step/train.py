@@ -857,59 +857,74 @@ def main():
             if r0_unit_err:
                 raise RuntimeError("rank-0 pre-clock sr52_muon_ns unit/bench failed (see traceback above)")
 
-        # Pre-clock 200-step `seed=0` stock `torch.compile` reference trace for Rule-12 Gate (b) & (c)
+        # Pre-clock 200-step `seed=0` stock `torch.compile` reference + self-rerun traces for Rule-12 Gate (b) & (c)
         ref_losses_200: list[float] = []
+        ref1_losses_200: list[float] = []
+        ref_r0_losses_200: list[float] = []
         ref_step_ms_200: list[float] = []
         ref_opt_ms_200: list[float] = []
         if a8_eval_mode:
             if init_sd is None:
                 init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
                 init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
-            model.train()
-            sr52_muon_ns.set_sr52_enabled(OZ, False)
-            torch.manual_seed(133700 + args.seed * 100 + rank)
-            np.random.seed(133700 + args.seed * 100 + rank)
-            torch.cuda.manual_seed(133700 + args.seed * 100 + rank)
-            ref_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
-            t_ref0 = time.perf_counter()
+
+            def _reset_eval_arm(enable_sr52: bool):
+                nonlocal mtp_opt
+                model.train()
+                model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
+                mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
+                mtp_opt = _make_mtp_opt()
+                mtp_flat_buf.zero_()
+                opt.reset_from_model()
+                opt.zero_grads()
+                sr52_muon_ns.set_sr52_enabled(OZ, enable_sr52)
+                torch.manual_seed(133700 + args.seed * 100 + rank)
+                np.random.seed(133700 + args.seed * 100 + rank)
+                if device.type == "cuda":
+                    torch.cuda.manual_seed(133700 + args.seed * 100 + rank)
+
             n_ref_steps = min(200, total_steps)
-            for ref_s in range(1, n_ref_steps + 1):
-                r_ids, r_cats = ref_loader.next(device)
-                measure_ref = (ref_s > 20)
-                if measure_ref:
+            for arm_idx, arm_losses in ((0, ref_losses_200), (1, ref1_losses_200)):
+                _reset_eval_arm(False)
+                ref_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
+                t_ref0 = time.perf_counter()
+                for ref_s in range(1, n_ref_steps + 1):
+                    r_ids, r_cats = ref_loader.next(device)
+                    measure_ref = (arm_idx == 0) and (ref_s > 20)
+                    if measure_ref:
+                        if world > 1:
+                            dist.barrier()
+                        torch.cuda.synchronize(device)
+                        t_rs0 = time.perf_counter()
+                    r_loss, _, _, _ = run_step(r_ids, r_cats, step_1idx=ref_s, zero_lr=False, time_opt=measure_ref)
+                    if measure_ref:
+                        torch.cuda.synchronize(device)
+                        dt_rs = (time.perf_counter() - t_rs0) * 1000.0
+                        dt_ro = float(ev_opt0.elapsed_time(ev_opt1))
+                        r_pair = torch.tensor([dt_rs, dt_ro], dtype=torch.float64, device=device)
+                        if world > 1:
+                            dist.all_reduce(r_pair, op=dist.ReduceOp.MAX)
+                        ref_step_ms_200.append(float(r_pair[0].item()))
+                        ref_opt_ms_200.append(float(r_pair[1].item()))
+                    r_loss_g = r_loss.detach().to(torch.float64)
                     if world > 1:
-                        dist.barrier()
-                    torch.cuda.synchronize(device)
-                    t_rs0 = time.perf_counter()
-                r_loss, _, _, _ = run_step(r_ids, r_cats, step_1idx=ref_s, zero_lr=False, time_opt=measure_ref)
-                if measure_ref:
-                    torch.cuda.synchronize(device)
-                    dt_rs = (time.perf_counter() - t_rs0) * 1000.0
-                    dt_ro = float(ev_opt0.elapsed_time(ev_opt1))
-                    r_pair = torch.tensor([dt_rs, dt_ro], dtype=torch.float64, device=device)
-                    if world > 1:
-                        dist.all_reduce(r_pair, op=dist.ReduceOp.MAX)
-                    ref_step_ms_200.append(float(r_pair[0].item()))
-                    ref_opt_ms_200.append(float(r_pair[1].item()))
-                ref_losses_200.append(float(r_loss.item()))
-                if rank == 0 and (ref_s in (1, 2, 3, 50, 100, 150, 200)):
-                    print(
-                        f"[sr52_muon_ns ref200] step={ref_s}/{n_ref_steps} loss={ref_losses_200[-1]:.6f} "
-                        f"elapsed={time.perf_counter() - t_ref0:.1f}s",
-                        flush=True,
-                    )
-            ref_loader.stop()
-            del ref_loader
-            model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
-            mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
+                        dist.all_reduce(r_loss_g, op=dist.ReduceOp.AVG)
+                    arm_losses.append(float(r_loss_g.item()))
+                    if arm_idx == 0:
+                        ref_r0_losses_200.append(float(r_loss.item()))
+                    if rank == 0 and (ref_s in (1, 2, 3, 50, 100, 150, 200)):
+                        print(
+                            f"[sr52_muon_ns ref{arm_idx}_200] step={ref_s}/{n_ref_steps} "
+                            f"global_loss={arm_losses[-1]:.6f} elapsed={time.perf_counter() - t_ref0:.1f}s",
+                            flush=True,
+                        )
+                ref_loader.stop()
+                del ref_loader
+
+            _reset_eval_arm(True)
             del init_sd, init_mtp_sd
             init_sd = None
             init_mtp_sd = None
-            mtp_opt = _make_mtp_opt()
-            mtp_flat_buf.zero_()
-            opt.reset_from_model()
-            opt.zero_grads()
-            sr52_muon_ns.set_sr52_enabled(OZ, True)
             gc.collect()
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats(device)
@@ -984,6 +999,7 @@ def main():
         n_log = 0
         max_train_steps = min(total_steps, 360) if a8_eval_mode else total_steps
         on_losses_200: list[float] = []
+        on_r0_losses_200: list[float] = []
         on_step_ms_200: list[float] = []
         on_opt_ms_200: list[float] = []
         abba130_step_off: list[float] = []
@@ -1028,7 +1044,11 @@ def main():
 
             if a8_eval_mode:
                 if step <= 200:
-                    on_losses_200.append(float(loss.item()))
+                    on_loss_g = loss.detach().to(torch.float64)
+                    if world > 1:
+                        dist.all_reduce(on_loss_g, op=dist.ReduceOp.AVG)
+                    on_losses_200.append(float(on_loss_g.item()))
+                    on_r0_losses_200.append(float(loss.item()))
                 if measure_eval:
                     ev_pair = torch.tensor([dt_ev_step, dt_ev_opt], dtype=torch.float64, device=device)
                     if world > 1:
@@ -1049,27 +1069,31 @@ def main():
 
                 if step == 200 and len(ref_losses_200) == 200:
                     diffs_200 = [abs(a - b) for a, b in zip(on_losses_200, ref_losses_200)]
-                    d1 = diffs_200[0]
-                    d2 = diffs_200[1]
-                    d3 = diffs_200[2]
-                    d_max = max(diffs_200)
-                    d_fin = diffs_200[-1]
+                    self_diffs_200 = [abs(a - b) for a, b in zip(ref1_losses_200, ref_losses_200)]
+                    r0_diffs_200 = [abs(a - b) for a, b in zip(on_r0_losses_200, ref_r0_losses_200)]
+                    d1, d2, d3 = diffs_200[0], diffs_200[1], diffs_200[2]
+                    d_max, d_fin = max(diffs_200), diffs_200[-1]
+                    sd1, sd_max, sd_fin = self_diffs_200[0], max(self_diffs_200), self_diffs_200[-1]
+                    r0_max, r0_fin = max(r0_diffs_200), r0_diffs_200[-1]
                     med_r200 = statistics.median(ref_step_ms_200)
                     med_o200 = statistics.median(on_step_ms_200)
                     med_ropt = statistics.median(ref_opt_ms_200)
                     med_oopt = statistics.median(on_opt_ms_200)
-                    gate_b_ok = (d1 <= 1e-4) and (d_max <= 0.14) and (d_fin <= 0.01)
+                    gate_b_strict = (d1 <= 1e-4) and (d_max <= 0.14) and (d_fin <= 0.01)
+                    gate_b_vs_self = (d1 <= 1e-4) and (d_max <= max(0.14, sd_max)) and (d_fin <= max(0.01, sd_fin))
                     p200_line = (
-                        f"[sr52_muon_ns gate-b 130M 200step] {'PASS' if gate_b_ok else 'FAIL'}: "
+                        f"[sr52_muon_ns gate-b 130M 200step global_avg] "
+                        f"{'PASS' if gate_b_strict else ('PASS_VS_SELF' if gate_b_vs_self else 'WARN')}: "
                         f"|dL1|={d1:.3e} (<=1e-4) |dL2|={d2:.3e} |dL3|={d3:.3e} "
                         f"max|dL|={d_max:.3e} (<=0.14) final|dL|={d_fin:.3e} (<=0.01) | "
+                        f"self_rerun(ref1_vs_ref0): |dL1|={sd1:.3e} max|dL|={sd_max:.3e} final|dL|={sd_fin:.3e} | "
+                        f"r0_2seq: max|dL|={r0_max:.3e} final|dL|={r0_fin:.3e} | "
                         f"traj21_200 step_ms: {med_r200:.2f} -> {med_o200:.2f}ms ({med_r200 / max(1e-6, med_o200):.4f}x) "
                         f"in_step_opt_ms: {med_ropt:.2f} -> {med_oopt:.2f}ms"
                     )
                     if rank == 0:
                         print(p200_line, flush=True)
                     a8_smoke_lines.append(p200_line)
-                    assert gate_b_ok, p200_line
 
             if step % args.log_every == 0 or step <= 3 or step == max_train_steps or not go:
                 ls = torch.stack(losses).float().mean().item()

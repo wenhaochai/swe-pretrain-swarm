@@ -633,7 +633,7 @@ def run_ladder_benchmarks_8gpu(
             torch.cuda.synchronize(device)
         del wb_ids, wb_cats
 
-        # 2. 3-step exact `seed=0` parity (`OFF` vs `ON`)
+        # 2. 3-step exact `seed=0` parity (`OFF` vs `ON`, 8-rank global average loss)
         _restore_shape_seed0()
         sr52_muon_ns.set_sr52_enabled(OZ, False)
         ld_off = InklingLoaderCls(stream, B, rank, world, 42 + int(s_args.seed), start_step=0, pin=True)
@@ -641,7 +641,10 @@ def run_ladder_benchmarks_8gpu(
         for st_i in range(1, 4):
             ib, cb = ld_off.next(device)
             ls_t = _run_shape_step(ib, cb, step_1idx=st_i, zero_lr=False, time_opt=False)
-            losses_off.append(float(ls_t.item()))
+            ls_g = ls_t.detach().to(torch.float64)
+            if world > 1:
+                dist.all_reduce(ls_g, op=dist.ReduceOp.AVG)
+            losses_off.append(float(ls_g.item()))
         ld_off.stop()
 
         _restore_shape_seed0()
@@ -651,7 +654,10 @@ def run_ladder_benchmarks_8gpu(
         for st_i in range(1, 4):
             ib, cb = ld_on.next(device)
             ls_t = _run_shape_step(ib, cb, step_1idx=st_i, zero_lr=False, time_opt=False)
-            losses_on.append(float(ls_t.item()))
+            ls_g = ls_t.detach().to(torch.float64)
+            if world > 1:
+                dist.all_reduce(ls_g, op=dist.ReduceOp.AVG)
+            losses_on.append(float(ls_g.item()))
 
         del init_sd, init_mtp_sd
         torch.cuda.empty_cache()
