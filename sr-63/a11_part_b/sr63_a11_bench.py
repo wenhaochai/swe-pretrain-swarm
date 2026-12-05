@@ -71,6 +71,12 @@ def run_shape_pair(
     eos_id = int(ctok.eos_id)
 
     torch._dynamo.reset()
+    try:
+        import inkling_attn_fused as _iaf_clean
+        _iaf_clean._GL_STATE.clear()
+        _iaf_clean._BOUNDS_CACHE.clear()
+    except Exception:
+        pass
     torch._dynamo.config.cache_size_limit = max(64, int(torch._dynamo.config.cache_size_limit))
     try:
         import torch._inductor.config as _ind_cfg
@@ -435,8 +441,8 @@ def run_shape_pair(
     def _run_arm(use_cuda_graphs: bool) -> dict:
         nonlocal mtp_opt
         CG.uninstall_graphed_trunk(model, opt)
-        model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
-        mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
+        model.load_state_dict(init_sd)
+        mtp_mod.load_state_dict(init_mtp_sd)
         mtp_opt = _make_mtp_opt()
         mtp_flat_buf.zero_()
         opt.reset_from_model()
@@ -591,8 +597,8 @@ def run_shape_pair(
     def _verify_live_resume_switch() -> float:
         nonlocal mtp_opt
         CG.uninstall_graphed_trunk(model, opt)
-        model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
-        mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
+        model.load_state_dict(init_sd)
+        mtp_mod.load_state_dict(init_mtp_sd)
         mtp_opt = _make_mtp_opt()
         mtp_flat_buf.zero_()
         opt.reset_from_model()
@@ -641,8 +647,8 @@ def run_shape_pair(
         losses_21 = []
         for resume_graphed in (False, True):
             CG.uninstall_graphed_trunk(model, opt)
-            model.load_state_dict({k: v.to(device) for k, v in saved_model_sd.items()})
-            mtp_mod.load_state_dict({k: v.to(device) for k, v in saved_mtp_sd.items()})
+            model.load_state_dict(saved_model_sd)
+            mtp_mod.load_state_dict(saved_mtp_sd)
             mtp_opt = _make_mtp_opt()
             mtp_opt.load_state_dict(copy.deepcopy(saved_mtp_opt_sd))
             mtp_flat_buf.zero_()

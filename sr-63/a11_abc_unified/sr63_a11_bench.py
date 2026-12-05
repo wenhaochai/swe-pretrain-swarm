@@ -74,6 +74,8 @@ def run_shape_pair(
     eos_id = int(ctok.eos_id)
 
     torch._dynamo.reset()
+    IA._GL_STATE.clear()
+    IA._BOUNDS_CACHE.clear()
     torch._dynamo.config.cache_size_limit = max(64, int(torch._dynamo.config.cache_size_limit))
     try:
         import torch._inductor.config as _ind_cfg
@@ -448,8 +450,8 @@ def run_shape_pair(
         CG.uninstall_graphed_trunk(model, opt)
         A11.ENABLED = bool(use_cuda_graphs)
         IA._BOUNDS_CACHE.clear()
-        model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
-        mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
+        model.load_state_dict(init_sd)
+        mtp_mod.load_state_dict(init_mtp_sd)
         mtp_opt = _make_mtp_opt()
         mtp_flat_buf.zero_()
         opt.reset_from_model()
@@ -623,8 +625,8 @@ def run_shape_pair(
         CG.uninstall_graphed_trunk(model, opt)
         A11.ENABLED = True
         IA._BOUNDS_CACHE.clear()
-        model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
-        mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
+        model.load_state_dict(init_sd)
+        mtp_mod.load_state_dict(init_mtp_sd)
         mtp_opt = _make_mtp_opt()
         mtp_flat_buf.zero_()
         opt.reset_from_model()
@@ -684,8 +686,8 @@ def run_shape_pair(
             CG.uninstall_graphed_trunk(model, opt)
             A11.ENABLED = bool(resume_graphed)
             IA._BOUNDS_CACHE.clear()
-            model.load_state_dict({k: v.to(device) for k, v in saved_model_sd.items()})
-            mtp_mod.load_state_dict({k: v.to(device) for k, v in saved_mtp_sd.items()})
+            model.load_state_dict(saved_model_sd)
+            mtp_mod.load_state_dict(saved_mtp_sd)
             mtp_opt = _make_mtp_opt()
             mtp_opt.load_state_dict(copy.deepcopy(saved_mtp_opt_sd))
             mtp_flat_buf.zero_()

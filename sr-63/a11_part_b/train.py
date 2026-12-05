@@ -909,8 +909,8 @@ def main():
                 init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
                 run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
                 torch.cuda.synchronize()
-                model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
-                mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
+                model.load_state_dict(init_sd)
+                mtp_mod.load_state_dict(init_mtp_sd)
                 del init_sd, init_mtp_sd
                 mtp_opt = _make_mtp_opt()
                 mtp_flat_buf.zero_()

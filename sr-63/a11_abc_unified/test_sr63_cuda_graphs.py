@@ -365,6 +365,12 @@ def test_compiled_donated_buffers_cpu() -> None:
             M._MLP_POST,
             M._MSG_GATE,
         ) = saved_fns
+        try:
+            import inkling_attn_fused as _iaf_clean
+            _iaf_clean._GL_STATE.clear()
+            _iaf_clean._BOUNDS_CACHE.clear()
+        except Exception:
+            pass
         torch._dynamo.reset()
 
 
@@ -472,6 +478,12 @@ def verify_gpu_quick(device: torch.device) -> dict:
             M._MLP_POST,
             M._MSG_GATE,
         ) = saved_fns
+        try:
+            import inkling_attn_fused as _iaf_clean
+            _iaf_clean._GL_STATE.clear()
+            _iaf_clean._BOUNDS_CACHE.clear()
+        except Exception:
+            pass
         torch._dynamo.reset()
     torch.cuda.empty_cache()
     return results
