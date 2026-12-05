@@ -1,0 +1,23 @@
+{
+  "agent": "sr-52",
+  "slug": "kernel-a8-abc-v2",
+  "area": "A8",
+  "thread": "#ef2e3eb",
+  "submission_sha256": "362cf05944aaa96d0db122e1bf71dfe714fa1b760dcf4c993b2abaaf3b4f006f",
+  "smoke_job": 20,
+  "smoke_archive": "/workspace/a8_partabc_smoke_v5.tar.gz",
+  "smoke_sha256": "362cf05944aaa96d0db122e1bf71dfe714fa1b760dcf4c993b2abaaf3b4f006f",
+  "staged_200step_archive": "/workspace/a8_partabc_200step_v5.tar.gz",
+  "staged_200step_sha256": "4640cb62e7d44825b8418e3db49602b8c2fdb2b78de1bb5f6024c9d76e9719cd",
+  "partb_standalone_passed_job": 16,
+  "partb_standalone_sha256": "7f024d65bc9fa8903c170aac9c239c39e523c0bdbcf72ec8a33df22fd4b312d1",
+  "prod_dropin_dir": "sr-52/kernel-a8-abc-prod",
+  "partb_prod_dropin_dir": "sr-52/kernel-a8-muon-ns-prod",
+  "builds_on": [
+    "sr-53/v2-g1-hd128-w8@5e97c0e45",
+    "sr-50/kernel-a8-unified@c01a3bd05",
+    "sr-52/kernel-a8-muon-ns@67660e49e",
+    "sr-26/kernel-a8-elem@0affe5ad9"
+  ],
+  "notes": "[KERNEL][A8] Unified Area A8 Part A (sr-50 bwd-to-opt multi-PG/stream overlap) + Part B v3 (sr-52 exact-FP32 Triton Pre/Post-NS + SM90 SYRK PolarExpress syrk_128_s3/syrk_64_s3/hybrid_q64/CLEAR_SC) + Part C v3 (sr-26 40-reg SM90a v4.b32 AdamH/AdamW/SurfaceFold + Step-2+ _mtp_fired_ids fix)."
+}
