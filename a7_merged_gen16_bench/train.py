@@ -993,7 +993,7 @@ def main():
         import test_a7_part3_fp32 as T_A7P3
         import test_a7_merged_e2e as T_A7E2E
 
-        def _bench_part2_gen4_vs_stock() -> dict:
+        def _bench_part2_gen5_vs_stock() -> dict:
             surf_specials_b = (
                 *ctok.special_tokens.values(),
                 *getattr(ctok, "system_bodies", {}).values(),
@@ -1043,6 +1043,7 @@ def main():
                 dy_l = [torch.randn((ntok_b, d_b), device=device, dtype=torch.bfloat16) * 0.02 for _ in range(nm_b)]
                 gw_ref = torch.randn((v_b, d_b), device=device, dtype=torch.float32) * 0.01
                 gw_buf = torch.empty_like(gw_ref)
+                head_bf16 = (torch.randn((v_b, d_b), device=device, dtype=torch.bfloat16) * 0.04)
                 ids_l = [ids_64k] if nm_b == 1 else ids_32k_m
                 tok_step_m = ids_64k[: nm_b * 3 * k_b].contiguous()
 
@@ -1053,10 +1054,11 @@ def main():
                         y_s.backward(dy_l[mi_b])
                     gw_buf.copy_(gw_ref)
                     STOCK_LEX.scatter_surface_grad_(gw_buf, sr_b)
+                    STOCK_LEX.fold_surface_rows_(head_bf16, sr_b)
                     emb_d = STOCK_LEX.compose_vocab(w_emb.detach(), sr_b)
                     _ = emb_d.index_select(0, tok_step_m)
 
-                def _gen4_step():
+                def _gen5_step():
                     w_emb.grad = torch.zeros_like(w_emb)
                     LEX.begin_step_embed_grad(w_emb, sr_b)
                     for mi_b in range(nm_b):
@@ -1065,22 +1067,27 @@ def main():
                     LEX.finish_step_embed_grad()
                     gw_buf.copy_(gw_ref)
                     LEX.scatter_surface_grad_(gw_buf, sr_b)
+                    LEX.fold_surface_rows_(head_bf16, sr_b)
                     _ = LEX.embed(tok_step_m, w_emb.detach(), sr_b)
 
                 ms_s = _ev_med_ms(_stock_step)
-                ms_g4 = _ev_med_ms(_gen4_step)
+                ms_g5 = _ev_med_ms(_gen5_step)
                 ms_scat_s = _ev_med_ms(lambda: (gw_buf.copy_(gw_ref), STOCK_LEX.scatter_surface_grad_(gw_buf, sr_b)))
-                ms_scat_g4 = _ev_med_ms(lambda: (gw_buf.copy_(gw_ref), LEX.scatter_surface_grad_(gw_buf, sr_b)))
+                ms_scat_g5 = _ev_med_ms(lambda: (gw_buf.copy_(gw_ref), LEX.scatter_surface_grad_(gw_buf, sr_b)))
+                ms_fold_s = _ev_med_ms(lambda: STOCK_LEX.fold_surface_rows_(head_bf16, sr_b))
+                ms_fold_g5 = _ev_med_ms(lambda: LEX.fold_surface_rows_(head_bf16, sr_b))
                 p2_out[s_lbl] = {
                     "step_stock_ms": ms_s,
-                    "step_gen4_ms": ms_g4,
-                    "step_saved_ms": round(ms_s - ms_g4, 4),
-                    "step_speedup_x": round(ms_s / max(1e-6, ms_g4), 3),
+                    "step_gen5_ms": ms_g5,
+                    "step_saved_ms": round(ms_s - ms_g5, 4),
+                    "step_speedup_x": round(ms_s / max(1e-6, ms_g5), 3),
                     "csr_scatter_stock_ms": ms_scat_s,
-                    "csr_scatter_gen4_ms": ms_scat_g4,
+                    "csr_scatter_gen5_ms": ms_scat_g5,
+                    "fold_bf16_stock_ms": ms_fold_s,
+                    "fold_bf16_gen5_ms": ms_fold_g5,
                 }
-                del w_emb, dy_l, gw_ref, gw_buf
-            print("A7_PART2_GEN4_MICRO", json.dumps(p2_out), flush=True)
+                del w_emb, dy_l, gw_ref, gw_buf, head_bf16
+            print("A7_PART2_GEN5_MICRO", json.dumps(p2_out), flush=True)
             return p2_out
 
         if int(args.a7_all4_bench) == 1 and device.type == "cuda" and T == 32768:
@@ -1090,7 +1097,7 @@ def main():
                     T_A7P1.test_part2_and_part3_interfaces(device)
                     T_A7P3.run_all_a7_part3_tests(device=device, verbose=True)
                     T_A7E2E.test_three_way_a7_e2e(device=device)
-                    p2_mb = _bench_part2_gen4_vs_stock() if A7_MICROBENCH else {}
+                    p2_mb = _bench_part2_gen5_vs_stock() if A7_MICROBENCH else {}
                     mb = T_A7P3.bench_a7_part3_subsystems(device=device) if A7_MICROBENCH else {}
                 return {"ok": True, "p1_p2_p3_unit": True, "part2_microbench": p2_mb, "part3_microbench": mb}
 
@@ -1171,7 +1178,7 @@ def main():
                         T_A7P1.test_part2_and_part3_interfaces(device)
                         u = T_A7P3.run_all_a7_part3_tests(device=device, verbose=True)
                         T_A7E2E.test_three_way_a7_e2e(device=device)
-                        p2_mb = _bench_part2_gen4_vs_stock()
+                        p2_mb = _bench_part2_gen5_vs_stock()
                         mb = T_A7P3.bench_a7_part3_subsystems(device=device)
                     return {"unit_ok": True, "nvrtc": u.get("nvrtc_sm90"), "part2_micro": p2_mb, "micro": mb}
 
