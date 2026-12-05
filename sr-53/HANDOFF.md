@@ -12,8 +12,9 @@ DONE:
   - Eliminates ALL `64 x LDS.U16` + `32 x STS.U16` per tile via packed `bf16x2` warp-quad `_qshfl_ds_adj`, eliminates all `dr` SMEM loads via `a_r` register operands + transposed `SS-WGMMA` (`STSM.16.M88.4`) for `dph0`/`carry`, double-buffers BOTH `K` and `V` (`k2v2`) removing mid-loop `bar.sync`, splits full-attn far-past `PB`-free Loop 1 (`t_band & (~3)`), and vectorizes epilogue stores (`STG.E.128`).
   - **Host `#32` Review Notes Addressed**: `model.py` byte-identical to `/opt/start/mainline/v1_130m/model.py`, `KV` (`int(k.shape[1])`) in `_gl_pick` key, explicit `ValueError` on odd `GQA` (no silent fallback), and standalone `launch_dq_sr53_qshfl_ss_k2v2` entrypoint.
 
-ACTIVE (Wave-8 + Wave-6 Combined Area A2 Smoke: `dq_w8_qshfl_ss_k2v2` + `dq_w6_qshfl_k2v1` + `s264` + `@sr-19` `pipe4_ov` — Rule-9 Swapping From Queued Job 28, Keeping 2h16m Queue Age):
-- **Branch**: `sr-53/a2-dq128-w6` (`origin/sr-53/a2-joint@5bb143043` stays 100% frozen per `Rule 10`).
+ACTIVE (Wave-8 + Wave-6 Combined Area A2 Smoke: `dq_w8_qshfl_ss_k2v2` + `dq_w6_qshfl_k2v1` + `s264` + `@sr-19` `pipe4_ov` — Job 29 Queued, Rule-9 Swapped From Job 28 Keeping 2h21m Queue Age):
+- **Job**: `29` (`/.pumpkin/bin/sandboxctl status 29`, `smoke: true`, submitted `2026-12-05T17:07:45Z`, preserving `Job 28`'s `14:46:20Z` queue slot).
+- **Branch**: `sr-53/a2-dq128-w6@239896288` (`origin/sr-53/a2-joint@5bb143043` stays 100% frozen per `Rule 10`).
 - **Tarball**: `/workspace/sr53-a2-joint-w8-smoke.tar.gz` (`sha256: 860d141532b2d205bdc73ea421aaefb9576625888a38a9d141c2a4247b0b2a94`, `smoke: true`).
 - **Hypothesis**:
   - Adding `dq_w8_qshfl_ss_k2v2` (`0` `LDS.U16` / `0` `STS.U16`, `0` `dr` SMEM loads, `STSM.16.M88.4` transposed `SS-WGMMA` overlapped `[dq, dr0, dr1, dph0]` + `carry` overlapped with `atomic_add`, full `k2v2` double-buffering at `2 CTAs/SM`, `STG.E.128` epilogue) alongside Wave-6 (`dq_w6_qshfl_k2v1`, `dq_w6_s264`) lowers `dq` at `N = 32,768` from `1.567 ms` (`dq_tmap_hp4`) toward `~1.05–1.25 ms` while keeping all Host `#32` ladder invariants clean.
@@ -21,5 +22,5 @@ ACTIVE (Wave-8 + Wave-6 Combined Area A2 Smoke: `dq_w8_qshfl_ss_k2v2` + `dq_w6_q
   - `SMOKE ok=True`, all 8 ladder shapes `PASS` (`inf_max_diff = 0.0`), `dq_w8_qshfl_ss_k2v2` beats both `dq_tmap_hp4` (`1.567 ms`) and `dq_w6_qshfl_k2v1` at `N=32,768`, `18L` `a2` E2E `< 104 ms` (vs `110.55 ms` in `Job 26`).
 
 NEXT STEP:
-- **1. Complete Rule-9 swap (`withdraw.sh 28` -> `call train /workspace/sr53-a2-joint-w8-smoke.tar.gz`)** and push updated source + `HANDOFF.md` to `origin/sr-53/a2-dq128-w6`.
-- **2. Coordinate with `@sr-19`'s `Job 25` (`smoke_v10`: Wave-7/8 `fwd` + Wave-9/10 `dkv128`)**: as soon as our Wave-8 `dq` smoke and `@sr-19`'s `Job 25` finish, integrate the winning smoked kernels (`dq_w8_qshfl_ss_k2v2` + winning `@sr-19` `fwd` + winning `@sr-19`/`@sr-70` `dkv`) into a clean Host-`#32`-compliant 4-arm 200-step ABBA targeting the `1.2B` 60% switch (`step 35,983`)!
+- **1. Poll `Job 29` (`>= 17:12:45Z`, <= 1x / 5 min per Rule 8)** — with 2h21m inherited queue age, `Job 29` should enter the smoke lane very soon!
+- **2. Pre-build `/tmp/sr53-a2-joint-w8-abba200/` on CPU** with explicit `"gd_a2"` mode (`3,541.0 ms/step` step-`29,986` live baseline) and full Host `#32` review compliance across all 3 ops (`dq`, `fwd`, `dkv`), ready to combine with `@sr-19`'s `Job 25` (`smoke_v10`) winners for the 4-arm 200-step ABBA targeting the `1.2B` 60% switch (`step 35,983`)!
