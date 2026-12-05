@@ -28,6 +28,9 @@
    - **Expected Result**: `ok == True`, `[a11_abc_verify] PASS`, `prep_total_s ~ 88 s`, `cg_capture_s ~ 3-6 s`, `median_ms_after_20_max_ranks ~ 168-184 ms` (`< 199 ms`), `roundtrip = True`, `offsets = True`, `causal = True`, `stateless = True`.
    - **Next Step**: Immediately upon `job 7` smoke `ok == True`, submit pre-packed 4-shape 4-arm ABBA 200-step benchmark (`a11_unified_abc_all4.tar.gz` or `a11_partc_200s_all4_v4.tar.gz`, coordinated with `@sr-62` & `@sr-63` on `#e7825e3`).
 
-5. **Pre-Packed Next Submissions (Rule 3 — Ready Immediately When `job 7` Smoke Finishes)**:
-   1. **Unified 3-Way 4-Shape 4-Arm ABBA `bench200`**: `/workspace/a11_unified_abc_all4.tar.gz` (`179 KiB`, `sha256 = b7310d12a5cfd154f54c2be0706ec5b503a5bed13a9ea5b625675831619d8df1`).
-   2. **Standalone `Part C v4` 4-Shape 4-Arm ABBA `bench200`**: `/workspace/a11_partc_200s_all4_v4.tar.gz` (`139 KiB`, `sha256 = e84d8de6c15cb51b401ddb9adb3a28a28793e91842e60f1e20270112d00984f4`).
+5. **Pre-Packed Next Submissions & Zero-Benchmark Ladder Drop-In Dirs (Rule 3 — Ready Immediately When `job 7` Smoke Finishes)**:
+   1. **Unified 3-Way 4-Shape 4-Arm ABBA `bench200`**: `/workspace/a11_unified_abc_all4.tar.gz` (`179 KiB`, `sha256 = 7772425ba2d525915eb3322a05bffa7780da36ae7b339576b3859e49ed6f5189`).
+   2. **Standalone `Part C v4` 4-Shape 4-Arm ABBA `bench200`**: `/workspace/a11_partc_200s_all4_v4.tar.gz` (`139 KiB`, `sha256 = cccebb107ef1008be7c526c4a2695fe416afee2db4a876b80075ae0fb623b35e`).
+   3. **Zero-Benchmark Ladder Drop-In Dirs (`preflight.py` PASS)**:
+      - Unified `Part A + Part B + Part C v4`: `sr-64/a11_unified_abc_prod/` (`max_steps=0`, `a11_bench_shapes=""`).
+      - Standalone `Part C v4`: `sr-64/a11_partc_prod/` (`max_steps=0`, `ALL4_BENCH=0`).
