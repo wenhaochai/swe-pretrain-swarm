@@ -250,8 +250,11 @@ def run_smoke_checks(
                     ids = torch.randint(4, 8192, (1, T_test), generator=g, dtype=torch.long)
                     ids[ids == eos_id] = 5
                     if multi_doc:
-                        ids[0, 300] = eos_id
-                        ids[0, 900] = eos_id
+                        if T_test == 1152:
+                            ids[0, 300] = eos_id
+                            ids[0, 900] = eos_id  # max_seqlen = 600 <= rel_ext (tests 100% far skip)
+                        else:
+                            ids[0, 80] = eos_id  # doc1 len = 1072 > rel_ext (tests seqused FA3 + multidoc LSE merge)
                     ids_gpu = ids.to(device)
 
                     _reset_worker_attn_state()

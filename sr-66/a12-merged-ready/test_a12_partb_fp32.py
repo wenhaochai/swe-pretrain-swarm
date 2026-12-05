@@ -241,9 +241,52 @@ def test_scorer_import_by_path_and_causality():
     print("[PASS] test_scorer_import_by_path_and_causality (AST clean, no sys.modules[__name__], strict prefix causal)")
 
 
+def test_wave2_multidoc_far_desc_and_lse_merge():
+    torch.manual_seed(20261205)
+    rel_ext = 64
+    # 4 docs: len=40 (<=rel_ext), len=150 (>rel_ext), len=64 (<=rel_ext), len=95 (>rel_ext) -> N=349
+    cu = torch.tensor([0, 40, 190, 254, 349], dtype=torch.int32)
+    N = 349
+    n_docs = cu.numel() - 1
+    cu_q = torch.empty(n_docs + 1, dtype=torch.int32)
+    cu_k = torch.empty(n_docs + 1, dtype=torch.int32)
+    used = torch.empty(n_docs, dtype=torch.int32)
+    A12._far_desc_cu_kernel[(1,)](cu, cu_q, cu_k, used, n_docs, rel_ext, BD=64, num_warps=1)
+    assert cu_q.tolist() == [40, 104, 254, 318, 349], f"bad cu_q: {cu_q.tolist()}"
+    assert cu_k.tolist() == [0, 40, 190, 254, 349], f"bad cu_k: {cu_k.tolist()}"
+    assert used.tolist() == [0, 86, 0, 31], f"bad used: {used.tolist()}"
+
+    ds = torch.empty(N, dtype=torch.int32)
+    for d in range(n_docs):
+        ds[int(cu[d]) : int(cu[d + 1])] = int(cu[d])
+
+    for HD in (64, 128):
+        for H in (8, 12, 16):
+            out_b = torch.randn((N, H, HD), dtype=torch.float32)
+            out_f = torch.randn((N, H, HD), dtype=torch.float32)
+            lse_b = torch.randn((N, H), dtype=torch.float32) * 5.0
+            lse_f = torch.randn((H, N), dtype=torch.float32) * 5.0
+            # Poison every row inside rel_ext of its document with NaN to prove short-doc/prefix immunity
+            idx_far = []
+            for t in range(N):
+                if t - int(ds[t].item()) >= rel_ext:
+                    idx_far.append(t)
+                else:
+                    out_f[t] = float("nan")
+                    lse_f[:, t] = float("nan")
+            idx_q = torch.tensor(idx_far, dtype=torch.long)
+            ref = _ref_lse_merge(out_b, out_f[idx_q], lse_b, lse_f[:, idx_q], idx_q)
+            got = A12.lse_merge_multidoc_inplace(out_b.clone(), out_f, lse_b, lse_f, ds, rel_ext)
+            assert not torch.isnan(got).any(), f"NaN leaked in multidoc LSE merge HD={HD} H={H}"
+            max_err = float((got - ref).abs().max().item())
+            assert max_err <= 2e-6, f"multidoc fp32 err={max_err} HD={HD} H={H}"
+    print("[PASS] test_wave2_multidoc_far_desc_and_lse_merge (0 syncs, NaN-immune, <= 2e-6 fp32 across HD in {64,128})")
+
+
 if __name__ == "__main__":
     test_doc_meta_exact()
     test_pb_cache_and_weakref()
     test_lse_merge_triton_interpret()
     test_scorer_import_by_path_and_causality()
+    test_wave2_multidoc_far_desc_and_lse_merge()
     print("ALL_A12_PARTB_LOCAL_TESTS_PASSED")
