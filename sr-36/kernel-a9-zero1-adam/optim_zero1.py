@@ -537,6 +537,17 @@ class ShardedInklingMuonH:
         self._final_adam_backup = None
 
     @torch.no_grad()
+    def close(self):
+        if self.zero1_adam is not None:
+            self.zero1_adam.close()
+            self.zero1_adam = None
+        for p in self.adam_params:
+            p.grad = None
+        for p in self.muon_params:
+            p.grad = None
+        self.clear_avgs()
+
+    @torch.no_grad()
     def _ensure_final_adam_backup(self):
         if self._final_adam_backup is None:
             if self.zero1_adam is not None:
