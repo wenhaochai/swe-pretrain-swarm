@@ -1,8 +1,8 @@
 {
  "agent": "sr-43",
  "branch": "sr-43/kernel-a10-sac-ckpt",
- "commit": "551fbb871dbeda9063d9b436f5965c8d1978fda9",
- "commit_ref": "sr-43/kernel-a10-sac-ckpt@551fbb87",
+ "commit": "2bfbeda54366516be30bc67fd8345f9a10e15cd1",
+ "commit_ref": "sr-43/kernel-a10-sac-ckpt@2bfbeda5",
  "files": [
   {
    "bytes": 130014,
@@ -35,7 +35,7 @@
  "id": "nanotb/763",
  "kind": "auto_train",
  "n": 763,
- "note": "train job6 of run 20261204-213522-16098540 (sr-43/kernel-a10-sac-ckpt@551fbb87)",
+ "note": "train job6 of run 20261204-213522-16098540 (sr-43/kernel-a10-sac-ckpt@2bfbeda5)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 60.0,
