@@ -1,15 +1,24 @@
-# Area A7 (`#90c1a4b`) Surgical Drop-In Integration Guide (`True Gen-16`: Part 1 Gen-13 + Part 2 SM90 Gen-5 + Part 3 SM90 Gen-3 `v14`)
+# Area A7 (`#90c1a4b`) Surgical Drop-In Integration Guide (`True Gen-16` Frozen + `Gen-17` Staged, `1.2B` `A2 + sac_full` Step `35,983` Ready)
 
-## 1. Clean Rule-15 Drop-In Files (`origin/sr-47/a7-merged`, dir `sr-47/a7-merged/` — `17/17 .py` byte-identical with `sr-25/kernel-a7-merged/`)
+## 1. Clean Rule-15 Drop-In Files (`origin/sr-47/a7-merged@8ba533267` Frozen `17/17 .py` + `origin/sr-47/a7-gen17`)
 
-All four ladder shapes (`130M`, `300M`, `520M`, `1.2B`, `qk_l2_clip = 16.0`), exact FP32/BF16 math, `torch.inference_mode()` safe, **`0`-byte diff in `model.py` and `data_prep.py` vs `/opt/start/mainline/v1_130m/`** and `os.environ.setdefault(...)` in `train.py` (`0` `TMPDIR`/`TRITON_CACHE_DIR` import-time overrides per `@nanotb-host` `#8ed854e #32`), checkpoint-key invariant (`embed.weight`, `lm_head.weight`, `mtp.*`):
+All four ladder shapes (`130M`, `300M`, `520M`, `1.2B`, `qk_l2_clip = 16.0`), exact FP32/BF16 math, `torch.inference_mode()` safe, **`0`-byte diff in ALL 13 non-A7 `.py` files (`model.py`, `data_prep.py`, `optim_zero1.py`, `inkling_attn_fused.py`, ...) vs `gd_g1h128` / `/opt/start/mainline/v1_130m/`**, `ZERO_IMPORT_ENV_DIFF` under `python3 -I` (`0` `TMPDIR`/`TRITON_CACHE_DIR` import-time overrides per `@nanotb-host` `#8ed854e #32` & `#aad67c1 #33`), checkpoint-key invariant (`embed.weight`, `lm_head.weight`, `mtp.*`):
 
 | File | Owner (Rule 13) | Generation & `sha256` | Role |
 |---|---|---|---|
-| `cuda_kernels.py` | `@sr-47` | Gen-13 (`71daaf668774c5262b55afac14948ca2eec96c4283409f337121d6bb3e21b538`) | Zero-spill SM90 `reg1024`/`smem256` `FusedDenseBF16CE`, `out_dtype=fp32` Hopper `addmm`, cross-micro `gW_fp32_pad`, `FusedBatchedMTPDenseBF16CE`, `unit_grad_out=True`, `ws.world > 1` DDP guard |
+| `cuda_kernels.py` | `@sr-47` | **Frozen Gen-16**: Gen-13 (`71daaf668774c5262b55afac14948ca2eec96c4283409f337121d6bb3e21b538`)<br>**Staged Gen-17**: Gen-14 (`f75dc376a66940afecb17891ca063f5a4962438ed54f0732cef0205403f9719a`) | Zero-spill SM90 `smem256` / 4-CTA `hybrid256_mb4_cs` (`.cs` streaming cache hints, `64` regs, `0` spills) / `reg1024` `FusedDenseBF16CE`, `out_dtype=fp32` Hopper `addmm` (`gW_chunk=None`), cross-micro `gW_fp32_pad` (`gW_acc=None`), zero-copy `z_cat` + `shared_buf_bf16` + 26-reg `scale_2span` + 1-warp `finalize_and_zero_ce_stats` `FusedBatchedMTPDenseBF16CE`, `unit_grad_out=True` multi-root backward |
 | `lexical.py` | `@sr-48` | SM90 Gen-5 `r2` (`ca2a2fccf30b5790c0d8c150eea9d7b53a809ecfe218a3f926e32f4138003885`) | `100%` `LDG.E.128`/`STG.E.128` + `MLP=4` `DualSurface` `embed`/compose/fold, `BLOCK_D=1024` + `ATOMG.E.ADD.F32x4` sorted `embed` bwd, zero-split `BLOCK_D=512` CSR `scatter_surface_grad_`, cross-micro `begin/finish_step_embed_grad` (`0.0 ULP`), ABA-proof `storage_pin` `_RowsMeta` cache |
 | `mtp_kernels.py` | `@sr-25` | SM90 Gen-3 `v14` (`7d33f6316a47a11bc77abe3eb0d3fc19dca41e6efbcb7cec3ba3826a6d405263`) | **44 zero-spill SM90 NVRTC kernels**: 2-stage tile-parallel `doc_boundaries` (`defer_doc_sync=True`), batched `2*n_micro` `topk` (`rng_bit_exact=True`), multi-CTA `gather_mtp_sel_parallel_kernel`, single-alloc `MTPForkGather`, `FusedDualMTPHorizonOp` (`horizon_heads_dual_forward` + co-located `w_proj_both` `bmm` + `comm_pack` NVLink `all_reduce` overlap), vectorized `FusedMTPAdamW(..., zero_grad_after_step=True)` |
-| `train.py` | Shared (`sr-47/a7-merged/train.py`, `817e9b2ffc95482c...`) | Clean Rule-15 (`5400 s` budget, `0` benchmark files/flags) | Wires `StepMTPPrepWorkspace`, `LEX.begin/finish_step_embed_grad`, 1-shot detached `LEX.embed` MTP gather, `FusedBatchedMTPDenseBF16CE`, `comm_pack`, and `FusedMTPAdamW` |
+| `train.py` | Shared (`sr-47/a7-merged/train.py` `817e9b2f...` / `sr-47/a7-gen17/train.py`) | Clean Rule-15 (`5400 s` budget, `0` benchmark files/flags) | Wires `StepMTPPrepWorkspace`, `LEX.begin/finish_step_embed_grad`, 1-shot detached `LEX.embed` MTP gather, `FusedBatchedMTPDenseBF16CE`, `comm_pack`, and `FusedMTPAdamW` |
+
+### Live `1.2B` (`gd_a2 + sac_full`, `68.84 / 72.0 GiB` Reserved) HBM Savings Ahead of `step 35,983` (`60%`)
+At `1.2B` (`V = 32,768`, `D = 2,048`, `n_micro = 4`, `ce_chunk = 16,384`, `mtp_cap_micro = 768`), Area A7 **reduces** per-rank HBM vs stock `v1_130m` / `gd_a2 + sac_full`:
+- `ce_ws.surf_tmp` (`[32768, 512]` FP32) eliminated: **`-64 MiB`** persistent
+- `ce_ws.gW_chunk` (`[32768, 2048]` FP32) eliminated via cuBLASLt `beta=1.0` `out_dtype=fp32` `addmm`: **`-256 MiB`** persistent
+- `gW_acc` (`[32768, 2048]` FP32) eliminated via cross-micro `ce_ws.gW_fp32_pad` accumulation: **`-256 MiB`** persistent
+- `mtp_ws.shared_buf_bf16 = ce_ws.buf_bf16` + `scratch_buf = ce_ws.buf_bf16` pre-warm (`Gen-17`): **`-96 MiB`** persistent (`-384 MiB` on `130M`/`300M`) + **`-512 MiB`** step-1 peak
+- Fused `LEX.DualSurface` fold/scatter (`Part 2`): **`-192 MiB`** transient (`[32768, 2048]` BF16 + `[32768, 512]` FP32)
+- **Net on live `1.2B` (`gd_a2 + sac_full`)**: **`-576 MiB` (Gen-16) / `-672 MiB` (Gen-17) persistent + `-192 MiB` transient** (`68.84 GiB -> ~68.0 GiB <= 72.0 GiB`). From `step 35,983 -> 38,981` (`60%..65%`) all 3 parts run; from `step 38,982 -> 59,972` (`65%..100%`, `20,991` steps = `87.5%` of remaining `1.2B` steps), `Part 1 (HAS_CONJ=0)` + `Part 2 (DualSurface)` accelerate every microbatch with `0` MTP launches.
 
 ## 2. Phase-2 Cross-Area Wiring (`A1–A12` — 12/12 Areas Execution-Verified `0.0` ULP)
 
