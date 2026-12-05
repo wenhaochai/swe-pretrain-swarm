@@ -746,11 +746,13 @@ def _a5_g8_ready(M_mod, blk, hidden_states: torch.Tensor, messages) -> bool:
     return bool(
         torch.is_grad_enabled()
         and messages is None
-        and int(getattr(blk, "_a10_num_passes", 1)) == 1
+        and not getattr(blk, "is_loop_layer", False)
+        and int(getattr(blk, "_a10_num_passes", getattr(blk, "num_passes", 1))) == 1
         and getattr(M_mod, "G8_ACCUM", False)
         and getattr(M_mod, "G2_EPILOGUE", False)
-        and getattr(M_mod, "ACTIVE_KERNEL_SET", "") != "v2_base"
+        and getattr(M_mod, "ACTIVE_KERNEL_SET", "") not in getattr(M_mod, "PRE_A5_KERNEL_SETS", ("v2_base",))
         and getattr(M_mod, "_IAR2", None) is not None
+        and getattr(M_mod, "_IAR2", None) is not getattr(M_mod, "_STOCK_IAR2", None)
         and getattr(M_mod, "_SLIDE_PRE", None) is not getattr(M_mod, "_sliding_attn_pre", None)
         and M_mod._fused_ar(hidden_states)
     )
@@ -1103,12 +1105,25 @@ def configure_kernel_set(kernel_set: str = "auto", size: str | None = None) -> s
         env_ks = os.environ.get("OTINK_KERNEL_SET", "").strip()
         if env_ks and env_ks != "auto":
             raw_ks = env_ks
+    if raw_ks == "a2":
+        raw_ks = "gd_a2"
     iaf_sets = getattr(inkling_attn_fused, "KERNEL_SETS", None)
-    if iaf_sets is not None and raw_ks in iaf_sets:
+    if (iaf_sets is not None and raw_ks in iaf_sets) or raw_ks in ("gd_a5", "gd_a2", "gd_g1h128", "gd_g1"):
         resolved = raw_ks
     else:
         resolved = resolve_kernel_set(kernel_set, size=size)
-    inkling_attn_fused.set_kernel_set(resolved)
+    attn_candidates = (
+        ("gd_a2", "gd_g1h128", "gd_joint_opt") if resolved in ("gd_a5", "gd_a2")
+        else (resolved, "gd_joint_opt") if resolved in ("gd_g1h128", "gd_g1")
+        else (resolved,)
+    )
+    for _cand in attn_candidates:
+        try:
+            inkling_attn_fused.set_kernel_set(_cand)
+            break
+        except ValueError:
+            if _cand == attn_candidates[-1]:
+                raise
     _InklingTritonAttn = inkling_attn_fused.ACTIVE_ATTN_CLS
     use_a5 = resolved not in PRE_A5_KERNEL_SETS
     if resolved == "v2_base" and inkling_static_sconv is not None and hasattr(inkling_static_sconv, "BWD_IMPL"):
@@ -1190,7 +1205,11 @@ _BLOCK_AR = _IAR2.block_attn_res if _IAR2 is not None else _block_attn_res_impl
 
 
 def _fused_ar(x: torch.Tensor) -> bool:
-    return _IAR2 is not None and (x.is_cuda or os.environ.get("TRITON_INTERPRET") == "1")
+    return (
+        _IAR2 is not None
+        and _IAR2 is not globals().get("_STOCK_IAR2")
+        and (x.is_cuda or os.environ.get("TRITON_INTERPRET") == "1")
+    )
 
 
 def _attn_call(blk, q, k, v, rel_states, sinks, meta):
@@ -1539,6 +1558,7 @@ class Block(nn.Module):
         full_every = max(1, int(c.get("full_attn_every", 6)))
         full_offset = int(c.get("full_attn_offset", 5)) % full_every
         self.is_sliding = ((layer_idx % full_every) != full_offset)
+        self.num_passes = int(c["loop_num_passes"])
         self.is_loop_layer = (c["loop_num_passes"] > 1) and (c["loop_start"] <= layer_idx < c["loop_end"])
         self.is_block_boundary = (layer_idx % c["n_layers_per_attn_res_block"] == 0)
         self.H, self.KV, self.hd, self.d_rel = H, KV, hd, d_rel
@@ -2028,7 +2048,7 @@ class Inkling2Mini(nn.Module):
         use_a5_split = bool(
             use_ckpt
             and G2_EPILOGUE
-            and ACTIVE_KERNEL_SET != "v2_base"
+            and ACTIVE_KERNEL_SET not in PRE_A5_KERNEL_SETS
             and _fused_ar(hidden_states)
             and (grad_ckpt is not _torch_ckpt)
             and not has_a10_dispatch
