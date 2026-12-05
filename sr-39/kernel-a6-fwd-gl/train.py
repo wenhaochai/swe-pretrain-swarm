@@ -136,17 +136,18 @@ def parse():
     ap.add_argument("--mtp_cap", type=int, default=3072)
     ap.add_argument("--log_every", type=int, default=50)
     ap.add_argument("--wall_reserve_s", type=float, default=90.0)
-    ap.add_argument("--ladder_shape", default="auto", choices=["auto", "none", "130m", "300m", "520m", "1.2b", "1_2b"])
-    ap.add_argument("--a6_bench", type=int, default=0)
+    ap.add_argument("--ladder_shape", default="auto", choices=["auto", "none", "130m", "300m", "520m", "1.2b", "1_2b", "tiny"])
+    ap.add_argument("--a6_bench", type=int, default=1)
     ap.add_argument("--a6_preclock_shapes", default="")
     ap.add_argument("--a6_force_cpu_suite", type=int, default=0)
     ap.add_argument("--a6_ladder_sweep", type=int, default=0)
     ap.add_argument("--a6_bench_steps", type=int, default=200)
+    ap.add_argument("--a6_baab200", type=int, default=1)
     ap.add_argument("--a6_cand_mode", type=int, default=3)
     ap.add_argument("--ckpt_mode", default="sac_full")
     ap.add_argument("--a6_host_abba", type=int, default=1)
-    ap.add_argument("--a6_warm_steps", type=int, default=5)
-    ap.add_argument("--a6_arm_steps", type=int, default=6)
+    ap.add_argument("--a6_warm_steps", type=int, default=20)
+    ap.add_argument("--a6_arm_steps", type=int, default=40)
     ap.add_argument(
         "--kernel_set",
         default="auto",
@@ -999,6 +1000,7 @@ def main():
         run_host_abba = bool(args.a6_host_abba) and ((device.type == "cuda") or force_cpu_suite)
         run_a6_bench = bool(args.a6_bench) and ((device.type == "cuda") or force_cpu_suite) and (not is_smoke_lane)
         cand_mode = int(args.a6_cand_mode)
+        baab_untimed: dict | None = None
         ref_losses: list[float] = []
         ref_max_ms: list[float] = []
         ref_folded_keys: list[tuple[str, tuple[int, ...], str]] | None = None
@@ -1031,7 +1033,7 @@ def main():
 
             warm_modes = (0, 3) if (run_host_abba or run_a6_bench) else (3,)
             for wm in warm_modes:
-                a6_gda2_sacfull_suite._apply_a6_mode_with_sac_choice(M, wm)
+                a6_gda2_sacfull_suite._apply_a6_mode_with_sac_choice(M, wm, model=model)
                 model.mark_weights_dirty()
                 run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
             if device.type == "cuda":
@@ -1114,54 +1116,87 @@ def main():
                 _restore_initial()
 
             if run_a6_bench:
-                # Phase 1: Untimed 200-step `seed=0` Stock Reference (`mode 0`)
-                a6_gda2_sacfull_suite._apply_a6_mode_with_sac_choice(M, 0)
-                model.train()
                 n_ref_target = min(int(args.a6_bench_steps), total_steps)
                 env_wall_s = max(120.0, float(os.environ.get("NANOTB_BUDGET_SECONDS") or 9000.0) - float(args.wall_reserve_s))
-                ref_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=(device.type == "cuda"))
-                try:
-                    for s_ref in range(1, n_ref_target + 1):
-                        r_ids, r_cats = ref_loader.next(device)
-                        if device.type == "cuda":
-                            e0 = torch.cuda.Event(enable_timing=True)
-                            e1 = torch.cuda.Event(enable_timing=True)
-                            e0.record()
-                            ls_r, _, _, _ = run_step(r_ids, r_cats, step_1idx=s_ref, zero_lr=False)
-                            e1.record()
-                            e1.synchronize()
-                            el_ms_r = e0.elapsed_time(e1)
-                        else:
-                            t0_r = time.perf_counter()
-                            ls_r, _, _, _ = run_step(r_ids, r_cats, step_1idx=s_ref, zero_lr=False)
-                            el_ms_r = (time.perf_counter() - t0_r) * 1000.0
-                        g_ls_r, g_ms_r = _global_loss_and_ms(ls_r, el_ms_r)
-                        ref_losses.append(g_ls_r)
-                        ref_max_ms.append(g_ms_r)
-                        if rank == 0 and (s_ref <= 3 or s_ref % 50 == 0 or s_ref == n_ref_target):
-                            print(json.dumps({"phase": "stock_ref", "step": s_ref, "loss": round(g_ls_r, 6), "max_rank_ms": round(g_ms_r, 2)}), flush=True)
-                        if s_ref % 10 == 0:
-                            wf_r = torch.tensor(
-                                [1 if (rank == 0 and (time.perf_counter() - t_proc0) >= max(120.0, env_wall_s - 600.0)) else 0],
-                                dtype=torch.int32,
-                                device=device,
-                            )
-                            if world > 1:
-                                dist.broadcast(wf_r, src=0)
-                            if bool(wf_r.item()):
-                                break
-                finally:
-                    ref_loader.stop()
-                ref_sd_tmp = opt.export_folded_eval_state_dict(use_ema_slow=False)
-                has_ref_folded = True
-                if rank == 0 and ref_sd_tmp is not None:
-                    ref_folded_keys = sorted((k, tuple(v.shape), str(v.dtype)) for k, v in ref_sd_tmp.items())
-                del ref_sd_tmp
-                _restore_initial()
-                if device.type == "cuda":
-                    torch.cuda.reset_peak_memory_stats(device)
+                env_wall_stop_s = max(120.0, env_wall_s - 600.0)
+                if bool(args.a6_baab200):
+                    baab_untimed = a6_gda2_sacfull_suite.run_untimed_baab_arms_and_resume100(
+                        M=M,
+                        model=model,
+                        opt=opt,
+                        mtp_mod=mtp_mod,
+                        mtp_opt=mtp_opt,
+                        mtp_flat_buf=mtp_flat_buf,
+                        stream=stream,
+                        InklingLoader=InklingLoader,
+                        run_step=run_step,
+                        global_loss_and_ms=_global_loss_and_ms,
+                        restore_initial_fn=_restore_initial,
+                        B=B,
+                        seed=int(args.seed),
+                        cand_mode=cand_mode,
+                        n_target=n_ref_target,
+                        env_wall_stop_s=env_wall_stop_s,
+                        t_proc0=t_proc0,
+                        device=device,
+                        rank=rank,
+                        world=world,
+                    )
+                    ref_losses = list(baab_untimed["A_1"]["losses"])
+                    ref_max_ms = list(baab_untimed["A_1"]["ms"])
+                    has_ref_folded = bool(baab_untimed["has_ref_folded"])
+                    ref_folded_keys = baab_untimed["ref_folded_keys"]
+                else:
+                    # Phase 1: Untimed 200-step `seed=0` Stock Reference (`mode 0`)
+                    a6_gda2_sacfull_suite._apply_a6_mode_with_sac_choice(M, 0, model=model)
+                    model.train()
+                    ref_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=(device.type == "cuda"))
+                    try:
+                        for s_ref in range(1, n_ref_target + 1):
+                            r_ids, r_cats = ref_loader.next(device)
+                            if device.type == "cuda":
+                                e0 = torch.cuda.Event(enable_timing=True)
+                                e1 = torch.cuda.Event(enable_timing=True)
+                                e0.record()
+                                ls_r, _, _, _ = run_step(r_ids, r_cats, step_1idx=s_ref, zero_lr=False)
+                                e1.record()
+                                e1.synchronize()
+                                el_ms_r = e0.elapsed_time(e1)
+                            else:
+                                t0_r = time.perf_counter()
+                                ls_r, _, _, _ = run_step(r_ids, r_cats, step_1idx=s_ref, zero_lr=False)
+                                el_ms_r = (time.perf_counter() - t0_r) * 1000.0
+                            g_ls_r, g_ms_r = _global_loss_and_ms(ls_r, el_ms_r)
+                            ref_losses.append(g_ls_r)
+                            ref_max_ms.append(g_ms_r)
+                            if rank == 0 and (s_ref <= 3 or s_ref % 50 == 0 or s_ref == n_ref_target):
+                                print(json.dumps({"phase": "stock_ref", "step": s_ref, "loss": round(g_ls_r, 6), "max_rank_ms": round(g_ms_r, 2)}), flush=True)
+                            if s_ref % 10 == 0:
+                                wf_r = torch.tensor(
+                                    [1 if (rank == 0 and (time.perf_counter() - t_proc0) >= env_wall_stop_s) else 0],
+                                    dtype=torch.int32,
+                                    device=device,
+                                )
+                                if world > 1:
+                                    dist.broadcast(wf_r, src=0)
+                                if bool(wf_r.item()):
+                                    break
+                    finally:
+                        ref_loader.stop()
+                    ref_sd_tmp = opt.export_folded_eval_state_dict(use_ema_slow=False)
+                    has_ref_folded = True
+                    if rank == 0 and ref_sd_tmp is not None:
+                        ref_folded_keys = sorted((k, tuple(v.shape), str(v.dtype)) for k, v in ref_sd_tmp.items())
+                    del ref_sd_tmp
+                    _restore_initial()
+                    if device.type == "cuda":
+                        torch.cuda.reset_peak_memory_stats(device)
 
-            a6_gda2_sacfull_suite._apply_a6_mode_with_sac_choice(M, cand_mode if run_a6_bench else 3)
+            a6_gda2_sacfull_suite._apply_a6_mode_with_sac_choice(M, cand_mode if run_a6_bench else 3, model=model)
+            model.mark_weights_dirty()
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
+                torch.cuda.reset_peak_memory_stats(device)
         compile_s = round(time.perf_counter() - t_comp0, 2)
 
         # Deterministic per-rank training RNG (`train_ot_ink.py` exact seed formula)
@@ -1308,6 +1343,7 @@ def main():
         loader.stop()
         loader = None
 
+        b1_alloc_gb, b1_resv_gb = a6_gda2_sacfull_suite._global_peak_mem_gb(device, world)
         gate_e_300m_ok = None
         if run_a6_bench and has_ref_folded:
             cand_sd_tmp = opt.export_folded_eval_state_dict(use_ema_slow=False)
@@ -1317,12 +1353,26 @@ def main():
             del cand_sd_tmp
 
         if run_a6_bench and rank == 0 and cand_losses and ref_losses:
+            baab_curves = None
+            if baab_untimed is not None:
+                ln_baab, baab_curves = a6_gda2_sacfull_suite.summarize_baab200(
+                    shape_key=shape_key,
+                    ckpt_mode=str(getattr(inkling_ckpt, "MODE", "")),
+                    cand_mode=cand_mode,
+                    untimed=baab_untimed,
+                    b1_losses=cand_losses,
+                    b1_ms=cand_max_ms,
+                    b1_alloc_gb=b1_alloc_gb,
+                    b1_resv_gb=b1_resv_gb,
+                    folded_keys_ok=gate_e_300m_ok,
+                )
+                print(ln_baab, flush=True)
+                a6_summary_lines.append(ln_baab)
             n_cmp = min(len(cand_losses), len(ref_losses))
             diffs = [abs(cand_losses[i] - ref_losses[i]) for i in range(n_cmp)]
             warm_k = 20 if n_cmp > 25 else 0
             ref_med_ms = statistics.median(ref_max_ms[warm_k:n_cmp])
             cand_med_ms = statistics.median(cand_max_ms[warm_k:n_cmp])
-            peak_mem_300m = (torch.cuda.max_memory_allocated(device) / (2 ** 30)) if device.type == "cuda" else 0.0
             p200 = {
                 "shape": shape_key,
                 "cand_mode": cand_mode,
@@ -1336,28 +1386,28 @@ def main():
                 "cand_med_ms_after20": round(cand_med_ms, 2),
                 "delta_ms_step": round(cand_med_ms - ref_med_ms, 2),
                 "speedup": round(ref_med_ms / max(1e-6, cand_med_ms), 4),
-                "peak_mem_gb": round(peak_mem_300m, 2),
+                "peak_alloc_gb": round(b1_alloc_gb, 3),
+                "peak_reserved_gb": round(b1_resv_gb, 3),
             }
             ln_p200 = "[a6_parity200] " + json.dumps(p200)
             print(ln_p200, flush=True)
             a6_summary_lines.append(ln_p200)
             try:
+                out_json = {
+                    "summary": p200,
+                    "ref_losses": [round(x, 6) for x in ref_losses[:n_cmp]],
+                    "cand_losses": [round(x, 6) for x in cand_losses[:n_cmp]],
+                    "ref_max_ms": [round(x, 2) for x in ref_max_ms[:n_cmp]],
+                    "cand_max_ms": [round(x, 2) for x in cand_max_ms[:n_cmp]],
+                }
+                if baab_curves is not None:
+                    out_json["baab200"] = baab_curves
                 with open(os.path.join(args.out, "a6_parity200.json"), "w", encoding="utf-8") as f_p:
-                    json.dump(
-                        {
-                            "summary": p200,
-                            "ref_losses": [round(x, 6) for x in ref_losses[:n_cmp]],
-                            "cand_losses": [round(x, 6) for x in cand_losses[:n_cmp]],
-                            "ref_max_ms": [round(x, 2) for x in ref_max_ms[:n_cmp]],
-                            "cand_max_ms": [round(x, 2) for x in cand_max_ms[:n_cmp]],
-                        },
-                        f_p,
-                        indent=2,
-                    )
+                    json.dump(out_json, f_p, indent=2)
             except OSError:
                 pass
 
-        a6_gda2_sacfull_suite._apply_a6_mode_with_sac_choice(M, 3)
+        a6_gda2_sacfull_suite._apply_a6_mode_with_sac_choice(M, 3, model=model)
         meta_end = {
             "variant": f"a6_{shape_key}",
             "seed": int(args.seed),

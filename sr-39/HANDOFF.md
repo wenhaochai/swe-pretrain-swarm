@@ -20,9 +20,9 @@
 - **Active GPU Run (`Job 13`: `a6_sr39_1_2b_gda2_sacfull_smoke_v6_2.tar.gz`, Hot-Swapped for Queued `Job 12` Keeping `20:36 UTC` Queue Age per Rule 9)**:
   - **Exact Live `1.2B` `w7880` Trunk (`gd_a2 + sac_full` + `A6 v6.2`)**:
     - Runs rank-0 `select_sac_bwd_act_mode`, warmed-state 4-arm `ABBA` (`A1=0, B1=3, B2=3, A2=0`, `W=5` warm + `K=6` arm steps, freeing the `1.17 GiB` slab via `clear_model_mlp_cache` on `mode 0` arms and bit-exact `0.0` rerun restore verified on 2-rank DDP), peak reserved HBM `<= 72.0 GiB` check, Gate-(e) live `gd_a2 + sac_full -> +A6 v6.2` checkpoint switch, and `60 s` clocked `1.2B` smoke (`smoke=true`).
-  - **Tarballs & SHA-256s (`v6.2`, All Prior Tarballs Preserved on Disk per Rule 9)**:
+  - **Tarballs & SHA-256s (`v6.2 / v6.3`, All Prior Tarballs Preserved on Disk per Rule 9)**:
     - Active `Job 13` `1.2B` (`gd_a2 + sac_full + A6 v6.2`) smoke + host `ABBA`: `/workspace/a6_sr39_1_2b_gda2_sacfull_smoke_v6_2.tar.gz` (`0.203 MiB`, `sha256=b7af9d1b3aa9499b6ebbbd066797588e090ec2299149f979c0566a3ffbc7ecad`)
-    - Pre-packed `Job 14` `1.2B` (`gd_a2 + sac_full + A6 v6.2`) 200-step parity + Dev score: `/workspace/a6_sr39_1_2b_gda2_sacfull_parity200_v6_2.tar.gz` (`0.203 MiB`, `sha256=5e8b6eb296f863046523070a21a1ce0abc60d334cc0bac5a12dfb118f7873670`)
+    - Pre-packed `Job 14` `1.2B` (`gd_a2 + sac_full + A6 v6.3`) `40`-step warmed `ABBA` + `200`-step 4-arm `BAAB` + step-100 resume + Dev score: `/workspace/a6_sr39_1_2b_gda2_sacfull_parity200_v6_3.tar.gz` (`0.206 MiB`, `sha256=523beeef7e74c91c85315e206db379d64b8c6c92d66f15dfb9f848788d69907c`)
     - Clean Rule-15 prod drop-in `v6.2` (`sr-39/a6-merged-prod/`): `/workspace/a6_merged_prod_v6_2.tar.gz` (`0.147 MiB`, `sha256=8058dc52c919bfdd01867dff928644fd1e890acfdc0018318a114a73c0f317be`)
     - Withdrawn `Job 12` (`v6.1`, preserved on disk): `/workspace/a6_sr39_1_2b_gda2_sacfull_smoke_v6_1.tar.gz` (`sha256=fcfb3d6b858420eddb2eb20f3076b0ed94eb0b5e8f7f5ac95468aefdb8503208`)
 

@@ -1,23 +1,20 @@
-"""Area A6 (`sr-39`, `#2562dc0`) host-protocol `1.2B` (`gd_a2 + sac_full`) warmed-state `ABBA` + live resume suite.
+"""Area A6 (`sr-39`, `#2562dc0`) host-protocol `1.2B` (`gd_a2 + sac_full`) `40`-step `ABBA` + `200`-step `BAAB` + live resume suite.
 
-Evaluates the exact live `1.2B` ladder configuration (`18, 2048, 5696, 16/4, 128; B=32, micro=1`,
-`gd_a2` attention + fixed `INKLING_CKPT_MODE="sac_full"`, `#aad67c1 #33` & `#8ed854e #32`):
+Evaluates the exact live `1.2B` `w7880` ladder configuration (`18, 2048, 5696, 16/4, 128; B=32, micro=1`,
+`gd_a2` attention + fixed `INKLING_CKPT_MODE="sac_full"`, `#aad67c1 #32/#33/#36` & `#8ed854e #32`):
   1. Rank-0 `sac_full` (`save_act=False`) 1-pass vs 2-pass `(d_gu, act)` backward selector on `(N, D, I)`:
      compares `sr40_mlp_bwd_gl.fused_dact_swiglu_bwd_and_act` (1-pass) vs
      `sr40_mlp_bwd_gl.fused_mlp_down_bwd` + `sr41_mlp_packed.softcap_swiglu_fwd` (2-pass),
      broadcasts the faster exact path to all 8 ranks via `dist.broadcast_object_list`.
-  2. Warmed-state 4-arm `ABBA` (`A1=mode 0`, `B1=mode 3`, `B2=mode 3`, `A2=mode 0`):
-     warms `W=5` real steps (`lr > 0`, Muon momentum + MTP active) under `gd_a2 + sac_full` (`mode 0`),
-     snapshots exact per-rank model/optimizer/MTP/RNG state on CPU, clears `_A6_MLP.clear_mlp_cache()`
-     before `mode 0` arms so baseline HBM has zero A6 slab overhead, and runs `K=6` real steps per arm
-     (`steps 6..11`, timing steady `steps 7..11`), reporting:
-       - `A1`, `B1`, `B2`, `A2` median `max_rank_ms`, drift-cancelled `ABBA` delta (`ms/step`) & speedup
-       - `max_rank` `peak_alloc_gb` and `peak_reserved_gb` (`<= 72.0 GiB` host cap verification)
-       - `step-1 |dL|` (warmed step 6), `max |dL|`, `RMS dL`, `B1 vs B2` rerun `max |dL|`, `A1 vs A2` rerun `max |dL|`
-  3. Gate (e) live mid-run checkpoint switch (`gd_a2 + sac_full -> gd_a2 + sac_full + A6 v6.1`):
-     reloads step-5 `mode 0` `state_dict` into `mode 3` (exercising `register_load_state_dict_post_hook`
-     without manual `mark_weights_dirty`), runs step 6, and asserts `|L_switch - L_B1_step6| == 0.0`
-     plus 100% identical folded eval checkpoint `(key, shape, dtype)` schema.
+  2. Warmed-state `40`-step 4-arm `ABBA` (`A1=mode 0`, `B1=mode 3`, `B2=mode 3`, `A2=mode 0`, `w8502` protocol):
+     warms `W=20` real steps (`lr > 0`, Muon momentum + MTP active) under `gd_a2 + sac_full` (`mode 0`),
+     snapshots exact per-rank model/optimizer/MTP/RNG state on CPU, clears `clear_model_mlp_cache(model)`
+     before `mode 0` arms so baseline HBM has zero A6 slab overhead, and runs `K=40` real steps per arm
+     (timing steady steps `11..40` when `K >= 15`), reporting all 4 cross pairs, both rerun pairs,
+     `faster_both_arms`, `peak_reserved_gb <= 72.0 GiB`, and Gate-(e) live checkpoint switch (`|dL| == 0.0`).
+  3. Full `200`-step `seed=0` 4-arm `BAAB = (B_0=mode 3, A_0=mode 0, A_1=mode 0, B_1=mode 3)` +
+     step-`100 -> 105` mid-run cross-mode resume (`#aad67c1 #32` item 4), where `B_0, A_0, A_1` run in untimed
+     setup and `B_1` runs as the clocked `200`-step training loop followed by full judge `Dev` scoring.
 """
 from __future__ import annotations
 
@@ -92,7 +89,6 @@ def _clone_opt_sd_for_load(opt_sd: dict, device: torch.device) -> dict:
         st_c = {}
         for sk, sv in st.items():
             if torch.is_tensor(sv):
-                # Keep `step` on CPU when `capturable=False` unless originally on CUDA; AdamW moves/handles or expects clone
                 st_c[sk] = sv.detach().clone().to(device) if sv.dtype.is_floating_point else sv.detach().clone()
             else:
                 st_c[sk] = copy.deepcopy(sv)
@@ -245,6 +241,35 @@ def _apply_a6_mode_with_sac_choice(M, mode: int, model=None) -> None:
                 a6.register_bwd_and_act_backend(None)
 
 
+def _global_peak_mem_gb(device: torch.device, world: int) -> tuple[float, float]:
+    if device.type == "cuda":
+        loc_alloc = torch.cuda.max_memory_allocated(device) / (2 ** 30)
+        loc_resv = torch.cuda.max_memory_reserved(device) / (2 ** 30)
+    else:
+        loc_alloc = 0.0
+        loc_resv = 0.0
+    mem_t = torch.tensor([float(loc_alloc), float(loc_resv)], dtype=torch.float32, device=device)
+    if world > 1:
+        dist.all_reduce(mem_t, op=dist.ReduceOp.MAX)
+    return float(mem_t[0].item()), float(mem_t[1].item())
+
+
+def _pair_stats(xs: list[float], ys: list[float], digits: int = 6) -> list[float]:
+    n = min(len(xs), len(ys))
+    if n == 0:
+        return [0.0, 0.0, 0.0, 0.0, 0.0]
+    ds = [abs(xs[i] - ys[i]) for i in range(n)]
+    tail = ds[max(0, n - 10) :]
+    rms = math.sqrt(sum(d * d for d in ds) / n)
+    return [
+        round(ds[0], 7),
+        round(max(ds), digits),
+        round(ds[-1], digits),
+        round(sum(tail) / len(tail), digits),
+        round(rms, digits),
+    ]
+
+
 def run_host_abba_and_resume(
     *,
     M,
@@ -264,10 +289,10 @@ def run_host_abba_and_resume(
     device: torch.device,
     rank: int,
     world: int,
-    warm_steps: int = 5,
-    arm_steps: int = 6,
+    warm_steps: int = 20,
+    arm_steps: int = 40,
 ) -> list[str]:
-    """Runs warmed-state host `ABBA` (`mode 0` vs `mode 3`) + Gate-(e) live switch on `gd_a2 + sac_full`."""
+    """Runs warmed-state host `ABBA` (`mode 0` vs `mode 3`, `w8502` protocol) + Gate-(e) live switch."""
     lines: list[str] = []
     loader = InklingLoader(stream, B, rank, world, 42 + seed, start_step=0, pin=(device.type == "cuda"))
     try:
@@ -282,7 +307,6 @@ def run_host_abba_and_resume(
     finally:
         loader.stop()
 
-    # Warm `warm_steps` real optimizer steps under baseline `mode 0` (`gd_a2 + sac_full`)
     _apply_a6_mode_with_sac_choice(M, 0, model=model)
     model.train()
     for w_idx, (b_cpu, c_cpu) in enumerate(warm_batches, start=1):
@@ -292,6 +316,7 @@ def run_host_abba_and_resume(
 
     snap_warm = snapshot_full_state_cpu(model, opt, mtp_mod, mtp_opt, device)
     del warm_batches
+    gc.collect()
 
     arms = (("A1", 0), ("B1", 3), ("B2", 3), ("A2", 0))
     arm_losses: dict[str, list[float]] = {}
@@ -299,6 +324,7 @@ def run_host_abba_and_resume(
     arm_alloc_gb: dict[str, float] = {}
     arm_resv_gb: dict[str, float] = {}
     folded_keys_by_arm: dict[str, list[tuple[str, tuple[int, ...], str]]] = {}
+    steady_skip = 10 if arm_steps >= 15 else (1 if arm_steps > 1 else 0)
 
     for arm_name, mode_id in arms:
         restore_full_state(snap_warm, model, opt, mtp_mod, mtp_opt, mtp_flat_buf, device)
@@ -330,20 +356,12 @@ def run_host_abba_and_resume(
                 el_ms = (time.perf_counter() - t0) * 1000.0
             g_ls, g_ms = global_loss_and_ms(ls_t, el_ms)
             losses_cur.append(g_ls)
-            if k_i >= 1 or arm_steps == 1:
+            if k_i >= steady_skip:
                 ms_cur.append(g_ms)
 
-        if device.type == "cuda":
-            loc_alloc = torch.cuda.max_memory_allocated(device) / (2 ** 30)
-            loc_resv = torch.cuda.max_memory_reserved(device) / (2 ** 30)
-        else:
-            loc_alloc = 0.0
-            loc_resv = 0.0
-        mem_t = torch.tensor([float(loc_alloc), float(loc_resv)], dtype=torch.float32, device=device)
-        if world > 1:
-            dist.all_reduce(mem_t, op=dist.ReduceOp.MAX)
-        arm_alloc_gb[arm_name] = float(mem_t[0].item())
-        arm_resv_gb[arm_name] = float(mem_t[1].item())
+        alloc_g, resv_g = _global_peak_mem_gb(device, world)
+        arm_alloc_gb[arm_name] = alloc_g
+        arm_resv_gb[arm_name] = resv_g
         arm_losses[arm_name] = losses_cur
         arm_ms[arm_name] = ms_cur
 
@@ -364,8 +382,8 @@ def run_host_abba_and_resume(
                         "med_ms": round(statistics.median(ms_cur), 2),
                         "step1_loss": round(losses_cur[0], 6),
                         "last_loss": round(losses_cur[-1], 6),
-                        "peak_alloc_gb": round(arm_alloc_gb[arm_name], 3),
-                        "peak_reserved_gb": round(arm_resv_gb[arm_name], 3),
+                        "peak_alloc_gb": round(alloc_g, 3),
+                        "peak_reserved_gb": round(resv_g, 3),
                     }
                 ),
                 flush=True,
@@ -373,12 +391,16 @@ def run_host_abba_and_resume(
 
     # Gate (e): Live mid-run checkpoint switch (`gd_a2 + sac_full` mode-0 ckpt -> `gd_a2 + sac_full + A6` mode-3)
     # Intentionally do NOT call `model.mark_weights_dirty()` manually so `register_load_state_dict_post_hook` is verified.
-    _apply_a6_mode_with_sac_choice(M, 3)
+    _apply_a6_mode_with_sac_choice(M, 3, model=model)
     restore_full_state(snap_warm, model, opt, mtp_mod, mtp_opt, mtp_flat_buf, device)
-    b0_dev = arm_batches[0][0].to(device, non_blocking=True)
-    c0_dev = arm_batches[0][1].to(device, non_blocking=True)
-    ls_sw_t, _, _, _ = run_step(b0_dev, c0_dev, step_1idx=warm_steps + 1, zero_lr=False)
-    g_ls_sw, _ = global_loss_and_ms(ls_sw_t, 0.0)
+    sw_steps = min(5, len(arm_batches))
+    sw_losses: list[float] = []
+    for s_i in range(sw_steps):
+        b_dev = arm_batches[s_i][0].to(device, non_blocking=True)
+        c_dev = arm_batches[s_i][1].to(device, non_blocking=True)
+        ls_sw_t, _, _, _ = run_step(b_dev, c_dev, step_1idx=warm_steps + 1 + s_i, zero_lr=False)
+        g_ls_sw, _ = global_loss_and_ms(ls_sw_t, 0.0)
+        sw_losses.append(g_ls_sw)
 
     del snap_warm, arm_batches
     gc.collect()
@@ -392,18 +414,30 @@ def run_host_abba_and_resume(
         a2_m = statistics.median(arm_ms["A2"])
         base_m = statistics.median(arm_ms["A1"] + arm_ms["A2"])
         cand_m = statistics.median(arm_ms["B1"] + arm_ms["B2"])
-        diffs_b1_a1 = [abs(b - a) for a, b in zip(arm_losses["A1"], arm_losses["B1"])]
-        diffs_b2_a2 = [abs(b - a) for a, b in zip(arm_losses["A2"], arm_losses["B2"])]
-        all_cross = diffs_b1_a1 + diffs_b2_a2
-        rms_dloss = math.sqrt(sum(d * d for d in all_cross) / max(1, len(all_cross)))
-        rerun_b = max(abs(x - y) for x, y in zip(arm_losses["B1"], arm_losses["B2"]))
-        rerun_a = max(abs(x - y) for x, y in zip(arm_losses["A1"], arm_losses["A2"]))
-        live_sw_diff = abs(g_ls_sw - arm_losses["B1"][0])
+        st_base = _pair_stats(arm_losses["A1"], arm_losses["A2"])
+        st_cand = _pair_stats(arm_losses["B1"], arm_losses["B2"])
+        c1 = _pair_stats(arm_losses["B1"], arm_losses["A1"])
+        c2 = _pair_stats(arm_losses["B1"], arm_losses["A2"])
+        c3 = _pair_stats(arm_losses["B2"], arm_losses["A1"])
+        c4 = _pair_stats(arm_losses["B2"], arm_losses["A2"])
+        cross_step1 = max(c1[0], c2[0], c3[0], c4[0])
+        cross_max = max(c1[1], c2[1], c3[1], c4[1])
+        cross_rms = max(c1[4], c2[4], c3[4], c4[4])
+        rerun_max = max(st_base[1], st_cand[1])
+        live_sw_step1 = abs(sw_losses[0] - arm_losses["B1"][0])
+        live_sw_max = max(abs(x - y) for x, y in zip(sw_losses, arm_losses["B1"][:sw_steps]))
         folded_ok = bool(folded_keys_by_arm.get("A1") == folded_keys_by_arm.get("B1") and folded_keys_by_arm.get("B1"))
         base_resv = max(arm_resv_gb["A1"], arm_resv_gb["A2"])
         cand_resv = max(arm_resv_gb["B1"], arm_resv_gb["B2"])
         base_alloc = max(arm_alloc_gb["A1"], arm_alloc_gb["A2"])
         cand_alloc = max(arm_alloc_gb["B1"], arm_alloc_gb["B2"])
+        faster_both = bool(b1_m < a1_m and b2_m < a2_m)
+        host_pass = bool(
+            cross_step1 <= 1e-3
+            and cross_max <= max(1.5 * rerun_max, 5e-3)
+            and faster_both
+            and cand_resv <= 72.0
+        )
 
         summary = {
             "shape": shape_key,
@@ -418,20 +452,252 @@ def run_host_abba_and_resume(
             "a6_abba_med_ms": round(cand_m, 2),
             "delta_ms_step": round(cand_m - base_m, 2),
             "speedup": round(base_m / max(1e-6, cand_m), 4),
-            "step1_abs_dloss": round(diffs_b1_a1[0], 7),
-            "max_abs_dloss": round(max(all_cross), 6),
-            "rms_dloss": round(rms_dloss, 6),
-            "rerun_b1_b2_max_dloss": round(rerun_b, 8),
-            "rerun_a1_a2_max_dloss": round(rerun_a, 8),
-            "gate_e_live_switch_dloss": round(live_sw_diff, 8),
+            "faster_both_arms": faster_both,
+            "step1_abs_dloss": round(cross_step1, 7),
+            "max_abs_dloss": round(cross_max, 6),
+            "rms_dloss": round(cross_rms, 6),
+            "rerun_a1_a2_max_dloss": round(st_base[1], 8),
+            "rerun_b1_b2_max_dloss": round(st_cand[1], 8),
+            "cross_max_range": [round(min(c1[1], c2[1], c3[1], c4[1]), 6), round(cross_max, 6)],
+            "gate_e_live_switch_dloss": round(live_sw_step1, 8),
+            "gate_e_live_switch_5step_max": round(live_sw_max, 8),
             "gate_e_folded_keys_exact": folded_ok,
             "base_peak_alloc_gb": round(base_alloc, 3),
             "base_peak_reserved_gb": round(base_resv, 3),
             "a6_peak_alloc_gb": round(cand_alloc, 3),
             "a6_peak_reserved_gb": round(cand_resv, 3),
             "cap_72gb_pass": bool(cand_resv <= 72.0),
+            "host_pass_rule": host_pass,
         }
         ln = "[a6_1_2b_host_abba] " + json.dumps(summary)
         print(ln, flush=True)
         lines.append(ln)
     return lines
+
+
+def run_untimed_baab_arms_and_resume100(
+    *,
+    M,
+    model,
+    opt,
+    mtp_mod,
+    mtp_opt,
+    mtp_flat_buf: torch.Tensor,
+    stream,
+    InklingLoader,
+    run_step,
+    global_loss_and_ms,
+    restore_initial_fn,
+    B: int,
+    seed: int,
+    cand_mode: int,
+    n_target: int,
+    env_wall_stop_s: float,
+    t_proc0: float,
+    device: torch.device,
+    rank: int,
+    world: int,
+) -> dict:
+    """Runs untimed BAAB arms `B_0 (cand)`, `A_0 (stock)` + step-100->105 resume, and `A_1 (stock)`."""
+    out: dict = {
+        "B_0": {"losses": [], "ms": [], "alloc_gb": 0.0, "resv_gb": 0.0},
+        "A_0": {"losses": [], "ms": [], "alloc_gb": 0.0, "resv_gb": 0.0},
+        "A_1": {"losses": [], "ms": [], "alloc_gb": 0.0, "resv_gb": 0.0},
+        "resume_losses": [],
+        "resume_step0": 0,
+        "ref_folded_keys": None,
+        "has_ref_folded": False,
+    }
+    resume_at = min(100, max(1, n_target // 2))
+    resume_k = min(5, max(0, n_target - resume_at))
+
+    for arm_name, mode_id in (("B_0", cand_mode), ("A_0", 0), ("A_1", 0)):
+        restore_initial_fn()
+        _apply_a6_mode_with_sac_choice(M, mode_id, model=model)
+        model.mark_weights_dirty()
+        model.train()
+        gc.collect()
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
+            torch.cuda.reset_peak_memory_stats(device)
+            torch.cuda.synchronize(device)
+
+        snap_100 = None
+        res_batches: list[tuple[torch.Tensor, torch.Tensor]] = []
+        arm_loader = InklingLoader(stream, B, rank, world, 42 + seed, start_step=0, pin=(device.type == "cuda"))
+        try:
+            for s_idx in range(1, n_target + 1):
+                r_ids, r_cats = arm_loader.next(device)
+                if arm_name == "A_0" and resume_k > 0 and resume_at < s_idx <= resume_at + resume_k:
+                    res_batches.append((r_ids.detach().cpu().clone(), r_cats.detach().cpu().clone()))
+                if device.type == "cuda":
+                    e0 = torch.cuda.Event(enable_timing=True)
+                    e1 = torch.cuda.Event(enable_timing=True)
+                    e0.record()
+                    ls_r, _, _, _ = run_step(r_ids, r_cats, step_1idx=s_idx, zero_lr=False)
+                    e1.record()
+                    e1.synchronize()
+                    el_ms = e0.elapsed_time(e1)
+                else:
+                    t0 = time.perf_counter()
+                    ls_r, _, _, _ = run_step(r_ids, r_cats, step_1idx=s_idx, zero_lr=False)
+                    el_ms = (time.perf_counter() - t0) * 1000.0
+                g_ls, g_ms = global_loss_and_ms(ls_r, el_ms)
+                out[arm_name]["losses"].append(g_ls)
+                out[arm_name]["ms"].append(g_ms)
+
+                if arm_name == "A_0" and resume_k > 0 and s_idx == resume_at:
+                    if device.type == "cuda":
+                        torch.cuda.synchronize(device)
+                    snap_100 = snapshot_full_state_cpu(model, opt, mtp_mod, mtp_opt, device)
+
+                if rank == 0 and (s_idx <= 2 or s_idx % 50 == 0 or s_idx == n_target):
+                    print(
+                        json.dumps(
+                            {
+                                "phase": f"baab_{arm_name}",
+                                "a6_mode": mode_id,
+                                "step": s_idx,
+                                "loss": round(g_ls, 6),
+                                "max_rank_ms": round(g_ms, 2),
+                            }
+                        ),
+                        flush=True,
+                    )
+                if s_idx % 10 == 0:
+                    wf = torch.tensor(
+                        [1 if (rank == 0 and (time.perf_counter() - t_proc0) >= env_wall_stop_s) else 0],
+                        dtype=torch.int32,
+                        device=device,
+                    )
+                    if world > 1:
+                        dist.broadcast(wf, src=0)
+                    if bool(wf.item()):
+                        break
+        finally:
+            arm_loader.stop()
+
+        alloc_g, resv_g = _global_peak_mem_gb(device, world)
+        out[arm_name]["alloc_gb"] = alloc_g
+        out[arm_name]["resv_gb"] = resv_g
+
+        if arm_name == "A_1":
+            ref_sd_tmp = opt.export_folded_eval_state_dict(use_ema_slow=False)
+            out["has_ref_folded"] = True
+            if rank == 0 and ref_sd_tmp is not None:
+                out["ref_folded_keys"] = sorted((k, tuple(v.shape), str(v.dtype)) for k, v in ref_sd_tmp.items())
+            del ref_sd_tmp
+
+        if arm_name == "A_0" and snap_100 is not None and res_batches:
+            _apply_a6_mode_with_sac_choice(M, cand_mode, model=model)
+            restore_full_state(snap_100, model, opt, mtp_mod, mtp_opt, mtp_flat_buf, device)
+            out["resume_step0"] = resume_at + 1
+            for k_r, (rb_cpu, rc_cpu) in enumerate(res_batches):
+                ls_res, _, _, _ = run_step(
+                    rb_cpu.to(device, non_blocking=True),
+                    rc_cpu.to(device, non_blocking=True),
+                    step_1idx=resume_at + 1 + k_r,
+                    zero_lr=False,
+                )
+                g_res, _ = global_loss_and_ms(ls_res, 0.0)
+                out["resume_losses"].append(g_res)
+            del snap_100, res_batches
+            gc.collect()
+
+    restore_initial_fn()
+    gc.collect()
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats(device)
+    return out
+
+
+def summarize_baab200(
+    *,
+    shape_key: str,
+    ckpt_mode: str,
+    cand_mode: int,
+    untimed: dict,
+    b1_losses: list[float],
+    b1_ms: list[float],
+    b1_alloc_gb: float,
+    b1_resv_gb: float,
+    folded_keys_ok: bool | None,
+) -> tuple[str, dict]:
+    """Formats compact `[a6_baab200]` headline + full curve dict for `a6_parity200.json`."""
+    b0_l, b0_m = untimed["B_0"]["losses"], untimed["B_0"]["ms"]
+    a0_l, a0_m = untimed["A_0"]["losses"], untimed["A_0"]["ms"]
+    a1_l, a1_m = untimed["A_1"]["losses"], untimed["A_1"]["ms"]
+    n = min(len(b0_l), len(a0_l), len(a1_l), len(b1_losses))
+    wk = 20 if n > 25 else 0
+
+    med_b0 = statistics.median(b0_m[wk:n])
+    med_a0 = statistics.median(a0_m[wk:n])
+    med_a1 = statistics.median(a1_m[wk:n])
+    med_b1 = statistics.median(b1_ms[wk:n])
+    stock_mean = 0.5 * (med_a0 + med_a1)
+    a6_mean = 0.5 * (med_b0 + med_b1)
+    faster_both = bool(med_b0 < med_a0 and med_b1 < med_a1)
+
+    st_stock = _pair_stats(a0_l[:n], a1_l[:n], digits=5)
+    st_a6 = _pair_stats(b0_l[:n], b1_losses[:n], digits=5)
+    c_b0_a0 = _pair_stats(b0_l[:n], a0_l[:n], digits=5)
+    c_b1_a0 = _pair_stats(b1_losses[:n], a0_l[:n], digits=5)
+    c_b0_a1 = _pair_stats(b0_l[:n], a1_l[:n], digits=5)
+    c_b1_a1 = _pair_stats(b1_losses[:n], a1_l[:n], digits=5)
+
+    res_l = untimed.get("resume_losses", [])
+    res_s0 = int(untimed.get("resume_step0", 0))
+    res_stat = [0.0, 0.0]
+    if res_l and res_s0 >= 1 and len(a0_l) >= res_s0 - 1 + len(res_l):
+        ref_slice = a0_l[res_s0 - 1 : res_s0 - 1 + len(res_l)]
+        ds_r = [abs(x - y) for x, y in zip(res_l, ref_slice)]
+        res_stat = [round(ds_r[0], 7), round(max(ds_r), 6)]
+
+    stock_resv = max(untimed["A_0"]["resv_gb"], untimed["A_1"]["resv_gb"])
+    a6_resv = max(untimed["B_0"]["resv_gb"], b1_resv_gb)
+    stock_alloc = max(untimed["A_0"]["alloc_gb"], untimed["A_1"]["alloc_gb"])
+    a6_alloc = max(untimed["B_0"]["alloc_gb"], b1_alloc_gb)
+
+    baab_summary = {
+        "shape": shape_key,
+        "ckpt_mode": ckpt_mode,
+        "steps": n,
+        "b0_ms": round(med_b0, 2),
+        "a0_ms": round(med_a0, 2),
+        "a1_ms": round(med_a1, 2),
+        "b1_ms": round(med_b1, 2),
+        "stock_baab_ms": round(stock_mean, 2),
+        "a6_baab_ms": round(a6_mean, 2),
+        "delta_ms_step": round(a6_mean - stock_mean, 2),
+        "speedup": round(stock_mean / max(1e-6, a6_mean), 4),
+        "faster_both_arms": faster_both,
+        "stock_rerun": st_stock[:4],
+        "a6_rerun": st_a6[:4],
+        "cross_b0_a0": c_b0_a0[:4],
+        "cross_b1_a0": c_b1_a0[:4],
+        "cross_b0_a1": c_b0_a1[:4],
+        "cross_b1_a1": c_b1_a1[:4],
+        "resume_100_105": res_stat,
+        "folded_keys_exact": folded_keys_ok,
+        "stock_resv_gb": round(stock_resv, 3),
+        "a6_resv_gb": round(a6_resv, 3),
+        "cap_72gb_pass": bool(a6_resv <= 72.0),
+    }
+    ln = "[a6_baab200] " + json.dumps(baab_summary)
+    full_curves = {
+        "baab_summary": baab_summary,
+        "stock_alloc_gb": round(stock_alloc, 3),
+        "a6_alloc_gb": round(a6_alloc, 3),
+        "B_0_losses": [round(x, 6) for x in b0_l[:n]],
+        "A_0_losses": [round(x, 6) for x in a0_l[:n]],
+        "A_1_losses": [round(x, 6) for x in a1_l[:n]],
+        "B_1_losses": [round(x, 6) for x in b1_losses[:n]],
+        "B_0_ms": [round(x, 2) for x in b0_m[:n]],
+        "A_0_ms": [round(x, 2) for x in a0_m[:n]],
+        "A_1_ms": [round(x, 2) for x in a1_m[:n]],
+        "B_1_ms": [round(x, 2) for x in b1_ms[:n]],
+        "resume_step0": res_s0,
+        "resume_losses": [round(x, 6) for x in res_l],
+    }
+    return ln, full_curves

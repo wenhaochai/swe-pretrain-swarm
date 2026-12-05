@@ -11,8 +11,8 @@
   "completed_4shape_sha256": "385de1dd502ed2b3f9f23dca8c9621afa3c8b9adc8b7cadae8f0b2922b9a1543",
   "active_smoke_job": 13,
   "active_smoke_archive": "/workspace/a6_sr39_1_2b_gda2_sacfull_smoke_v6_2.tar.gz",
-  "next_parity200_archive": "/workspace/a6_sr39_1_2b_gda2_sacfull_parity200_v6_2.tar.gz",
-  "next_parity200_sha256": "5e8b6eb296f863046523070a21a1ce0abc60d334cc0bac5a12dfb118f7873670",
+  "next_parity200_archive": "/workspace/a6_sr39_1_2b_gda2_sacfull_parity200_v6_3.tar.gz",
+  "next_parity200_sha256": "523beeef7e74c91c85315e206db379d64b8c6c92d66f15dfb9f848788d69907c",
   "prod_dropin_dir": "sr-39/a6-merged-prod",
   "prod_dropin_sha256": "8058dc52c919bfdd01867dff928644fd1e890acfdc0018318a114a73c0f317be",
   "builds_on": [
