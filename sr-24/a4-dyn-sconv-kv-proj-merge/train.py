@@ -431,7 +431,7 @@ def main():
         inkling_ckpt.patch(M)
         sconv_bwd_choice = {}
         if device.type == "cuda":
-            if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
+            if kernel_set != "v2_base" and hasattr(inkling_static_sconv, "select_bwd_impl"):
                 cs_list = sorted({int(args.hidden), int(args.kv_heads) * int(args.head_dim)})
                 obj = [{}, []]
                 if rank == 0:
