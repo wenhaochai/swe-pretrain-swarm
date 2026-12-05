@@ -399,7 +399,7 @@ def main():
     is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
     unit_report = None
     try:
-        if device.type == "cuda" and not is_smoke_lane:
+        if device.type == "cuda":
             unit_report = SR37B.run_rank0_unit_tests_ddp_safe(device, rank, world)
             if world > 1:
                 dist.barrier()
@@ -1063,7 +1063,7 @@ def main():
                 print("===== END sr-37 A5-Part-B FINAL REPORT =====", flush=True)
         if use_ddp and dist.is_initialized():
             dist.barrier()
-        _clean_exit = True
+            dist.destroy_process_group()
     finally:
         if loader is not None:
             loader.stop()
@@ -1077,9 +1077,6 @@ def main():
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
         if os.path.isdir(_jit_root):
             shutil.rmtree(_jit_root, ignore_errors=True)
-        if _clean_exit and use_ddp and dist.is_initialized():
-            dist.barrier()
-            dist.destroy_process_group()
 
 
 if __name__ == "__main__":
