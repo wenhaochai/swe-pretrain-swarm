@@ -417,6 +417,8 @@ def build_merged_shape_runner(args, ctok, canon_lut, phi_arr, stream, device, ra
         ctok.bos_id,
         ctok.eos_id,
     )
+    if isinstance(getattr(LEX, "_META_CACHE", None), dict):
+        LEX._META_CACHE.clear()
     surf_rows_all = LEX.surface_rows(ctok.pb, canon_lut, specials=surf_specials).to(device=device, dtype=torch.long)
     model.surface_rows = surf_rows_all
     LEX.zero_non_owner_(model.embed.weight.data, surf_rows_all)
@@ -994,6 +996,8 @@ def main():
         import test_a7_merged_e2e as T_A7E2E
 
         def _bench_part2_gen5_vs_stock() -> dict:
+            if isinstance(getattr(LEX, "_META_CACHE", None), dict):
+                LEX._META_CACHE.clear()
             surf_specials_b = (
                 *ctok.special_tokens.values(),
                 *getattr(ctok, "system_bodies", {}).values(),
@@ -1087,6 +1091,8 @@ def main():
                     "fold_bf16_gen5_ms": ms_fold_g5,
                 }
                 del w_emb, dy_l, gw_ref, gw_buf, head_bf16
+            if isinstance(getattr(LEX, "_META_CACHE", None), dict):
+                LEX._META_CACHE.clear()
             print("A7_PART2_GEN5_MICRO", json.dumps(p2_out), flush=True)
             return p2_out
 
@@ -1193,6 +1199,8 @@ def main():
                 smoke_unit_info = ALB.rank0_try_broadcast(
                     rank, world, _smoke_unit_and_micro, fallback={}, tag="merged_unit_and_micro"
                 )
+                if isinstance(getattr(LEX, "_META_CACHE", None), dict):
+                    LEX._META_CACHE.clear()
                 torch.cuda.empty_cache()
                 torch.cuda.reset_peak_memory_stats(device)
 

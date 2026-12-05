@@ -145,15 +145,24 @@ def _fp32_ref_ce_and_grads(
     return loss_tot, a_nll_tot, a_cnt_tot, [hr.grad for hr in h_refs], W_p.grad
 
 
+def _clear_lex_meta_cache() -> None:
+    mc = getattr(LEX, "_META_CACHE", None)
+    if isinstance(mc, dict):
+        mc.clear()
+
+
 def test_part1_head_and_mtp(device: torch.device):
     is_cuda = (device.type == "cuda")
     act_dt = torch.bfloat16 if is_cuda else torch.float32
     V = 32768 if is_cuda else 2048
     loss_tol = 1e-2 if is_cuda else 1e-5
     grad_tol = 2e-2 if is_cuda else 1e-5
+    _live_surf: list[torch.Tensor] = []
 
     for D in LADDER_WIDTHS:
+        _clear_lex_meta_cache()
         surf_rows = _make_surface_rows(V, device)
+        _live_surf.append(surf_rows)
         gen = torch.Generator(device="cpu").manual_seed(1000 + D)
         W_raw = (torch.randn((V, D), generator=gen, dtype=torch.float32) * 0.04).to(device=device, dtype=act_dt)
         LEX.zero_non_owner_(W_raw, surf_rows)
@@ -272,6 +281,7 @@ def test_part1_head_and_mtp(device: torch.device):
                     0.12, 0.06, 8.0, mtp_ws, False,
                 )
                 assert torch.isfinite(l_inf) and torch.isfinite(l_mtp_inf)
+    _clear_lex_meta_cache()
 
 
 def test_part2_and_part3_interfaces(device: torch.device):
@@ -280,9 +290,12 @@ def test_part2_and_part3_interfaces(device: torch.device):
     act_dt = torch.bfloat16 if is_cuda else torch.float32
     V = 4096 if is_cuda else 1024
     tol = 2e-2 if is_cuda else 1e-5
+    _live_surf: list[torch.Tensor] = []
 
     for D in LADDER_WIDTHS:
+        _clear_lex_meta_cache()
         surf_rows = _make_surface_rows(V, device)
+        _live_surf.append(surf_rows)
         gen = torch.Generator(device="cpu").manual_seed(2000 + D)
         emb_w = (torch.randn((V, D), generator=gen, dtype=torch.float32) * 0.04).to(device=device, dtype=act_dt)
         LEX.zero_non_owner_(emb_w, surf_rows)
@@ -337,6 +350,7 @@ def test_part2_and_part3_interfaces(device: torch.device):
         assert float((z2.detach().float() - z2_r.detach()).norm() / z2_r.detach().norm().clamp(min=1e-8)) < tol
         assert float((z3.detach().float() - z3_r.detach()).norm() / z3_r.detach().norm().clamp(min=1e-8)) < tol
         assert float((h_in.grad.float() - h_ref.grad).norm() / h_ref.grad.norm().clamp(min=1e-8)) < tol
+    _clear_lex_meta_cache()
 
 
 def main():

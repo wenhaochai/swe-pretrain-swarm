@@ -16,10 +16,17 @@ import mtp_kernels as MK
 from train import ToolCallMTPAdapter
 
 
+def _clear_lex_meta_cache() -> None:
+    mc = getattr(LEX, "_META_CACHE", None)
+    if isinstance(mc, dict):
+        mc.clear()
+
+
 def _run_three_way_suite(device: torch.device, vocab: int, dtype: torch.dtype):
     V = int(vocab)
     eos_id = 3
     is_bf16 = (dtype == torch.bfloat16)
+    _live_surf_rows: list[torch.Tensor] = []
 
     for D, n_micro, micro, T, mtp_cap in [
         (512, 1, 2, 64, 32),
@@ -27,6 +34,7 @@ def _run_three_way_suite(device: torch.device, vocab: int, dtype: torch.dtype):
         (1024, 4, 1, 48, 64),
         (2048, 4, 1, 32, 64),
     ]:
+        _clear_lex_meta_cache()
         gen = torch.Generator(device="cpu").manual_seed(9000 + D)
         surf_rows_cpu = torch.arange(V, dtype=torch.long)[:, None].repeat(1, 3)
         surf_rows_cpu[(3 * V) // 4 :, :] = torch.randint(
@@ -36,6 +44,7 @@ def _run_three_way_suite(device: torch.device, vocab: int, dtype: torch.dtype):
             owners = torch.unique(surf_rows_cpu[:, c])
             surf_rows_cpu[owners, c] = owners
         surf_rows = surf_rows_cpu.to(device=device)
+        _live_surf_rows.append(surf_rows)
 
         phi_lut = torch.full((V,), -1, dtype=torch.long, device=device)
         phi_lut[10:20] = torch.arange(20, 30, dtype=torch.long, device=device)
@@ -361,6 +370,7 @@ def _run_three_way_suite(device: torch.device, vocab: int, dtype: torch.dtype):
             f"gW={gW_diff:.2e} gEmb={gEmb_diff:.2e} gh={gh_diff:.2e} gMTP={gmtp_diff:.2e}",
             flush=True,
         )
+    _clear_lex_meta_cache()
 
 
 def test_three_way_a7_e2e(device: torch.device | None = None):
@@ -377,6 +387,7 @@ def test_three_way_a7_e2e(device: torch.device | None = None):
             _run_three_way_suite(dev, vocab=1024, dtype=torch.float32)
             _run_three_way_suite(dev, vocab=32768, dtype=torch.bfloat16)
     finally:
+        _clear_lex_meta_cache()
         if torch.cuda.is_available():
             torch.backends.cuda.matmul.allow_tf32 = prev_tf32
 

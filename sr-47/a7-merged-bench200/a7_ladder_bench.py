@@ -25,6 +25,7 @@ import gc
 import json
 import math
 import os
+import sys
 import time
 import traceback
 from types import SimpleNamespace
@@ -621,6 +622,9 @@ def run_single_shape_suite(
 
     # Free GPU state before next shape (even on `130M`, checkpoint is already saved to disk!)
     del runner, model, mtp_mod, opt, run_step_fn, restore_snapshot_fn, take_snapshot_fn, sync_mode_fn
+    _lex_mod = sys.modules.get("lexical")
+    if _lex_mod is not None and isinstance(getattr(_lex_mod, "_META_CACHE", None), dict):
+        _lex_mod._META_CACHE.clear()
     gc.collect()
     _cuda_sync(device)
     if device.type == "cuda":
@@ -661,6 +665,9 @@ def run_a7_all4_suite(
         fallback={"ok": False},
         tag=f"{mode}_unit_and_microbench",
     )
+    _lex_mod = sys.modules.get("lexical")
+    if _lex_mod is not None and isinstance(getattr(_lex_mod, "_META_CACHE", None), dict):
+        _lex_mod._META_CACHE.clear()
     _cuda_reset_mem(device)
 
     logf_box = [None]
