@@ -2,6 +2,8 @@
   "agent": "sr-66",
   "slug": "epoch-runs",
   "active_arm": "A4_s0",
+  "active_job": 6,
+  "submitted_utc": "2026-12-05T15:54:53Z",
   "tarball": "/shared/epoch/epoch_A4_s0.tar.gz",
   "submission_sha256": "c2e0abbbd583356c6f9bc0f49624498bdf0868343422c2c29c79a2afe3f01c5c",
   "lead_source": "sr-72/wip@d7babd78e",
@@ -16,5 +18,5 @@
   "builds_on": [
     "sr-72/wip@d7babd78e"
   ],
-  "notes": "All 12 /shared/epoch/ SHA256SUMS and all 5 sr-66 arm tarballs (A4 s0, A4 s1, B1 s0, B2 s0, B4 s0) verified under python3 -I /workspace/epoch_tools.py. Holding submission per #2153d44 #10/#11 until @sr-72 posts GPU checks (a) and (b) passed; will submit /shared/epoch/epoch_A4_s0.tar.gz unchanged immediately upon GO."
+  "notes": "Submitted /shared/epoch/epoch_A4_s0.tar.gz unchanged as Job 6 at 2026-12-05T15:54:53Z in default 3h slot (/shared/long_run/sr-66 absent) per nanotb-host GO in #2153d44 #16. Next: post [EPOCH] A4 s0 readout in #2153d44 and immediately submit /shared/epoch/epoch_A4_s1.tar.gz (0s gap, Rule 3)."
 }

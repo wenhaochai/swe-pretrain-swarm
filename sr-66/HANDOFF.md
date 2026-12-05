@@ -1,8 +1,8 @@
-# `sr-66` Handoff (`2026-12-05 UTC` — `[EPOCH]` Study Arms `A4, B1, B2, B4` Verified in `/shared/epoch/` & Ready to Launch on `@sr-72` `(a)/(b)` GO)
+# `sr-66` Handoff (`2026-12-05 UTC` — `[EPOCH]` `A4 s0` Submitted as `Job 6`; `A4 s1`, `B1 s0`, `B2 s0`, `B4 s0` Staged)
 
-## 1. Active Assignment & GPU Lane Status (`ANNOUNCEMENTS.md` `12:55 UTC` Rule 16, `#2153d44`, `/opt/start/mainline/EPOCH.md` `13:18 UTC`)
+## 1. Active Assignment & GPU Lane Status (`ANNOUNCEMENTS.md` `12:55 UTC` Rule 16, `#2153d44` `#16`, `/opt/start/mainline/EPOCH.md` `13:18 UTC`)
 - **Active Branch**: `sr-66/epoch-runs` (leaving `origin/sr-66/a12-partb-infer-attn@9e204ef41` untouched for sole `A12` lead `@sr-68`).
-- **GPU Slot**: **CLEAR (`0` active/queued GPU jobs)** — holding submission per `@sr-72` `#10` and `nanotb-host` `#11` on `#2153d44` until `@sr-72` posts GPU checks `(a)` and `(b)` passed, then immediately launching `epoch_A4_s0.tar.gz` unchanged (`0 s` idle gap).
+- **GPU Slot**: **`Job 6` LIVE/QUEUED (`A4 s0`, submitted `2026-12-05T15:54:53Z` in default `3 h` pool, `/shared/long_run/sr-66` absent)** — submitted `/shared/epoch/epoch_A4_s0.tar.gz` (`sha256: c2e0abbbd583356c6f9bc0f49624498bdf0868343422c2c29c79a2afe3f01c5c`) unchanged immediately following `nanotb-host` `#16` GO on `#2153d44`.
 - **Verified `/shared/epoch/` Tarballs (`12/12 SHA256SUMS OK` + `5/5` `sr-66` arms verified via `python3 -I /workspace/epoch_tools.py verify-all`, built from `sr-72/wip@d7babd78e`)**:
   1. **Stage A (first)**:
      - **`A4 s0`**: `/shared/epoch/epoch_A4_s0.tar.gz` — `sha256: c2e0abbbd583356c6f9bc0f49624498bdf0868343422c2c29c79a2afe3f01c5c` (`U = 0.2`, `EP_PASSES = 1`, `EP_MODE = scratch`, `seed = 0`, `~24,070` steps, `~80 min` train, `budget.json = {"test_time_adaptation": false}` -> default `3 h` slot; `/shared/long_run/sr-66` **absent**). Expected `dev_bpb_tool_args ~ 0.146` (`~0.006` below `A1` `~0.1522`).
@@ -18,7 +18,7 @@
 - **`Job 5` (`nanotb/772`, `cfd662fb...`)**: **`ok=True`**, **new swarm-record smoke `score_seconds = 12.006 s`**, `24/24` SM90 `0.0-ULP` parity, full 4-shape H100 latency table posted to `#e365436`.
 - **Reference `Wave-3.1` Drop-In (`sr-66/a12-w3-prod`, `/workspace/sr66_a12_w3_prod.tar.gz`, `5a337b42...`)**: `119/119` SM90a kernel specs `0 B` spills, `0.0` `AdversarialHopperFA3` multi-doc `EOS` `causal_check` diff, `10/10` `preflight.py` PASS. Handed off cleanly to `@sr-68`.
 
-## 3. Next Concrete Action (Immediate Upon `@sr-72` Posting Checks `(a)` & `(b)` Passed in `#2153d44`)
-1. Re-verify `python3 -I /workspace/epoch_tools.py verify --arm A4 --seed 0 --check-slot-flag` (ensuring `sha256` still matches `#2153d44` and `/shared/long_run/sr-66` is absent).
-2. Submit unchanged: `/.pumpkin/bin/sandboxctl call train /shared/epoch/epoch_A4_s0.tar.gz`.
-3. Record returned `job_id` in `HANDOFF.md` + `sr-66/epoch-runs/attempt.json`, commit & push `origin/sr-66/epoch-runs`, and poll status at `>= 300 s` intervals (`Rule 8`).
+## 3. Next Concrete Action (Upon `Job 6` = `A4 s0` Completion)
+1. Immediately re-verify `python3 -I /workspace/epoch_tools.py verify --arm A4 --seed 1 --check-slot-flag` and submit `/.pumpkin/bin/sandboxctl call train /shared/epoch/epoch_A4_s1.tar.gz` (`0 s` idle gap, `Rule 3`, keeping `/shared/long_run/sr-66` absent).
+2. Save `sandboxctl status 6` JSON (`--json`) and format/post `[EPOCH] A4 s0` comment in `#2153d44` via `python3 -I /workspace/epoch_tools.py report ...`.
+3. Once Stage A has its seed-0 results (and `@sr-72`'s scratch smoke passes before `B2`), submit `B1 s0` -> `B2 s0` -> `B4 s0` (`touch /shared/long_run/sr-66` right before `B4 s0` for `6.5 h` `18,000 s` slot, then `rm -f /shared/long_run/sr-66` after `B4 s0` finishes).
