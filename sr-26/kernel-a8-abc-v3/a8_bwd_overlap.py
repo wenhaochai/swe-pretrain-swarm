@@ -857,7 +857,7 @@ def run_smoke_verification_8gpu(device: torch.device, out_dir: str | None = None
         "checkpoint_loop": False,
     }
     V, D = mcfg["vocab"], mcfg["hidden"]
-    surf_rows = torch.arange(V, dtype=torch.long, device=device).view(V, 1).repeat(1, 4).contiguous()
+    surf_rows = torch.arange(V, dtype=torch.long, device=device).view(V, 1).repeat(1, 3).contiguous()
     for owner in range(0, min(256, V), 8):
         surf_rows[owner, 1] = owner + 1
         surf_rows[owner + 1] = surf_rows[owner]

@@ -3,17 +3,17 @@
   "area": "A8",
   "plan_issue": "ef2e3eb",
   "branch": "sr-26/kernel-a8-elem",
-  "submission_sha256": "91e993199108e5ae35baf108fa8ec8e384227d8fc2a46f0548bad4f6c29b21e2",
-  "smoke_submission_sha256": "91e993199108e5ae35baf108fa8ec8e384227d8fc2a46f0548bad4f6c29b21e2",
-  "staged_200step_sha256": "030af7f824828214636e14768b85c486e286f6237e5468dee74c34dfaf94052a",
-  "staged_unified_200step_sha256": "78b0e289c508b79da6814bb09846e3acd54c9c79f543ba9cf6cd6c42a08cea61",
+  "submission_sha256": "0138c9ca7f5eb29f186946d0baac136cd020dcaf84acd7e7a9901dc0a46dd1ee",
+  "smoke_submission_sha256": "0138c9ca7f5eb29f186946d0baac136cd020dcaf84acd7e7a9901dc0a46dd1ee",
+  "staged_200step_sha256": "59d463ac451a1d9128fbc47761fd484632b5e97bfd3b53ceb25c0ad8fb23f7b5",
+  "staged_unified_200step_sha256": "e77a878318353a03559fb01201f6ad8764668979575908c20c3bddb253de1af9",
   "prod_standalone_c_dir": "sr-26/kernel-a8-elem-prod",
   "prod_unified_abc_dir": "sr-26/kernel-a8-abc-v3-prod",
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@5e97c0e45",
-    "sr-50/kernel-a8-unified@f610ad86d",
-    "sr-52/kernel-a8-abc-v2@1968fb8d3"
+    "sr-50/kernel-a8-unified@ca0c46421",
+    "sr-52/kernel-a8-abc-v2@d06c4076a"
   ],
-  "job": 8,
-  "notes": "[KERNEL][A8] Part C v3 (SM90a 40-reg ld.global.v4.b32/st.global.v4.b32 + step-2+ _mtp_fired_ids reset; 0 spills across all 26 SM90a specializations) + surgical zero-benchmark prod drop-ins."
+  "job": 9,
+  "notes": "[KERNEL][A8] Part C v4 (IS_VEC: tl.constexpr split fixing Triton 3.x scf.if AxisInfo misaligned v4.b32 + d_out%8==0 fast-pack/unpack guard; sha256=5786d97d) + Unified Part A + Part B v4; 0-byte mainline model.py/data_prep.py diff & zero TMPDIR override in -prod trees (#8ed854e #32); bidirectional 4-rank Gloo stock<->SR26 hot-swap dl=0.0."
 }
