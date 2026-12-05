@@ -138,12 +138,71 @@ def run_fp32_unit_tests(device: torch.device, rank: int = 0) -> dict:
             dout = torch.randn(N, D, generator=g, device=device, dtype=torch.float32)
             cu_seqlens = torch.tensor([0, 192, 512], dtype=torch.int32, device=device)
 
-            # Pure eager FP32 reference (`_IAR2` disabled + exact FP32 attention reference)
+            # 1a. Pure FP32 (`allow_tf32=False`, zero BF16 casts) `_pre`/`_post` forward+backward unit test
+            def _mlp_post_pure_fp32(mlp_in_f32, ln_w, wg, wu, wd, pm_sconv_w, s1, s2, s3, gcap, ucap, eps, pm_scale=None):
+                h = M.rms_norm_f32(mlp_in_f32, ln_w, eps).to(torch.float32)
+                return M._mlp_normed_and_sconv(h, wg, wu, wd, pm_sconv_w, s1, s2, s3, gcap, ucap, pm_scale)
+
+            def _dyn_sconv_pure_fp32(x, dyn_in, static_w3, w_proj, s1, s2, s3, num_heads):
+                N_c, C_c = x.shape
+                hd_c = C_c // num_heads
+                xf = x.float()
+                dyn_w = F.linear(dyn_in.float(), w_proj.float()).float().view(N_c, num_heads, 1, 4)
+                st_w = static_w3.squeeze(1).float().T.view(1, num_heads, hd_c, 4)
+                w = (st_w + dyn_w).permute(3, 0, 1, 2).reshape(4, N_c, C_c)
+                y = xf * w[0]
+                if N_c > 1:
+                    y = y + F.pad(xf[:-1] * s1, (0, 0, 1, 0)) * w[1]
+                if N_c > 2:
+                    y = y + F.pad(xf[:-2] * s2, (0, 0, 2, 0)) * w[2]
+                if N_c > 3:
+                    y = y + F.pad(xf[:-3] * s3, (0, 0, 3, 0)) * w[3]
+                return ((y + xf) * (1.0 / 3.0)).to(x.dtype)
+
             saved_iar2 = M._IAR2
             saved_triton = M._HAS_TRITON
+            saved_mlp_post = M._MLP_POST
+            saved_dyn_sconv = M.dynamic_sconv
+            saved_force_fp32 = inkling_ckpt.FORCE_FP32_MLP
+            M._HAS_TRITON = False
+            M._MLP_POST = _mlp_post_pure_fp32
+            M.dynamic_sconv = _dyn_sconv_pure_fp32
+            inkling_ckpt.FORCE_FP32_MLP = True
+            try:
+                M._IAR2 = None
+                m_ref.load_state_dict(ref_sd)
+                m_ref.zero_grad(set_to_none=True)
+                h0_fp32_ref = h0_base.detach().clone().requires_grad_(True)
+                out_fp32_ref, nbrs_fp32_ref = _run_layer_stack_fp32(m_ref.layers, h0_fp32_ref, cu_seqlens, cfg, use_ckpt=False)
+                ((out_fp32_ref * dout).sum() + sum(x.sum() * 0.01 for x in nbrs_fp32_ref)).backward()
+                dh0_fp32_ref = h0_fp32_ref.grad.detach().clone()
+                pg_fp32_ref = {n: p.grad.detach().clone() for n, p in m_ref.layers.named_parameters() if p.grad is not None}
+
+                M._IAR2 = saved_iar2
+                inkling_ckpt.set_mode("fused_split")
+                m_ref.load_state_dict(ref_sd)
+                m_ref.zero_grad(set_to_none=True)
+                h0_fp32_c = h0_base.detach().clone().requires_grad_(True)
+                out_fp32_c, nbrs_fp32_c = _run_layer_stack_fp32(m_ref.layers, h0_fp32_c, cu_seqlens, cfg, use_ckpt=True)
+                ((out_fp32_c * dout).sum() + sum(x.sum() * 0.01 for x in nbrs_fp32_c)).backward()
+                pure_fp32_fwd = _rel_rms(out_fp32_c, out_fp32_ref)
+                pure_fp32_dh = _rel_rms(h0_fp32_c.grad, dh0_fp32_ref)
+                pure_fp32_pg = max(_rel_rms(p.grad, pg_fp32_ref[n]) for n, p in m_ref.layers.named_parameters() if p.grad is not None)
+                assert pure_fp32_fwd < 5e-5 and pure_fp32_dh < 1e-4 and pure_fp32_pg < 2e-4, (
+                    f"Pure FP32 mismatch hd={hd_val}: fwd={pure_fp32_fwd}, dh={pure_fp32_dh}, pg={pure_fp32_pg}"
+                )
+            finally:
+                M._IAR2 = saved_iar2
+                M._HAS_TRITON = saved_triton
+                M._MLP_POST = saved_mlp_post
+                M.dynamic_sconv = saved_dyn_sconv
+                inkling_ckpt.FORCE_FP32_MLP = saved_force_fp32
+
+            # 1b. Exact `Block.forward` equivalence across `k0`, `fused_split`, `k2`, `legacy_split`
             M._IAR2 = None
             M._HAS_TRITON = False
             try:
+                m_ref.load_state_dict(ref_sd)
                 m_ref.zero_grad(set_to_none=True)
                 h0_ref = h0_base.detach().clone().requires_grad_(True)
                 out_ref, nbrs_ref = _run_layer_stack_fp32(m_ref.layers, h0_ref, cu_seqlens, cfg, use_ckpt=False)
@@ -161,7 +220,13 @@ def run_fp32_unit_tests(device: torch.device, rank: int = 0) -> dict:
 
             saved_triton2 = M._HAS_TRITON
             M._HAS_TRITON = False
-            mode_errs: dict = {}
+            mode_errs: dict = {
+                "pure_fp32_fused_split": {
+                    "fwd_rms": round(pure_fp32_fwd, 8),
+                    "dh_rms": round(pure_fp32_dh, 8),
+                    "pgrad_rms": round(pure_fp32_pg, 8),
+                }
+            }
             try:
                 out_k0_fp32 = None
                 for mname in ("k0", "fused_split", "k2", "legacy_split"):
