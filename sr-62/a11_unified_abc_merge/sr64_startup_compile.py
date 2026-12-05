@@ -206,8 +206,25 @@ def configure_inductor_post_import() -> None:
         pass
 
 
+def _target_allows_exec(path: str) -> bool:
+    """Return True iff the filesystem hosting `path` is NOT mounted `ST_NOEXEC`."""
+    if not path:
+        return False
+    probe = os.path.abspath(path)
+    while probe and not os.path.exists(probe):
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            break
+        probe = parent
+    try:
+        st_noexec = getattr(os, "ST_NOEXEC", 8)
+        return (os.statvfs(probe).f_flag & st_noexec) == 0
+    except OSError:
+        return False
+
+
 def seed_back_to_harness_cache(extra_src_dirs: list[str] | tuple[str, ...] | None = None) -> tuple[int, int]:
-    """Copy Rank 0's compiled Triton cubins (plus optional `A12` prewarm dirs) to judge's `TRITON_CACHE_DIR`."""
+    """Copy Rank 0's compiled Triton cubins (plus `.so` when target mount allows `exec`) to judge's `TRITON_CACHE_DIR`."""
     if not _ORIG_TRITON_CACHE_DIR:
         return 0, 0
     src_dirs: list[str] = []
@@ -221,14 +238,16 @@ def seed_back_to_harness_cache(extra_src_dirs: list[str] | tuple[str, ...] | Non
     total_f, total_b = 0, 0
     try:
         _makedirs_chmod(_ORIG_TRITON_CACHE_DIR, 0o755)
+        exts: tuple[str, ...] = (".cubin", ".hsaco", ".json", ".ptx", ".ttgir", ".ttir", ".llir", ".source")
+        if _target_allows_exec(_ORIG_TRITON_CACHE_DIR):
+            exts = exts + (".so",)
         for sd in src_dirs:
             if os.path.abspath(_ORIG_TRITON_CACHE_DIR) == os.path.abspath(sd):
                 continue
-            # Never copy `.so` (`cuda_utils.so`) onto judge's `noexec` FUSE/GPFS `_ORIG_TRITON_CACHE_DIR`.
             nf, nb = _hardlink_seed_tree(
                 sd,
                 _ORIG_TRITON_CACHE_DIR,
-                allowed_exts=(".cubin", ".hsaco", ".json", ".ptx", ".ttgir", ".ttir", ".llir", ".source"),
+                allowed_exts=exts,
             )
             total_f += nf
             total_b += nb
@@ -321,15 +340,13 @@ def _hardlink_seed_tree(
             ]
         rel = os.path.relpath(root, src_dir)
         target_root = dst_dir if rel == "." else os.path.join(dst_dir, rel)
-        abs_target_root = _makedirs_chmod(target_root, 0o755)
-        payload_files = [
-            fn for fn in cand_files
-            if not (fn.startswith("__grp__") and fn.endswith(".json"))
-        ]
-        grp_files = [
-            fn for fn in cand_files
-            if fn.startswith("__grp__") and fn.endswith(".json")
-        ]
+        abs_target_root = os.path.abspath(target_root)
+        _makedirs_chmod(target_root, 0o755)
+        # Seed payload files (`.cubin`, `.json`, `.ptx`, `.source`, ...) BEFORE `__grp__*.json` manifests,
+        # and rewrite `__grp__*.json` `child_paths` to `abs_target_root` so `FileCacheManager.get_group`
+        # still hits 100% warm in `nanotb.score` after `train.py`'s `/dev/shm` `atexit` cleanup.
+        payload_files = [fn for fn in cand_files if not (fn.startswith("__grp__") and fn.endswith(".json"))]
+        grp_files = [fn for fn in cand_files if fn.startswith("__grp__") and fn.endswith(".json")]
         for fn in payload_files:
             dp = os.path.join(target_root, fn)
             if os.path.exists(dp):
@@ -347,6 +364,11 @@ def _hardlink_seed_tree(
                     os.link(sp, tmp_dp)
                 except OSError:
                     shutil.copy2(sp, tmp_dp)
+                if fn.endswith(".so"):
+                    try:
+                        os.chmod(tmp_dp, 0o755)
+                    except OSError:
+                        pass
                 os.replace(tmp_dp, dp)
                 linked_files += 1
                 linked_bytes += st_sz
@@ -363,22 +385,22 @@ def _hardlink_seed_tree(
             sp = os.path.join(root, fn)
             tmp_dp = f"{dp}.seed_{pid}"
             try:
-                with open(sp, "r", encoding="utf-8") as fg:
-                    grp_data = json.load(fg)
-                cp_map = grp_data.get("child_paths")
-                if isinstance(cp_map, dict):
+                with open(sp, "r", encoding="utf-8") as gf:
+                    grp_data = json.load(gf)
+                cpaths = grp_data.get("child_paths")
+                if isinstance(cpaths, dict):
                     grp_data["child_paths"] = {
-                        k: os.path.join(abs_target_root, os.path.basename(v))
-                        for k, v in cp_map.items()
+                        c: os.path.join(abs_target_root, os.path.basename(p))
+                        for c, p in cpaths.items()
                     }
-                raw_json = json.dumps(grp_data).encode("utf-8")
+                raw_out = json.dumps(grp_data).encode("utf-8")
                 if os.path.exists(tmp_dp):
                     os.unlink(tmp_dp)
-                with open(tmp_dp, "wb") as fo:
-                    fo.write(raw_json)
+                with open(tmp_dp, "wb") as out_gf:
+                    out_gf.write(raw_out)
                 os.replace(tmp_dp, dp)
                 linked_files += 1
-                linked_bytes += len(raw_json)
+                linked_bytes += len(raw_out)
             except Exception:
                 try:
                     if os.path.exists(tmp_dp):
@@ -589,6 +611,15 @@ def preselect_gl_state_rank0(
         if not any(c[:3] == key_cfg for c in seen_cfgs):
             seen_cfgs.append((*key_cfg, bi))
 
+    accepts_cu_kw = False
+    try:
+        sig_params = inspect.signature(ia_mod.inkling_attn_fused).parameters
+        accepts_cu_kw = ("cu_seqlens" in sig_params) or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
+        )
+    except Exception:
+        accepts_cu_kw = False
+
     gen = torch.Generator(device=device).manual_seed(17) if device.type == "cuda" else torch.Generator().manual_seed(17)
     dt = torch.bfloat16 if device.type == "cuda" else torch.float32
     q = torch.randn((N, H, HD), generator=gen, device=device, dtype=dt, requires_grad=True)
@@ -598,17 +629,13 @@ def preselect_gl_state_rank0(
     sinks = torch.zeros((N, H), device=device, dtype=torch.float32, requires_grad=True)
     do = torch.randn((N, H, HD), generator=gen, device=device, dtype=dt)
 
-    try:
-        accepts_cu_mx = len(inspect.signature(ia_mod.inkling_attn_fused).parameters) >= 13
-    except Exception:
-        accepts_cu_mx = False
-
     for b_sl, b_win, r_ext, bi in seen_cfgs:
         blk = blocks[bi]
         p_w = blk.rel_proj.weight.detach().clone().requires_grad_(True)
-        if accepts_cu_mx:
+        if accepts_cu_kw:
             out = ia_mod.inkling_attn_fused(
-                q, k, v, r, p_w, sinks, doc_start, doc_end, b_sl, b_win, r_ext, cu_w, int(mx_w)
+                q, k, v, r, p_w, sinks, doc_start, doc_end, b_sl, b_win, r_ext,
+                cu_seqlens=cu_w, max_seqlen=int(mx_w),
             )
         else:
             out = ia_mod.inkling_attn_fused(q, k, v, r, p_w, sinks, doc_start, doc_end, b_sl, b_win, r_ext)
@@ -627,6 +654,25 @@ def preselect_gl_state_rank0(
         ia_mod._BOUNDS_DOC = None
     del q, k, v, r, sinks, do, cu_w, meta_w, doc_start, doc_end
     return export_gl_state_names(ia_mod)
+
+
+def _drain_opt_async(opt, device) -> None:
+    """Drain any async Area A9 (`sr27_comm_ag` / `sr36_zero1_adam`) side-stream AllGather/unpack before snapshot/restore."""
+    if opt is None:
+        return
+    if hasattr(opt, "finish_async_ag") and callable(opt.finish_async_ag):
+        opt.finish_async_ag()
+    ag_eng = getattr(opt, "_ag_engine", None)
+    if ag_eng is not None and hasattr(ag_eng, "finish_all") and callable(ag_eng.finish_all):
+        ag_eng.finish_all()
+    if getattr(opt, "use_zero1_adam", False):
+        z1 = getattr(opt, "zero1_adam", None)
+        if z1 is not None and hasattr(z1, "wait_all_gather") and callable(z1.wait_all_gather):
+            z1.wait_all_gather()
+    if device is not None and getattr(device, "type", None) == "cuda":
+        import torch
+
+        torch.cuda.synchronize(device)
 
 
 class GpuStateSnapshot:
@@ -768,6 +814,7 @@ def run_two_phase_compile_warmup(
     if inductor_cfg is not None and orig_threads is not None:
         inductor_cfg.compile_threads = opt_threads
 
+    _drain_opt_async(opt, device)
     snap = GpuStateSnapshot.capture(model, mtp_mod, device)
     warm_loader = loader_cls(stream, B, rank, world, 42 + int(seed), start_step=0, pin=(device.type == "cuda"))
     b_ids, b_cats = warm_loader.next(device)
@@ -842,6 +889,7 @@ def run_two_phase_compile_warmup(
             inductor_cfg.compile_threads = orig_threads
 
     del b_ids, b_cats
+    _drain_opt_async(opt, device)
     snap_on_gpu = snap.on_gpu
     snap.restore(model)
     del snap
@@ -925,6 +973,7 @@ def run_parallel_compile_warmup(
         if inductor_cfg is not None and orig_threads is not None:
             inductor_cfg.compile_threads = opt_threads
 
+        _drain_opt_async(opt, device)
         snap = GpuStateSnapshot.capture(model, mtp_mod, device)
         snap_on_gpu = snap.on_gpu
         try:
@@ -984,6 +1033,7 @@ def run_parallel_compile_warmup(
             if inductor_cfg is not None and orig_threads is not None:
                 inductor_cfg.compile_threads = orig_threads
 
+        _drain_opt_async(opt, device)
         snap.restore(model)
         del snap
         mtp_opt = make_mtp_opt_fn()

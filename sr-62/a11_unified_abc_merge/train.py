@@ -65,17 +65,11 @@ import inkling_static_sconv
 import lexical as LEX
 import model as M
 import optim_zero1 as OZ
-import sr62_a11_bench
 import sr62_a11_pipeline as A11
 import sr63_cuda_graphs as CG
-import test_a11_fp32
-import test_sr63_cuda_graphs
 
-# Production merge package: Unified Area A11 (Part A + Part B + Part C v7) with zero benchmark overhead.
-A11_BENCH_SHAPES_DEFAULT = os.environ.get("NANOTB_A11_BENCH_SHAPES", "")
-A11_BENCH_STEPS_DEFAULT = int(os.environ.get("NANOTB_A11_BENCH_STEPS", "200"))
+# Production merge package: Unified Area A11 (Part A + Part B + Part C v8) with zero benchmark overhead.
 A11_MAX_STEPS_DEFAULT = int(os.environ.get("NANOTB_MAX_STEPS", "0"))
-A11_RUN_VERIFY_DEFAULT = int(os.environ.get("NANOTB_A11_VERIFY", "0"))
 A11_CUDA_GRAPHS_CKPT_DEFAULT = int(os.environ.get("NANOTB_CUDA_GRAPHS_CKPT", "1"))
 
 LADDER_SHAPES = {
@@ -108,9 +102,9 @@ def parse():
     ap.add_argument("--micro", type=int, default=2)
     ap.add_argument("--act_ckpt", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
-    ap.add_argument("--cuda_graphs", type=int, default=1)
+    ap.add_argument("--a11_pipeline", type=int, default=int(os.environ.get("NANOTB_A11_PIPELINE", "1")))
+    ap.add_argument("--cuda_graphs", type=int, default=int(os.environ.get("NANOTB_CUDA_GRAPHS", "1")))
     ap.add_argument("--cuda_graphs_ckpt", type=int, default=A11_CUDA_GRAPHS_CKPT_DEFAULT)
-    ap.add_argument("--a11_verify", type=int, default=A11_RUN_VERIFY_DEFAULT)
     ap.add_argument("--ce_chunk", type=int, default=16384)
     ap.add_argument("--mtp_cap", type=int, default=3072)
     ap.add_argument("--log_every", type=int, default=50)
@@ -123,8 +117,6 @@ def parse():
     )
     ap.add_argument("--shape", default="", choices=["", "130m", "300m", "520m", "1_2b", "1.2b"])
     ap.add_argument("--max_steps", type=int, default=A11_MAX_STEPS_DEFAULT)
-    ap.add_argument("--a11_bench_shapes", default=A11_BENCH_SHAPES_DEFAULT)
-    ap.add_argument("--a11_bench_steps", type=int, default=A11_BENCH_STEPS_DEFAULT)
     return ap.parse_args()
 
 
@@ -484,72 +476,11 @@ def main():
             hard_wall_s = max(raw_budget_s, job_s - 600.0)
             wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
 
+        A11.ENABLED = bool(args.a11_pipeline)
+        A11.install_into_model(M)
         inkling_sconv.patch(M)
         inkling_static_sconv.patch(M)
         inkling_ckpt.patch(M)
-
-        if device.type == "cuda" and int(args.a11_verify):
-            def _do_verify():
-                t_ver0 = time.perf_counter()
-                test_a11_fp32.verify_gpu_quick(device)
-                cg_ver = test_sr63_cuda_graphs.verify_gpu_quick(device)
-                print(
-                    f"[a11_verify] PASS Part A+B+C fp32+bf16 fwd+bwd + CUDAGraph + bounds/far/loader ({time.perf_counter() - t_ver0:.2f}s) {cg_ver}",
-                    flush=True,
-                )
-
-            _run_rank0_checked(_do_verify, world=world, rank=rank, tag="a11_verify")
-
-        bench_records = []
-        bench_list = [s.strip() for s in str(args.a11_bench_shapes).split(",") if s.strip()]
-        if bench_list and device.type == "cuda" and (not is_smoke_lane) and T == 32768:
-            import types
-
-            t_hooks = types.SimpleNamespace(
-                apply_shape_preset=apply_shape_preset,
-                LADDER_SHAPES=LADDER_SHAPES,
-                build_model_config=build_model_config,
-                ToolCallMTPAdapter=ToolCallMTPAdapter,
-                InklingLoader=InklingLoader,
-                step_wsd_schedule=step_wsd_schedule,
-                compute_aux_schedules=compute_aux_schedules,
-            )
-            for sh_name in bench_list:
-                go_sh = torch.tensor(
-                    [1 if (rank == 0 and (time.perf_counter() - t_proc0) < (wall_stop_s - 180.0)) else 0],
-                    dtype=torch.int32,
-                    device=device,
-                )
-                if world > 1:
-                    dist.broadcast(go_sh, src=0)
-                if int(go_sh.item()) == 0:
-                    break
-                rec_b = sr62_a11_bench.run_shape_pair(
-                    t_hooks,
-                    sh_name,
-                    args,
-                    ctok,
-                    stream,
-                    phi_arr,
-                    canon_lut,
-                    device,
-                    rank,
-                    world,
-                    cpu_pg,
-                    n_steps=int(args.a11_bench_steps),
-                    warmup_timed=20,
-                    t_proc0=t_proc0,
-                    wall_stop_s=wall_stop_s - 150.0,
-                )
-                bench_records.append(rec_b)
-
-            def _save_bench_json():
-                os.makedirs(args.out, exist_ok=True)
-                with open(os.path.join(args.out, "a11_bench.json"), "w", encoding="utf-8") as fb:
-                    json.dump(bench_records, fb, indent=2)
-
-            _run_rank0_checked(_save_bench_json, world=world, rank=rank, tag="save_a11_bench")
-            torch._dynamo.reset()
 
         size_tag = str(args.shape).strip().lower().replace(".", "_") if args.shape else "130m"
         kernel_set = M.configure_kernel_set(args.kernel_set, size=size_tag)
@@ -591,6 +522,7 @@ def main():
             else:
                 inkling_static_sconv.BWD_IMPL.clear()
         if args.compile and device.type == "cuda":
+            CG.prepare_compile_cache(64)
             M.compile_blocks()
             OZ.compile_optim_helpers()
 
@@ -955,10 +887,10 @@ def main():
                 sample_ids_1d=sample_ids_2d.reshape(-1),
                 sample_cu=sample_cu_mx,
             )
-            cg_segments = len(cg_eng.segments)
+            cg_segments = len(cg_eng.segments) if cg_eng is not None else 0
             opt.zero_grads()
             torch.cuda.reset_peak_memory_stats(device)
-            cg_capture_s = round(time.perf_counter() - t_cg0, 2)
+            cg_capture_s = round(time.perf_counter() - t_cg0, 2) if cg_eng is not None else 0.0
         del sample_ids_2d
 
         # Deterministic per-rank training RNG (`train_ot_ink.py` exact seed formula)
@@ -981,7 +913,7 @@ def main():
                 "prep": {k: v for k, v in prep_info.items() if k != "tmp_dir"},
                 "compile_s": compile_s,
                 "compile_stats": compile_stats,
-                "cuda_graphs": int(bool(args.cuda_graphs and device.type == "cuda")),
+                "cuda_graphs": int(bool(cg_segments > 0)),
                 "cg_capture_s": cg_capture_s,
                 "cg_segments": cg_segments,
                 "start_to_clock_s": start_to_clock_s,
@@ -1145,34 +1077,6 @@ def main():
             elif os.environ.get("NANOTB_A12_PREWARM_DIR"):
                 _extra_tc = [os.environ["NANOTB_A12_PREWARM_DIR"]]
             SC.seed_back_to_harness_cache(extra_src_dirs=_extra_tc or None)
-            for _rb in bench_records:
-                print(
-                    "A11_SUMMARY "
-                    + json.dumps(
-                        {
-                            "shape": _rb["shape"],
-                            "proto": _rb["protocol"],
-                            "steps": _rb["steps_compared"],
-                            "stock_ms": _rb["stock_median_ms"],
-                            "cand_ms": _rb["cand_median_ms"],
-                            "stock_arms": _rb["stock_arm_medians_ms"],
-                            "cand_arms": _rb["cand_arm_medians_ms"],
-                            "delta_ms": _rb["delta_ms"],
-                            "speedup_x": _rb["speedup_x"],
-                            "mem_gb": [_rb["stock_peak_mem_gb"], _rb["cand_peak_mem_gb"]],
-                            "dL1": round(_rb["step1_abs_dloss"], 6),
-                            "dLmax": round(_rb["max_abs_dloss"], 6),
-                            "dLend": round(_rb["final_abs_dloss"], 6),
-                            "self_max": [_rb["base_self_max_dloss"], _rb["cand_self_max_dloss"]],
-                            "resume_dL": round(_rb["resume_switch_abs_dloss"], 6),
-                            "ckpt_ok": _rb["ckpt_keys_match"],
-                            "cache": _rb["cand_cache_stats"],
-                            "partc": _rb.get("partc_compile_stats"),
-                            "cg_s": _rb["cg_capture_s"],
-                        }
-                    ),
-                    flush=True,
-                )
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
         if loader is not None:
             loader.stop()

@@ -13,8 +13,12 @@ import torch
 import torch.nn as nn
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-if HERE not in sys.path:
-    sys.path.insert(0, HERE)
+_SUB_DIR = os.environ.get("A11_SUBMISSION_DIR") or (
+    HERE if os.path.isfile(os.path.join(HERE, "model.py")) else os.path.join(os.path.dirname(HERE), "a11_unified_abc_merge")
+)
+for _p in (_SUB_DIR, HERE):
+    if _p and os.path.isdir(_p) and _p not in sys.path:
+        sys.path.insert(0, _p)
 
 import inkling_attn_fused as IAF
 import inkling_ckpt
@@ -830,21 +834,27 @@ def test_v7_zerocopy_a3_a9_a10_sac_cpu() -> None:
         assert "z1_zero" in events
 
         ids_1d, cu, mx = _sample_varlen_batch(2, 128, cfg["vocab"], cfg["eos_id"], seed=702, device=device)
-        # Also verify `A11` preseed path respects `FAR_INPLACE=True` (skips `("far", rel_ext)`) and passes `max_seqlen`
+        # Verify both A3 `FAR_INPLACE=True` paths:
+        # 1) Without `_a11_preseed` (e.g. non-preseeded `cu`), `meta[8]` carries `int(mx)`.
+        meta_nopre = eng.meta_engine.refresh((cu, mx))
+        assert meta_nopre[8] == int(mx)
+        # 2) With `_a11_preseed`, `("far", rel_ext)` is skipped AND `meta[8]` is `None` so A3 `_far_desc`
+        #    reads `cu_seqlens._a11_preseed` (`far_mx`, `tot`, `far_misses == 0`).
         import sr62_a11_pipeline as A11P
         cu_pre, mx_pre = A11P.build_preseed_cu_gpu(
             ids_1d.view(2, 128), eos_id=cfg["eos_id"], window=cfg["sliding_window_size"], rel_ext=cfg["rel_extent"]
         )
+        assert cu_pre._a11_preseed["mx"] == int(mx_pre)
         meta_chk = eng.meta_engine.refresh(cu_pre, max_seqlen=mx_pre)
         assert ("far", cfg["rel_extent"]) not in CG._IAF._BOUNDS_CACHE
-        assert meta_chk[8] == int(mx_pre)
+        assert meta_chk[8] is None
 
         h_ref = m_ref.hidden(ids_1d, cu, mx)
         events.clear()
         seen_mx.clear()
         h_cg = m_cg.hidden(ids_1d, cu_pre, mx_pre)
         assert events[:2] == ["z1_wait", "ag_wait_muon"] and events[-1] == "ag_finish_all"
-        assert all(v == int(mx_pre) for v in seen_mx) and len(seen_mx) == 2
+        assert seen_mx == [None, None]
         assert float((h_ref - h_cg).abs().max().item()) <= 1e-5
 
         up = torch.randn((N_micro, cfg["hidden"]), dtype=torch.float32) * 0.05
@@ -866,6 +876,299 @@ def test_v7_zerocopy_a3_a9_a10_sac_cpu() -> None:
             delattr(inkling_ckpt, "_resolve_plan")
 
 
+def test_stripped_sac_full_ckpt_graceful_skip_cpu() -> None:
+    """Verify `@nanotb-host` stripped fixed-mode `sac_full` `inkling_ckpt` (`#aad67c1 #33` item 5: no `_pre`/`_post`/`STATS`)
+    gracefully skips CUDA Graph pool allocation (`install_graphed_trunk -> None`, `M.USE_CUDA_GRAPHS == False`) and runs
+    `Part A` (`_a11_preseed`) + `Inkling2Mini.hidden` fwd+bwd + bidirectional hot-swap with `0.0` diff."""
+    import types
+    import sr62_a11_pipeline as A11P
+
+    device = torch.device("cpu")
+    cfg = _make_test_cfg(layers=6, hidden=64, inter=96, heads=4, kv_heads=2, head_dim=32, act_ckpt=True)
+    torch.manual_seed(911)
+    m_base = M.Inkling2Mini(cfg).to(device=device, dtype=torch.float32)
+    m_base.init_weights(seed=911)
+    m_strip = copy.deepcopy(m_base)
+    opt_base = OZ.ShardedInklingMuonH(m_base, rank=0, world=1)
+    opt_strip = OZ.ShardedInklingMuonH(m_strip, rank=0, world=1)
+
+    stripped_ickpt = types.ModuleType("stripped_inkling_ckpt")
+
+    def _stripped_sac_full_checkpoint(blk, h, nbs, msg, meta, use_reentrant=False, preserve_rng_state=False):
+        return blk(h, nbs, msg, meta)
+
+    stripped_ickpt.checkpoint = _stripped_sac_full_checkpoint
+
+    old_ickpt = CG._ICKPT
+    old_sac = CG._SR43_SAC
+    old_grad_ckpt = M.grad_ckpt
+    try:
+        CG._ICKPT = stripped_ickpt
+        CG._SR43_SAC = None
+        M.grad_ckpt = _stripped_sac_full_checkpoint
+        ids_1d, cu, mx = _sample_varlen_batch(2, 64, cfg["vocab"], cfg["eos_id"], seed=912, device=device)
+        cu_pre, mx_pre = A11P.build_preseed_cu_gpu(
+            ids_1d.view(2, 64), eos_id=cfg["eos_id"], window=cfg["sliding_window_size"], rel_ext=cfg["rel_extent"]
+        )
+        eng = CG.install_graphed_trunk(
+            M, m_strip, opt_strip, N_micro=128, eos_id=cfg["eos_id"],
+            sample_ids_1d=ids_1d, sample_cu=(cu_pre, mx_pre), warmup_iters=1, _dryrun_cpu_capture=True,
+        )
+        assert eng is None
+        assert M.USE_CUDA_GRAPHS is False
+        assert getattr(m_strip, "_cuda_graph_engine", None) is None
+
+        h_base = m_base.hidden(ids_1d, cu, mx)
+        h_strip = m_strip.hidden(ids_1d, cu_pre, mx_pre)
+        assert float((h_base - h_strip).abs().max().item()) == 0.0
+
+        up = torch.randn_like(h_base) * 0.05
+        (h_base * up).sum().backward()
+        (h_strip * up).sum().backward()
+        for (nm, p1), (_, p2) in zip(m_base.named_parameters(), m_strip.named_parameters()):
+            if p1.grad is not None and p2.grad is not None:
+                assert float((p1.grad - p2.grad).abs().max().item()) == 0.0, f"stripped sac_full grad diff on {nm}"
+    finally:
+        CG._ICKPT = old_ickpt
+        CG._SR43_SAC = old_sac
+        M.grad_ckpt = old_grad_ckpt
+
+
+def test_zero_edit_stock_model_dispatch_cpu() -> None:
+    """Verify Mode A zero-`model.py`-edit contract: `install_graphed_trunk` binds `model.hidden`
+    directly on an unmodified stock `Inkling2Mini` (whose `hidden` method has NO `_cuda_graph_engine`
+    lookup and NO `prebuilt_meta` kwarg), routes training `N == N_micro` calls through `engine.run_hidden`,
+    falls back cleanly for `inference_mode()`, `eval()`, `num_passes != 1`, or `N != N_micro` (even when
+    `prebuilt_meta` is passed!), and restores `"hidden" not in model.__dict__` on `uninstall_graphed_trunk`."""
+    device = torch.device("cpu")
+    cfg = _make_test_cfg(layers=6, hidden=64, inter=96, heads=4, kv_heads=2, head_dim=64, act_ckpt=False, seq_len=128)
+    N_micro = 2 * 128
+
+    class _ZeroEditStockInkling(M.Inkling2Mini):
+        def hidden(self, ids: torch.Tensor, cu_seqlens: torch.Tensor, max_seqlen: int = 0, num_passes=None):
+            if isinstance(cu_seqlens, tuple):
+                cu_seqlens, max_seqlen = cu_seqlens
+            return super().hidden(ids, cu_seqlens, max_seqlen, num_passes=num_passes)
+
+    m_ref = _ZeroEditStockInkling(cfg).to(device=device, dtype=torch.float32)
+    m_ref.init_weights(seed=101)
+    m_cg = _ZeroEditStockInkling(cfg).to(device=device, dtype=torch.float32)
+    m_cg.init_weights(seed=101)
+    opt_ref = OZ.ShardedInklingMuonH(m_ref, rank=0, world=1, horizon_b2=True, mom_warm_steps=10)
+    opt_cg = OZ.ShardedInklingMuonH(m_cg, rank=0, world=1, horizon_b2=True, mom_warm_steps=10)
+
+    assert "hidden" not in m_cg.__dict__
+    s_ids, s_cu, _ = _sample_varlen_batch(2, 128, cfg["vocab"], cfg["eos_id"], seed=1001, device=device)
+    eng = CG.install_graphed_trunk(
+        M, m_cg, opt_cg, N_micro=N_micro, eos_id=cfg["eos_id"],
+        sample_ids_1d=s_ids, sample_cu=(s_cu, 128), warmup_iters=1, _dryrun_cpu_capture=True,
+    )
+    assert eng is not None
+    assert "hidden" in m_cg.__dict__
+
+    run_calls = [0]
+    orig_run_hidden = eng.run_hidden
+
+    def _counted_run_hidden(*a, **kw):
+        run_calls[0] += 1
+        return orig_run_hidden(*a, **kw)
+
+    eng.run_hidden = _counted_run_hidden
+
+    ids_1, cu_1, mx_1 = _sample_varlen_batch(2, 128, cfg["vocab"], cfg["eos_id"], seed=1002, device=device)
+    g_out = torch.randn(N_micro, cfg["hidden"], dtype=torch.float32, device=device)
+    opt_ref.zero_grads()
+    opt_cg.zero_grads()
+    h_ref = m_ref.hidden(ids_1, (cu_1, mx_1))
+    h_cg = m_cg.hidden(ids_1, (cu_1, mx_1))
+    assert run_calls[0] == 1, f"Expected 1 graphed dispatch via bound m_cg.hidden, got {run_calls[0]}"
+    assert torch.equal(h_ref, h_cg), f"Zero-edit stock model h mismatch: {(h_ref - h_cg).abs().max().item()}"
+    (h_ref * g_out).sum().backward()
+    (h_cg * g_out).sum().backward()
+    for p_r, p_c in zip(m_ref.parameters(), m_cg.parameters()):
+        if p_r.grad is not None:
+            assert torch.allclose(p_r.grad, p_c.grad, atol=1e-6, rtol=1e-6)
+
+    m_ref.eval()
+    m_cg.eval()
+    ids_ev, cu_ev, mx_ev = _sample_varlen_batch(1, 64, cfg["vocab"], cfg["eos_id"], seed=1003, device=device)
+    with torch.inference_mode():
+        dummy_pre = M.build_doc_meta(cu_ev, ids_ev.numel(), cfg["log_scaling_n_floor"], cfg["log_scaling_alpha"])
+        h_ev_ref = m_ref.hidden(ids_ev, cu_ev, mx_ev)
+        h_ev_cg = m_cg.hidden(ids_ev, cu_ev, mx_ev, prebuilt_meta=dummy_pre)
+        l_ref = M._M(m_ref, None, device, cfg["seq_len"]).logits(ids_ev.view(1, 64))
+        l_cg = M._M(m_cg, None, device, cfg["seq_len"]).logits(ids_ev.view(1, 64))
+    assert run_calls[0] == 1, "Expected inference_mode() eval call to bypass graphed trunk"
+    assert torch.equal(h_ev_ref, h_ev_cg) and torch.equal(l_ref, l_cg)
+    m_cg.train()
+
+    CG.uninstall_graphed_trunk(m_cg, opt_cg)
+    assert "hidden" not in m_cg.__dict__, "Expected instance 'hidden' removed on uninstall_graphed_trunk"
+    assert getattr(m_cg, "_cuda_graph_engine", None) is None
+
+
+def test_stripped_host_sac_full_compat_cpu() -> None:
+    """Verify `@nanotb-host` stripped fixed-mode `sac_full` port (`w7880`/`w8502`, `#aad67c1 #33` item 5):
+    `_ICKPT` / `sr43_sac_ckpt` omits `_resolve_plan`, `dispatch_block`, `sac_full_attn_pre`, and `sac_full_attn_post`,
+    keeping ONLY `sac_full_block` + `(_sac_attn_post_and_residual, _sac_mlp_norm, _sac_mlp_sac_mm_exec)` (both with
+    and without `save_sc` kwargs, and both in `inkling_ckpt` and `sr43_sac_ckpt`). `GraphedTrunkEngine` must execute
+    zero `_torch_ckpt` replays across sliding and full-attention layers and match eager `sac_full` bit-for-bit."""
+    import sys as _sys
+    import types as _types
+
+    assert "sr43_sac_ckpt" in CG._full_block_pre.__code__.co_consts
+    assert "sr43_sac_ckpt" in CG._full_block_post.__code__.co_consts
+
+    device = torch.device("cpu")
+    cfg = _make_test_cfg(layers=8, hidden=64, inter=96, heads=4, kv_heads=2, head_dim=64, act_ckpt=True, seq_len=128)
+    N_micro = 2 * 128
+
+    for place_in_ickpt in (False, True):
+        for fixed_no_savesc_kw in (False, True):
+            m_ref = M.Inkling2Mini(cfg).to(device=device, dtype=torch.float32)
+            m_ref.init_weights(seed=121)
+            m_cg = M.Inkling2Mini(cfg).to(device=device, dtype=torch.float32)
+            m_cg.init_weights(seed=121)
+            opt_ref = OZ.ShardedInklingMuonH(m_ref, rank=0, world=1, horizon_b2=True, mom_warm_steps=10)
+            opt_cg = OZ.ShardedInklingMuonH(m_cg, rank=0, world=1, horizon_b2=True, mom_warm_steps=10)
+
+            counts = {"sfb": 0, "apar": 0, "mnorm": 0, "smm": 0, "torch_ckpt": 0}
+
+            def _apar_body(M_mod, blk, attn_out, q_in, h, nbs, same1, same2, same3, dtype, _fused):
+                counts["apar"] += 1
+                a_f32 = M_mod._ATTN_POST(
+                    attn_out, q_in, blk.o_gate_proj.weight, blk.o_proj.weight,
+                    blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale,
+                )
+                if blk.is_block_boundary:
+                    nbr = M_mod.unweighted_rms_norm_f32(h, blk.eps).to(dtype)
+                    mlp_blocks = [*nbs, nbr]
+                    res = a_f32
+                else:
+                    nbr = None
+                    mlp_blocks = nbs
+                    res = h.float() + a_f32
+                return res, mlp_blocks, nbr
+
+            if fixed_no_savesc_kw:
+                def _apar(M_mod, blk, attn_out, q_in, h, nbs, same1, same2, same3, dtype, fused):
+                    return _apar_body(M_mod, blk, attn_out, q_in, h, nbs, same1, same2, same3, dtype, fused)
+
+                def _smm(M_mod, blk, m_h, residual, same1, same2, same3, dtype):
+                    counts["smm"] += 1
+                    m_f32 = M_mod._MLP_POST_NORMED(
+                        m_h, blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
+                        blk.post_mlp_sconv, same1, same2, same3, blk.gate_cap, blk.up_cap, blk.post_mlp_scale,
+                    )
+                    return (residual + m_f32).to(dtype)
+            else:
+                def _apar(M_mod, blk, attn_out, q_in, h, nbs, same1, same2, same3, dtype, fused, save_sc=True):
+                    assert save_sc is True
+                    return _apar_body(M_mod, blk, attn_out, q_in, h, nbs, same1, same2, same3, dtype, fused)
+
+                def _smm(M_mod, blk, m_h, residual, same1, same2, same3, dtype, save_sc=True):
+                    assert save_sc is True
+                    counts["smm"] += 1
+                    m_f32 = M_mod._MLP_POST_NORMED(
+                        m_h, blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
+                        blk.post_mlp_sconv, same1, same2, same3, blk.gate_cap, blk.up_cap, blk.post_mlp_scale,
+                    )
+                    return (residual + m_f32).to(dtype)
+
+            def _mnorm(M_mod, blk, mlp_blocks, residual, _msg, dtype, _fused):
+                counts["mnorm"] += 1
+                if blk.mlp_res_query is None:
+                    m_in = residual.to(dtype)
+                else:
+                    m_in = M_mod._BLOCK_AR(mlp_blocks, residual, blk.mlp_res_query, blk.eps)
+                return M_mod.rms_norm_f32(m_in, blk.post_attention_layernorm, blk.eps).to(dtype)
+
+            def _sfb(M_mod, blk, h, nbs, msg, meta):
+                counts["sfb"] += 1
+                _, _, _, same1, same2, same3, _, _, _ = meta
+                dtype = h.dtype
+                fused = M_mod._fused_ar(h)
+                q, k, v, rel, sk, q_in = inkling_ckpt._pre(M_mod, blk, h, nbs, msg, meta)
+                ao = inkling_ckpt._attn(M_mod, blk, q, k, v, rel, sk, meta)
+                res, mlp_blocks, nbr = _apar(M_mod, blk, ao, q_in, h, nbs, same1, same2, same3, dtype, fused)
+                m_h = _mnorm(M_mod, blk, mlp_blocks, res, msg, dtype, fused)
+                out = _smm(M_mod, blk, m_h, res, same1, same2, same3, dtype)
+                return out, nbr
+
+            orig_grad_ckpt = M.grad_ckpt
+            orig_cg_tckpt = CG._torch_ckpt
+            old_sac_mod = _sys.modules.get("sr43_sac_ckpt")
+
+            def _forbid_tckpt(fn, *a, **kw):
+                counts["torch_ckpt"] += 1
+                return orig_cg_tckpt(fn, *a, **kw)
+
+            CG._torch_ckpt = _forbid_tckpt
+            if place_in_ickpt:
+                _sys.modules.pop("sr43_sac_ckpt", None)
+                target_mod = inkling_ckpt
+            else:
+                target_mod = _types.ModuleType("sr43_sac_ckpt")
+                _sys.modules["sr43_sac_ckpt"] = target_mod
+            target_mod.sac_full_block = _sfb
+            target_mod._sac_attn_post_and_residual = _apar
+            target_mod._sac_mlp_norm = _mnorm
+            target_mod._sac_mlp_sac_mm_exec = _smm
+            M.grad_ckpt = (
+                lambda fn, *a, **kw: _sfb(M, fn, *a)
+                if isinstance(fn, M.Block) and not kw
+                else orig_grad_ckpt(fn, *a, **kw)
+            )
+            try:
+                assert not hasattr(inkling_ckpt, "_resolve_plan")
+                assert not hasattr(inkling_ckpt, "dispatch_block")
+                s_ids, s_cu, _ = _sample_varlen_batch(2, 128, cfg["vocab"], cfg["eos_id"], seed=1201, device=device)
+                eng = CG.install_graphed_trunk(
+                    M, m_cg, opt_cg, N_micro=N_micro, eos_id=cfg["eos_id"],
+                    sample_ids_1d=s_ids, sample_cu=s_cu, warmup_iters=1, _dryrun_cpu_capture=True,
+                )
+                assert eng is not None
+                assert getattr(M, "_SR63_GRAPHED_ACTIVE", False) is True
+                assert counts["torch_ckpt"] == 0, f"Expected 0 _torch_ckpt calls during capture, got {counts['torch_ckpt']}"
+
+                ids_1, cu_1, mx_1 = _sample_varlen_batch(2, 128, cfg["vocab"], cfg["eos_id"], seed=1202, device=device)
+                g_out = torch.randn(N_micro, cfg["hidden"], dtype=torch.float32, device=device)
+                opt_ref.zero_grads()
+                opt_cg.zero_grads()
+                h_ref = m_ref.hidden(ids_1, cu_1, mx_1)
+                counts["sfb"] = counts["apar"] = counts["mnorm"] = counts["smm"] = 0
+                h_cg = m_cg.hidden(ids_1, cu_1, mx_1)
+                assert counts["torch_ckpt"] == 0, f"Expected 0 _torch_ckpt calls on replay, got {counts['torch_ckpt']}"
+                n_full = len(eng.full_indices)
+                n_slide = len(m_cg.layers) - n_full
+                assert counts["sfb"] == n_slide, f"Expected {n_slide} sliding sac_full_block calls, got {counts['sfb']}"
+                assert counts["apar"] == len(m_cg.layers), f"Expected {len(m_cg.layers)} _apar calls, got {counts['apar']}"
+                assert torch.equal(h_ref, h_cg), f"Stripped sac_full h mismatch: {(h_ref - h_cg).abs().max().item()}"
+                (h_ref * g_out).sum().backward()
+                (h_cg * g_out).sum().backward()
+                for p_r, p_c in zip(m_ref.parameters(), m_cg.parameters()):
+                    if p_r.grad is not None:
+                        assert torch.allclose(p_r.grad, p_c.grad, atol=1e-6, rtol=1e-6)
+                CG.uninstall_graphed_trunk(m_cg, opt_cg)
+                assert getattr(M, "_SR63_GRAPHED_ACTIVE", True) is False
+            finally:
+                CG._torch_ckpt = orig_cg_tckpt
+                M.grad_ckpt = orig_grad_ckpt
+                if place_in_ickpt:
+                    for attr in (
+                        "sac_full_block",
+                        "_sac_attn_post_and_residual",
+                        "_sac_mlp_norm",
+                        "_sac_mlp_sac_mm_exec",
+                    ):
+                        if hasattr(inkling_ckpt, attr):
+                            delattr(inkling_ckpt, attr)
+                if old_sac_mod is None:
+                    _sys.modules.pop("sr43_sac_ckpt", None)
+                else:
+                    _sys.modules["sr43_sac_ckpt"] = old_sac_mod
+
+
 if __name__ == "__main__":
     test_static_trunk_meta_bit_exact(torch.device("cpu"))
     print("[PASS] test_static_trunk_meta_bit_exact (CPU, 0.0 ULP + 9-slice preseed)")
@@ -879,6 +1182,12 @@ if __name__ == "__main__":
     print("[PASS] test_a5_a6_and_tuple_cu_compat_cpu (Area A5 _SR37/_G8_LIVE + Area A6 _A6_MLP cache refresh + tuple sample_cu)")
     test_v7_zerocopy_a3_a9_a10_sac_cpu()
     print("[PASS] test_v7_zerocopy_a3_a9_a10_sac_cpu (v7 zero-copy static_inputs + A3 FAR_INPLACE/max_seqlen + A9 ZeRO-1/Head-Last + A10 SAC)")
+    test_stripped_sac_full_ckpt_graceful_skip_cpu()
+    print("[PASS] test_stripped_sac_full_ckpt_graceful_skip_cpu (Opaque checkpoint auto-skip + 0.0 diff)")
+    test_zero_edit_stock_model_dispatch_cpu()
+    print("[PASS] test_zero_edit_stock_model_dispatch_cpu (0-byte-diff stock model.py instance binding + inference_mode + clean uninstall)")
+    test_stripped_host_sac_full_compat_cpu()
+    print("[PASS] test_stripped_host_sac_full_compat_cpu (Host #aad67c1 #33 stripped w7880/w8502 sac_full zero-replay 0.0-ULP parity)")
     if torch.cuda.is_available():
         res = verify_gpu_quick(torch.device("cuda", 0))
         print("[PASS] verify_gpu_quick:", res)

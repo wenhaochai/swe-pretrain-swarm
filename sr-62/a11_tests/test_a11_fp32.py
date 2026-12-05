@@ -29,8 +29,12 @@ import numpy as np
 import torch
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-if _HERE not in sys.path:
-    sys.path.insert(0, _HERE)
+_SUB_DIR = os.environ.get("A11_SUBMISSION_DIR") or (
+    _HERE if os.path.isfile(os.path.join(_HERE, "model.py")) else os.path.join(os.path.dirname(_HERE), "a11_unified_abc_merge")
+)
+for _p in (_SUB_DIR, _HERE):
+    if _p and os.path.isdir(_p) and _p not in sys.path:
+        sys.path.insert(0, _p)
 
 import inkling_attn_fused as IAF
 import model as M
@@ -538,6 +542,133 @@ def verify_abc_static_meta_preseed(device: torch.device):
         fast_ld.stop()
 
 
+def verify_zero_edit_stock_model_and_iaf(device: torch.device):
+    """Verify `A11.install_into_model(stock_M)` works with 0-byte diff on stock `v1_130m/model.py`
+    and stock `inkling_attn_fused.py` (no `preseed_bounds_cache`, no `_build_doc_meta_ref`, no `model.py` edits)."""
+    import importlib.util
+    import types
+
+    stock_model_path = "/opt/start/mainline/v1_130m/model.py"
+    if not os.path.isfile(stock_model_path):
+        return
+
+    # Construct a stock-shaped `inkling_attn_fused` proxy without `preseed_bounds_cache` or `CACHE_STATS`
+    stock_iaf = types.ModuleType("stock_iaf_zero_edit")
+    for k, v in IAF.__dict__.items():
+        if k not in ("preseed_bounds_cache", "CACHE_STATS"):
+            setattr(stock_iaf, k, v)
+    stock_iaf._BOUNDS_CACHE = {}
+    stock_iaf._BOUNDS_OWNER = (None, None, -1, -1)
+
+    def _stock_ensure_owner(doc_start, doc_end):
+        if doc_start.is_inference() or doc_end.is_inference():
+            ver_s = ver_e = -2
+        else:
+            ver_s = doc_start._version
+            ver_e = doc_end._version
+        ow = stock_iaf._BOUNDS_OWNER
+        if ow[0] is not doc_start or ow[1] is not doc_end or ow[2] != ver_s or ow[3] != ver_e:
+            stock_iaf._BOUNDS_CACHE.clear()
+            stock_iaf._BOUNDS_OWNER = (doc_start, doc_end, ver_s, ver_e)
+
+    stock_iaf._ensure_bounds_owner = _stock_ensure_owner
+    assert not hasattr(stock_iaf, "preseed_bounds_cache")
+
+    spec = importlib.util.spec_from_file_location("_stock_v1_model_zero_edit", stock_model_path)
+    assert spec is not None and spec.loader is not None
+    stock_M = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(stock_M)
+    stock_M.inkling_attn_fused = stock_iaf
+    assert not hasattr(stock_M, "_build_doc_meta_ref")
+
+    orig_bdm = stock_M.build_doc_meta
+    cfg = dict(
+        stock_M.CONFIG,
+        vocab=512,
+        bos_id=1,
+        eos_id=2,
+        eot_id=3,
+        hidden=64,
+        inter=128,
+        layers=4,
+        loop_start=1,
+        loop_end=4,
+        loop_num_passes=1,
+        n_layers_per_attn_res_block=3,
+        heads=4,
+        kv_heads=2,
+        head_dim=16,
+        full_attn_every=2,
+        full_attn_offset=1,
+        sliding_window_size=32,
+        rel_extent=32,
+        log_scaling_n_floor=32,
+        seq_len=256,
+        checkpoint_loop=False,
+    )
+    rng = np.random.default_rng(2026)
+    ids_np = rng.integers(3, 500, size=(2, 64), dtype=np.int64)
+    ids_np[0, 19] = 2
+    ids_np[1, 41] = 2
+    ids_1d = torch.from_numpy(ids_np.reshape(-1)).to(device=device)
+    cu_ref, mx_ref = stock_M.doc_boundaries(torch.from_numpy(ids_np).to(device=device), eos_id=2)
+
+    m_ref = stock_M.Inkling2Mini(cfg).to(device=device)
+    m_ref.init_weights(seed=77)
+    init_sd = {k: v.detach().clone() for k, v in m_ref.state_dict().items()}
+    g_out = torch.randn((128, 64), device=device, dtype=torch.float32)
+
+    h_ref = m_ref.hidden(ids_1d, cu_ref, mx_ref).float()
+    (h_ref * g_out).sum().backward()
+    grads_ref = {n: p.grad.detach().float().clone() for n, p in m_ref.named_parameters() if p.grad is not None}
+
+    prev_enabled = A11.ENABLED
+    try:
+        A11.ENABLED = True
+        A11.install_into_model(stock_M)
+        assert stock_M._a11_installed is True
+        assert stock_M._build_doc_meta_ref is orig_bdm
+
+        m_cand = stock_M.Inkling2Mini(cfg).to(device=device)
+        m_cand.load_state_dict(init_sd)
+        cu_pre, mx_pre = A11.build_preseed_cu_gpu(
+            torch.from_numpy(ids_np).to(device=device), eos_id=2, window=32, rel_ext=32
+        )
+        assert mx_pre == mx_ref
+        h_cand = m_cand.hidden(ids_1d, cu_pre, mx_pre).float()
+        (h_cand * g_out).sum().backward()
+
+        # Verify all 6 ACTIVE_BAND_TILES + ("far", 32) were preseeded into `stock_iaf._BOUNDS_CACHE`
+        for bm, bn in A11.ACTIVE_BAND_TILES:
+            assert (128, True, 32, bm, bn) in stock_iaf._BOUNDS_CACHE
+        assert ("far", 32) in stock_iaf._BOUNDS_CACHE
+
+        tol = 1e-5 if device.type == "cpu" else 5e-3
+        h_rms, h_mx = IAF._cmp(h_cand, h_ref)
+        assert h_rms <= tol and h_mx <= (1e-5 if device.type == "cpu" else 5e-2)
+        for n, gr in grads_ref.items():
+            gc = dict(m_cand.named_parameters())[n].grad.detach().float()
+            g_rms, g_mx = _grad_rel_diff(gc, gr, 1e-8 if device.type == "cpu" else 0.5)
+            assert g_rms <= (1e-5 if device.type == "cpu" else 2.5e-2)
+
+        with torch.inference_mode():
+            m_cand.eval()
+            cu_inf, mx_inf = A11.build_preseed_cu_gpu(
+                torch.from_numpy(ids_np).to(device=device), eos_id=2, window=32, rel_ext=32
+            )
+            ds_inf, de_inf, *_ = stock_M.build_doc_meta(cu_inf, 128, 32, 0.5)
+            # Second call on the exact same inference tensors must hit O(1) idempotence without touching `._version`!
+            assert A11.maybe_preseed_attn_bounds(cu_inf, ds_inf, de_inf, 128, iaf_mod=stock_iaf) is True
+            _ = m_cand.hidden(ids_1d, cu_inf, mx_inf)
+
+        A11.uninstall_from_model(stock_M)
+        assert stock_M._a11_installed is False
+        assert stock_M.build_doc_meta is orig_bdm
+    finally:
+        A11.uninstall_from_model(stock_M)
+        A11.ENABLED = prev_enabled
+
+
 def verify_gpu_quick(device: torch.device):
     """Fast (< 1.2s) on-device verification run on rank 0 before training to assert 0-diff + 0 cache misses."""
     saved_gl = dict(getattr(IAF, "_GL_STATE", {}))
@@ -547,6 +678,7 @@ def verify_gpu_quick(device: torch.device):
         verify_model_fwd_bwd_and_cache(device)
         verify_loader_bit_exact(device)
         verify_abc_static_meta_preseed(device)
+        verify_zero_edit_stock_model_and_iaf(device)
     finally:
         if hasattr(IAF, "_GL_STATE"):
             IAF._GL_STATE.clear()
@@ -568,6 +700,8 @@ def main():
     print("[test_a11_fp32] PASS FastInklingLoader bit-exactness", flush=True)
     verify_abc_static_meta_preseed(dev)
     print("[test_a11_fp32] PASS Part A+B StaticTrunkMeta zero-miss preseed", flush=True)
+    verify_zero_edit_stock_model_and_iaf(dev)
+    print("[test_a11_fp32] PASS 0-byte-diff stock model.py + stock inkling_attn_fused.py install_into_model", flush=True)
 
 
 if __name__ == "__main__":

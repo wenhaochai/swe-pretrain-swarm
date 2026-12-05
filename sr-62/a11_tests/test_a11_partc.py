@@ -36,8 +36,12 @@ import torch.distributed as dist
 import torch.nn.functional as F
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-if HERE not in sys.path:
-    sys.path.insert(0, HERE)
+_SUB_DIR = os.environ.get("A11_SUBMISSION_DIR") or (
+    HERE if os.path.isfile(os.path.join(HERE, "model.py")) else os.path.join(os.path.dirname(HERE), "a11_unified_abc_merge")
+)
+for _p in (_SUB_DIR, HERE):
+    if _p and os.path.isdir(_p) and _p not in sys.path:
+        sys.path.insert(0, _p)
 
 import data_prep as DP_NEW
 import inkling_attn_fused as IA
@@ -541,8 +545,25 @@ def test_cross_area_composability():
         assert grp_loaded["child_paths"]["a12_score.cubin"] == os.path.abspath(
             os.path.join(judge_tc, "HASH123", "a12_score.cubin")
         )
-        assert not os.path.exists(os.path.join(judge_tc, "launcher.so"))
+        if SC._target_allows_exec(judge_tc):
+            assert os.path.isfile(os.path.join(judge_tc, "launcher.so"))
+            assert (os.stat(os.path.join(judge_tc, "launcher.so")).st_mode & 0o777) == 0o755
+        else:
+            assert not os.path.exists(os.path.join(judge_tc, "launcher.so"))
         assert (os.stat(judge_tc).st_mode & 0o777) == 0o755
+        # Also verify simulated `ST_NOEXEC` target mount skips `.so` while seeding `.cubin` + rewritten `__grp__`
+        judge_tc_noexec = os.path.join(td, "judge_triton_noexec")
+        orig_allows_exec = SC._target_allows_exec
+        try:
+            SC._ORIG_TRITON_CACHE_DIR = judge_tc_noexec
+            SC._target_allows_exec = lambda _p: False
+            nf_ne, _ = SC.seed_back_to_harness_cache(extra_src_dirs=[a12_pw])
+            assert nf_ne >= 3
+            assert os.path.isfile(os.path.join(judge_tc_noexec, "HASH123", "a12_score.cubin"))
+            assert not os.path.exists(os.path.join(judge_tc_noexec, "launcher.so"))
+        finally:
+            SC._target_allows_exec = orig_allows_exec
+            SC._ORIG_TRITON_CACHE_DIR = judge_tc
 
         # 2. A1 (`_A1_FNS` closures + `_DKV64` submodule + `_WS_PROBE`) + A2 (`_A2_EXTRA_CANDS`) + A3 (`sr20`)
         sub_dkv64 = types.ModuleType("sr45_attn_dkv64")
