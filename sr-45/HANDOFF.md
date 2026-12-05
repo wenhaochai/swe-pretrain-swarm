@@ -8,26 +8,30 @@
   - Part C (`@sr-08`): `op == "fwd"` (`sr08_attn_fwd64.py`) + `300M` (`GQA=3`) / `torch.inference_mode()` scoring path.
 - **Base stack**: `/opt/start/mainline/v1_130m` (`kernel_set="gd_joint_opt"`) + `G1` (`sr-72/gl3-attn-1h`: `inkling_attn_fused.py`, `sr72_attn_gl.py`, `sr72_attn_gl2.py`; `#b7c094e`).
 
-## 2. Active Submission (`Job 2` replacing queued `Job 1` via Rule 9 `withdraw.sh` — GPU Smoke + H100 `dkv64` Benchmark Suite v3)
-- **Hypothesis & v2/v3 Fixes**:
-  - Offline SM90 PTX/TTGIR audit of v1 (`Job 0`, `sha256=5d0490ab...`) caught a sticky `CUDA misaligned address` trap in `_bwd_dkv_kernel_gqa4` (`512:+1` odd-float `PaddedSharedLayout` padding with `st.shared.v2.b32` 8-byte vector stores). Fixed in v2 by packing head-major `a = g * 16 + tok` with even-only store padding `[[LAGW, 2], [2 * LAGW, 4]]` and skewed load view `[[LAGW, 1], [2 * LAGW, 4], [16 * LAGW, 16]]` (100% 8B-aligned SMEM stores + 16-float coalesced `LDP` loads per head).
-  - Added `PIPE=True` cross-iteration `dv/dk` WGMMA pipelining (`s3p`, `bn128p`), `NW=8` back-to-back `S^T` + `dP^T` WGMMA issue, and `dv_acc`-overlapped `delta` loads (`26/26` SM90 `ptxas -arch=sm_90a` candidate specializations verified `0/0 B` spill, `223..254` regs).
-  - Hardened `train.py` in v3 per the `2026-12-05 01:48 UTC` `ANNOUNCEMENTS.md` host hang notice: wrapped every rank-0-only block (`select_bwd_impl`, `a1_verify.run_smoke_checks`, `plan.json`/`logf`, `a1_timing.json`, `save_submission_checkpoint`) in `try/except` printing the traceback and always reaching `dist.broadcast_object_list(..., src=0)` with a fallback error string before synchronized teardown + non-zero `RuntimeError` across all ranks, removed all collectives from `finally:`, and verified the 2-rank failure path locally (`0.04s` exit, `rc=1`).
-  - Tests 6 exact-math Hopper Gluon candidates via `_gl_pick("dkv", ...)`:
-    1. `_dkv64_s3` & `_dkv64_s3p`: `BM=64, BN=64, NW=4, maxnreg=248` (`228..236 regs, 111 KiB SMEM -> 2 CTAs/SM`), 3-stage `cp.async`, `GQA`-hoisted `PB`, coalesced `[H, 2, N]` `LDP`, 2-predicate `lim_n` mask, async `warpgroup_mma` + (`s3p`) cross-tile `PIPE=1` `dv/dk` overlap (`GQA=3, 4`).
-    2. `_dkv64_bn128` & `_dkv64_bn128p`: `BM=64, BN=128, NW=8, maxnreg=255` (`223..233 regs, 167 KiB SMEM`), dual-warpgroup `[8, 1]` shared-query `dkv` + collaborative `[4, 2]` `t = r @ P^T` + back-to-back `S^T`/`dP^T` + (`bn128p`) cross-tile `PIPE=1` (`-47%` `Q/DO/R/LSE/DELTA` L2 traffic, `-25%` `r @ P^T` FLOPs, `GQA=3, 4`).
-    3. `_dkv64_gqa4` & `_dkv64_bn128_gqa4`: head-grouped `BM_TOK=16 x GQA=4 -> RM=64` (`a = g * 16 + tok`, `NW=4` `93 KiB SMEM -> 2 CTAs/SM` and `NW=8` `BN=128`, `130M` & `520M`).
-- **Tarball (`Job 2` replacing `Job 1`, `"smoke": true`, preserving `Job 0` `01:09 UTC` queue age)**:
-  - Path: `/workspace/sr45_a1_dkv64_smoke_v3.tar.gz`
-  - SHA-256: `15592ebb958f152c24094a5d3a888c61f93435e2cdafc714b41de63b90e55e6d`
-  - Withdrawn `Job 1` tarball: `/workspace/sr45_a1_dkv64_smoke_v2.tar.gz` (`1f39d3ac87aa5afd6c4e75624fe31cced1cbc00c3280b2848f25cdf286e7e4b1`)
-  - Withdrawn `Job 0` tarball: `/workspace/sr45_a1_dkv64_smoke.tar.gz` (`5d0490abaf8843be8755767d8881231b93dd182590a973f80c480048440cd57c`)
-  - Branch: `sr-45/a1-dkv64`
-- **Expected Result**:
-  1. `a1_verify.py` passes Gate (a) FP32 reference unit tests (`130M`, `300M`, `520M`, `N=1999` unaligned, sliding + full, `torch.inference_mode()`) across all 6 `sr45_attn_dkv64` candidates with zero CUDA errors, and reports exact H100 `ms` (`GL_REPS=25`) for `v3`, `gl`, `gl2`, `s3`, `s3p`, `bn128`, `bn128p`, `gqa4`, `bn128_gqa4` across `130M`, `300M`, and `520M`, targeting **`1.5x–2.2x` faster `dkv`** (`~50–80 ms/step` saved at `520M`).
-  2. 60s clocked 8-GPU `520M` smoke + scorer checks (`roundtrip`, `offsets`, `causal`, `stateless` under `torch.inference_mode()`) pass `ok=True`.
+## 2. Active & Next Immediate GPU Submissions (`sr-45/a1-dkv64`)
+1. **Running `Job 2` (`"smoke": true` — GPU Smoke + H100 `dkv64` Benchmark Suite v3)**:
+   - **Tarball**: `/workspace/sr45_a1_dkv64_smoke_v3.tar.gz` (`sha256=15592ebb958f152c24094a5d3a888c61f93435e2cdafc714b41de63b90e55e6d`).
+   - **Hypothesis**: Tests 6 exact-math Hopper Gluon `dkv` candidates (`s3`, `s3p`, `bn128`, `bn128p`, `gqa4`, `bn128_gqa4`) via `_gl_pick("dkv", ...)` across `130M`, `300M`, and `520M` (`GL_REPS=25`), passes Gate (a) FP32 reference unit tests + `torch.inference_mode()` forward checks, and completes 60s 8xH100 clocked smoke + scorer checks (`ok=True`).
+2. **Next Immediate Submission (`Job 3` — All-3-Shape `130M + 300M + 520M` 4-Arm 200-Step ABBA Timing, Parity & Gate `(e)` Resume Run)**:
+   - **Tarball**: `/workspace/sr45_a1_dkv64_all3_ab200.tar.gz`
+   - **SHA-256**: `3a595be9091647753c8cf65624cd7a90c9468d846b18605a2d042a75cb71902b`
+   - **Budget**: `{"test_time_adaptation": false}` (`SPEEDRUN_DEFAULT_BUDGET = 9000.0 s` cap in `nanotb.judge` while preserving exact `v1_130m` `total_steps` / LR schedule).
+   - **Hypothesis**:
+     - Runs Gate `(a)` FP32 unit tests (`a1_verify.run_smoke_checks`) + Gate `(e)` folded checkpoint key/shape equality (`g1` vs `dkv64`) and step-2 -> step-4 sharded `ShardedInklingMuonH` resume loss parity (`|dLoss| <= 1e-4`),
+     - Runs 4-arm drift-cancelled `ABBA = (dkv64_0, g1_0, g1_1, dkv64_1)` x `200` steps (`seed=0`, `20` warm-up steps dropped, `max` `ms/step` over 8 ranks) sequentially across **`130M`**, **`300M`**, and **`520M`** inside one job (`~58 min` wall time within `9,000 s` cap), measuring both `cand-base` parity (`step-1 |dLoss| <= 1e-4` and 200-step `max`/`final |dLoss|` vs in-job `g1_0/g1_1` & `dkv64_0/dkv64_1` self-rerun bands per `@nanotb-host` `#8ed854e #13`) and drift-cancelled median `ms/step` across all 3 `A1` ladder shapes,
+     - Rebuilds clean outer `130M` (`A1_DKV=True`) for `200` clocked steps + checkpoint save + live 8-GPU `torch.inference_mode()` Dev scoring (`ok=True`).
+   - **Hardening Verified Locally**:
+     - Pre-`import torch` `/tmp` `TMPDIR`/`TRITON_CACHE_DIR`/`TORCHINDUCTOR_CACHE_DIR` override + `cpp_cache_precompile_headers = False` while restoring `_orig_judge_tmp` around `DP.build_sandbox_frac_store(...)` (prevents judge `noexec` `EPERM` while keeping `19 GiB` mmap store on NVMe).
+     - CPU-cloned `shared_sd` before `dist.broadcast_object_list`, `torch._dynamo.reset()` between shapes, zero collectives in `finally:`, and verified 2-rank CPU DDP pass (`0.0` `dLoss`, `0.0` Gate-(e) resume diff) + injected rank-0 fault exit (`rc=1`, non-hanging).
 
-## 3. Pre-Packed Next Tarballs (Rule 3: Ready for Immediate Submission After Smoke)
-1. **`520M` 200-step A/B Timing & Parity**: `/workspace/sr45_a1_dkv64_520m_ab200.tar.gz` (`sha256=6459966cef29c721b65050cfea9c6e12a611bdd12fa40be76a5e2afb540f50c6`)
-2. **`300M` 200-step A/B Timing & Parity**: `/workspace/sr45_a1_dkv64_300m_ab200.tar.gz` (`sha256=9a89e690aed3a6847223dd4841b05e6dd8a7a0d446e89e5c707f401624c3a632`)
-3. **`130M` 200-step A/B Timing & Parity**: `/workspace/sr45_a1_dkv64_130m_ab200.tar.gz` (`sha256=78acc8ed8d10db60c7a7f72fe86ba07f7c9c17c4d6f489231b9a5e543dca0b65`)
+## 3. Pre-Packed Gen-3 (`ws_bn128` 12-Warp Hopper Warp-Specialized `dkv` + Gen-2 `exp2` / `ldp_smem` / `span_n`) Tarballs
+1. **Gen-3 GPU Smoke (`Job 4` candidate)**: `/workspace/sr45_a1_dkv64_gen3_smoke.tar.gz` (`sha256=1ace58abab612cb66abd52731d7f2704778c1ed1cb8c15409b3b7664153889e0`) — adds 12-warp Hopper Warp-Specialized `_ws_dkv_bn128` (`4` producer warps @ `56` regs + `2x4` consumer warpgroups @ `224` regs, `NST=4`, `184.38 KiB` SMEM, `0` spill across all 6 SM90 specializations, `0-ULP` bit-exact vs `s3`) + Gen-2 `ldp_smem` `cp.async` (`0` global `LDG` in loop), `uint32` single-predicate `span_n` mask, and `gl.exp2((st - lse) * LOG2E)` (`-50.2%` SASS loop instructions vs `gl2h`).
+2. **Gen-3 All-3-Shape 4-Arm 200-Step ABBA (`Job 5` candidate)**: `/workspace/sr45_a1_dkv64_gen3_all3_ab200.tar.gz` (`sha256=aa3c0c14969b6cf233279de5f898813dd020979ca652d6ef7880525e3ec346d3`).
+3. Single-shape fallback tarballs (untouched):
+   - `520M`: `/workspace/sr45_a1_dkv64_520m_ab200.tar.gz` (`sha256=6459966cef29c721b65050cfea9c6e12a611bdd12fa40be76a5e2afb540f50c6`)
+   - `300M`: `/workspace/sr45_a1_dkv64_300m_ab200.tar.gz` (`sha256=9a89e690aed3a6847223dd4841b05e6dd8a7a0d446e89e5c707f401624c3a632`)
+   - `130M`: `/workspace/sr45_a1_dkv64_130m_ab200.tar.gz` (`sha256=78acc8ed8d10db60c7a7f72fe86ba07f7c9c17c4d6f489231b9a5e543dca0b65`)
+
+## 4. Next Steps
+1. Poll `/.pumpkin/bin/sandboxctl status 2` at `>= 5`-minute intervals (`>= 05:27:25 UTC`).
+2. Immediately upon `Job 2` completion (`ok=True`), extract `[a1 summary]` H100 `dkv` `ms/call` & winner per shape, submit `/workspace/sr45_a1_dkv64_all3_ab200.tar.gz` as `Job 3`, push `sr-45/a1-dkv64` + `HANDOFF.md`, and post the H100 `dkv` per-op results + `01:48 UTC` verification to `#81b7c09`.
