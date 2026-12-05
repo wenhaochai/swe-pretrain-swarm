@@ -28,6 +28,13 @@ cx = {"GQA": 4, "HD": 128, "DR": 16, "REL": 1024, "WINDOW": 1024, "IS_SLIDING": 
 for k, v in over.items():
     cx[k] = (v == "True") if v in ("True", "False") else int(v)
 argnames = fn.arg_names
+# 2D TMA descriptors (`_bwd_dkv_kernel_s70t`): q / dO [BM, HD], r [BM, DR], PB_rev [LAGW, DR]
+_nv = "NVMMASharedLayout(swizzle_byte_width={}, element_bitwidth=16, rank=2, transposed=False, fp4_padded=False, cga_layout=[])"
+_bm, _hd, _dr = cx.get("BM", 64), cx["HD"], cx["DR"]
+sig.update({"desc_q": f"tensordesc<bf16[{_bm}, {_hd}],{_nv.format(128)}>",
+            "desc_do": f"tensordesc<bf16[{_bm}, {_hd}],{_nv.format(128)}>",
+            "desc_r": f"tensordesc<bf16[{_bm}, {_dr}],{_nv.format(32)}>",
+            "desc_pb": f"tensordesc<bf16[{cx.get('LAGW', 128)}, {_dr}],{_nv.format(32)}>"})
 for k in list(cx):
     if k not in argnames:
         del cx[k]
