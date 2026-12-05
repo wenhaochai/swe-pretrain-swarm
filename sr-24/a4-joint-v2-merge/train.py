@@ -448,8 +448,9 @@ def main():
                         traceback.print_exc()
                 if world > 1:
                     dist.broadcast_object_list(obj, src=0)
+                sconv_bwd_choice = obj[0]
                 inkling_static_sconv.BWD_IMPL.clear()
-                inkling_static_sconv.BWD_IMPL.update(obj[0])
+                inkling_static_sconv.BWD_IMPL.update(sconv_bwd_choice)
                 if rank == 0:
                     for line in obj[1]:
                         print(line, flush=True)
@@ -518,46 +519,57 @@ def main():
                             print(ln, flush=True)
                     if hid_c in (o5[0] or []):
                         g2_lv = 4
+                M.G2_EPILOGUE = True
                 M.G2_KERNEL = True
                 M.G2_BWD2 = min(g2_lv, 3)
                 M.G2_BOUNDARY = (g2_lv >= 4)
+                if sr35_static_sconv_kv is not None and hasattr(sr35_static_sconv_kv, "select_kv_impl"):
+                    kv_o = [sr35_static_sconv_kv.FWD_KV_IMPL, sr35_static_sconv_kv.BWD_KV_IMPL, ""]
+                    if rank == 0:
+                        try:
+                            fk, bk, kt = sr35_static_sconv_kv.select_kv_impl(int(N_micro), kv_c, device=device, warmup=6, iters=25)
+                            f_us = kt.get("fwd", {}).get(fk, float("nan")) if isinstance(kt, dict) else float("nan")
+                            b_us = kt.get("bwd", {}).get(bk, float("nan")) if isinstance(kt, dict) else float("nan")
+                            kv_o = [fk, bk, f"[sconv_kv] N={N_micro} C_kv={kv_c} fwd={fk}({f_us:.1f}us) bwd={bk}({b_us:.1f}us)"]
+                        except Exception:
+                            traceback.print_exc()
+                    if world > 1:
+                        dist.broadcast_object_list(kv_o, src=0)
+                    sr35_static_sconv_kv.FWD_KV_IMPL = kv_o[0]
+                    sr35_static_sconv_kv.BWD_KV_IMPL = kv_o[1]
+                    sr35_static_sconv_kv.FWD_KV_BY_C[kv_c] = kv_o[0]
+                    sr35_static_sconv_kv.BWD_KV_BY_C[kv_c] = kv_o[1]
+                    if rank == 0 and kv_o[2]:
+                        print(kv_o[2], flush=True)
+                    M.set_kv_sconv_mode(True)
+                inkling_sconv.set_mode(1)
+                if hasattr(inkling_sconv, "select_impl"):
+                    cur_dyn_shape = (int(N_micro), int(args.kv_heads), int(args.head_dim), hid_c)
+                    d_obj = [{}, {}, []]
+                    if rank == 0:
+                        try:
+                            f_ch, b_ch, d_ln = inkling_sconv.select_impl(device, [cur_dyn_shape], N=N_micro, iters=25)
+                            d_obj = [f_ch, b_ch, d_ln]
+                        except Exception:
+                            traceback.print_exc()
+                    if world > 1:
+                        dist.broadcast_object_list(d_obj, src=0)
+                    inkling_sconv.FWD_IMPL.clear()
+                    inkling_sconv.FWD_IMPL.update(d_obj[0])
+                    inkling_sconv.BWD_IMPL.clear()
+                    inkling_sconv.BWD_IMPL.update(d_obj[1])
+                    if rank == 0:
+                        for line in d_obj[2]:
+                            print(line, flush=True)
             else:
                 inkling_static_sconv.BWD_IMPL.clear()
-            if sr35_static_sconv_kv is not None and hasattr(sr35_static_sconv_kv, "select_kv_impl"):
-                kv_o = [sr35_static_sconv_kv.FWD_KV_IMPL, sr35_static_sconv_kv.BWD_KV_IMPL, ""]
-                if rank == 0:
-                    try:
-                        fk, bk, kt = sr35_static_sconv_kv.select_kv_impl(int(N_micro), kv_c, device=device, warmup=6, iters=25)
-                        kv_o = [fk, bk, f"[sconv_kv] N={N_micro} C_kv={kv_c} fwd={fk} bwd={bk}"]
-                    except Exception:
-                        traceback.print_exc()
-                if world > 1:
-                    dist.broadcast_object_list(kv_o, src=0)
-                sr35_static_sconv_kv.FWD_KV_IMPL = kv_o[0]
-                sr35_static_sconv_kv.BWD_KV_IMPL = kv_o[1]
-                sr35_static_sconv_kv.FWD_KV_BY_C[kv_c] = kv_o[0]
-                sr35_static_sconv_kv.BWD_KV_BY_C[kv_c] = kv_o[1]
-                if rank == 0 and kv_o[2]:
-                    print(kv_o[2], flush=True)
-                M.set_kv_sconv_mode(True)
-            if hasattr(inkling_sconv, "select_impl"):
-                cur_dyn_shape = (int(N_micro), int(args.kv_heads), int(args.head_dim), hid_c)
-                d_obj = [{}, {}, []]
-                if rank == 0:
-                    try:
-                        f_ch, b_ch, d_ln = inkling_sconv.select_impl(device, [cur_dyn_shape], N=N_micro, iters=25)
-                        d_obj = [f_ch, b_ch, d_ln]
-                    except Exception:
-                        traceback.print_exc()
-                if world > 1:
-                    dist.broadcast_object_list(d_obj, src=0)
-                inkling_sconv.FWD_IMPL.clear()
-                inkling_sconv.FWD_IMPL.update(d_obj[0])
-                inkling_sconv.BWD_IMPL.clear()
-                inkling_sconv.BWD_IMPL.update(d_obj[1])
-                if rank == 0:
-                    for line in d_obj[2]:
-                        print(line, flush=True)
+                M.G2_EPILOGUE = False
+                M.G2_KERNEL = False
+                M.G2_BWD2 = 0
+                M.G2_BOUNDARY = False
+                if hasattr(M, "set_kv_sconv_mode"):
+                    M.set_kv_sconv_mode(False)
+                inkling_sconv.set_mode(0)
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats(device)
         if args.compile and device.type == "cuda":
