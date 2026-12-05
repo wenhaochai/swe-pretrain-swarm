@@ -28,8 +28,8 @@
   - Tarball: `/workspace/sr27_a9_abc_v3_smoke.tar.gz` (`SHA-256: e530e7984ab14102064e1eccac0a77603e3b2c85cb924247fd96c69e07541b64`, `"smoke": true`).
   - **Expected Result**: `ok=True` in `~340 s << 420 s`, validating unified `Part A v2 + Part B v3 + Part C` (`part_abc_v3`) end-to-end on 8xH100 SM90 + NCCL (`roundtrip/offsets/causal/stateless=True` under `inference_mode`).
 - **Pre-Packed On Deck #1 (Immediate Submit as `job 7` on `job 6` `ok=True`)**:
-  - Tarball: `/workspace/sr27_a9_abc_v3_bench200.tar.gz` (`SHA-256: 718a0348fc6e341a444c91cfa25f00a54316ae24d1ede051631c43afea9c9aa0`, `"smoke": false`).
+  - Tarball: `/workspace/sr27_a9_abc_v3_bench200.tar.gz` (`SHA-256: 80f3644bb1171fc0796ef3986f7a874d1d331d413fa4b1431fe7375117d33d91`, `"smoke": false`).
   - **Expected Result**: Full Rule-12 acceptance evidence for `Part B v3` + Unified 3-way `Part A v2 + Part B v3 + Part C` across `130M` (200-step `seed=0` parity + timing) and 4-way paired-batch `ABCD-DCBA` (`stock`, `part_b_v3`, `part_ab_v3`, `part_abc_v3`) on `130M`, `300M`, `520M`, `1.2B` (`gd_g1h128`), plus live Dev `inference_mode` score.
 - **Pre-Packed On Deck #2 (`Part B v4` with `prelaunch_head_ag_and_fold` + `64x64` coarsened unpack + active-quad fold)**:
-  - Smoke tarball: `/workspace/sr27_a9_abc_v4_smoke.tar.gz` (`SHA-256: 928dea1e6a057b4db133ba4d9534b3a4754b2bac5603819850e07456fa399ba4`, `"smoke": true`).
-  - Bench200 tarball: `/workspace/sr27_a9_abc_v4_bench200.tar.gz` (`SHA-256: cf6e3f6fccd032bd8922d37bd893e0f12f44511203c4f74d1ad5013384cfc9d7`, `"smoke": false`).
+  - Smoke tarball: `/workspace/sr27_a9_abc_v4_smoke.tar.gz` (`SHA-256: ac5d7af0730e9f309aff489b3badcda535998b262fffcc8f6d9f566cf6c65a18`, `"smoke": true`).
+  - Bench200 tarball: `/workspace/sr27_a9_abc_v4_bench200.tar.gz` (`SHA-256: a519268f4225adc7668e98d1e7c0a095deedb13edd27296af00c4bcae33a7c0d`, `"smoke": false`).
