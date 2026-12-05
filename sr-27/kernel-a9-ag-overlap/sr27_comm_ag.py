@@ -621,7 +621,9 @@ class _UnpackBucketPlan:
 
 
 def _ensure_inkling_ckpt_hooked():
-    """Idempotently hook `inkling_ckpt.split_block` so `1.2B` (`ckpt=split`) fires block-entry callbacks."""
+    """Idempotently hook `inkling_ckpt.split_block` (and `dispatch_block` when present, e.g. Area A10)
+    so `1.2B` (`ckpt=split` / `sac_mm` / `sac_post` / `mlp_only`) fires block-entry callbacks.
+    """
     try:
         import inkling_ckpt as _ickpt
     except Exception:
@@ -637,6 +639,15 @@ def _ensure_inkling_ckpt_hooked():
         return orig_split(M, blk, hidden_states, normed_blocks, messages, meta)
 
     _ickpt.split_block = _hooked_split_block
+    orig_dispatch = getattr(_ickpt, "dispatch_block", None)
+    if callable(orig_dispatch):
+        def _hooked_dispatch_block(M, blk, hidden_states, normed_blocks, messages, meta):
+            cb = getattr(blk, "_sr27_ag_cb", None)
+            if cb is not None:
+                cb()
+            return orig_dispatch(M, blk, hidden_states, normed_blocks, messages, meta)
+
+        _ickpt.dispatch_block = _hooked_dispatch_block
     _ickpt._sr27_split_hooked = True
 
 

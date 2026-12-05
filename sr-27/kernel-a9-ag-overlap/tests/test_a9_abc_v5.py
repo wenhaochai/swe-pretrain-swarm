@@ -599,7 +599,34 @@ print("SM90_PTX_ALL_3_SLICES_VERIFIED", flush=True)
     subprocess.run([sys.executable, "-c", code, _ROOT_DIR], check=True)
 
 
+def _verify_a10_dispatch_block_hook():
+    import types
+    import inkling_ckpt as _ickpt
+    import sr27_comm_ag as sr27
+
+    orig_split = _ickpt.split_block
+    orig_hooked = getattr(_ickpt, "_sr27_split_hooked", False)
+    orig_dispatch = getattr(_ickpt, "dispatch_block", None)
+    calls = []
+    try:
+        _ickpt._sr27_split_hooked = False
+        _ickpt.dispatch_block = lambda M, blk, h, nb, msg, meta: ("dispatched", len(calls))
+        sr27._ensure_inkling_ckpt_hooked()
+        blk0 = types.SimpleNamespace(_sr27_ag_cb=lambda: calls.append("ag_cb"))
+        out = _ickpt.dispatch_block(None, blk0, None, None, None, None)
+        assert calls == ["ag_cb"] and out == ("dispatched", 1), (calls, out)
+    finally:
+        _ickpt.split_block = orig_split
+        _ickpt._sr27_split_hooked = orig_hooked
+        if orig_dispatch is None:
+            if hasattr(_ickpt, "dispatch_block"):
+                delattr(_ickpt, "dispatch_block")
+        else:
+            _ickpt.dispatch_block = orig_dispatch
+
+
 if __name__ == "__main__":
+    _verify_a10_dispatch_block_hook()
     _verify_sm90_ptx_subprocess()
     with tempfile.NamedTemporaryFile() as tf:
         mp.spawn(_worker, args=(8, tf.name), nprocs=8, join=True)
