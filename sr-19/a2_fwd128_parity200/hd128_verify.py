@@ -258,9 +258,9 @@ def run_smoke_checks(device: torch.device, out_dir: str) -> None:
                 for is_sl, win, mtag in modes:
                     _set_gl(True)
                     o_pick = F.inkling_attn_fused(q, k, v, rs, pw, sinks, ds, de, is_sl, win, REL)
-                    picked_fn = F._GL_STATE.get(("fwd", True, REL if not is_sl else win, REL, (16, 128)))
+                    picked_fn = F._GL_STATE.get(("fwd", True, REL if not is_sl else win, REL, (16, 128), 4))
                     ms_pick = round(F._ms(lambda: F.inkling_attn_fused(q, k, v, rs, pw, sinks, ds, de, is_sl, win, REL), 15), 3)
-                    F._GL_STATE[("fwd", True, REL if not is_sl else win, REL, (16, 128))] = F._band_fwd_gl2h_tf
+                    F._GL_STATE[("fwd", True, REL if not is_sl else win, REL, (16, 128), 4)] = F._band_fwd_gl2h_tf
                     o_base = F.inkling_attn_fused(q, k, v, rs, pw, sinks, ds, de, is_sl, win, REL)
                     ms_base = round(F._ms(lambda: F.inkling_attn_fused(q, k, v, rs, pw, sinks, ds, de, is_sl, win, REL), 15), 3)
                     rms = round(F._cmp(o_pick, o_base)[0], 6)
@@ -275,6 +275,37 @@ def run_smoke_checks(device: torch.device, out_dir: str) -> None:
                 del t, q, k, v, rs, pw, sinks, ds, de
         _emit("inf_1_2b", inf_out)
         report["inf_1_2b"] = inf_out
+
+        # 5. Secondary hd=128 GQA shapes (Part C: GQA=2, GQA=8, GQA=1 MHA) fp32 unit + _gl_check("fwd")
+        A.GL_REPS = 10
+        sec_out = {}
+        for slabel, sH, sKV in (("hd128_gqa2_16_8", 16, 8), ("hd128_gqa8_16_2", 16, 2), ("hd128_mha_16_16", 16, 16)):
+            t = _inputs(2048, sH, sKV, 128, "mixed", device, seed=5)
+            q, k, v, rs, pw, sinks, ds, de = t
+            ref_sl = _ref_attn(q.float(), k.float(), v.float(), rs.float(), pw.float(), sinks.float(), ds, True, WIN)
+            ref_fl = _ref_attn(q.float(), k.float(), v.float(), rs.float(), pw.float(), sinks.float(), ds, False, 1 << 30)
+            with torch.inference_mode():
+                _set_gl(True)
+                o_sl = F.inkling_attn_fused(q, k, v, rs, pw, sinks, ds, de, True, WIN, REL)
+                o_fl = F.inkling_attn_fused(q, k, v, rs, pw, sinks, ds, de, False, 2048, REL)
+            rms_sl = F._cmp(o_sl, ref_sl)[0]
+            rms_fl = F._cmp(o_fl, ref_fl)[0]
+            assert max(rms_sl, rms_fl) < 2e-2, f"secondary {slabel} mismatch: sl={rms_sl} fl={rms_fl}"
+            del t, q, k, v, rs, pw, sinks, ds, de, ref_sl, ref_fl, o_sl, o_fl
+            F._GL_REPORT.clear()
+            _set_gl(True)
+            t16 = _inputs(16384, sH, sKV, 128, "mixed", device, seed=6)
+            q, k, v, rs, pw, sinks, ds, de = t16
+            fa16 = (q, k, v, rs.contiguous(), pw.float().contiguous(), sinks.float().contiguous(), ds, de, True, WIN, REL)
+            F._gl_check("fwd", fa16)
+            sec_out[slabel] = {
+                "rms_sl": round(rms_sl, 6),
+                "rms_fl": round(rms_fl, 6),
+                "ops_16k": [_compact_gl(m) for m in F._GL_REPORT],
+            }
+            del t16, q, k, v, rs, pw, sinks, ds, de, fa16
+        _emit("sec_hd128", sec_out)
+        report["sec_hd128"] = sec_out
 
         os.makedirs(out_dir, exist_ok=True)
         with open(os.path.join(out_dir, "hd128_verify.json"), "w", encoding="utf-8") as f:

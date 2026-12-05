@@ -552,23 +552,38 @@ def _band_fwd_sr19_tma_fast(q, k, v, r, P, sinks_f, doc_start, doc_end, is_slidi
 
 
 def _band_fwd_sr19_gqa4_bm16_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext):
-    kv_lo, _ = _block_bounds(doc_start, doc_end, q.shape[0], is_sliding, window, 16, 64)
-    return _GL128_FWD.launch_gqa4_packed(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, 16, 4)
+    bm = 64 // (q.shape[1] // k.shape[1])
+    kv_lo, _ = _block_bounds(doc_start, doc_end, q.shape[0], is_sliding, window, bm, 64)
+    return _GL128_FWD.launch_gqa4_packed(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, bm, 4)
 
 
 def _band_fwd_sr19_tma_gqa4_bm16_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext):
-    kv_lo, _ = _block_bounds(doc_start, doc_end, q.shape[0], is_sliding, window, 16, 64)
-    return _GL128_FWD.launch_tma_gqa4_packed(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, 16, 4)
+    bm = 64 // (q.shape[1] // k.shape[1])
+    kv_lo, _ = _block_bounds(doc_start, doc_end, q.shape[0], is_sliding, window, bm, 64)
+    return _GL128_FWD.launch_tma_gqa4_packed(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, bm, 4)
 
 
 def _band_fwd_sr19_gqa4_bm32_w8(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext):
-    kv_lo, _ = _block_bounds(doc_start, doc_end, q.shape[0], is_sliding, window, 32, 64)
-    return _GL128_FWD.launch_gqa4_packed(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, 32, 8)
+    bm = 128 // (q.shape[1] // k.shape[1])
+    kv_lo, _ = _block_bounds(doc_start, doc_end, q.shape[0], is_sliding, window, bm, 64)
+    return _GL128_FWD.launch_gqa4_packed(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, bm, 8)
 
 
 def _band_fwd_sr19_tma_gqa4_bm32_w8(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext):
-    kv_lo, _ = _block_bounds(doc_start, doc_end, q.shape[0], is_sliding, window, 32, 64)
-    return _GL128_FWD.launch_tma_gqa4_packed(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, 32, 8)
+    bm = 128 // (q.shape[1] // k.shape[1])
+    kv_lo, _ = _block_bounds(doc_start, doc_end, q.shape[0], is_sliding, window, bm, 64)
+    return _GL128_FWD.launch_tma_gqa4_packed(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, bm, 8)
+
+
+def _band_fwd_sr19_tma_ss_pipe_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext):
+    kv_lo, _ = _block_bounds(doc_start, doc_end, q.shape[0], is_sliding, window, 64, 64)
+    return _GL128_FWD.launch_tma_ss_pipe_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext)
+
+
+def _band_fwd_sr19_tma_ss_pipe_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext):
+    bm = 64 // (q.shape[1] // k.shape[1])
+    kv_lo, _ = _block_bounds(doc_start, doc_end, q.shape[0], is_sliding, window, bm, 64)
+    return _GL128_FWD.launch_tma_ss_pipe_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext)
 
 
 def _dq_w8(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
@@ -683,7 +698,8 @@ _GL_IMPLS = {"fwd": (_band_fwd_v3, _band_fwd_gl, _band_fwd_gl2, _band_fwd_gl2p, 
                      _band_fwd_gl2h_tf, _band_fwd_gl2p_tf,
                      _band_fwd_sr19_tf_fast, _band_fwd_sr19_tma_fast,
                      _band_fwd_sr19_gqa4_bm16_w4, _band_fwd_sr19_tma_gqa4_bm16_w4,
-                     _band_fwd_sr19_gqa4_bm32_w8, _band_fwd_sr19_tma_gqa4_bm32_w8),
+                     _band_fwd_sr19_gqa4_bm32_w8, _band_fwd_sr19_tma_gqa4_bm32_w8,
+                     _band_fwd_sr19_tma_ss_pipe_w4, _band_fwd_sr19_tma_ss_pipe_gqa4_w4),
              "dq": (_dq_v3, _dq_gl, _dq_gl2, _dq_gl2p, _dq_gl2h, _dq_w8),
              "dkv": (_dkv_v3, _dkv_gl, _dkv_gl2, None, _dkv_gl2h, _dkv_gl2s, _dkv_w8)}
 
@@ -691,8 +707,9 @@ _GL_IMPLS = {"fwd": (_band_fwd_v3, _band_fwd_gl, _band_fwd_gl2, _band_fwd_gl2p, 
 def _gl_pick(op, args):
     """The fastest of the enabled Gluon versions that match v3 on this band config (v3 if none)."""
     q = args[1] if op != "fwd" else args[0]
+    k = args[2] if op != "fwd" else args[1]
     is_sliding, window, rel_ext = args[-3:]
-    key = (op, bool(is_sliding), int(window), int(rel_ext), tuple(q.shape[1:]))
+    key = (op, bool(is_sliding), int(window), int(rel_ext), tuple(q.shape[1:]), int(k.shape[1]))
     fn = _GL_STATE.get(key)
     if fn is None:
         fn = _GL_STATE[key] = _gl_check(op, args)
@@ -716,15 +733,19 @@ def _gl_check(op, args):
                 do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext = args
             N, H, HD = q.shape
             DR = r.shape[-1]
-            if HD not in (64, 128) or DR % 16 or H % k.shape[1] or (H // k.shape[1]) % A.GL_HP:
+            if HD not in (64, 128) or DR % 16 or H % k.shape[1]:
                 return impls[0]
             is128 = (HD == 128)
             gqa = H // k.shape[1]
+            hp_ok = (gqa % A.GL_HP == 0)
+            if not hp_ok and not (op == "fwd" and is128):
+                return impls[0]
             gqa_even = (gqa % 2 == 0)
+            gqa_pack_ok = gqa in (2, 4, 8)
             cand_specs = [
-                ("gl", impls[1], _GL, True),
-                ("gl2", impls[2], _GL2, A.GL2),
-                ("gl2p", impls[3] if len(impls) > 3 else None, _GL2, A.GL_HP > 1),
+                ("gl", impls[1], _GL, hp_ok),
+                ("gl2", impls[2], _GL2, hp_ok and A.GL2),
+                ("gl2p", impls[3] if len(impls) > 3 else None, _GL2, hp_ok and A.GL_HP > 1),
                 ("gl2h", impls[4], _GL2H, is128 and A.GL2H),
             ]
             if op == "fwd":
@@ -733,10 +754,12 @@ def _gl_check(op, args):
                     ("gl2p_tf", impls[6], _GL128, is128 and A.GL128 and DR == 16 and gqa_even),
                     ("sr19_tf_fast", impls[7], _GL128_FWD, is128 and A.GL128 and DR == 16),
                     ("sr19_tma_fast", impls[8], _GL128_FWD, is128 and A.GL128 and DR == 16),
-                    ("sr19_gqa4_bm16_w4", impls[9], _GL128_FWD, is128 and A.GL128 and DR == 16 and gqa == 4),
-                    ("sr19_tma_gqa4_bm16_w4", impls[10], _GL128_FWD, is128 and A.GL128 and DR == 16 and gqa == 4),
-                    ("sr19_gqa4_bm32_w8", impls[11], _GL128_FWD, is128 and A.GL128 and DR == 16 and gqa == 4),
-                    ("sr19_tma_gqa4_bm32_w8", impls[12], _GL128_FWD, is128 and A.GL128 and DR == 16 and gqa == 4),
+                    ("sr19_gqa4_bm16_w4", impls[9], _GL128_FWD, is128 and A.GL128 and DR == 16 and gqa_pack_ok),
+                    ("sr19_tma_gqa4_bm16_w4", impls[10], _GL128_FWD, is128 and A.GL128 and DR == 16 and gqa_pack_ok),
+                    ("sr19_gqa4_bm32_w8", impls[11], _GL128_FWD, is128 and A.GL128 and DR == 16 and gqa_pack_ok),
+                    ("sr19_tma_gqa4_bm32_w8", impls[12], _GL128_FWD, is128 and A.GL128 and DR == 16 and gqa_pack_ok),
+                    ("sr19_tma_ss_pipe_w4", impls[13], _GL128_FWD, is128 and A.GL128 and DR == 16),
+                    ("sr19_tma_ss_pipe_gqa4_w4", impls[14], _GL128_FWD, is128 and A.GL128 and DR == 16 and gqa_pack_ok),
                 ]
             elif op == "dq":
                 cand_specs += [

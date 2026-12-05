@@ -413,11 +413,19 @@ def main():
             else:
                 inkling_static_sconv.BWD_IMPL.clear()
         if os.environ.get("NANOTB_SMOKE") == "1" and device.type == "cuda":
+            smoke_err = [None]
             if rank == 0:
-                import hd128_verify
-                hd128_verify.run_smoke_checks(device, args.out)
+                try:
+                    import hd128_verify
+                    hd128_verify.run_smoke_checks(device, args.out)
+                except Exception:
+                    import traceback
+                    traceback.print_exc()
+                    smoke_err = [traceback.format_exc()]
             if world > 1:
-                dist.barrier()
+                dist.broadcast_object_list(smoke_err, src=0)
+            if smoke_err[0] is not None:
+                raise RuntimeError(f"hd128_verify failed on rank 0:\n{smoke_err[0]}")
         if args.compile and device.type == "cuda":
             M.compile_blocks()
             OZ.compile_optim_helpers()
@@ -869,6 +877,13 @@ def main():
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
         if rank == 0:
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+        if use_ddp and dist.is_initialized():
+            dist.barrier()
+        if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
+            shutil.rmtree(tmp_store_dir, ignore_errors=True)
+        if use_ddp and dist.is_initialized():
+            dist.barrier()
+            dist.destroy_process_group()
     finally:
         if loader is not None:
             loader.stop()
@@ -878,13 +893,8 @@ def main():
             stream.toks.clear()
             stream.cats.clear()
             stream = None
-        if use_ddp and dist.is_initialized():
-            dist.barrier()
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
-        if use_ddp and dist.is_initialized():
-            dist.barrier()
-            dist.destroy_process_group()
 
 
 if __name__ == "__main__":

@@ -1,6 +1,0 @@
-{
-  "submission_sha256": "a680f88666c63afde4e5afcf499aa870e056b5a543c0481c94a2fb32ec43df75",
-  "dev_bpb": null,
-  "notes": "[KERNEL][A2] Part C (#8ed854e): 2x3 zero-spill SM90 Hopper Gluon forward matrix (cp.async + 2D TMA x BM=64/HP=1 + BM=16/HP=4 + BM=32/HP=4) for HD==128 at 1.2B (smoke=true, pre-packed behind running job 13)",
-  "job_id": null
-}
