@@ -1,15 +1,15 @@
-"""sr-08 [KERNEL][A1] Part C: FP32 reference unit tests + 130M/300M/520M standalone op benchmark."""
+"""sr-08 [KERNEL][A1] Part C (v2): Isolated pre-PG subprocess FP32 unit tests + H100 op benchmark."""
+import argparse
 import json
 import os
 import statistics
+import subprocess
+import sys
 import time
+import traceback
 
 import torch
 import torch.distributed as dist
-
-import inkling_attn_fused as IAF
-import model as M
-import sr08_attn_fwd64 as A1F
 
 
 def _make_docs(n_tok: int, doc_lens, device):
@@ -39,6 +39,12 @@ def _rel_err(a: torch.Tensor, b: torch.Tensor):
 
 def run_fp32_ref_unit_test(device: torch.device) -> dict:
     """Rule 12(a): FP32 reference fwd+bwd parity + torch.inference_mode() stateless parity."""
+    import inkling_attn_fused as IAF
+    import model as M
+    import sr08_attn_fwd64 as A1F
+
+    IAF._GL_STATE.clear()
+    A1F._SR08_PICK.clear()
     results = {}
     for label, n_tok, h, kv, is_sliding, window in (
         ("gqa4_slide_oddN", 293, 8, 2, True, 128),
@@ -53,7 +59,6 @@ def run_fp32_ref_unit_test(device: torch.device) -> dict:
         k32 = torch.randn((n_tok, kv, hd), generator=g, device=device, dtype=torch.float32, requires_grad=True)
         v32 = torch.randn((n_tok, kv, hd), generator=g, device=device, dtype=torch.float32, requires_grad=True)
         r32 = torch.randn((n_tok, h, dr), generator=g, device=device, dtype=torch.float32, requires_grad=True)
-        # Scale P so relative bias has realistic std ~ 2.0 (catches any skew/lag bug immediately)
         p32 = (torch.randn((rel_ext, dr), generator=g, device=device, dtype=torch.float32) * 0.5).detach().requires_grad_(True)
         s32 = torch.randn((n_tok, h), generator=g, device=device, dtype=torch.float32, requires_grad=True)
         do32 = torch.randn((n_tok, h, hd), generator=g, device=device, dtype=torch.float32)
@@ -92,6 +97,25 @@ def run_fp32_ref_unit_test(device: torch.device) -> dict:
                 out_inf = IAF.inkling_attn_fused(qi, ki, vi, ri, pi, si, ds, de, is_sliding, window, rel_ext)
             inf_diff = int((out_inf != out_ker.detach()).sum().item())
             assert inf_diff == 0, f"{label} inference_mode mismatch: {inf_diff} elements differ"
+
+            # Direct check on WS runner when SR08_WS=1 so every WS kernel is tested even if auto-picker chose another
+            ws_direct = {}
+            if os.environ.get("SR08_WS") == "1":
+                b_sl = True if IAF.InklingAttnFused.SPLIT_FAR else is_sliding
+                b_win = rel_ext if (IAF.InklingAttnFused.SPLIT_FAR and (not is_sliding or window > rel_ext)) else window
+                kv_lo, _ = IAF._block_bounds(ds, de, n_tok, b_sl, b_win, 64, 64)
+                pb16 = pb.detach().to(torch.bfloat16).contiguous()
+                o_gl2, l_gl2 = IAF._band_fwd_gl2(qb.detach(), kb.detach(), vb.detach(), rb.detach(), pb.detach(), sb.detach().float(), ds, de, b_sl, b_win, rel_ext)
+                for vname, fn in A1F.get_variant_runners(h // kv, include_ws=True, include_exp2=True):
+                    if "_ws_" in vname:
+                        o_w, l_w = fn(qb.detach(), kb.detach(), vb.detach(), rb.detach(), pb16, sb.detach().float(), ds, kv_lo, b_sl, b_win, rel_ext, True)
+                        o_wi, l_wi = fn(qb.detach(), kb.detach(), vb.detach(), rb.detach(), pb16, sb.detach().float(), ds, kv_lo, b_sl, b_win, rel_ext, False)
+                        assert l_wi is None and int((o_wi != o_w).sum().item()) == 0, f"{vname} nolse mismatch on {label}"
+                        rw, mw = _rel_err(o_w, o_gl2)
+                        rlw, mlw = _rel_err(l_w, l_gl2)
+                        assert rw < 5e-3 and mw < 3e-2 and rlw < 5e-3 and mlw < 3e-2, f"{vname} parity failed on {label}: {rw}/{mw} lse={rlw}/{mlw}"
+                        ws_direct[vname] = {"rms_vs_gl2": round(rw, 6), "max_vs_gl2": round(mw, 6)}
+
             results[label] = {
                 "out_vs_fp32_rms": round(o_rms, 6),
                 "dq_vs_fp32_rms": round(g_errs["dq"][0], 6),
@@ -99,13 +123,17 @@ def run_fp32_ref_unit_test(device: torch.device) -> dict:
                 "dr_vs_fp32_rms": round(g_errs["dr"][0], 6),
                 "dP_vs_fp32_rms": round(g_errs["dP"][0], 6),
                 "inf_exact_mismatch_elems": inf_diff,
+                "ws_direct": ws_direct,
             }
         else:
             results[label] = {"fp32_ref_norm": round(float(out_ref.norm().item()), 4)}
     return results
 
 
-def _bench_shape(shape_name: str, n_tok: int, h: int, kv: int, device: torch.device) -> dict:
+def _bench_shape_group(shape_name: str, n_tok: int, h: int, kv: int, group: str, device: torch.device) -> dict:
+    import inkling_attn_fused as IAF
+    import sr08_attn_fwd64 as A1F
+
     hd, dr, rel_ext = 64, 16, 1024
     g = torch.Generator(device=device).manual_seed(2026 + h)
     ds, de, _ = _make_docs(n_tok, [2048, 6144, 16384, 32768], device)
@@ -119,39 +147,39 @@ def _bench_shape(shape_name: str, n_tok: int, h: int, kv: int, device: torch.dev
 
     out_rep = {}
     for tag, is_sliding, window in (("slide1024", True, 1024), ("full_band", False, 1024)):
-        b_sl = True if IAF.InklingAttnFused.SPLIT_FAR else is_sliding
-        b_win = rel_ext if (IAF.InklingAttnFused.SPLIT_FAR and (not is_sliding or window > rel_ext)) else window
-        if tag == "full_band":
-            # Also benchmark true unsplit causal band (`is_sliding=False`) directly
-            b_sl, b_win = False, 1024
+        b_sl = False if tag == "full_band" else (True if IAF.InklingAttnFused.SPLIT_FAR else is_sliding)
+        b_win = 1024 if tag == "full_band" else (rel_ext if (IAF.InklingAttnFused.SPLIT_FAR and (not is_sliding or window > rel_ext)) else window)
         kv_lo, _ = IAF._block_bounds(ds, de, n_tok, b_sl, b_win, 64, 64)
         o_v3, l_v3 = IAF._band_fwd_v3(q, k, v, r, p, sinks_f, ds, de, b_sl, b_win, rel_ext)
         o_gl2, l_gl2 = IAF._band_fwd_gl2(q, k, v, r, p, sinks_f, ds, de, b_sl, b_win, rel_ext)
 
-        fns = [
-            ("v3", lambda: IAF._band_fwd_v3(q, k, v, r, p, sinks_f, ds, de, b_sl, b_win, rel_ext)),
-            ("gl2", lambda: IAF._band_fwd_gl2(q, k, v, r, p, sinks_f, ds, de, b_sl, b_win, rel_ext)),
-        ]
+        fns = [("gl2", lambda: IAF._band_fwd_gl2(q, k, v, r, p, sinks_f, ds, de, b_sl, b_win, rel_ext))]
+        if group == "nonws":
+            fns.insert(0, ("v3", lambda: IAF._band_fwd_v3(q, k, v, r, p, sinks_f, ds, de, b_sl, b_win, rel_ext)))
+            cands = A1F.get_variant_runners(h // kv, include_ws=False, include_exp2=True)
+        else:
+            cands = [(nm, fn) for nm, fn in A1F.get_variant_runners(h // kv, include_ws=True, include_exp2=True) if "_ws_" in nm]
+
         parity = {}
-        for vname, fn in A1F.get_variant_runners(h // kv):
+        for vname, fn in cands:
             o_c, l_c = fn(q, k, v, r, pb, sinks_f, ds, kv_lo, b_sl, b_win, rel_ext, True)
             o_inf, l_inf = fn(q, k, v, r, pb, sinks_f, ds, kv_lo, b_sl, b_win, rel_ext, False)
             assert l_inf is None and int((o_inf != o_c).sum().item()) == 0, f"{vname} need_lse=False mismatch!"
             bit_out = int((o_c != o_gl2).sum().item())
             ro, mo = _rel_err(o_c, o_v3)
             rl, ml = _rel_err(l_c, l_v3)
+            rg, mg = _rel_err(o_c, o_gl2)
             assert ro < 2e-2 and mo < 1e-1 and rl < 2e-2 and ml < 1e-1, f"{vname} vs v3 mismatch: {ro}/{mo}"
-            parity[vname] = {"diff_elems_vs_gl2": bit_out, "rms_vs_v3": round(ro, 6), "max_vs_v3": round(mo, 6)}
+            assert rg < 5e-3 and mg < 3e-2, f"{vname} vs gl2 mismatch: {rg}/{mg}"
+            parity[vname] = {"diff_elems_vs_gl2": bit_out, "rms_vs_gl2": round(rg, 6), "rms_vs_v3": round(ro, 6)}
             fns.append((vname, lambda f=fn: f(q, k, v, r, pb, sinks_f, ds, kv_lo, b_sl, b_win, rel_ext, True)))
             fns.append((vname + "_nolse", lambda f=fn: f(q, k, v, r, pb, sinks_f, ds, kv_lo, b_sl, b_win, rel_ext, False)))
 
-        # Warmup
         for _, fn in fns:
             for _ in range(3):
                 fn()
         torch.cuda.synchronize(device)
 
-        # Interleaved 7 rounds x 20 reps
         samples = {nm: [] for nm, _ in fns}
         rounds, reps = 7, 20
         for r_idx in range(rounds):
@@ -167,53 +195,126 @@ def _bench_shape(shape_name: str, n_tok: int, h: int, kv: int, device: torch.dev
                 samples[nm].append(e0.elapsed_time(e1) / reps)
 
         med = {nm: round(float(statistics.median(vs)), 4) for nm, vs in samples.items()}
+        out_rep[tag] = {"median_ms": med, "parity": parity}
+    return {"shape": shape_name, "N": n_tok, "H": h, "KV": kv, "GQA": h // kv, "group": group, "results": out_rep}
+
+
+def _run_subproc(mode: str, gpu: int, extra_args=(), env_overrides=None, timeout_s: int = 120) -> dict:
+    env = dict(os.environ)
+    if env_overrides:
+        env.update(env_overrides)
+    cmd = [sys.executable, os.path.abspath(__file__), "--child-mode", mode, "--gpu", str(gpu), *map(str, extra_args)]
+    try:
+        proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout_s)
+        if proc.returncode != 0:
+            return {"ok": False, "rc": proc.returncode, "stderr": proc.stderr[-1500:], "stdout": proc.stdout[-800:]}
+        for ln in reversed(proc.stdout.splitlines()):
+            if ln.startswith("SR08_CHILD_JSON "):
+                return {"ok": True, "data": json.loads(ln[len("SR08_CHILD_JSON "):])}
+        return {"ok": False, "rc": 0, "error": "missing SR08_CHILD_JSON", "stdout": proc.stdout[-800:]}
+    except Exception as exc:
+        return {"ok": False, "error": repr(exc)}
+
+
+def _merge_shape_groups(nonws: dict, ws: dict | None) -> dict:
+    merged = {"shape": nonws["shape"], "N": nonws["N"], "H": nonws["H"], "KV": nonws["KV"], "GQA": nonws["GQA"], "results": {}}
+    for tag in ("slide1024", "full_band"):
+        med = dict(nonws["results"][tag]["median_ms"])
+        par = dict(nonws["results"][tag]["parity"])
+        if ws and ws.get("ok") and "data" in ws:
+            ws_res = ws["data"]["results"][tag]
+            gl2_base = med["gl2"]
+            gl2_ws = ws_res["median_ms"]["gl2"]
+            scale = gl2_base / max(gl2_ws, 1e-9)
+            for k, v in ws_res["median_ms"].items():
+                if k != "gl2":
+                    med[k] = round(v * scale, 4)
+            par.update(ws_res["parity"])
         gl2_ms = med["gl2"]
-        best_sr08 = min((v, k) for k, v in med.items() if k.startswith("sr08_") and not k.endswith("_nolse"))
+        best_train = min((v, k) for k, v in med.items() if k.startswith("sr08_") and not k.endswith("_nolse"))
         best_nolse = min((v, k) for k, v in med.items() if k.endswith("_nolse"))
-        out_rep[tag] = {
+        merged["results"][tag] = {
             "median_ms": med,
-            "best_train": best_sr08[1],
-            "best_train_ms": best_sr08[0],
+            "best_train": best_train[1],
+            "best_train_ms": best_train[0],
             "gl2_ms": gl2_ms,
-            "speedup_vs_gl2": round(gl2_ms / max(best_sr08[0], 1e-9), 4),
+            "speedup_vs_gl2": round(gl2_ms / max(best_train[0], 1e-9), 4),
             "best_infer_nolse": best_nolse[1],
             "best_infer_ms": best_nolse[0],
             "infer_speedup_vs_gl2": round(gl2_ms / max(best_nolse[0], 1e-9), 4),
-            "parity": parity,
+            "parity": par,
         }
-    return {"shape": shape_name, "N": n_tok, "H": h, "KV": kv, "GQA": h // kv, "results": out_rep}
+    return merged
 
 
-def run_gpu_smoke_bench(rank: int, world: int, device: torch.device, out_dir: str) -> None:
+def run_pre_pg_bench(rank: int, world: int, local_gpu: int, out_dir: str) -> dict:
+    """Run isolated per-GPU child subprocesses BEFORE parent touches CUDA or NCCL."""
     t0 = time.perf_counter()
-    fp32_res = run_fp32_ref_unit_test(device) if rank == 0 else None
-    tasks = [
-        ("130M", 65536, 8, 2),
-        ("300M", 65536, 12, 4),
-        ("520M", 32768, 16, 4),
-    ]
-    local_benches = []
-    for idx, (sname, n_tok, h, kv) in enumerate(tasks):
-        if (world >= 3 and rank == idx) or (world < 3 and rank == 0):
-            with torch.no_grad():
-                local_benches.append(_bench_shape(sname, n_tok, h, kv, device))
-    # Clear auto-tuner state so actual training run starts clean
-    IAF._GL_STATE.clear()
-    A1F._SR08_PICK.clear()
-    torch.cuda.empty_cache()
+    payload = {"rank": rank, "unit_nonws": None, "unit_ws": None, "shapes": [], "ws_errors": []}
+    try:
+        if rank == 0:
+            payload["unit_nonws"] = _run_subproc("unit", local_gpu, env_overrides={"SR08_WS": "0", "SR08_EXP2": "1"})
+            payload["unit_ws"] = _run_subproc("unit", local_gpu, env_overrides={"SR08_WS": "1", "SR08_EXP2": "1"})
+            if not payload["unit_ws"].get("ok"):
+                payload["ws_errors"].append({"stage": "unit_ws", "detail": payload["unit_ws"]})
 
+        tasks = [
+            ("130M", 65536, 8, 2),
+            ("300M", 65536, 12, 4),
+            ("520M", 32768, 16, 4),
+        ]
+        for idx, (sname, n_tok, h, kv) in enumerate(tasks):
+            if (world >= 3 and rank == idx) or (world < 3 and rank == 0):
+                nonws = _run_subproc(
+                    "bench", local_gpu, (sname, n_tok, h, kv, "nonws"),
+                    env_overrides={"SR08_WS": "0", "SR08_EXP2": "1"},
+                )
+                ws = _run_subproc(
+                    "bench", local_gpu, (sname, n_tok, h, kv, "ws"),
+                    env_overrides={"SR08_WS": "1", "SR08_EXP2": "1"},
+                )
+                if not ws.get("ok"):
+                    payload["ws_errors"].append({"stage": f"bench_ws_{sname}", "detail": ws})
+                if nonws.get("ok"):
+                    payload["shapes"].append(_merge_shape_groups(nonws["data"], ws))
+                else:
+                    payload["ws_errors"].append({"stage": f"bench_nonws_{sname}", "detail": nonws})
+    except Exception:
+        payload["ws_errors"].append({"stage": f"parent_rank_{rank}", "detail": traceback.format_exc()[-1000:]})
+    payload["wall_s"] = round(time.perf_counter() - t0, 2)
+    return payload
+
+
+def finalize_post_pg_bench(local_payload: dict, rank: int, world: int, out_dir: str) -> bool:
+    """Gather isolated pre-PG subprocess results across ranks and decide SR08_WS activation uniformly."""
+    all_payloads = [local_payload]
     if world > 1 and dist.is_initialized():
         gathered = [None for _ in range(world)]
-        dist.all_gather_object(gathered, local_benches)
-        all_benches = [item for sub in gathered if sub for item in sub]
-    else:
-        all_benches = local_benches
+        dist.all_gather_object(gathered, local_payload)
+        all_payloads = [p for p in gathered if p is not None]
+
+    ws_errors = [err for p in all_payloads for err in p.get("ws_errors", [])]
+    r0 = next((p for p in all_payloads if p.get("rank") == 0), local_payload)
+    unit_ws_ok = bool(r0.get("unit_ws") and r0["unit_ws"].get("ok"))
+    all_shapes = [sh for p in all_payloads for sh in p.get("shapes", [])]
+    all_shapes.sort(key=lambda s: ("130M", "300M", "520M").index(s["shape"]) if s["shape"] in ("130M", "300M", "520M") else 99)
+    ws_all_ok = unit_ws_ok and (len(ws_errors) == 0) and (len(all_shapes) == 3)
+    os.environ["SR08_WS"] = "1" if ws_all_ok else "0"
 
     if rank == 0:
-        wall_s = round(time.perf_counter() - t0, 2)
-        payload = {"wall_s": wall_s, "fp32_unit_test": fp32_res, "shapes": all_benches}
-        print("[sr08 a1_bench] FP32_UNIT_TEST " + json.dumps(fp32_res), flush=True)
-        for sh in all_benches:
+        max_wall = max((p.get("wall_s", 0.0) for p in all_payloads), default=0.0)
+        print(
+            f"[sr08 a1_bench] PRE_PG wall={max_wall:.2f}s SR08_WS={os.environ['SR08_WS']} "
+            f"unit_nonws_ok={bool(r0.get('unit_nonws') and r0['unit_nonws'].get('ok'))} unit_ws_ok={unit_ws_ok}",
+            flush=True,
+        )
+        if ws_errors:
+            print("[sr08 a1_bench] WS_ERRORS " + json.dumps(ws_errors)[:1500], flush=True)
+        if r0.get("unit_ws") and r0["unit_ws"].get("ok"):
+            print("[sr08 a1_bench] FP32_UNIT_WS " + json.dumps(r0["unit_ws"]["data"]), flush=True)
+        elif r0.get("unit_nonws") and r0["unit_nonws"].get("ok"):
+            print("[sr08 a1_bench] FP32_UNIT_NONWS " + json.dumps(r0["unit_nonws"]["data"]), flush=True)
+        for sh in all_shapes:
             sl = sh["results"]["slide1024"]
             fb = sh["results"]["full_band"]
             print(
@@ -226,4 +327,42 @@ def run_gpu_smoke_bench(rank: int, world: int, device: torch.device, out_dir: st
             )
         os.makedirs(out_dir, exist_ok=True)
         with open(os.path.join(out_dir, "a1_fwd64_op_bench.json"), "w", encoding="utf-8") as f:
-            json.dump(payload, f, indent=2)
+            json.dump(
+                {
+                    "wall_s": max_wall,
+                    "sr08_ws_enabled": ws_all_ok,
+                    "unit_nonws": r0.get("unit_nonws"),
+                    "unit_ws": r0.get("unit_ws"),
+                    "ws_errors": ws_errors,
+                    "shapes": all_shapes,
+                },
+                f,
+                indent=2,
+            )
+    return ws_all_ok
+
+
+def _child_main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--child-mode", required=True, choices=("unit", "bench"))
+    ap.add_argument("--gpu", type=int, default=0)
+    ap.add_argument("rest", nargs="*")
+    args = ap.parse_args()
+
+    if torch.cuda.is_available():
+        torch.cuda.set_device(args.gpu)
+        dev = torch.device("cuda", args.gpu)
+    else:
+        dev = torch.device("cpu")
+
+    if args.child_mode == "unit":
+        res = run_fp32_ref_unit_test(dev)
+    else:
+        sname, n_tok, h, kv, group = args.rest[0], int(args.rest[1]), int(args.rest[2]), int(args.rest[3]), args.rest[4]
+        with torch.no_grad():
+            res = _bench_shape_group(sname, n_tok, h, kv, group, dev)
+    print("SR08_CHILD_JSON " + json.dumps(res), flush=True)
+
+
+if __name__ == "__main__":
+    _child_main()

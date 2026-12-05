@@ -20,13 +20,13 @@
    - `a1_fwd64_bench.run_pre_pg_bench` runs FP32 unit tests + `130M`/`300M`/`520M` op benchmarks in isolated per-GPU child subprocesses BEFORE `dist.init_process_group()` (`timeout=120s`), activating `SR08_WS=1` uniformly across ranks if and only if all WS unit + parity checks pass; `train.py` `finally:` avoids `dist.barrier()` on exception unwinding.
 
 ## Packed & Preflight-Verified Tarballs (`<= 0.12 MiB` each)
-1. **Active Submission — 8xH100 `v2` Smoke + Pre-PG 3-Shape Op Bench + 25-Step `130M` ABBA (`/workspace/a1_fwd64_v2.tar.gz`)**:
-   - `submission_sha256`: `c3b259f63f66e682bf93ff97c10378fbf866ac32b8feada0576b6fd9dcc2ab28` (`113,818 B`, replacing queued Job `8` via `withdraw.sh` per Rule 9, keeping `00:50 UTC` queue slot).
+1. **Active Submission — Job `9` (`v2` 8xH100 Smoke + Pre-PG 3-Shape Op Bench + 25-Step `130M` ABBA, `/workspace/a1_fwd64_v2.tar.gz`)**:
+   - `submission_sha256`: `c3b259f63f66e682bf93ff97c10378fbf866ac32b8feada0576b6fd9dcc2ab28` (`113,818 B`, replaced queued Job `8` via `withdraw.sh` per Rule 9, keeping `00:50 UTC` queue slot).
    - **Expected result**: Pre-PG isolated subprocess benchmark logs exact H100 `ms/call` across `130M`, `300M`, `520M` for `gl2`, `v1`, `v2_exp2`, and `v2_ws` (`lse` + `nolse`), runs 25-step `130M` `a1/g1/g1/a1` ABBA preview, completes 60s clocked smoke + `load()` + `inference_mode` scorer check (`ok=True`).
-2. **Next Queued Ready — `520M`, `300M`, `130M` 200-Step ABBA Timing & Parity**:
-   - `/workspace/a1_fwd64_520m_ab.tar.gz` (`seconds=3600`, `ab_steps=200`, `max_steps=45`)
-   - `/workspace/a1_fwd64_300m_ab.tar.gz` (`seconds=1800`, `ab_steps=200`, `max_steps=210`)
-   - `/workspace/a1_fwd64_130m_ab.tar.gz` (`seconds=1800`, `ab_steps=200`, `max_steps=330`)
+2. **Next Queued Ready — `520M`, `300M`, `130M` 200-Step ABBA Timing & Parity (`v2`)**:
+   - `/workspace/a1_fwd64_520m_ab.tar.gz`: `7496bf34ca4e2a0a3e29a095f7d0c310d49cf5e99c4ec770e9cf5c15402de8cb` (`seconds=3600`, `ab_steps=200`, `max_steps=45`)
+   - `/workspace/a1_fwd64_300m_ab.tar.gz`: `78ae021603dfbe866c1bc10e8d81d6a83c140f9f7658192c6155516b7b220751` (`seconds=1800`, `ab_steps=200`, `max_steps=210`)
+   - `/workspace/a1_fwd64_130m_ab.tar.gz`: `d07571c5d8b4fe53627212e93ba8cfb5bfebc18ec39026303245f40a50bd2200` (`seconds=1800`, `ab_steps=200`, `max_steps=330`)
 
 ## Immediate Next Step
 1. Poll smoke job at `>= 5 min` intervals (`/.pumpkin/bin/sandboxctl status <job_id>`).

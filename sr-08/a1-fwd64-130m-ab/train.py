@@ -348,18 +348,31 @@ def main():
     use_cuda = torch.cuda.is_available()
     backend = "nccl" if use_cuda else "gloo"
     use_ddp = "RANK" in os.environ and "WORLD_SIZE" in os.environ
+    rank_env = int(os.environ.get("RANK", 0)) if use_ddp else 0
+    world_env = int(os.environ.get("WORLD_SIZE", 1)) if use_ddp else 1
+    local = int(os.environ.get("LOCAL_RANK", 0))
+
+    run_a1_bench = (args.a1_bench == 1) or (args.a1_bench < 0 and os.environ.get("NANOTB_SMOKE") == "1")
+    pre_pg_bench_payload = None
+    if run_a1_bench and use_cuda:
+        import a1_fwd64_bench
+        pre_pg_bench_payload = a1_fwd64_bench.run_pre_pg_bench(rank_env, world_env, local, args.out)
+
     if use_ddp:
         dist.init_process_group(backend, timeout=datetime.timedelta(minutes=30))
         rank, world = dist.get_rank(), dist.get_world_size()
     else:
         rank, world = 0, 1
-    local = int(os.environ.get("LOCAL_RANK", 0))
     if use_cuda:
         torch.cuda.set_device(local)
         device = torch.device("cuda", local)
         torch.backends.cuda.matmul.allow_tf32 = True
     else:
         device = torch.device("cpu")
+
+    if pre_pg_bench_payload is not None:
+        import a1_fwd64_bench
+        a1_fwd64_bench.finalize_post_pg_bench(pre_pg_bench_payload, rank, world, args.out)
 
     T = int(args.seq_len)
     B = max(world, int(args.batch))
@@ -376,6 +389,7 @@ def main():
     stream = None
     loader = None
     logf = None
+    train_completed_ok = False
     try:
         ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
             data_dir=args.data,
@@ -727,13 +741,6 @@ def main():
             opt.zero_grads()
         compile_s = round(time.perf_counter() - t_comp0, 2)
 
-        run_a1_bench = (args.a1_bench == 1) or (args.a1_bench < 0 and os.environ.get("NANOTB_SMOKE") == "1")
-        if run_a1_bench and device.type == "cuda":
-            import a1_fwd64_bench
-            a1_fwd64_bench.run_gpu_smoke_bench(rank, world, device, args.out)
-            if world > 1:
-                dist.barrier()
-
         if args.ab_steps > 0 and device.type == "cuda":
             import inkling_attn_fused as IAF
             import sr08_attn_fwd64 as A1F
@@ -958,6 +965,12 @@ def main():
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
         if rank == 0:
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+        train_completed_ok = True
+    except BaseException:
+        import traceback
+        sys.stderr.write(f"[rank {rank}] UNHANDLED EXCEPTION in train.py:\n{traceback.format_exc()}\n")
+        sys.stderr.flush()
+        raise
     finally:
         if loader is not None:
             loader.stop()
@@ -967,11 +980,11 @@ def main():
             stream.toks.clear()
             stream.cats.clear()
             stream = None
-        if use_ddp and dist.is_initialized():
+        if train_completed_ok and use_ddp and dist.is_initialized():
             dist.barrier()
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
-        if use_ddp and dist.is_initialized():
+        if train_completed_ok and use_ddp and dist.is_initialized():
             dist.barrier()
             dist.destroy_process_group()
 
