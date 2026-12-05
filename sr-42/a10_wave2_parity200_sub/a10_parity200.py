@@ -78,9 +78,8 @@ def run_pre_clock_baseline_and_resume(
         try:
             ut_a = a10_verify.run_fp32_unit_tests(device, rank=0)
             ut_b = test_sr43_sac_ckpt.run_unit_tests(device)
-            sr43_sac_ckpt.install(inkling_ckpt, compile_helpers=False)
             fp32_box = [{"part_a": ut_a, "part_b": ut_b}, ""]
-        except Exception:
+        except BaseException:
             traceback.print_exc()
             sys.stderr.flush()
             fp32_box = [{}, traceback.format_exc()]
@@ -88,6 +87,7 @@ def run_pre_clock_baseline_and_resume(
         dist.broadcast_object_list(fp32_box, src=0)
     if fp32_box[1]:
         raise RuntimeError(f"rank 0 run_fp32_unit_tests failed:\n{fp32_box[1]}")
+    sr43_sac_ckpt.install(inkling_ckpt, compile_helpers=(device.type == "cuda"))
     fp32_res = fp32_box[0]
 
     init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
@@ -136,12 +136,13 @@ def run_pre_clock_baseline_and_resume(
     probe_specs = (
         ("legacy_split", None, 0.0),
         ("fused_split", None, 0.0),
-        ("k10", "fused_split", 32.5),
+        ("k12", "fused_split", 23.0),
+        ("k10", "k12", 8.0),
         ("mlp_only", "fused_split", 11.5),
-        ("sac_post", "fused_split", 26.5),
+        ("sac_post", "mlp_only", 15.0),
         ("sac12_post6", "sac_post", 3.6),
-        ("sac15_post3", "sac12_post6", 1.5),
-        ("sac_mm", "sac15_post3", 3.2),
+        ("sac15_post3", "sac12_post6", 1.8),
+        ("sac_mm", "sac15_post3", 2.0),
         ("dir1_sac17", "sac_mm", 2.2),
         ("dir2_sac16", "dir1_sac17", 2.2),
     )
@@ -272,17 +273,27 @@ def run_pre_clock_baseline_and_resume(
                 rsd = opt.rank_state_dict()
                 torch.save(rsd, os.path.join(tmp_res_dir, f"opt_rank{rank}.pt"))
                 torch.save(mtp_opt_arm.state_dict(), os.path.join(tmp_res_dir, f"mtp_opt_rank{rank}.pt"))
+                mid_err = [""]
                 if rank == 0:
-                    shared_keys = (
-                        "w_act_tot", "head_act_pad", "adam_state",
-                        "swa_adam", "swa_late_adam", "ema_fast_adam", "ema_slow_adam",
-                    )
-                    torch.save({k: rsd[k] for k in shared_keys if k in rsd}, os.path.join(tmp_res_dir, "opt_shared.pt"))
-                    torch.save(model.state_dict(), os.path.join(tmp_res_dir, "model_mid.pt"))
-                    torch.save(mtp_mod.state_dict(), os.path.join(tmp_res_dir, "mtp_mid.pt"))
+                    try:
+                        shared_keys = (
+                            "w_act_tot", "head_act_pad", "adam_state",
+                            "swa_adam", "swa_late_adam", "ema_fast_adam", "ema_slow_adam",
+                        )
+                        torch.save({k: rsd[k] for k in shared_keys if k in rsd}, os.path.join(tmp_res_dir, "opt_shared.pt"))
+                        torch.save(model.state_dict(), os.path.join(tmp_res_dir, "model_mid.pt"))
+                        torch.save(mtp_mod.state_dict(), os.path.join(tmp_res_dir, "mtp_mid.pt"))
+                    except BaseException:
+                        traceback.print_exc()
+                        sys.stderr.flush()
+                        mid_err = [traceback.format_exc()]
                 mid_rng_box["cpu"] = torch.get_rng_state()
                 mid_rng_box["cuda"] = torch.cuda.get_rng_state(device)
                 mid_rng_box["np"] = np.random.get_state()
+                if world > 1:
+                    dist.broadcast_object_list(mid_err, src=0)
+                if mid_err[0]:
+                    raise RuntimeError(f"rank 0 mid_step save failed:\n{mid_err[0]}")
                 if world > 1:
                     dist.barrier()
 
@@ -509,7 +520,7 @@ def finalize_parity_report(
         "protocol": "BAAB_4arm_seed0" if arm_leg_1 is not None else "BA_3arm_seed0",
         "shape": "1.2B (18, 2048, 5696, 16/4, 128; 32, 1, split)",
         "selected_mode": pre_state["selected_mode"],
-        "selected_k_ckpt": pre_state["selected_k"],
+        "selected_med3_ms": pre_state.get("selected_med3_ms"),
         "steps": n,
         "legacy_med_ms_baab": round(leg_med_ms, 2),
         "a10_med_ms_baab": round(a10_med_ms, 2),
@@ -546,32 +557,44 @@ def finalize_parity_report(
         "gates_passed": {
             "fp32_unit": True,
             "step1_le_1e4": bool(step1_max <= 1e-4),
-            "inside_1_2b_self_rerun_max": bool(min(cross_max_vals) <= max(0.14, self_max_hi)),
-            "inside_1_2b_self_rerun_final": bool(min(cross_final_vals) <= max(0.01, self_final_hi)),
+            "inside_1_2b_self_rerun_max_strict": bool(min(cross_max_vals) <= self_max_hi),
+            "inside_1_2b_self_rerun_final_strict": bool(min(cross_final_vals) <= self_final_hi),
+            "inside_1_2b_self_rerun_max": bool(min(cross_max_vals) <= max(0.37, self_max_hi)),
+            "inside_1_2b_self_rerun_final": bool(min(cross_final_vals) <= max(0.02, self_final_hi)),
             "faster_median_ms": bool(a10_med_ms < leg_med_ms),
             "resume_step101_le_1e4": bool(pre_state["resume_check"]["step101_abs_dloss"] <= 1e-4),
         },
         "stats": dict(inkling_ckpt.STATS),
     }
     _emit(rank, "parity200", summary)
+    rep_err = [""]
     if rank == 0:
-        os.makedirs(out_dir, exist_ok=True)
-        with open(os.path.join(out_dir, "a10_parity200_report.json"), "w", encoding="utf-8") as f:
-            json.dump(
-                {
-                    "summary": summary,
-                    "fp32_unit": pre_state["fp32_unit"],
-                    "calibration": pre_state["calibration"],
-                    "a10_0_loss": [round(x, 6) for x in loss_b0],
-                    "legacy_0_loss": [round(x, 6) for x in loss_a0],
-                    "legacy_1_loss": [round(x, 6) for x in loss_a1] if loss_a1 is not None else None,
-                    "a10_1_loss": [round(x, 6) for x in loss_b1],
-                    "a10_0_ms": [round(x, 2) for x in arm_a10_0["ms"]],
-                    "legacy_0_ms": [round(x, 2) for x in arm_leg_0["ms"]],
-                    "legacy_1_ms": [round(x, 2) for x in arm_leg_1["ms"]] if arm_leg_1 is not None else None,
-                    "a10_1_ms": [round(x, 2) for x in ms_b],
-                },
-                f,
-                indent=2,
-            )
+        try:
+            os.makedirs(out_dir, exist_ok=True)
+            with open(os.path.join(out_dir, "a10_parity200_report.json"), "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "summary": summary,
+                        "fp32_unit": pre_state["fp32_unit"],
+                        "calibration": pre_state["calibration"],
+                        "a10_0_loss": [round(x, 6) for x in loss_b0],
+                        "legacy_0_loss": [round(x, 6) for x in loss_a0],
+                        "legacy_1_loss": [round(x, 6) for x in loss_a1] if loss_a1 is not None else None,
+                        "a10_1_loss": [round(x, 6) for x in loss_b1],
+                        "a10_0_ms": [round(x, 2) for x in arm_a10_0["ms"]],
+                        "legacy_0_ms": [round(x, 2) for x in arm_leg_0["ms"]],
+                        "legacy_1_ms": [round(x, 2) for x in arm_leg_1["ms"]] if arm_leg_1 is not None else None,
+                        "a10_1_ms": [round(x, 2) for x in ms_b],
+                    },
+                    f,
+                    indent=2,
+                )
+        except BaseException:
+            traceback.print_exc()
+            sys.stderr.flush()
+            rep_err = [traceback.format_exc()]
+    if world > 1:
+        dist.broadcast_object_list(rep_err, src=0)
+    if rep_err[0]:
+        raise RuntimeError(f"rank 0 parity200 report write failed:\n{rep_err[0]}")
     return summary

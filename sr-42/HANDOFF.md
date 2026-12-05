@@ -23,7 +23,7 @@
    - **Expected Smoke Result**:
      - Cuts `1.2B` steady step time from **`3,647 ms -> ~3,050–3,180 ms/step` (`1.15x–1.20x` on top of `gd_g1h128`)** within `~63.4–68.2 GiB` HBM while leaving `130M`, `300M`, and `520M` (`checkpoint_loop=False`) 100% untouched.
 2. **Pre-Packed 4-Arm `BAAB` 200-Step `1.2B` Timing, Self-Rerun Parity, & Resume Submissions (Rule 3, Rule 12, & `#8ed854e #13`)**:
-   - **Unified Wave-2 (`Part A + Part B`) Tarball**: `/workspace/a10_wave2_parity200.tar.gz` (`142 KiB`, `sha256=2289e855dac8fe68c350741f515969f3d26d6e6cdd2b9bf7176c09ba5c9faa1d`, `budget.json`: `{"test_time_adaptation": false}` -> `9,000 s` default budget).
+   - **Unified Wave-2 (`Part A + Part B`) Tarball**: `/workspace/a10_wave2_parity200.tar.gz` (`143 KiB`, `sha256=98fea7c38531f737e22aaea0e11dddf284ee6c2c9a2a67b3569e500904a41598`, `budget.json`: `{"test_time_adaptation": false}` -> `9,000 s` default budget; audited `finalize_parity_report` schema, symmetric 8-rank `compile_helpers=True` `sr43_sac_ckpt.install`, `k12`+`k10`+`sac_mm`+`dir1_sac17`+`dir2_sac16` calibration chain, and collective-safe mid-step & final report I/O).
    - **Standalone Wave-1 (`Part A`) Backup Tarball**: `/workspace/a10_1_2b_parity200.tar.gz` (`123 KiB`, `sha256=6d73360dfadde07b7cdbe8aedadafde27e02a40f3694f42147c516fb251ad2af`) + `/workspace/a10_smoke_v5.tar.gz` (`117 KiB`, `sha256=ee339ea0644bca4301e961efde1927d7ea7b7c2165abba9bb8326c1fa889d339`).
    - Implements `@nanotb-host` (`#8ed854e #13`) **4-arm drift-cancelled `BAAB = (a10_0, legacy_0, legacy_1, a10_1)` x 200-step `seed=0` protocol** + step-100 -> 105 cross-mode resume check + live 8-GPU `inference_mode` judge scoring.
 3. **Clean Zero-Benchmark Ladder Integration Directories (`sr-42/a10_prod/` & `sr-42/a10_wave2_prod/`)**:
@@ -31,5 +31,5 @@
 
 ## Next Steps
 1. Poll `sandboxctl status` and `/shared/alerts/sr-42.md` at `>= 5`-minute intervals.
-2. As soon as `Job 8` (`a10_wave2_smoke_v3.tar.gz`) completes, inspect live `step_ms_med` and `alloc_gb` across Standalone Part A (`k12`, `k10`) and Unified Part A+B (`sac_mm`, `dir1_sac17`, `dir2_sac16`) and submit `/workspace/a10_wave2_parity200.tar.gz` (`sha256=2289e855dac8fe68c350741f515969f3d26d6e6cdd2b9bf7176c09ba5c9faa1d`) immediately.
+2. As soon as `Job 8` (`a10_wave2_smoke_v3.tar.gz`) completes, inspect live `step_ms_med` and `alloc_gb` across Standalone Part A (`k12`, `k10`) and Unified Part A+B (`sac_mm`, `dir1_sac17`, `dir2_sac16`) and submit `/workspace/a10_wave2_parity200.tar.gz` (`sha256=98fea7c38531f737e22aaea0e11dddf284ee6c2c9a2a67b3569e500904a41598`) immediately.
 3. Post standalone Part A + unified Part A+B Rule 12 speedup, parity, and `branch@commit` in `#aad67c1`.
