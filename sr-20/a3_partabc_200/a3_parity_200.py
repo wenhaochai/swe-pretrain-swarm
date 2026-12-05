@@ -172,7 +172,7 @@ def run_trial(
         heads=spec["heads"],
         kv_heads=spec["kv_heads"],
         head_dim=spec["head_dim"],
-        qk_l2_clip=2.0 * math.sqrt(float(spec["head_dim"])),
+        qk_l2_clip=16.0,
         seq_len=T,
         act_ckpt=spec["act_ckpt"],
     )
@@ -580,10 +580,13 @@ def run_preclock_suite(
         ]
         if size_name != "130m":
             modes.append(("part_abc", True, True, True))
+        if size_name == "1_2b":
+            modes.append(("g1_base_2", False, False, False))
 
         base_losses: list[float] | None = None
         base_summary: dict | None = None
         prior_summaries: dict[str, dict] = {}
+        size_cand_records: list[tuple[list[float], dict]] = []
 
         for mode_name, far_ip, pb_f, en_sr20 in modes:
             w_flag = torch.tensor(
@@ -624,18 +627,38 @@ def run_preclock_suite(
             else:
                 assert base_losses is not None and base_summary is not None
                 summ["vs_g1_base"] = compare_against_base(base_losses, base_summary, losses_avg, summ)
-                prior_summaries[mode_name] = summ
-                if size_name == "130m":
-                    ref_130m_modes[mode_name] = summ
-                if mode_name == "part_abc":
-                    for p_tag in ("part_ab", "part_ac"):
-                        if p_tag in prior_summaries:
-                            p_ms = float(prior_summaries[p_tag]["med_ms"])
-                            c_ms = float(summ["med_ms"])
-                            summ[f"vs_{p_tag}"] = {
-                                "delta_med_ms": round(p_ms - c_ms, 3),
-                                "speedup_pct": round(100.0 * (p_ms - c_ms) / max(1e-6, p_ms), 3),
-                            }
+                if mode_name == "g1_base_2":
+                    b_band = summ["vs_g1_base"]
+                    abba_ms = round(0.5 * (float(base_summary["med_ms"]) + float(summ["med_ms"])), 3)
+                    summ["abba_base_med_ms"] = abba_ms
+                    for c_losses, c_summ in size_cand_records:
+                        vs_b2 = compare_against_base(losses_avg, summ, c_losses, c_summ)
+                        c_ms = float(c_summ["med_ms"])
+                        c_d1 = max(float(c_summ["vs_g1_base"]["dloss_step1"]), float(vs_b2["dloss_step1"]))
+                        c_dmax = min(float(c_summ["vs_g1_base"]["dloss_max"]), float(vs_b2["dloss_max"]))
+                        c_summ["vs_abba_base"] = {
+                            "abba_base_med_ms": abba_ms,
+                            "delta_med_ms": round(abba_ms - c_ms, 3),
+                            "speedup_pct": round(100.0 * (abba_ms - c_ms) / max(1e-6, abba_ms), 3),
+                            "base_rerun_dmax": b_band["dloss_max"],
+                            "vs_base2_dmax": vs_b2["dloss_max"],
+                            "vs_base2_dfinal": vs_b2["dloss_final"],
+                            "host_rule13_pass": bool(c_d1 <= 1e-4 and c_dmax <= max(0.14, float(b_band["dloss_max"]) * 1.35)),
+                        }
+                else:
+                    size_cand_records.append((losses_avg, summ))
+                    prior_summaries[mode_name] = summ
+                    if size_name == "130m":
+                        ref_130m_modes[mode_name] = summ
+                    if mode_name == "part_abc":
+                        for p_tag in ("part_ab", "part_ac"):
+                            if p_tag in prior_summaries:
+                                p_ms = float(prior_summaries[p_tag]["med_ms"])
+                                c_ms = float(summ["med_ms"])
+                                summ[f"vs_{p_tag}"] = {
+                                    "delta_med_ms": round(p_ms - c_ms, 3),
+                                    "speedup_pct": round(100.0 * (p_ms - c_ms) / max(1e-6, p_ms), 3),
+                                }
 
             records.append(summ)
             if rank == 0:

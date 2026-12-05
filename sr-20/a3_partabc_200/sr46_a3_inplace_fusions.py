@@ -59,24 +59,26 @@ def _far_desc_cu_kernel(
 
 def far_desc_cu(cu_seqlens: torch.Tensor, device: torch.device, N: int, rel_ext: int):
     """Compute `(cu_q, cu_k, used)` (`int32`, contiguous) for FA3 varlen `seqused` far field."""
-    cu = cu_seqlens if (cu_seqlens.device == device and cu_seqlens.dtype == torch.int32) else (
-        cu_seqlens.to(device=device, dtype=torch.int32)
-    )
-    M = int(cu.numel())
-    if M <= 1 or not _can_triton_i32(cu):
-        cu_k = cu.clamp(max=N).contiguous()
-        cu_q = (cu_k + rel_ext).clamp(max=N).contiguous()
-        used = (cu_k[1:] - cu_k[:-1] - rel_ext).clamp(min=0).contiguous()
+    with torch.inference_mode(False), torch.no_grad():
+        src = cu_seqlens.clone() if cu_seqlens.is_inference() else cu_seqlens
+        cu = src if (src.device == device and src.dtype == torch.int32) else (
+            src.to(device=device, dtype=torch.int32)
+        )
+        M = int(cu.numel())
+        if M <= 1 or not _can_triton_i32(cu):
+            cu_k = cu.clamp(max=N).contiguous()
+            cu_q = (cu_k + rel_ext).clamp(max=N).contiguous()
+            used = (cu_k[1:] - cu_k[:-1] - rel_ext).clamp(min=0).contiguous()
+            return cu_q, cu_k, used
+        cu_q = torch.empty((M,), dtype=torch.int32, device=device)
+        cu_k = torch.empty((M,), dtype=torch.int32, device=device)
+        used = torch.empty((M - 1,), dtype=torch.int32, device=device)
+        BLOCK = 256
+        _far_desc_cu_kernel[(triton.cdiv(M, BLOCK),)](
+            cu, cu_q, cu_k, used,
+            cu.stride(0), M, int(N), REL=int(rel_ext), BLOCK=BLOCK, num_warps=4,
+        )
         return cu_q, cu_k, used
-    cu_q = torch.empty((M,), dtype=torch.int32, device=device)
-    cu_k = torch.empty((M,), dtype=torch.int32, device=device)
-    used = torch.empty((M - 1,), dtype=torch.int32, device=device)
-    BLOCK = 256
-    _far_desc_cu_kernel[(triton.cdiv(M, BLOCK),)](
-        cu, cu_q, cu_k, used,
-        cu.stride(0), M, int(N), REL=int(rel_ext), BLOCK=BLOCK, num_warps=4,
-    )
-    return cu_q, cu_k, used
 
 
 @triton.jit

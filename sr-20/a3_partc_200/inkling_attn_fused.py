@@ -568,7 +568,7 @@ def _dkv_w8(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, windo
         q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
         N, HD ** -0.5,
         GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN, LAGW=2 * BN,
-        NW=NW, num_warps=NW, maxnreg=240)
+        NW=NW, num_warps=NW)
     return dk, dv
 
 
@@ -780,17 +780,20 @@ def _far_index(doc_start, doc_end, rel_ext):
     key = ("far", int(rel_ext))
     if key in _BOUNDS_CACHE:
         return _BOUNDS_CACHE[key]
-    cu = torch.unique(torch.cat([doc_start, doc_end]))
-    s, e = cu[:-1].long(), cu[1:].long()
-    lens = (e - s - rel_ext).clamp(min=0)
-    cu_f = torch.nn.functional.pad(torch.cumsum(lens, 0), (1, 0)).to(torch.int32)
-    tot, mx = cu_f[-1].item(), lens.max().item() if lens.numel() else 0
-    if tot == 0:
-        _BOUNDS_CACHE[key] = None
-        return None
-    pos = torch.arange(tot, device=doc_start.device) - torch.repeat_interleave(cu_f[:-1].long(), lens, output_size=tot)
-    idx_k = pos + torch.repeat_interleave(s, lens, output_size=tot)
-    _BOUNDS_CACHE[key] = res = (idx_k + rel_ext, idx_k, cu_f, int(mx))
+    with torch.inference_mode(False), torch.no_grad():
+        ds = doc_start.clone() if doc_start.is_inference() else doc_start
+        de = doc_end.clone() if doc_end.is_inference() else doc_end
+        cu = torch.unique(torch.cat([ds, de]))
+        s, e = cu[:-1].long(), cu[1:].long()
+        lens = (e - s - rel_ext).clamp(min=0)
+        cu_f = torch.nn.functional.pad(torch.cumsum(lens, 0), (1, 0)).to(torch.int32)
+        tot, mx = cu_f[-1].item(), lens.max().item() if lens.numel() else 0
+        if tot == 0:
+            _BOUNDS_CACHE[key] = None
+            return None
+        pos = torch.arange(tot, device=doc_start.device) - torch.repeat_interleave(cu_f[:-1].long(), lens, output_size=tot)
+        idx_k = pos + torch.repeat_interleave(s, lens, output_size=tot)
+        _BOUNDS_CACHE[key] = res = (idx_k + rel_ext, idx_k, cu_f, int(mx))
     return res
 
 
@@ -807,14 +810,17 @@ def _far_desc(doc_start, doc_end, cu_seqlens, N, rel_ext, max_seqlen=None):
     if _SR20.ENABLE_SR20_A3 and (int(N) <= int(rel_ext) or (mxs_key is not None and mxs_key <= int(rel_ext))):
         _BOUNDS_CACHE[key] = None
         return None
-    cu = cu_seqlens.to(device=doc_start.device, dtype=torch.int32)
-    cu_k = cu.clamp(max=N).contiguous()
-    cu_q = (cu_k + rel_ext).clamp(max=N).contiguous()
-    used = (cu_k[1:] - cu_k[:-1] - rel_ext).clamp(min=0).contiguous()
-    idx = torch.arange(N, device=doc_start.device, dtype=torch.int32)
-    far_rows = (idx - doc_start.to(torch.int32)) >= rel_ext
-    mx = max(min(int(max_seqlen or N), int(N)) - int(rel_ext), 1)     # FA3 grid bound: no doc is longer than max_seqlen
-    _BOUNDS_CACHE[key] = res = (cu_q, cu_k, used, mx, far_rows)
+    with torch.inference_mode(False), torch.no_grad():
+        cu_src = cu_seqlens.clone() if cu_seqlens.is_inference() else cu_seqlens
+        ds_src = doc_start.clone() if doc_start.is_inference() else doc_start
+        cu = cu_src.to(device=doc_start.device, dtype=torch.int32)
+        cu_k = cu.clamp(max=N).contiguous()
+        cu_q = (cu_k + rel_ext).clamp(max=N).contiguous()
+        used = (cu_k[1:] - cu_k[:-1] - rel_ext).clamp(min=0).contiguous()
+        idx = torch.arange(N, device=doc_start.device, dtype=torch.int32)
+        far_rows = (idx - ds_src.to(torch.int32)) >= rel_ext
+        mx = max(min(int(max_seqlen or N), int(N)) - int(rel_ext), 1)     # FA3 grid bound: no doc is longer than max_seqlen
+        _BOUNDS_CACHE[key] = res = (cu_q, cu_k, used, mx, far_rows)
     return res
 
 
