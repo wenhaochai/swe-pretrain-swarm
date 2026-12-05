@@ -33,6 +33,8 @@ CANDIDATES = {
     "sr19_tma_gqa4_bm32_w8": "launch_fwd_sr19_tma_gqa4_bm32_w8",
     "sr19_tma_ss_pipe_w4": "launch_fwd_sr19_tma_ss_pipe_w4",
     "sr19_tma_ss_pipe_gqa4_w4": "launch_fwd_sr19_tma_ss_pipe_gqa4_w4",
+    "sr19_tma_ss_pipe_thalf_w4": "launch_fwd_sr19_tma_ss_pipe_thalf_w4",
+    "sr19_tma_ss_pipe_lag80_gqa4_w4": "launch_fwd_sr19_tma_ss_pipe_lag80_gqa4_w4",
 }
 
 if hasattr(IAF, "register_a2_candidate"):
