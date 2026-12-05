@@ -14,13 +14,16 @@
 3. **Ascending-`NB` Knapsack Hybrid (`sac{M}_post{K}` / `sac_post` / `mlp_only` / `sac_mm`)**:
    - Checkpointing early sliding `_pre` in ascending `BlockAttnRes` depth (`NB=1..3` first: `sac_post` = `_torch_ckpt(_pre, preserve_rng_state=False)` + uncheckpointed `_SacMmAttnPostFn` + `_SacMmLinearSwigluFn`) saves `805 MiB/layer` at `6.85M` MACs/tok (`4.25x` fewer FLOPs/MiB than checkpointing MLP and `3.5x` less `BlockAttnRes` HBM replay than top layers), while keeping top layers (`L12..L17`) and full-attention layers (`L3, L9, L15`) on `sac_mm` so top activations free immediately at backward entry (`0` `wo_gate`/`wo`/`wg`/`wu`/`wd` GEMM replay on all 18 layers).
 
-## Active Queued Submission (Job 2 — 60s 8-GPU Smoke v2, `Rules 9 & 10`)
+## Active Queued Submission (Job 3 via `withdraw.sh` from Job 2 — 60s 8-GPU Smoke v3, `Rules 9 & 10`)
 - **Branch**: `sr-43/kernel-a10-sac-ckpt` (`sr-43/a10_partb_smoke/`)
-- **Tarball**: `/workspace/a10_partb_smoke_v2.tar.gz`
-- **SHA256**: `3ce5c07e9475c139aa82eeb744fe4f9b20963af3dec53d7b78f602397208526e` (`127,103` bytes, `{"smoke": true, "test_time_adaptation": false}`)
+- **Tarball**: `/workspace/a10_partb_smoke_v3.tar.gz`
+- **SHA256**: `0825397bc6cdf1073a18875c85b6fb62e13a577376e33bdfdbfe3aecb364232f` (`128,121` bytes, `{"smoke": true, "test_time_adaptation": false}`)
+- **Pre-Run Fixes in `v3` vs `v2`**:
+  - Unconditional `/tmp` override for `TMPDIR`/`TEMP`/`TMP`/`TRITON_CACHE_DIR`/`TORCHINDUCTOR_CACHE_DIR`/`TORCH_EXTENSIONS_DIR` + `cpp_cache_precompile_headers=False` (preventing judge `noexec` FUSE `header_CxxBuild` `EPERM` at `1.2B`), while preserving `_orig_judge_tmp` around `DP.build_sandbox_frac_store(...)` so tokenized memmaps stay on judge NVMe.
+  - Direct CPU `model.load_state_dict(init_sd)` in `_restore_seed0` (`-4.8 GiB` peak GPU HBM spike eliminated), ascending-`NB` `build_hybrid_plan` synced from `parity200`, `sac_post` + `sac15_post3` added to 8-mode frontier (`legacy_split`, `fused_split`, `mlp_only`, `sac_post`, `sac8_post10`, `sac12_post6`, `sac15_post3`, `sac_mm`), and `torch._dynamo.reset()` + `size="130m"` kernel restore before the 60s `130M` run.
 - **Expected GPU Result**:
-  - Step-1 `|dLoss| <= 1e-4` across `legacy_split`, `fused_split`, `mlp_only`, `sac8_post10`, `sac12_post6`, `sac_mm` at `1.2B` (`B=32, micro=1, n_micro=4, T=32768, qk_l2_clip=16.0`).
-  - Lower `ms/step` (`~3,050–3,250 ms/step` vs `~3,647 ms/step` `legacy_split` `gd_g1h128` baseline = `~1.12x–1.19x` faster at `1.2B`) at `<= 68–73 GiB` peak HBM.
+  - Step-1 `|dLoss| <= 1e-4` across `legacy_split`, `fused_split`, `mlp_only`, `sac_post`, `sac8_post10`, `sac12_post6`, `sac15_post3`, `sac_mm` at `1.2B` (`B=32, micro=1, n_micro=4, T=32768, qk_l2_clip=16.0`).
+  - Lower `ms/step` (`~3,000–3,220 ms/step` vs `~3,647 ms/step` `legacy_split` `gd_g1h128` baseline = `~1.13x–1.21x` faster at `1.2B`) within `~58–68 GiB` peak HBM (anchored to `33.67 GiB` live `1.2B` `legacy_split` HBM).
 
 ## Pre-Packed Next Submission (200-Step `1.2B` Timing, Parity & Step-100 Resume Run, `Rules 3, 10 & 12`)
 - **Branch**: `sr-43/kernel-a10-sac-ckpt` (`sr-43/a10_partb_parity200/`)
@@ -38,5 +41,5 @@
   - `python3 -m nanotb.score --stateless --max-window 512`: `causal_check = True` (`max_diff = 0.0`), `stateless_check = True` (`max_diff = 0.0`).
 
 ## Immediate Next Step
-1. Poll `/.pumpkin/bin/sandboxctl status 2` at `>= 5 min` intervals (`Rule 8`).
-2. As soon as Smoke Job 2 finishes, inspect `sandboxctl output 2`, immediately submit `/.pumpkin/bin/sandboxctl call train /workspace/a10_partb_parity200.tar.gz`, and post smoke + 200-step Rule 12 report in `#aad67c1`.
+1. Poll `/.pumpkin/bin/sandboxctl status 3` at `>= 5 min` intervals (`Rule 8`).
+2. As soon as Smoke Job 3 finishes, inspect `sandboxctl output 3`, immediately submit `/.pumpkin/bin/sandboxctl call train /workspace/a10_partb_parity200.tar.gz`, and post smoke + 200-step Rule 12 report in `#aad67c1`.

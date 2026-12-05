@@ -19,14 +19,30 @@ reading ONLY sandbox mounts (`--data/train`, `--data/train/extra/*`, `--data/tok
 """
 from __future__ import annotations
 
+import atexit
+import gc
 import os
+import shutil
+import tempfile
+import traceback
 
-_local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
-os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+_orig_judge_tmp = os.environ.get("TMPDIR") or ""
+_local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
+_shared_tmp = f"/tmp/nanotb_tmp_{os.getuid()}"
+_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_p{os.getpid()}_r{_local_rank_env}"
+os.makedirs(_shared_tmp, mode=0o755, exist_ok=True)
+for _jit_sub in ("triton", "inductor", "torch_ext"):
+    os.makedirs(f"{_jit_root}/{_jit_sub}", mode=0o755, exist_ok=True)
+os.environ["TMPDIR"] = _shared_tmp
+os.environ["TEMP"] = _shared_tmp
+os.environ["TMP"] = _shared_tmp
+os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
+os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
+os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
+tempfile.tempdir = _shared_tmp
+atexit.register(shutil.rmtree, _jit_root, True)
 
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
 # Default `FRAC = 0.1` (~11,994 steps, ~6.29B CopyTikTok tokens, ~1.4 h on 8xH100).
@@ -38,7 +54,6 @@ import datetime
 import json
 import math
 import queue
-import shutil
 import sys
 import threading
 import time
@@ -49,6 +64,12 @@ import numpy as np
 import torch
 import torch.distributed as dist
 import torch.nn.functional as F
+
+try:
+    import torch._inductor.config as _ind_cfg
+    _ind_cfg.cpp_cache_precompile_headers = False
+except Exception:
+    pass
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -167,7 +188,7 @@ class InklingLoader:
         self.B = int(B)
         self.bl = self.B // int(world)
         self.lo = int(rank) * self.bl
-        self.pin = bool(pin)
+        self.pin = bool(pin) and torch.cuda.is_available()
         self.q: queue.Queue = queue.Queue(maxsize=3)
         self._stop = threading.Event()
         self._thr = threading.Thread(target=self._run, args=(int(start_step),), daemon=True)
@@ -178,27 +199,44 @@ class InklingLoader:
 
     def _run(self, start_s: int):
         s = start_s
-        while not self._stop.is_set():
-            pairs = [self.st.window(self.wid(s * self.B + j)) for j in range(self.lo, self.lo + self.bl)]
-            ids = torch.from_numpy(np.stack([p[0] for p in pairs]))
-            cats = torch.from_numpy(np.stack([p[1] for p in pairs]))
-            if self.pin:
-                ids = ids.pin_memory()
-                cats = cats.pin_memory()
+        try:
+            while not self._stop.is_set():
+                pairs = [self.st.window(self.wid(s * self.B + j)) for j in range(self.lo, self.lo + self.bl)]
+                ids = torch.from_numpy(np.stack([p[0] for p in pairs]))
+                cats = torch.from_numpy(np.stack([p[1] for p in pairs]))
+                if self.pin:
+                    ids = ids.pin_memory()
+                    cats = cats.pin_memory()
+                while not self._stop.is_set():
+                    try:
+                        self.q.put((ids, cats), timeout=0.2)
+                        break
+                    except queue.Full:
+                        continue
+                s += 1
+        except BaseException as exc:
             while not self._stop.is_set():
                 try:
-                    self.q.put((ids, cats), timeout=0.2)
+                    self.q.put((exc, None), timeout=0.2)
                     break
                 except queue.Full:
                     continue
-            s += 1
 
     def next(self, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
-        ids, cats = self.q.get()
-        return ids.to(device, non_blocking=self.pin), cats.to(device, non_blocking=self.pin)
+        item0, item1 = self.q.get()
+        if isinstance(item0, BaseException):
+            raise item0
+        return item0.to(device, non_blocking=self.pin), item1.to(device, non_blocking=self.pin)
 
     def stop(self):
         self._stop.set()
+        while True:
+            try:
+                self.q.get_nowait()
+            except queue.Empty:
+                break
+        if self._thr.is_alive() and threading.current_thread() is not self._thr:
+            self._thr.join(timeout=5.0)
 
 
 class _MTPHorizonHead(torch.nn.Module):
@@ -363,6 +401,15 @@ def main():
         torch.backends.cuda.matmul.allow_tf32 = True
     else:
         device = torch.device("cpu")
+        args.layers = min(int(args.layers), 6)
+        args.hidden = min(int(args.hidden), 256)
+        args.inter = min(int(args.inter), 512)
+        args.heads = min(int(args.heads), 2)
+        args.kv_heads = min(int(args.kv_heads), 1)
+        args.seq_len = min(int(args.seq_len), 512)
+        args.batch = min(int(args.batch), max(2, world))
+        args.ce_chunk = min(int(args.ce_chunk), 512)
+        args.mtp_cap = min(int(args.mtp_cap), 128)
 
     T = int(args.seq_len)
     B = max(world, int(args.batch))
@@ -380,18 +427,23 @@ def main():
     loader = None
     logf = None
     try:
-        ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
-            data_dir=args.data,
-            out_dir=args.out,
-            seed=args.seed,
-            frac=float(args.frac),
-            T=T,
-            B=B,
-            rank=rank,
-            world=world,
-            use_ddp=use_ddp,
-            is_cpu_only=(device.type == "cpu"),
-        )
+        _store_tmp_base = _orig_judge_tmp if (_orig_judge_tmp and os.path.isdir(_orig_judge_tmp)) else _shared_tmp
+        tempfile.tempdir = _store_tmp_base
+        try:
+            ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
+                data_dir=args.data,
+                out_dir=args.out,
+                seed=args.seed,
+                frac=float(args.frac),
+                T=T,
+                B=B,
+                rank=rank,
+                world=world,
+                use_ddp=use_ddp,
+                is_cpu_only=(device.type == "cpu"),
+            )
+        finally:
+            tempfile.tempdir = _shared_tmp
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
         surf_specials = (
@@ -427,15 +479,27 @@ def main():
                 ),
                 out_dir=args.out,
             )
+            torch._dynamo.reset()
+            gc.collect()
+            torch.cuda.empty_cache()
+            kernel_set = M.configure_kernel_set(args.kernel_set, size="130m")
+            OZ.ShardedInklingMuonH.TAIL_ONLY_ZERO = (kernel_set == "gd_joint_opt")
+            inkling_sconv.patch(M)
+            inkling_static_sconv.patch(M)
+            inkling_ckpt.patch(M)
+            sr43_sac_ckpt.install(inkling_ckpt, compile_helpers=(bool(args.compile) and device.type == "cuda"))
             inkling_ckpt.set_mode(args.ckpt_mode)
         sconv_bwd_choice = {}
         if device.type == "cuda":
             if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
                 cs_list = sorted({int(args.hidden), int(args.kv_heads) * int(args.head_dim)})
-                obj = [None, []]
+                obj = [{c: "scan" for c in cs_list}, []]
                 if rank == 0:
-                    ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
-                    obj = [ch, ln]
+                    try:
+                        ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
+                        obj = [ch, ln]
+                    except BaseException:
+                        traceback.print_exc()
                 if world > 1:
                     dist.broadcast_object_list(obj, src=0)
                 sconv_bwd_choice, sconv_bwd_lines = obj[0], obj[1]
@@ -743,8 +807,8 @@ def main():
             warm_loader.stop()
             run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
             torch.cuda.synchronize()
-            model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
-            mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
+            model.load_state_dict(init_sd)
+            mtp_mod.load_state_dict(init_mtp_sd)
             del init_sd, init_mtp_sd
             mtp_opt = _make_mtp_opt()
             mtp_flat_buf.zero_()
@@ -893,6 +957,10 @@ def main():
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
         if rank == 0:
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+        if stream is not None:
+            stream.toks.clear()
+            stream.cats.clear()
+            stream = None
         if use_ddp and dist.is_initialized():
             dist.barrier()
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
