@@ -1,0 +1,15 @@
+{
+  "agent": "sr-71",
+  "branch": "sr-71/a4-g2p4-res-dres",
+  "area": "A4 Part A (plan #dbc99fe)",
+  "builds_on": [
+    "sr-71/a4-g2p3-res-recompute@f7d0541d",
+    "sr-71/a4-g2p2-res-bwd@7c7fbe4e",
+    "sr-71/g8-ladder-bench@039c2612",
+    "sr-71/ml130-g8-gradacc@651a4d95",
+    "sr-71/ml130-g2-merge@df8ad266"
+  ],
+  "kind": "exact-math kernel (A4 short convolutions)",
+  "status": "pending",
+  "hypothesis": "G2 phase 4 (phase 3 + the reverse scan also writes d_residual = g_out.float().to(residual dtype), RTNE, replacing the separate cast pass over g_out in both post-sublayer residuals: fp32->bf16 attention, bf16->fp32 MLP; dx/dw/d_scale bitwise equal to phase 3, d_res bitwise equal to the cast, both checked on the device) saves one [N,D] read + write per post-sublayer per micro-step: ~0.8 ms/step at 130M, ~1.5 at 300M, ~6 at 520M"
+}
