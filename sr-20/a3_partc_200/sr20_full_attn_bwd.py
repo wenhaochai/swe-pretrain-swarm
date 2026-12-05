@@ -24,7 +24,7 @@ import torch
 import torch.nn.functional as F
 
 ENABLE_SR20_A3 = os.environ.get("SR20_A3_BWD", "1") != "0"
-ENABLE_FULL_QSR_FUSE = os.environ.get("SR20_A3_QSR", "1") != "0"
+ENABLE_FULL_QSR_FUSE = os.environ.get("SR20_A3_QSR", "0") != "0"
 ENABLE_DUAL_BWD = os.environ.get("SR20_A3_DUAL_BWD", "1") != "0"
 ENABLE_DUAL_FWD = os.environ.get("SR20_A3_DUAL_FWD", "1") != "0"
 ENABLE_SINGLE_SLICE = os.environ.get("SR20_A3_SINGLE_SLICE", "1") != "0"
@@ -39,7 +39,8 @@ _SR20_REPORT: list[str] = []
 
 BWD_TOL = (2e-3, 2e-2)
 FWD_TOL = (2e-3, 2e-2)
-DUAL_WIN_RATIO = 0.985  # require >= 1.5% speedup to enable dual-stream overlap
+DUAL_WIN_RATIO = 0.98  # require >= 2.0% and >= 0.10 ms speedup to enable dual-stream overlap
+DUAL_MIN_SAVE_MS = 0.10
 
 
 def _say(msg: str) -> None:
@@ -395,7 +396,7 @@ def _pick_inplace_bwd_plan(
                     mx, win_left, rel_ext, single_slice, dual, margin, best_b1, True,
                 )
 
-            seq_ms = _time_cuda_ms(lambda: _run_cand(False, 0), reps=5)
+            seq_ms = _time_cuda_ms(lambda: _run_cand(False, 0), reps=7)
             best_dual, best_margin, best_ms = False, 0, seq_ms
             dual_msg = f"seq={seq_ms:.2f}ms"
 
@@ -409,9 +410,9 @@ def _pick_inplace_bwd_plan(
                         cand_outs = _run_cand(True, margin)
                         errs = [_rel_cmp(c, r) for c, r in zip(cand_outs[:3], ref_outs[:3])]
                         ok_m = all(r < BWD_TOL[0] and m < BWD_TOL[1] for r, m in errs)
-                        t_m = _time_cuda_ms(lambda m=margin: _run_cand(True, m), reps=5)
+                        t_m = _time_cuda_ms(lambda m=margin: _run_cand(True, m), reps=7)
                         dual_msg += f" | m{margin}={'OK' if ok_m else 'ERR'}({t_m:.2f}ms)"
-                        thresh = seq_ms * DUAL_WIN_RATIO if not best_dual else best_ms * 0.995
+                        thresh = min(seq_ms * DUAL_WIN_RATIO, seq_ms - DUAL_MIN_SAVE_MS) if not best_dual else best_ms * 0.995
                         if ok_m and t_m < thresh:
                             best_dual, best_margin, best_ms = True, margin, t_m
                     except Exception as exc:  # noqa: BLE001
@@ -645,7 +646,7 @@ def _pick_inplace_fwd_plan(
                     mx, win_left, rel_ext, pack_gqa, single_slice, dual, margin, best_b1,
                 )
 
-            seq_ms = _time_cuda_ms(lambda: _run_f(False, 0), reps=5)
+            seq_ms = _time_cuda_ms(lambda: _run_f(False, 0), reps=7)
             best_dual, best_margin, best_ms = False, 0, seq_ms
             dual_msg = f"seq={seq_ms:.2f}ms"
 
@@ -656,9 +657,9 @@ def _pick_inplace_fwd_plan(
                         co, cl = _run_f(True, margin)
                         errs = [_rel_cmp(co, ref_o), _rel_cmp(cl, ref_l)]
                         ok_m = all(r < FWD_TOL[0] and m < FWD_TOL[1] for r, m in errs)
-                        t_m = _time_cuda_ms(lambda m=margin: _run_f(True, m), reps=5)
+                        t_m = _time_cuda_ms(lambda m=margin: _run_f(True, m), reps=7)
                         dual_msg += f" | m{margin}={'OK' if ok_m else 'ERR'}({t_m:.2f}ms)"
-                        thresh = seq_ms * DUAL_WIN_RATIO if not best_dual else best_ms * 0.995
+                        thresh = min(seq_ms * DUAL_WIN_RATIO, seq_ms - DUAL_MIN_SAVE_MS) if not best_dual else best_ms * 0.995
                         if ok_m and t_m < thresh:
                             best_dual, best_margin, best_ms = True, margin, t_m
                     except Exception as exc:  # noqa: BLE001

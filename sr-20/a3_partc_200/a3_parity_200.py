@@ -50,7 +50,7 @@ def set_a3_mode(far_inplace: bool, enable_sr20: bool) -> None:
     F_attn.InklingAttnFused.FAR_INPLACE = bool(far_inplace)
     F_attn.InklingAttnFused.FAR_PACK_GQA = None
     _SR20.ENABLE_SR20_A3 = bool(enable_sr20)
-    _SR20.ENABLE_FULL_QSR_FUSE = bool(enable_sr20)
+    _SR20.ENABLE_FULL_QSR_FUSE = False
     F_attn._BOUNDS_CACHE.clear()
     F_attn._BOUNDS_OWNER = (None, None, -1, -1)
     _SR20._BWD_PLAN_CACHE.clear()
@@ -112,7 +112,7 @@ def compare_against_base(base_losses: list[float], base_summary: dict, cand_loss
         "dloss_max": float(f"{dmax:.6g}"),
         "dloss_max_step": int(dmax_step),
         "dloss_final": float(f"{dfinal:.6g}"),
-        "parity_pass": bool(d1 <= 1e-4 and dmax <= 0.15 and dfinal <= 0.01),
+        "parity_pass": bool(d1 <= 1e-4 and dmax <= 0.14 and dfinal <= 0.01),
         "delta_med_ms": round(b_ms - c_ms, 3),
         "speedup_pct": round(100.0 * (b_ms - c_ms) / max(1e-6, b_ms), 3),
     }
@@ -167,7 +167,7 @@ def run_trial(
         heads=spec["heads"],
         kv_heads=spec["kv_heads"],
         head_dim=spec["head_dim"],
-        qk_l2_clip=base_args.qk_l2_clip,
+        qk_l2_clip=2.0 * math.sqrt(float(spec["head_dim"])),
         seq_len=T,
         act_ckpt=spec["act_ckpt"],
     )

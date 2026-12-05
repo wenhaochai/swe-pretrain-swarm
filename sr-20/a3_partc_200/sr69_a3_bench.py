@@ -227,7 +227,7 @@ def run_bench(rank: int, world: int, device: torch.device) -> list[dict]:
     _reset_caches()
     F.InklingAttnFused.FAR_INPLACE = True
     _SR20.ENABLE_SR20_A3 = True
-    _SR20.ENABLE_FULL_QSR_FUSE = True
+    _SR20.ENABLE_FULL_QSR_FUSE = False
     if world > 1:
         allr = [None] * world
         dist.all_gather_object(allr, mine)
