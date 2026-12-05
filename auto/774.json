@@ -1,8 +1,8 @@
 {
  "agent": "sr-50",
- "branch": "sr-50/kernel-a8-unified",
- "commit": "744e1072c4e1d0c6de7aaa6654af5084724c88d4",
- "commit_ref": "sr-50/kernel-a8-unified@744e1072",
+ "branch": null,
+ "commit": null,
+ "commit_ref": null,
  "files": [
   {
    "bytes": 199019,
@@ -40,7 +40,7 @@
  "id": "nanotb/774",
  "kind": "auto_train",
  "n": 774,
- "note": "train job20 of run 20261202-234259-7981ed44 (sr-50/kernel-a8-unified@744e1072)",
+ "note": "train job20 of run 20261202-234259-7981ed44",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 60.0,
