@@ -64,6 +64,14 @@ _TMA_CANDIDATES: tuple[tuple[str, int, int, int, int, int, int], ...] = (
     ("tma_64x64x64_w4_s4", 64, 64, 64, 4, 4, 8),
 )
 
+# Flattened persistent SM90 TMA + wgmma candidates (`180 regs, 0B spill, 144-176 KiB SMEM`):
+# overlaps next tile's 4/5-stage TMA loads with current tile's IEEE-754 tanh/exp + TMA store epilogue.
+_PERS_CANDIDATES: tuple[tuple[str, int, int, int, int, int, int], ...] = (
+    ("pers_128x64x64_w8_s4", 128, 64, 64, 8, 4, 8),
+    ("pers_128x64x64_w8_s5", 128, 64, 64, 8, 5, 8),
+)
+_NUM_SMS_CACHE: dict[int, int] = {}
+
 
 def _softcap_f32(x: torch.Tensor, cap: float) -> torch.Tensor:
     return cap * torch.tanh(x * (1.0 / cap))
@@ -159,6 +167,68 @@ if _HAS_TRITON:
         su = up_cap * tl.extra.cuda.libdevice.tanh(u * inv_up_cap)
         act = (sg * sig * su).to(tl.bfloat16)
         act_desc.store([offs_m, offs_n], act)
+
+    @triton.jit
+    def _tma_dual_fwd_pers_kernel(
+        h_desc,
+        wg_desc,
+        wu_desc,
+        act_desc,
+        g_desc,
+        u_desc,
+        N,
+        D: tl.constexpr,
+        I: tl.constexpr,
+        gate_cap,
+        inv_gate_cap,
+        up_cap,
+        inv_up_cap,
+        SAVE_GU: tl.constexpr,
+        BM: tl.constexpr,
+        BN: tl.constexpr,
+        BK: tl.constexpr,
+        GROUP_M: tl.constexpr,
+        NUM_SMS: tl.constexpr,
+    ):
+        start_pid = tl.program_id(0)
+        num_pid_m = tl.cdiv(N, BM)
+        num_pid_n = tl.cdiv(I, BN)
+        num_tiles = num_pid_m * num_pid_n
+        num_pid_in_group = GROUP_M * num_pid_n
+
+        for tile_id in tl.range(start_pid, num_tiles, NUM_SMS, flatten=False):
+            group_id = tile_id // num_pid_in_group
+            first_pid_m = group_id * GROUP_M
+            group_size_m = min(num_pid_m - first_pid_m, GROUP_M)
+            pid_m = first_pid_m + ((tile_id % num_pid_in_group) % group_size_m)
+            pid_n = (tile_id % num_pid_in_group) // group_size_m
+
+            offs_m = pid_m * BM
+            offs_n = pid_n * BN
+
+            acc_g = tl.zeros((BM, BN), dtype=tl.float32)
+            acc_u = tl.zeros((BM, BN), dtype=tl.float32)
+
+            for k in tl.range(0, D, BK):
+                h = h_desc.load([offs_m, k])
+                wg = wg_desc.load([offs_n, k])
+                wu = wu_desc.load([offs_n, k])
+                acc_g = tl.dot(h, wg.T, acc_g)
+                acc_u = tl.dot(h, wu.T, acc_u)
+
+            g_bf16 = acc_g.to(tl.bfloat16)
+            u_bf16 = acc_u.to(tl.bfloat16)
+            if SAVE_GU:
+                g_desc.store([offs_m, offs_n], g_bf16)
+                u_desc.store([offs_m, offs_n], u_bf16)
+
+            g = g_bf16.to(tl.float32)
+            u = u_bf16.to(tl.float32)
+            sg = gate_cap * tl.extra.cuda.libdevice.tanh(g * inv_gate_cap)
+            sig = 1.0 / (1.0 + tl.extra.cuda.libdevice.exp(-g))
+            su = up_cap * tl.extra.cuda.libdevice.tanh(u * inv_up_cap)
+            act = (sg * sig * su).to(tl.bfloat16)
+            act_desc.store([offs_m, offs_n], act)
 
     @triton.jit
     def _swicap_fwd_sep_kernel(
@@ -279,6 +349,70 @@ def _run_tma_candidate(
         BN=bn,
         BK=bk,
         GROUP_M=gm,
+        num_warps=nw,
+        num_stages=ns,
+    )
+    return act, gu
+
+
+def _get_num_sms(dev: torch.device) -> int:
+    idx = int(dev.index or 0)
+    n_sms = _NUM_SMS_CACHE.get(idx)
+    if n_sms is None:
+        n_sms = int(torch.cuda.get_device_properties(dev).multi_processor_count)
+        _NUM_SMS_CACHE[idx] = n_sms
+    return n_sms
+
+
+def _run_pers_candidate(
+    cfg: tuple[str, int, int, int, int, int, int],
+    h: torch.Tensor,
+    wg: torch.Tensor,
+    wu: torch.Tensor,
+    gate_cap: float,
+    up_cap: float,
+    save_gu: bool,
+) -> tuple[torch.Tensor, torch.Tensor | None]:
+    _, bm, bn, bk, nw, ns, gm = cfg
+    N, D = h.shape
+    I = wg.shape[0]
+    act = torch.empty((N, I), dtype=torch.bfloat16, device=h.device)
+    h_desc = TensorDescriptor.from_tensor(h, [bm, bk])
+    wg_desc = TensorDescriptor.from_tensor(wg, [bn, bk])
+    wu_desc = TensorDescriptor.from_tensor(wu, [bn, bk])
+    act_desc = TensorDescriptor.from_tensor(act, [bm, bn])
+    if save_gu:
+        gu = torch.empty((N, 2 * I), dtype=torch.bfloat16, device=h.device)
+        g_desc = TensorDescriptor.from_tensor(gu[:, :I], [bm, bn])
+        u_desc = TensorDescriptor.from_tensor(gu[:, I:], [bm, bn])
+    else:
+        gu = None
+        g_desc = act_desc
+        u_desc = act_desc
+
+    n_sms = _get_num_sms(h.device)
+    num_tiles = triton.cdiv(N, bm) * triton.cdiv(I, bn)
+    grid = (min(n_sms, num_tiles),)
+    _tma_dual_fwd_pers_kernel[grid](
+        h_desc,
+        wg_desc,
+        wu_desc,
+        act_desc,
+        g_desc,
+        u_desc,
+        N,
+        D=D,
+        I=I,
+        gate_cap=float(gate_cap),
+        inv_gate_cap=float(1.0 / gate_cap),
+        up_cap=float(up_cap),
+        inv_up_cap=float(1.0 / up_cap),
+        SAVE_GU=save_gu,
+        BM=bm,
+        BN=bn,
+        BK=bk,
+        GROUP_M=gm,
+        NUM_SMS=n_sms,
         num_warps=nw,
         num_stages=ns,
     )
@@ -408,6 +542,9 @@ def _make_cand_fn(cname: str):
     for cfg in _TMA_CANDIDATES:
         if cfg[0] == cname:
             return lambda hh, wgg, wuu, gc, uc, sgu, wgu, _c=cfg: _run_tma_candidate(_c, hh, wgg, wuu, gc, uc, sgu)
+    for cfg in _PERS_CANDIDATES:
+        if cfg[0] == cname:
+            return lambda hh, wgg, wuu, gc, uc, sgu, wgu, _c=cfg: _run_pers_candidate(_c, hh, wgg, wuu, gc, uc, sgu)
     return None
 
 
@@ -455,6 +592,11 @@ def select_fwd_impl(
                         if D % bk != 0:
                             continue
                         if N < bm and cname != "tma_64x64x64_w4_s4":
+                            continue
+                        cands.append((cname, _make_cand_fn(cname)))
+                    for cfg in _PERS_CANDIDATES:
+                        cname, bm, _bn, bk, _, _, _ = cfg
+                        if D % bk != 0 or N < bm:
                             continue
                         cands.append((cname, _make_cand_fn(cname)))
                     timings: list[str] = []
@@ -557,6 +699,16 @@ def _pick_fwd(
                 (
                     cname,
                     lambda hh, wgg, wuu, gc, uc, sgu, wgu, _c=cfg: _run_tma_candidate(_c, hh, wgg, wuu, gc, uc, sgu),
+                )
+            )
+        for cfg in _PERS_CANDIDATES:
+            cname, bm, bn, bk, _, _, _ = cfg
+            if D % bk != 0 or n_bkt < bm:
+                continue
+            cands.append(
+                (
+                    cname,
+                    lambda hh, wgg, wuu, gc, uc, sgu, wgu, _c=cfg: _run_pers_candidate(_c, hh, wgg, wuu, gc, uc, sgu),
                 )
             )
 

@@ -393,8 +393,9 @@ def save_submission_checkpoint(
         dist.barrier()
 
 
-def _free_cuda_tensors(*objs) -> None:
-    seen: set[int] = set()
+def _free_cuda_tensors(*objs, keep_ids: set[int] | None = None) -> None:
+    seen: set[int] = set(keep_ids) if keep_ids else set()
+    wipe_cpu_too = os.environ.get("A6_CPU_TINY_SUITE_TEST") == "1"
 
     def _walk(x):
         oid = id(x)
@@ -402,7 +403,7 @@ def _free_cuda_tensors(*objs) -> None:
             return
         seen.add(oid)
         if isinstance(x, torch.Tensor):
-            if x.is_cuda:
+            if x.is_cuda or wipe_cpu_too:
                 try:
                     x.data = torch.empty((0,), dtype=x.dtype, device=x.device)
                 except BaseException:  # noqa: BLE001
@@ -538,7 +539,7 @@ def main():
                 ToolCallMTPAdapter=ToolCallMTPAdapter,
                 step_wsd_schedule=step_wsd_schedule,
                 compute_aux_schedules=compute_aux_schedules,
-                free_cuda_tensors_fn=_free_cuda_tensors,
+                free_cuda_tensors_fn=lambda *xs: _free_cuda_tensors(*xs, keep_ids={id(surf_rows_all)}),
                 M=M,
                 LEX=LEX,
                 OZ=OZ,

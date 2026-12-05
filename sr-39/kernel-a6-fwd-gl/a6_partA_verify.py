@@ -82,10 +82,14 @@ def verify_sm90a_ptxas() -> list[dict]:
     target = GPUTarget("cuda", 90, 64)
     results: list[dict] = []
 
+    all_specs = (
+        [(K._tma_dual_fwd_kernel, cfg, {}) for cfg in K._TMA_CANDIDATES]
+        + [(K._tma_dual_fwd_pers_kernel, cfg, {"NUM_SMS": 132}) for cfg in K._PERS_CANDIDATES]
+    )
     for save_gu in (True, False):
-        for cname, bm, bn, bk, nw, ns, gm in K._TMA_CANDIDATES:
+        for kfn, (cname, bm, bn, bk, nw, ns, gm), extra_cexp in all_specs:
             src = ASTSource(
-                fn=K._tma_dual_fwd_kernel,
+                fn=kfn,
                 signature={
                     "h_desc": f"tensordesc<bf16[{bm}, {bk}]>",
                     "wg_desc": f"tensordesc<bf16[{bn}, {bk}]>",
@@ -99,7 +103,16 @@ def verify_sm90a_ptxas() -> list[dict]:
                     "up_cap": "fp32",
                     "inv_up_cap": "fp32",
                 },
-                constexprs={"D": 2048, "I": 5696, "SAVE_GU": save_gu, "BM": bm, "BN": bn, "BK": bk, "GROUP_M": gm},
+                constexprs={
+                    "D": 2048,
+                    "I": 5696,
+                    "SAVE_GU": save_gu,
+                    "BM": bm,
+                    "BN": bn,
+                    "BK": bk,
+                    "GROUP_M": gm,
+                    **extra_cexp,
+                },
             )
             cc = triton.compile(src, target=target, options={"num_warps": nw, "num_stages": ns})
             assert getattr(cc.metadata, "global_scratch_size", 0) == 0, f"Non-zero global_scratch_size on {cname}"

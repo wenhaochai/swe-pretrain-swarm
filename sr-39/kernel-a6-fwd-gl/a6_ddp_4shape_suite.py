@@ -171,6 +171,18 @@ def _run_single_shape_ddp(
     s_args = copy.copy(base_args)
     for k_p, v_p in preset.items():
         setattr(s_args, k_p, v_p)
+    if os.environ.get("A6_CPU_TINY_SUITE_TEST") == "1":
+        s_args.layers = 2
+        s_args.hidden = 64
+        s_args.inter = 128
+        s_args.heads = 2
+        s_args.kv_heads = 1
+        s_args.head_dim = 32
+        s_args.seq_len = 64
+        s_args.batch = max(world, 4)
+        s_args.micro = 1
+        s_args.window = 32
+        s_args.compile = 0
 
     sname = "1_2b" if shape_name == "1.2b" else shape_name
     T = int(s_args.seq_len)
@@ -212,10 +224,11 @@ def _run_single_shape_ddp(
     mcfg = build_model_config(s_args, ctok)
     model = M.Inkling2Mini(mcfg).to(device)
     model.init_weights(s_args.seed)
-    model.surface_rows = surf_rows_all
-    LEX.zero_non_owner_(model.embed.weight.data, surf_rows_all)
-    model.head_surface_rows = surf_rows_all
-    LEX.zero_non_owner_(model.lm_head.weight.data, surf_rows_all)
+    surf_rows_loc = surf_rows_all.clone()
+    model.surface_rows = surf_rows_loc
+    LEX.zero_non_owner_(model.embed.weight.data, surf_rows_loc)
+    model.head_surface_rows = surf_rows_loc
+    LEX.zero_non_owner_(model.lm_head.weight.data, surf_rows_loc)
 
     batch_mult = float(B) / 16.0
     sde_mult = (batch_mult ** 0.35) if batch_mult > 1.001 else 1.0
@@ -493,8 +506,8 @@ def _run_single_shape_ddp(
     def _restore_initial():
         nonlocal mtp_opt
         model.init_weights(s_args.seed)
-        LEX.zero_non_owner_(model.embed.weight.data, surf_rows_all)
-        LEX.zero_non_owner_(model.lm_head.weight.data, surf_rows_all)
+        LEX.zero_non_owner_(model.embed.weight.data, surf_rows_loc)
+        LEX.zero_non_owner_(model.lm_head.weight.data, surf_rows_loc)
         model.mark_weights_dirty()
         mtp_mod.init_weights(s_args.seed)
         mtp_opt = _make_mtp_opt()
@@ -774,6 +787,9 @@ def _run_single_shape_ddp(
             except OSError:
                 pass
     finally:
+        model.surface_rows = None
+        model.head_surface_rows = None
+        ce_ws.surf_rows = None
         if getattr(M, "sr41_mlp_packed", None) is not None and hasattr(M.sr41_mlp_packed, "_PTR_TO_PACKED"):
             M.sr41_mlp_packed._PTR_TO_PACKED.clear()
         free_cuda_tensors_fn(opt, mtp_opt, mtp_mod, ce_ws, mtp_ws, gW_acc, model)
@@ -814,61 +830,68 @@ def run_preclock_ddp_shapes(
 ) -> list[str]:
     all_lines: list[str] = []
     reserve_main_s = 900.0 if device.type == "cuda" else 5.0
-    for sname in shape_names:
-        if sname not in presets:
-            continue
-        est_s = EST_SHAPE_SECONDS.get(sname, 900.0) if device.type == "cuda" else 2.0
-        can_run = torch.tensor(
-            [1 if (rank == 0 and (time.perf_counter() - t_proc0) + est_s + reserve_main_s < wall_stop_s) else 0],
-            dtype=torch.int32,
-            device=device,
-        )
-        if world > 1:
-            dist.broadcast(can_run, src=0)
-        if not bool(can_run.item()):
+    try:
+        for sname in shape_names:
+            if sname not in presets:
+                continue
+            est_s = EST_SHAPE_SECONDS.get(sname, 900.0) if device.type == "cuda" else 2.0
+            can_run = torch.tensor(
+                [1 if (rank == 0 and (time.perf_counter() - t_proc0) + est_s + reserve_main_s < wall_stop_s) else 0],
+                dtype=torch.int32,
+                device=device,
+            )
+            if world > 1:
+                dist.broadcast(can_run, src=0)
+            if not bool(can_run.item()):
+                if rank == 0:
+                    print(
+                        f"[a6_ddp_suite] skipping {sname}: elapsed={time.perf_counter() - t_proc0:.1f}s "
+                        f"est={est_s:.1f}s wall_stop={wall_stop_s:.1f}s",
+                        flush=True,
+                    )
+                continue
+            t_s0 = time.perf_counter()
+            if rank == 0:
+                print(f"[a6_ddp_suite] === starting 8-GPU DDP suite for shape={sname} ===", flush=True)
+            lines = _run_single_shape_ddp(
+                shape_name=sname,
+                preset=presets[sname],
+                base_args=args,
+                ctok=ctok,
+                stream=stream,
+                eos_id=eos_id,
+                phi_arr=phi_arr,
+                surf_rows_all=surf_rows_all,
+                build_model_config=build_model_config,
+                InklingLoader=InklingLoader,
+                ToolCallMTPAdapter=ToolCallMTPAdapter,
+                step_wsd_schedule=step_wsd_schedule,
+                compute_aux_schedules=compute_aux_schedules,
+                free_cuda_tensors_fn=free_cuda_tensors_fn,
+                M=M,
+                LEX=LEX,
+                OZ=OZ,
+                CK=CK,
+                inkling_static_sconv=inkling_static_sconv,
+                device=device,
+                rank=rank,
+                world=world,
+                t_proc0=t_proc0,
+                wall_stop_s=wall_stop_s,
+                reserve_main_s=reserve_main_s,
+            )
+            all_lines.extend(lines)
+            if world > 1:
+                dist.barrier()
             if rank == 0:
                 print(
-                    f"[a6_ddp_suite] skipping {sname}: elapsed={time.perf_counter() - t_proc0:.1f}s "
-                    f"est={est_s:.1f}s wall_stop={wall_stop_s:.1f}s",
+                    f"[a6_ddp_suite] === finished shape={sname} in {time.perf_counter() - t_s0:.1f}s ===",
                     flush=True,
                 )
-            continue
-        t_s0 = time.perf_counter()
-        if rank == 0:
-            print(f"[a6_ddp_suite] === starting 8-GPU DDP suite for shape={sname} ===", flush=True)
-        lines = _run_single_shape_ddp(
-            shape_name=sname,
-            preset=presets[sname],
-            base_args=args,
-            ctok=ctok,
-            stream=stream,
-            eos_id=eos_id,
-            phi_arr=phi_arr,
-            surf_rows_all=surf_rows_all,
-            build_model_config=build_model_config,
-            InklingLoader=InklingLoader,
-            ToolCallMTPAdapter=ToolCallMTPAdapter,
-            step_wsd_schedule=step_wsd_schedule,
-            compute_aux_schedules=compute_aux_schedules,
-            free_cuda_tensors_fn=free_cuda_tensors_fn,
-            M=M,
-            LEX=LEX,
-            OZ=OZ,
-            CK=CK,
-            inkling_static_sconv=inkling_static_sconv,
-            device=device,
-            rank=rank,
-            world=world,
-            t_proc0=t_proc0,
-            wall_stop_s=wall_stop_s,
-            reserve_main_s=reserve_main_s,
-        )
-        all_lines.extend(lines)
-        if world > 1:
-            dist.barrier()
-        if rank == 0:
-            print(
-                f"[a6_ddp_suite] === finished shape={sname} in {time.perf_counter() - t_s0:.1f}s ===",
-                flush=True,
-            )
+    except BaseException:
+        if rank == 0 and all_lines:
+            for ln_p in all_lines:
+                print("[a6_partial_summary] " + ln_p, flush=True)
+            sys.stdout.flush()
+        raise
     return all_lines

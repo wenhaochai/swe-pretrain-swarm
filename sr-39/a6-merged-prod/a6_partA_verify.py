@@ -82,10 +82,14 @@ def verify_sm90a_ptxas() -> list[dict]:
     target = GPUTarget("cuda", 90, 64)
     results: list[dict] = []
 
+    all_specs = (
+        [(K._tma_dual_fwd_kernel, cfg, {}) for cfg in K._TMA_CANDIDATES]
+        + [(K._tma_dual_fwd_pers_kernel, cfg, {"NUM_SMS": 132}) for cfg in K._PERS_CANDIDATES]
+    )
     for save_gu in (True, False):
-        for cname, bm, bn, bk, nw, ns, gm in K._TMA_CANDIDATES:
+        for kfn, (cname, bm, bn, bk, nw, ns, gm), extra_cexp in all_specs:
             src = ASTSource(
-                fn=K._tma_dual_fwd_kernel,
+                fn=kfn,
                 signature={
                     "h_desc": f"tensordesc<bf16[{bm}, {bk}]>",
                     "wg_desc": f"tensordesc<bf16[{bn}, {bk}]>",
@@ -99,7 +103,16 @@ def verify_sm90a_ptxas() -> list[dict]:
                     "up_cap": "fp32",
                     "inv_up_cap": "fp32",
                 },
-                constexprs={"D": 2048, "I": 5696, "SAVE_GU": save_gu, "BM": bm, "BN": bn, "BK": bk, "GROUP_M": gm},
+                constexprs={
+                    "D": 2048,
+                    "I": 5696,
+                    "SAVE_GU": save_gu,
+                    "BM": bm,
+                    "BN": bn,
+                    "BK": bk,
+                    "GROUP_M": gm,
+                    **extra_cexp,
+                },
             )
             cc = triton.compile(src, target=target, options={"num_warps": nw, "num_stages": ns})
             assert getattr(cc.metadata, "global_scratch_size", 0) == 0, f"Non-zero global_scratch_size on {cname}"
@@ -235,6 +248,14 @@ def run_cpu_unit_tests() -> None:
         out_ng = P41.mlp_core(hp, wgp, wup, wdp, 4.0, 25.0)
     assert _max_abs(out_im, out_def) <= 1e-6 and _max_abs(out_ng, out_def) <= 1e-6
 
+    # Verify `_in_outer_ckpt_fwd()` under non-reentrant `torch.utils.checkpoint.checkpoint` (`1.2B` `split_block` path)
+    from torch.utils.checkpoint import checkpoint as _torch_ckpt
+    hk, wgk, wuk, wdk = (x.detach().clone().requires_grad_(True) for x in (h0, wg0, wu0, wd0))
+    out_ck = _torch_ckpt(lambda hh: P41.mlp_core(hh, wgk, wuk, wdk, 4.0, 25.0), hk, use_reentrant=False)
+    gr_ck = torch.autograd.grad((out_ck * dout_d).sum(), (hk, wgk, wuk, wdk))
+    for a, b in zip([out_ck, *gr_ck], [out_r41, *gr_r41]):
+        assert _max_abs(a, b) <= 1e-5, "Non-reentrant checkpoint _in_outer_ckpt_fwd mismatch!"
+
     K40.run_unit_tests()
 
     # 3. `Inkling2Mini` `state_dict()` key invariance + Gate-(e) mid-run checkpoint & `ShardedInklingMuonH` resume
@@ -315,8 +336,14 @@ def run_cpu_unit_tests() -> None:
         assert _max_abs(m_res.state_dict()[k_p], p_ref) == 0.0, f"Gate-(e) resume param mismatch on {k_p}"
 
 
-def run_smoke_checks(device: torch.device, out_dir: str) -> None:
-    """Runs on rank 0 before `clock.init()` during `"smoke": true` on 8xH100."""
+class _WeakrefBox:
+    def __init__(self, **kw):
+        for k, v in kw.items():
+            setattr(self, k, v)
+
+
+def run_smoke_checks(device: torch.device, out_dir: str, *, quick_unit_only: bool = False) -> None:
+    """Runs on rank 0 before `clock.init()` on 8xH100 (Gate-(a) FP32 unit + sublayer bench)."""
     t0 = time.perf_counter()
     prev_tf32 = torch.backends.cuda.matmul.allow_tf32
     orig_reps = K.PICK_REPS
@@ -396,8 +423,15 @@ def run_smoke_checks(device: torch.device, out_dir: str) -> None:
             torch.cuda.empty_cache()
         _emit("fp32", fp32_res)
         report["fp32"] = fp32_res
+        K40.run_unit_tests()
+        report["sr40_unit_tests"] = True
+        if quick_unit_only:
+            os.makedirs(out_dir, exist_ok=True)
+            with open(os.path.join(out_dir, "a6_partA_verify.json"), "w", encoding="utf-8") as f:
+                json.dump(report, f, indent=2)
+            return
 
-        # 2. Per-shape `_pick_fwd` (`PICK_REPS=20`) at exact ladder `(N_micro, D, I)` (train save_gu=1 & infer save_gu=0)
+        # 2. Per-shape `_pick_fwd` (`PICK_REPS=20`) at exact ladder `(N_micro, D, I)` (train save_gu=1 & infer save_gu=0, packed)
         K.PICK_REPS = 20
         K.FORCE_BACKEND = ""
         K._FWD_STATE.clear()
@@ -405,14 +439,15 @@ def run_smoke_checks(device: torch.device, out_dir: str) -> None:
         ops_res: dict = {}
         for label, n_layers, n_mic, D, I, _ in LADDER_SHAPES:
             h_b = torch.randn((n_mic, D), generator=g, device=device, dtype=torch.bfloat16) * 0.5
-            wg_b = torch.randn((I, D), generator=g, device=device, dtype=torch.bfloat16) * (D ** -0.5)
-            wu_b = torch.randn((I, D), generator=g, device=device, dtype=torch.bfloat16) * (D ** -0.5)
+            wgu_b = (torch.randn((2 * I, D), generator=g, device=device, dtype=torch.bfloat16) * (D ** -0.5)).contiguous()
+            wg_b = wgu_b[:I]
+            wu_b = wgu_b[I:]
             K._FWD_REPORT.clear()
-            K.fused_gate_up_swiglu_fwd(h_b, wg_b, wu_b, 4.0, 25.0, save_gu=True)
-            K.fused_gate_up_swiglu_fwd(h_b, wg_b, wu_b, 4.0, 25.0, save_gu=False)
+            K.fused_gate_up_swiglu_fwd(h_b, wg_b, wu_b, 4.0, 25.0, save_gu=True, w_gu_bf16=wgu_b)
+            K.fused_gate_up_swiglu_fwd(h_b, wg_b, wu_b, 4.0, 25.0, save_gu=False, w_gu_bf16=wgu_b)
             ops_res[label] = list(K._FWD_REPORT)
             _emit(f"pick_{label}", {"N": n_mic, "D": D, "I": I, "reports": list(K._FWD_REPORT)})
-            del h_b, wg_b, wu_b
+            del h_b, wgu_b, wg_b, wu_b
             torch.cuda.empty_cache()
         report["pick"] = ops_res
 
@@ -446,15 +481,15 @@ def run_smoke_checks(device: torch.device, out_dir: str) -> None:
             same3 = torch.ones((n_mic - 3, 1), device=device, dtype=torch.float32)
             dout = torch.randn((n_mic, D), generator=g, device=device, dtype=torch.float32)
 
-            dummy_mdl = types.SimpleNamespace(
+            dummy_mdl = _WeakrefBox(
                 training=True,
                 _ws_dirty=True,
                 norm=ln_w,
                 layers=[
-                    types.SimpleNamespace(
-                        gate_proj=types.SimpleNamespace(weight=wg),
-                        up_proj=types.SimpleNamespace(weight=wu),
-                        down_proj=types.SimpleNamespace(weight=wd),
+                    _WeakrefBox(
+                        gate_proj=_WeakrefBox(weight=wg),
+                        up_proj=_WeakrefBox(weight=wu),
+                        down_proj=_WeakrefBox(weight=wd),
                     )
                 ],
             )
