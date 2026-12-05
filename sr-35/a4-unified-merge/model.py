@@ -635,8 +635,26 @@ def static_sconv_kv(
     return static_sconv(k, wk, same1, same2, same3), static_sconv(v, wv, same1, same2, same3)
 
 
+def static_sconv_kv_proj(
+    k_in: torch.Tensor,
+    v_in: torch.Tensor,
+    wk: torch.Tensor,
+    kw: torch.Tensor,
+    wv: torch.Tensor,
+    vw: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+):
+    dt = k_in.dtype
+    k_raw = F.linear(k_in, wk.to(dt))
+    v_raw = F.linear(v_in, wv.to(dt))
+    return static_sconv_kv(k_raw, v_raw, kw, vw, same1, same2, same3)
+
+
 if sr35_static_sconv_kv is not None:
     static_sconv_kv = sr35_static_sconv_kv.static_sconv_kv
+    static_sconv_kv_proj = sr35_static_sconv_kv.static_sconv_kv_proj
 
 
 def dynamic_sconv(
@@ -763,18 +781,43 @@ def resolve_kernel_set(kernel_set: str = "auto", size: str | None = None) -> str
     return ks
 
 
+# Pre-A4 kernel sets preserve stock short-conv paths unchanged if `model.py` is taken whole into the ladder repo.
+PRE_A4_KERNEL_SETS = ("v2_base", "gd_g1", "gd_g1h128", "gd_a2")
 USE_KV_SCONV = sr35_static_sconv_kv is not None
+G2_EPILOGUE = True
+G2_KERNEL = True
+G2_BWD2 = 3
+G2_BOUNDARY = True
+G8_ACCUM = True
+_G8_LIVE = False
 _COMPILE_KW = None
 
 
+def set_a4_enabled(enabled: bool) -> None:
+    """Toggle all three Area A4 short-conv paths (Part A post-sublayer, Part B full-attn, Part C sliding-attn)."""
+    global G2_EPILOGUE, G2_KERNEL, G2_BOUNDARY, G8_ACCUM, USE_KV_SCONV
+    on = bool(enabled)
+    G2_EPILOGUE = on
+    G2_KERNEL = on
+    G2_BOUNDARY = on
+    G8_ACCUM = on
+    if inkling_sconv is not None:
+        inkling_sconv.MODE = 1 if on else 0
+    kv_fn = globals().get("set_kv_sconv_mode")
+    if kv_fn is not None:
+        kv_fn(on)
+    else:
+        USE_KV_SCONV = on and (sr35_static_sconv_kv is not None)
+
+
 def configure_kernel_set(kernel_set: str = "auto", size: str | None = None) -> str:
-    global _InklingTritonAttn, ACTIVE_KERNEL_SET, USE_KV_SCONV
+    global _InklingTritonAttn, ACTIVE_KERNEL_SET
     resolved = resolve_kernel_set(kernel_set, size=size)
     inkling_attn_fused.set_kernel_set(resolved)
     _InklingTritonAttn = inkling_attn_fused.ACTIVE_ATTN_CLS
     if resolved == "v2_base" and inkling_static_sconv is not None and hasattr(inkling_static_sconv, "BWD_IMPL"):
         inkling_static_sconv.BWD_IMPL.clear()
-    USE_KV_SCONV = (resolved != "v2_base") and (sr35_static_sconv_kv is not None)
+    set_a4_enabled(resolved not in PRE_A4_KERNEL_SETS)
     ACTIVE_KERNEL_SET = resolved
     return resolved
 
@@ -948,13 +991,13 @@ def _sliding_attn_pre_kv(
     q_raw = F.linear(q_in, wq.to(dt)).view(N, H, hd)
     q = scaled_l2_clip(q_raw, q_scale.view(H, hd), qk_clip)
 
-    k_raw = F.linear(k_in, wk.to(dt))
-    v_raw = F.linear(v_in, wv.to(dt))
     sinks = F.linear(q_in, wsink.to(dt)).float()
     rel_raw = F.linear(q_in, wrel.to(dt)).view(N, H, d_rel)
     rel_states = scaled_l2_clip(rel_raw, rel_scale.view(H, d_rel), rel_clip)
 
-    k_conv_2d, v_conv_2d = static_sconv_kv(k_raw, v_raw, k_sconv_w, v_sconv_w, same1, same2, same3)
+    k_conv_2d, v_conv_2d = static_sconv_kv_proj(
+        k_in, v_in, wk, k_sconv_w, wv, v_sconv_w, same1, same2, same3
+    )
     k = l2_clip(k_conv_2d.view(N, KV, hd), qk_clip)
     v = unweighted_rms_norm_f32(v_conv_2d.view(N, KV, hd), eps).to(dt)
     return q, k, v, rel_states, sinks
@@ -1047,6 +1090,16 @@ def _attn_out_and_sconv(
     gate = torch.sigmoid(F.linear(q_in, wo_gate.to(dt)).float())
     gated = (attn_out.reshape(N, -1).float() * gate).to(dt)
     proj = F.linear(gated, wo.to(dt))
+    if (
+        pa_scale is not None
+        and ACTIVE_KERNEL_SET != "v2_base"
+        and G2_KERNEL
+        and G2_BOUNDARY
+        and G2_BWD2 >= 2
+        and static_sconv_scale is not None
+        and proj.dtype in (torch.bfloat16, torch.float32)
+    ):
+        return static_sconv_scale(proj, pa_sconv_w, same1, same2, same3, pa_scale)
     out = static_sconv(proj, pa_sconv_w, same1, same2, same3).float()
     return out * pa_scale.float() if pa_scale is not None else out
 
@@ -1072,6 +1125,16 @@ def _mlp_and_sconv(
     up = F.linear(h, wu.to(dt)).float()
     act = (softcap(gate, gate_cap) * torch.sigmoid(gate) * softcap(up, up_cap)).to(dt)
     out = F.linear(act, wd.to(dt))
+    if (
+        pm_scale is not None
+        and ACTIVE_KERNEL_SET != "v2_base"
+        and G2_KERNEL
+        and G2_BOUNDARY
+        and G2_BWD2 >= 2
+        and static_sconv_scale is not None
+        and out.dtype in (torch.bfloat16, torch.float32)
+    ):
+        return static_sconv_scale(out, pm_sconv_w, same1, same2, same3, pm_scale)
     res = static_sconv(out, pm_sconv_w, same1, same2, same3).float()
     return res * pm_scale.float() if pm_scale is not None else res
 
@@ -1095,6 +1158,16 @@ def _mlp_normed_and_sconv(
     up = F.linear(h, wu.to(dt)).float()
     act = (softcap(gate, gate_cap) * torch.sigmoid(gate) * softcap(up, up_cap)).to(dt)
     out = F.linear(act, wd.to(dt))
+    if (
+        pm_scale is not None
+        and ACTIVE_KERNEL_SET != "v2_base"
+        and G2_KERNEL
+        and G2_BOUNDARY
+        and G2_BWD2 >= 2
+        and static_sconv_scale is not None
+        and out.dtype in (torch.bfloat16, torch.float32)
+    ):
+        return static_sconv_scale(out, pm_sconv_w, same1, same2, same3, pm_scale)
     res = static_sconv(out, pm_sconv_w, same1, same2, same3).float()
     return res * pm_scale.float() if pm_scale is not None else res
 
@@ -1212,12 +1285,6 @@ def _g2k_disable(e):
     print(f"[g2k] phase 1 kernel disabled, phase 0 fallback: {type(e).__name__}: {str(e)[:200]}", flush=True)
 
 
-G2_EPILOGUE = True
-G2_KERNEL = True
-G2_BWD2 = 3
-G2_BOUNDARY = True
-G8_ACCUM = True
-_G8_LIVE = False
 _SLIDE_PRE = _sliding_attn_pre
 _SLIDE_PRE_STOCK_COMP = None
 _SLIDE_PRE_KV_COMP = None
@@ -1245,6 +1312,9 @@ def set_kv_sconv_mode(enabled: bool) -> None:
             return
     fn = _sliding_attn_pre_kv if USE_KV_SCONV else _sliding_attn_pre_stock
     _SLIDE_PRE = torch.compile(fn, **_COMPILE_KW) if _COMPILE_KW is not None else _sliding_attn_pre
+
+
+set_a4_enabled(ACTIVE_KERNEL_SET not in PRE_A4_KERNEL_SETS)
 
 
 def compile_blocks(**kw):

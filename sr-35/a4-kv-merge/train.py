@@ -434,7 +434,7 @@ def main():
                         print(line, flush=True)
             else:
                 inkling_static_sconv.BWD_IMPL.clear()
-            if kernel_set != "v2_base" and M.USE_KV_SCONV:
+            if kernel_set not in getattr(M, "PRE_A4_KERNEL_SETS", ("v2_base",)) and M.USE_KV_SCONV:
                 c_kv = int(args.kv_heads) * int(args.head_dim)
                 d_hid = int(args.hidden)
                 kv_obj = [sr35_static_sconv_kv.FWD_KV_IMPL, sr35_static_sconv_kv.BWD_KV_IMPL, True, "", None]

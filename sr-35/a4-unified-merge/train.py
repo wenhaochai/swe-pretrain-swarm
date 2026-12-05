@@ -19,25 +19,14 @@ reading ONLY sandbox mounts (`--data/train`, `--data/train/extra/*`, `--data/tok
 """
 from __future__ import annotations
 
-import atexit
 import os
-import shutil
-import tempfile
 import traceback
 
-_orig_judge_tmp = os.environ.get("TMPDIR") or ""
 _local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_{os.getpid()}_r{_local_rank_env}"
-_jit_tmp = f"{_jit_root}/tmp"
-os.makedirs(_jit_tmp, exist_ok=True)
-atexit.register(shutil.rmtree, _jit_root, True)
-os.environ["TMPDIR"] = _jit_tmp
-os.environ["TEMP"] = _jit_tmp
-os.environ["TMP"] = _jit_tmp
-tempfile.tempdir = _jit_tmp
-os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
-os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
-os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
+_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
+os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
+os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
+os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
@@ -49,6 +38,7 @@ import datetime
 import json
 import math
 import queue
+import shutil
 import sys
 import threading
 import time
@@ -56,12 +46,18 @@ import warnings
 
 import numpy as np
 import torch
-import torch._inductor.config as _inductor_cfg
 import torch.distributed as dist
 import torch.nn.functional as F
 
-if hasattr(_inductor_cfg, "cpp_cache_precompile_headers"):
-    _inductor_cfg.cpp_cache_precompile_headers = False
+try:
+    import torch._inductor.config as _ind_cfg
+    _ind_cfg.cpp_cache_precompile_headers = False
+except Exception:
+    pass
+try:
+    import sr35_static_sconv_kv
+except ImportError:
+    sr35_static_sconv_kv = None
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -79,7 +75,6 @@ import inkling_static_sconv
 import lexical as LEX
 import model as M
 import optim_zero1 as OZ
-import sr35_static_sconv_kv
 
 warnings.filterwarnings("ignore", message=".*No device id is provided via.*")
 warnings.filterwarnings("ignore", message=".*barrier\\(\\) is using the device under current context.*")
@@ -111,7 +106,7 @@ def parse():
     ap.add_argument(
         "--kernel_set",
         default="auto",
-        choices=["auto", "gd_joint_opt", "v2_base"],
+        choices=["auto", *M.KERNEL_SETS],
         help="Kernel set switch: 'auto' uses M.SIZE_KERNEL_SET['130m'] (default 'gd_joint_opt'); 'v2_base' selects legacy set.",
     )
     return ap.parse_args()
@@ -213,7 +208,7 @@ class InklingLoader:
             except queue.Empty:
                 break
         if self._thr.is_alive():
-            self._thr.join(timeout=2.0)
+            self._thr.join(timeout=5.0)
 
 
 class _MTPHorizonHead(torch.nn.Module):
@@ -404,28 +399,23 @@ def main():
     loader = None
     logf = None
     try:
-        _store_tmp_base = _orig_judge_tmp if (_orig_judge_tmp and os.path.isdir(_orig_judge_tmp)) else _jit_tmp
-        tempfile.tempdir = _store_tmp_base
-        try:
-            ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
-                data_dir=args.data,
-                out_dir=args.out,
-                seed=args.seed,
-                frac=float(args.frac),
-                T=T,
-                B=B,
-                rank=rank,
-                world=world,
-                use_ddp=use_ddp,
-                is_cpu_only=(device.type == "cpu"),
-            )
-        finally:
-            tempfile.tempdir = _jit_tmp
+        ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
+            data_dir=args.data,
+            out_dir=args.out,
+            seed=args.seed,
+            frac=float(args.frac),
+            T=T,
+            B=B,
+            rank=rank,
+            world=world,
+            use_ddp=use_ddp,
+            is_cpu_only=(device.type == "cpu"),
+        )
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
 
         kernel_set = M.configure_kernel_set(args.kernel_set, size="130m")
-        OZ.ShardedInklingMuonH.TAIL_ONLY_ZERO = (kernel_set == "gd_joint_opt")
+        OZ.ShardedInklingMuonH.TAIL_ONLY_ZERO = (kernel_set != "v2_base")
         inkling_sconv.patch(M)
         inkling_static_sconv.patch(M)
         inkling_ckpt.patch(M)
@@ -433,150 +423,155 @@ def main():
         if device.type == "cuda":
             hid_c = int(args.hidden)
             kv_c = int(args.kv_heads) * int(args.head_dim)
-            if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
+            if kernel_set != "v2_base" and hasattr(inkling_static_sconv, "select_bwd_impl"):
                 cs_list = sorted({hid_c, kv_c})
-                obj = [{}, [], None]
+                obj = [{}, []]
                 if rank == 0:
                     try:
                         ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
-                        obj = [ch, ln, None]
-                    except Exception as exc:
+                        obj = [ch, ln]
+                    except Exception:
                         traceback.print_exc()
-                        obj[2] = repr(exc)
                 if world > 1:
                     dist.broadcast_object_list(obj, src=0)
-                if obj[2] is not None:
-                    raise RuntimeError(f"select_bwd_impl rank-0 failure: {obj[2]}")
-                sconv_bwd_choice, sconv_bwd_lines = obj[0], obj[1]
+                sconv_bwd_choice = obj[0]
                 inkling_static_sconv.BWD_IMPL.clear()
                 inkling_static_sconv.BWD_IMPL.update(sconv_bwd_choice)
                 if rank == 0:
-                    for line in sconv_bwd_lines:
+                    for line in obj[1]:
                         print(line, flush=True)
+            else:
+                inkling_static_sconv.BWD_IMPL.clear()
+            if kernel_set not in getattr(M, "PRE_A4_KERNEL_SETS", ("v2_base",)):
+                if hasattr(inkling_static_sconv, "select_res_fwd_impl"):
+                    ofwd = [{}, []]
+                    if rank == 0:
+                        try:
+                            cf, lf = inkling_static_sconv.select_res_fwd_impl(device, [hid_c], N=N_micro, iters=20)
+                            ofwd = [cf or {}, lf or []]
+                        except Exception:
+                            traceback.print_exc()
+                    if world > 1:
+                        dist.broadcast_object_list(ofwd, src=0)
+                    inkling_static_sconv.RES_FWD_IMPL.clear()
+                    inkling_static_sconv.RES_FWD_IMPL.update(ofwd[0] or {})
+                    if rank == 0:
+                        for ln in ofwd[1]:
+                            print(ln, flush=True)
                 g2_lv = 0
                 if hasattr(inkling_static_sconv, "select_res_bwd_impl"):
-                    o2 = [{}, [], None]
+                    o2 = [{}, []]
                     if rank == 0:
                         try:
                             c2, l2 = inkling_static_sconv.select_res_bwd_impl(device, [hid_c], N=N_micro, iters=20)
-                            o2 = [c2, l2, None]
-                        except Exception as exc:
+                            o2 = [c2, l2]
+                        except Exception:
                             traceback.print_exc()
-                            o2[2] = repr(exc)
                     if world > 1:
                         dist.broadcast_object_list(o2, src=0)
-                    if o2[2] is not None:
-                        raise RuntimeError(f"select_res_bwd_impl rank-0 failure: {o2[2]}")
                     inkling_static_sconv.RES_BWD_IMPL.clear()
                     inkling_static_sconv.RES_BWD_IMPL.update(o2[0])
                     if rank == 0:
-                        for line in o2[1]:
-                            print(line, flush=True)
+                        for ln in o2[1]:
+                            print(ln, flush=True)
                     if o2[0]:
                         g2_lv = 1
                 if hasattr(inkling_static_sconv, "select_res3_bwd_impl"):
-                    o3 = [{}, [], None]
+                    o3 = [{}, []]
                     if rank == 0:
                         try:
                             c3, l3 = inkling_static_sconv.select_res3_bwd_impl(device, [hid_c], N=N_micro, iters=20)
-                            o3 = [c3, l3, None]
-                        except Exception as exc:
+                            o3 = [c3, l3]
+                        except Exception:
                             traceback.print_exc()
-                            o3[2] = repr(exc)
                     if world > 1:
                         dist.broadcast_object_list(o3, src=0)
-                    if o3[2] is not None:
-                        raise RuntimeError(f"select_res3_bwd_impl rank-0 failure: {o3[2]}")
                     inkling_static_sconv.RES3_BWD_IMPL.clear()
                     inkling_static_sconv.RES3_BWD_IMPL.update(o3[0])
                     if rank == 0:
-                        for line in o3[1]:
-                            print(line, flush=True)
+                        for ln in o3[1]:
+                            print(ln, flush=True)
                     if o3[0]:
                         g2_lv = 2
                 if g2_lv >= 2 and hasattr(inkling_static_sconv, "check_res4_bwd"):
-                    o4 = [[], [], None]
+                    o4 = [[], []]
                     if rank == 0:
                         try:
                             ok4, l4 = inkling_static_sconv.check_res4_bwd(device, [hid_c], N=N_micro)
-                            o4 = [list(ok4 or []), list(l4 or []), None]
-                        except Exception as exc:
+                            o4 = [list(ok4 or []), list(l4 or [])]
+                        except Exception:
                             traceback.print_exc()
-                            o4[2] = repr(exc)
                     if world > 1:
                         dist.broadcast_object_list(o4, src=0)
-                    if o4[2] is not None:
-                        raise RuntimeError(f"check_res4_bwd rank-0 failure: {o4[2]}")
                     if rank == 0:
-                        for line in o4[1]:
-                            print(line, flush=True)
+                        for ln in o4[1]:
+                            print(ln, flush=True)
                     if hid_c in (o4[0] or []):
                         g2_lv = 3
                 if g2_lv >= 3 and hasattr(inkling_static_sconv, "check_scale3"):
-                    o5 = [[], [], None]
+                    o5 = [[], []]
                     if rank == 0:
                         try:
                             ok5, l5 = inkling_static_sconv.check_scale3(device, [hid_c], N=N_micro)
-                            o5 = [list(ok5 or []), list(l5 or []), None]
-                        except Exception as exc:
+                            o5 = [list(ok5 or []), list(l5 or [])]
+                        except Exception:
                             traceback.print_exc()
-                            o5[2] = repr(exc)
                     if world > 1:
                         dist.broadcast_object_list(o5, src=0)
-                    if o5[2] is not None:
-                        raise RuntimeError(f"check_scale3 rank-0 failure: {o5[2]}")
                     if rank == 0:
-                        for line in o5[1]:
-                            print(line, flush=True)
+                        for ln in o5[1]:
+                            print(ln, flush=True)
                     if hid_c in (o5[0] or []):
                         g2_lv = 4
                 M.G2_EPILOGUE = True
                 M.G2_KERNEL = True
                 M.G2_BWD2 = min(g2_lv, 3)
                 M.G2_BOUNDARY = (g2_lv >= 4)
-            else:
-                inkling_static_sconv.BWD_IMPL.clear()
-            if kernel_set == "gd_joint_opt":
-                kv_obj = [sr35_static_sconv_kv.FWD_KV_IMPL, sr35_static_sconv_kv.BWD_KV_IMPL, "", None]
-                if rank == 0:
-                    try:
-                        f_kv, b_kv, kv_t = sr35_static_sconv_kv.select_kv_impl(N_micro, kv_c, device=device, warmup=6, iters=30)
-                        f_us = kv_t["fwd"].get(f_kv, float("nan"))
-                        b_us = kv_t["bwd"].get(b_kv, float("nan"))
-                        kv_obj = [
-                            f_kv,
-                            b_kv,
-                            f"[sconv_kv] N={N_micro} C_kv={kv_c} fwd={f_kv}({f_us:.1f}us) bwd={b_kv}({b_us:.1f}us)",
-                            None,
-                        ]
-                    except Exception as exc:
-                        traceback.print_exc()
-                        kv_obj[3] = repr(exc)
-                if world > 1:
-                    dist.broadcast_object_list(kv_obj, src=0)
-                if kv_obj[3] is not None:
-                    raise RuntimeError(f"select_kv_impl rank-0 failure: {kv_obj[3]}")
-                sr35_static_sconv_kv.FWD_KV_IMPL = kv_obj[0]
-                sr35_static_sconv_kv.BWD_KV_IMPL = kv_obj[1]
-                sr35_static_sconv_kv.FWD_KV_BY_C[kv_c] = kv_obj[0]
-                sr35_static_sconv_kv.BWD_KV_BY_C[kv_c] = kv_obj[1]
-                if rank == 0 and kv_obj[2]:
-                    print(kv_obj[2], flush=True)
-                M.set_kv_sconv_mode(True)
+                if sr35_static_sconv_kv is not None and hasattr(sr35_static_sconv_kv, "select_kv_impl"):
+                    kv_o = [sr35_static_sconv_kv.FWD_KV_IMPL, sr35_static_sconv_kv.BWD_KV_IMPL, True, ""]
+                    if rank == 0:
+                        try:
+                            fk, bk, kt = sr35_static_sconv_kv.select_kv_impl(
+                                int(N_micro), kv_c, device=device, warmup=6, iters=25, D=hid_c
+                            )
+                            f_us = kt.get("fwd", {}).get(fk, float("nan")) if isinstance(kt, dict) else float("nan")
+                            b_us = kt.get("bwd", {}).get(bk, float("nan")) if isinstance(kt, dict) else float("nan")
+                            e2e = kt.get("e2e", {}) if isinstance(kt, dict) else {}
+                            use_pk = bool(e2e.get("packed", 1.0) > 0.5) if e2e else True
+                            msg = f"[sconv_kv] N={N_micro} D={hid_c} C_kv={kv_c} fwd={fk}({f_us:.1f}us) bwd={bk}({b_us:.1f}us)"
+                            if e2e:
+                                msg += (
+                                    f" e2e_unp={e2e['unpacked_us']:.1f}us e2e_pk={e2e['packed_us']:.1f}us"
+                                    f" pk_rel_f32={e2e['pk_rel_f32']:.2e} packed={'ON' if use_pk else 'OFF'}"
+                                )
+                            kv_o = [fk, bk, use_pk, msg]
+                        except Exception:
+                            traceback.print_exc()
+                    if world > 1:
+                        dist.broadcast_object_list(kv_o, src=0)
+                    sr35_static_sconv_kv.FWD_KV_IMPL = kv_o[0]
+                    sr35_static_sconv_kv.BWD_KV_IMPL = kv_o[1]
+                    sr35_static_sconv_kv.FWD_KV_BY_C[kv_c] = kv_o[0]
+                    sr35_static_sconv_kv.BWD_KV_BY_C[kv_c] = kv_o[1]
+                    sr35_static_sconv_kv.FWD_KV_BY_NC[(int(N_micro), kv_c)] = kv_o[0]
+                    sr35_static_sconv_kv.BWD_KV_BY_NC[(int(N_micro), kv_c)] = kv_o[1]
+                    sr35_static_sconv_kv.PACKED_KV_BY_C[kv_c] = bool(kv_o[2])
+                    sr35_static_sconv_kv.PACKED_KV_BY_CD[(kv_c, hid_c)] = bool(kv_o[2])
+                    if rank == 0 and kv_o[3]:
+                        print(kv_o[3], flush=True)
+                    M.set_kv_sconv_mode(True)
+                inkling_sconv.set_mode(1)
                 if hasattr(inkling_sconv, "select_impl"):
                     cur_dyn_shape = (int(N_micro), int(args.kv_heads), int(args.head_dim), hid_c)
-                    d_obj = [{}, {}, [], None]
+                    d_obj = [{}, {}, []]
                     if rank == 0:
                         try:
                             f_ch, b_ch, d_ln = inkling_sconv.select_impl(device, [cur_dyn_shape], N=N_micro, iters=25)
-                            d_obj = [f_ch, b_ch, d_ln, None]
-                        except Exception as exc:
+                            d_obj = [f_ch, b_ch, d_ln]
+                        except Exception:
                             traceback.print_exc()
-                            d_obj[3] = repr(exc)
                     if world > 1:
                         dist.broadcast_object_list(d_obj, src=0)
-                    if d_obj[3] is not None:
-                        raise RuntimeError(f"inkling_sconv.select_impl rank-0 failure: {d_obj[3]}")
                     inkling_sconv.FWD_IMPL.clear()
                     inkling_sconv.FWD_IMPL.update(d_obj[0])
                     inkling_sconv.BWD_IMPL.clear()
@@ -584,7 +579,9 @@ def main():
                     if rank == 0:
                         for line in d_obj[2]:
                             print(line, flush=True)
-                inkling_sconv.MODE = 1
+            else:
+                M.set_a4_enabled(False)
+                M.G2_BWD2 = 0
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats(device)
         if args.compile and device.type == "cuda":
@@ -878,7 +875,7 @@ def main():
             args_nll = float((args_nll_sum / args_cnt_sum.clamp(min=1.0)).item())
             return loss_step, args_nll, lr_cur / max(1e-12, peak_lr), st
 
-        # Untimed Triton/Inductor compile warmup (`lr=0`), restoring exact initial weights in-place before `clock.init()`
+        # Untimed Triton/Inductor compile warmup (`lr=0`), restoring exact initial weights before `clock.init()`
         t_comp0 = time.perf_counter()
         if args.compile and device.type == "cuda":
             warm_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
@@ -892,10 +889,6 @@ def main():
             mtp_mod.init_weights(args.seed)
             mtp_opt = _make_mtp_opt()
             mtp_flat_buf.zero_()
-            for fv, p in zip(mtp_flat_views, mtp_params):
-                p.grad = fv
-            if gW_acc is not None:
-                gW_acc.zero_()
             opt.reset_from_model()
             opt.zero_grads()
         compile_s = round(time.perf_counter() - t_comp0, 2)
@@ -912,14 +905,12 @@ def main():
         is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
         if is_smoke_lane:
             hard_wall_s = 420.0
-            wall_stop_s = max(30.0, hard_wall_s - 25.0)
         elif declared_budget:
             hard_wall_s = raw_budget_s
-            wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
         else:
             job_s = float(os.environ.get("NANOTB_JOB_SECONDS") or (10800.0 if raw_budget_s <= 9000.0 else 23400.0))
             hard_wall_s = max(raw_budget_s, job_s - 600.0)
-            wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
+        wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
 
         pc = model.param_counts()
         tok_step = B * T

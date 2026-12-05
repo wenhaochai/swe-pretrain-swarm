@@ -35,8 +35,18 @@ FWD_KV_IMPL = "split_u4_r128_bc128_w4"
 BWD_KV_IMPL = "split_u4_r128_bc128_w4"
 FWD_KV_BY_C: dict[int, str] = {}
 BWD_KV_BY_C: dict[int, str] = {}
-FWD_KV_BY_NC: dict[tuple[int, int], str] = {}
-BWD_KV_BY_NC: dict[tuple[int, int], str] = {}
+FWD_KV_BY_NC: dict[tuple[int, int], str] = {
+    (65536, 128): "split_u4_r128_bc128_w4",
+    (65536, 256): "dual_u4_r128_bc64_w4",
+    (32768, 256): "split_u4_r128_bc128_w4",
+    (32768, 512): "dual_u4_r128_bc64_w4",
+}
+BWD_KV_BY_NC: dict[tuple[int, int], str] = {
+    (65536, 128): "split_u4_r128_bc128_w4",
+    (65536, 256): "split_u4_r256_bc128_w4",
+    (32768, 256): "split_u4_r128_bc128_w4",
+    (32768, 512): "split_u4_r256_bc128_w4",
+}
 USE_PACKED_KV_PROJ: bool = True
 PACKED_KV_BY_C: dict[int, bool] = {}
 PACKED_KV_BY_CD: dict[tuple[int, int], bool] = {}
@@ -962,18 +972,48 @@ def _cpu_bwd_one(
     return dx.to(x.dtype), dw.view_as(w3).to(w3.dtype).contiguous()
 
 
+def _default_fwd_kv_impl(N: int, C: int) -> str:
+    if (N, C) in FWD_KV_BY_NC:
+        return FWD_KV_BY_NC[(N, C)]
+    if C in FWD_KV_BY_C:
+        return FWD_KV_BY_C[C]
+    if FWD_KV_IMPL not in FWD_KV_VARIANTS:
+        raise ValueError(f"Unknown FWD_KV_IMPL variant {FWD_KV_IMPL!r}; expected one of {tuple(FWD_KV_VARIANTS)}")
+    if C <= 64 and FWD_KV_VARIANTS[FWD_KV_IMPL][2] > 64:
+        return "split_u4_r128_bc64_w4"
+    return FWD_KV_IMPL
+
+
+def _default_bwd_kv_impl(N: int, C: int) -> str:
+    if (N, C) in BWD_KV_BY_NC:
+        return BWD_KV_BY_NC[(N, C)]
+    if C in BWD_KV_BY_C:
+        return BWD_KV_BY_C[C]
+    if BWD_KV_IMPL not in BWD_KV_VARIANTS:
+        raise ValueError(f"Unknown BWD_KV_IMPL variant {BWD_KV_IMPL!r}; expected one of {tuple(BWD_KV_VARIANTS)}")
+    if C <= 64 and BWD_KV_VARIANTS[BWD_KV_IMPL][2] > 64:
+        return "split_u4_r128_bc64_w4"
+    return BWD_KV_IMPL
+
+
 def _launch_fwd_kv(
     k2: torch.Tensor, v2: torch.Tensor, wk_c: torch.Tensor, wv_c: torch.Tensor,
     same1: torch.Tensor, same2: torch.Tensor, same3: torch.Tensor,
     ok: torch.Tensor, ov: torch.Tensor, impl: str,
 ) -> None:
     N, C = k2.shape
+    if C <= 0 or k2.shape != v2.shape:
+        raise ValueError(f"Unsupported static_sconv_kv shapes k={tuple(k2.shape)}, v={tuple(v2.shape)}")
+    if impl not in FWD_KV_VARIANTS:
+        raise ValueError(f"Unknown FWD_KV_IMPL variant {impl!r}; expected one of {tuple(FWD_KV_VARIANTS)}")
+    if C < 16 or C % 16 != 0:
+        raise ValueError(f"Unsupported static_sconv_kv channel count C={C}; expected positive multiple of 16")
     s1_p, st1 = _safe_mask_ptr(same1, k2)
     s2_p, st2 = _safe_mask_ptr(same2, k2)
     s3_p, st3 = _safe_mask_ptr(same3, k2)
     mode, rows, bc, nw = FWD_KV_VARIANTS[impl]
-    if bc > C or (C % 16 != 0 and bc > 64):
-        mode, rows, bc, nw = ("split_u4", 128, 64, 4)
+    if bc > C and bc > 64:
+        raise ValueError(f"FWD_KV_IMPL {impl!r} (BLOCK_C={bc}) requires C >= {bc}, got C={C}")
     grid_n = triton.cdiv(N, rows)
     grid_c = triton.cdiv(C, bc)
     if mode == "dual_u4":
@@ -1008,12 +1048,18 @@ def _launch_bwd_kv(
     dk: torch.Tensor, dv: torch.Tensor, impl: str,
 ) -> torch.Tensor:
     N, C = k2.shape
+    if C <= 0 or k2.shape != v2.shape:
+        raise ValueError(f"Unsupported static_sconv_kv shapes k={tuple(k2.shape)}, v={tuple(v2.shape)}")
+    if impl not in BWD_KV_VARIANTS:
+        raise ValueError(f"Unknown BWD_KV_IMPL variant {impl!r}; expected one of {tuple(BWD_KV_VARIANTS)}")
+    if C < 16 or C % 16 != 0:
+        raise ValueError(f"Unsupported static_sconv_kv channel count C={C}; expected positive multiple of 16")
     s1_p, st1 = _safe_mask_ptr(same1, k2)
     s2_p, st2 = _safe_mask_ptr(same2, k2)
     s3_p, st3 = _safe_mask_ptr(same3, k2)
     mode, rows, bc, nw = BWD_KV_VARIANTS[impl]
-    if bc > C or (C % 16 != 0 and bc > 64):
-        mode, rows, bc, nw = ("split_u4", 128, 64, 4)
+    if bc > C and bc > 64:
+        raise ValueError(f"BWD_KV_IMPL {impl!r} (BLOCK_C={bc}) requires C >= {bc}, got C={C}")
     grid_n = triton.cdiv(N, rows)
     grid_c = triton.cdiv(C, bc)
     dw_kv_part = torch.empty((grid_n, 8, C), dtype=torch.float32, device=k2.device)
@@ -1069,7 +1115,7 @@ def _fwd_kv_impl(
     wv_c = _prep_w(wv, C)
     ok = torch.empty((N, C), dtype=k2.dtype, device=k2.device)
     ov = torch.empty((N, C), dtype=v2.dtype, device=v2.device)
-    impl = FWD_KV_BY_NC.get((N, C), FWD_KV_BY_C.get(C, FWD_KV_IMPL))
+    impl = _default_fwd_kv_impl(N, C)
     _launch_fwd_kv(k2, v2, wk_c, wv_c, same1, same2, same3, ok, ov, impl)
     return ok, ov
 
@@ -1124,7 +1170,7 @@ def static_sconv_kv_bwd_op(
     wv_c = _prep_w(wv, C)
     dk = torch.empty((N, C), dtype=k2.dtype, device=k2.device)
     dv = torch.empty((N, C), dtype=v2.dtype, device=v2.device)
-    impl = BWD_KV_BY_NC.get((N, C), BWD_KV_BY_C.get(C, BWD_KV_IMPL))
+    impl = _default_bwd_kv_impl(N, C)
     dw_kv_part = _launch_bwd_kv(
         gk2, gv2, k2, v2, wk_c, wv_c, same1, same2, same3, dk, dv, impl
     )
@@ -1200,7 +1246,7 @@ def _fwd_kv_packed_impl(
     wv_c = _prep_w(wv, C)
     ok = torch.empty((N, C), dtype=kv.dtype, device=kv.device)
     ov = torch.empty((N, C), dtype=kv.dtype, device=kv.device)
-    impl = FWD_KV_BY_NC.get((N, C), FWD_KV_BY_C.get(C, FWD_KV_IMPL))
+    impl = _default_fwd_kv_impl(N, C)
     _launch_fwd_kv(k2, v2, wk_c, wv_c, same1, same2, same3, ok, ov, impl)
     return ok, ov
 
@@ -1256,7 +1302,7 @@ def static_sconv_kv_packed_bwd_op(
     dkv = torch.empty((N, 2 * C), dtype=kv.dtype, device=kv.device)
     dk_view = dkv[:, :C]
     dv_view = dkv[:, C:]
-    impl = BWD_KV_BY_NC.get((N, C), BWD_KV_BY_C.get(C, BWD_KV_IMPL))
+    impl = _default_bwd_kv_impl(N, C)
     dw_kv_part = _launch_bwd_kv(
         gk2, gv2, k2, v2, wk_c, wv_c, same1, same2, same3, dk_view, dv_view, impl
     )

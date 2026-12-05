@@ -20,39 +20,9 @@ Drop-in replacement for `model.dynamic_sconv` (`sr71::dyn_sconv` / `sr71::dyn_sc
 """
 from __future__ import annotations
 
-import atexit as _atexit
 import os
-import shutil as _shutil
-import tempfile as _tempfile
-
-if not os.environ.get("TRITON_CACHE_DIR", "").startswith("/tmp/"):
-    _shared_m = f"/tmp/nanotb_tmp_{os.getuid()}"
-    _jit_m = f"/tmp/nanotb_a4m_{os.getuid()}_p{os.getpid()}"
-    os.makedirs(_shared_m, mode=0o755, exist_ok=True)
-    for _sub_m in ("triton", "inductor", "torch_ext"):
-        os.makedirs(f"{_jit_m}/{_sub_m}", mode=0o755, exist_ok=True)
-    os.environ["TRITON_CACHE_DIR"] = f"{_jit_m}/triton"
-    os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_m}/inductor"
-    os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_m}/torch_ext"
-    if not os.environ.get("TMPDIR", "").startswith("/tmp/"):
-        os.environ["TMPDIR"] = _shared_m
-        os.environ["TEMP"] = _shared_m
-        os.environ["TMP"] = _shared_m
-        _tempfile.tempdir = _shared_m
-    _atexit.register(_shutil.rmtree, _jit_m, True)
-
 import torch
-import torch._dynamo as _dynamo_cfg
-import torch._inductor.config as _inductor_cfg
 import torch.nn.functional as F
-
-if hasattr(_inductor_cfg, "cpp_cache_precompile_headers"):
-    _inductor_cfg.cpp_cache_precompile_headers = False
-_dynamo_cfg.config.cache_size_limit = max(int(getattr(_dynamo_cfg.config, "cache_size_limit", 8)), 64)
-if hasattr(_dynamo_cfg.config, "accumulated_cache_size_limit"):
-    _dynamo_cfg.config.accumulated_cache_size_limit = max(
-        int(getattr(_dynamo_cfg.config, "accumulated_cache_size_limit", 64)), 256
-    )
 
 try:
     import triton
@@ -180,7 +150,9 @@ def _default_fwd_cfg(N: int, num_heads: int, hd: int, paired: bool = False) -> t
         )
     else:
         nm = FWD_IMPL.get((int(N), int(num_heads), int(hd))) or FWD_IMPL.get((int(num_heads), int(hd)))
-    if nm in FWD_VARIANTS:
+    if nm is not None:
+        if nm not in FWD_VARIANTS:
+            raise ValueError(f"Unknown dynamic_sconv forward variant {nm!r}; expected one of {tuple(FWD_VARIANTS)}")
         return FWD_VARIANTS[nm]
     if paired:
         return FWD_VARIANTS["scan_r32_u8_w1" if hd <= 64 else "scan_r16_u4_w1"]
@@ -197,7 +169,9 @@ def _default_bwd_cfg(N: int, num_heads: int, hd: int, paired: bool = False) -> t
         )
     else:
         nm = BWD_IMPL.get((int(N), int(num_heads), int(hd))) or BWD_IMPL.get((int(num_heads), int(hd)))
-    if nm in BWD_VARIANTS:
+    if nm is not None:
+        if nm not in BWD_VARIANTS:
+            raise ValueError(f"Unknown dynamic_sconv backward variant {nm!r}; expected one of {tuple(BWD_VARIANTS)}")
         return BWD_VARIANTS[nm]
     if paired:
         if hd > 64:
@@ -206,6 +180,18 @@ def _default_bwd_cfg(N: int, num_heads: int, hd: int, paired: bool = False) -> t
     if hd > 64 or int(N) * int(num_heads) >= 200000:
         return BWD_VARIANTS["pipe_r64_w1_at"]
     return BWD_VARIANTS["pipe_r32_u1_w1" if int(N) >= 65536 else "pipe_r32_w1_at"]
+
+
+_SUPPORTED_HDS = (16, 32, 64, 128, 256)
+
+
+def _check_launch_shape(C: int, num_heads: int) -> int:
+    if num_heads <= 0 or C <= 0 or C % num_heads != 0:
+        raise ValueError(f"Unsupported dynamic_sconv shape C={C}, num_heads={num_heads}")
+    hd = C // num_heads
+    if hd not in _SUPPORTED_HDS:
+        raise ValueError(f"Unsupported dynamic_sconv head_dim={hd}; expected one of {_SUPPORTED_HDS}")
+    return hd
 
 
 if _HAS_TRITON:
@@ -868,10 +854,14 @@ def _eager_bwd(
 def _triton_fwd_launch(
     x: torch.Tensor, dyn_w: torch.Tensor, static_w3: torch.Tensor,
     same1: torch.Tensor, same2: torch.Tensor, same3: torch.Tensor,
-    num_heads: int, cfg: tuple[int, int, int, int] | None = None,
+    num_heads: int, cfg: tuple[int, int, int, int] | str | None = None,
 ) -> torch.Tensor:
     N, C = x.shape
-    hd = C // num_heads
+    hd = _check_launch_shape(C, num_heads)
+    if isinstance(cfg, str):
+        if cfg not in FWD_VARIANTS:
+            raise ValueError(f"Unknown dynamic_sconv forward variant {cfg!r}; expected one of {tuple(FWD_VARIANTS)}")
+        cfg = FWD_VARIANTS[cfg]
     x2 = _prep_2d(x)
     d2 = _prep_2d(dyn_w.reshape(N, num_heads * 4))
     sw = static_w3.reshape(4, C)
@@ -899,10 +889,16 @@ def _triton_kv_fwd_launch(
     kx: torch.Tensor, k_dyn_w: torch.Tensor, k_static_w: torch.Tensor,
     vx: torch.Tensor, v_dyn_w: torch.Tensor, v_static_w: torch.Tensor,
     same1: torch.Tensor, same2: torch.Tensor, same3: torch.Tensor,
-    num_heads: int, cfg: tuple[int, int, int, int] | None = None,
+    num_heads: int, cfg: tuple[int, int, int, int] | str | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     N, C = kx.shape
-    hd = C // num_heads
+    if vx.shape != kx.shape:
+        raise ValueError(f"Mismatched dynamic_sconv_kv shapes kx={tuple(kx.shape)}, vx={tuple(vx.shape)}")
+    hd = _check_launch_shape(C, num_heads)
+    if isinstance(cfg, str):
+        if cfg not in FWD_VARIANTS:
+            raise ValueError(f"Unknown dynamic_sconv forward variant {cfg!r}; expected one of {tuple(FWD_VARIANTS)}")
+        cfg = FWD_VARIANTS[cfg]
     kx2 = _prep_2d(kx)
     kd2 = _prep_2d(k_dyn_w.reshape(N, num_heads * 4))
     ksw = k_static_w.reshape(4, C)
@@ -939,10 +935,14 @@ def _triton_kv_fwd_launch(
 def _triton_bwd_launch(
     gy: torch.Tensor, x: torch.Tensor, dyn_w: torch.Tensor, static_w3: torch.Tensor,
     same1: torch.Tensor, same2: torch.Tensor, same3: torch.Tensor,
-    num_heads: int, cfg: tuple | None = None,
+    num_heads: int, cfg: tuple | str | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     N, C = x.shape
-    hd = C // num_heads
+    hd = _check_launch_shape(C, num_heads)
+    if isinstance(cfg, str):
+        if cfg not in BWD_VARIANTS:
+            raise ValueError(f"Unknown dynamic_sconv backward variant {cfg!r}; expected one of {tuple(BWD_VARIANTS)}")
+        cfg = BWD_VARIANTS[cfg]
     g2 = _prep_2d(gy)
     x2 = _prep_2d(x)
     d2 = _prep_2d(dyn_w.reshape(N, num_heads * 4))
@@ -1024,10 +1024,16 @@ def _triton_kv_bwd_launch(
     kgy: torch.Tensor, kx: torch.Tensor, k_dyn_w: torch.Tensor, k_static_w: torch.Tensor,
     vgy: torch.Tensor, vx: torch.Tensor, v_dyn_w: torch.Tensor, v_static_w: torch.Tensor,
     same1: torch.Tensor, same2: torch.Tensor, same3: torch.Tensor,
-    num_heads: int, cfg: tuple | None = None,
+    num_heads: int, cfg: tuple | str | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     N, C = kx.shape
-    hd = C // num_heads
+    if vx.shape != kx.shape:
+        raise ValueError(f"Mismatched dynamic_sconv_kv shapes kx={tuple(kx.shape)}, vx={tuple(vx.shape)}")
+    hd = _check_launch_shape(C, num_heads)
+    if isinstance(cfg, str):
+        if cfg not in BWD_VARIANTS:
+            raise ValueError(f"Unknown dynamic_sconv backward variant {cfg!r}; expected one of {tuple(BWD_VARIANTS)}")
+        cfg = BWD_VARIANTS[cfg]
     kg2 = _prep_2d(kgy)
     kx2 = _prep_2d(kx)
     kd2 = _prep_2d(k_dyn_w.reshape(N, num_heads * 4))
@@ -1135,12 +1141,18 @@ def _triton_kv_packed_bwd_launch(
     kgy: torch.Tensor, k_all: torch.Tensor, k_static_w: torch.Tensor,
     vgy: torch.Tensor, v_all: torch.Tensor, v_static_w: torch.Tensor,
     same1: torch.Tensor, same2: torch.Tensor, same3: torch.Tensor,
-    num_heads: int, cfg: tuple | None = None,
+    num_heads: int, cfg: tuple | str | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Zero-copy strided paired `(K, V)` backward writing `[dx | ddyn]` directly into contiguous `[N, C + 4*KV]`."""
     N, tot = k_all.shape
+    if v_all.shape != k_all.shape:
+        raise ValueError(f"Mismatched dynamic_sconv_kv_packed shapes k_all={tuple(k_all.shape)}, v_all={tuple(v_all.shape)}")
     C = tot - 4 * num_heads
-    hd = C // num_heads
+    hd = _check_launch_shape(C, num_heads)
+    if isinstance(cfg, str):
+        if cfg not in BWD_VARIANTS:
+            raise ValueError(f"Unknown dynamic_sconv backward variant {cfg!r}; expected one of {tuple(BWD_VARIANTS)}")
+        cfg = BWD_VARIANTS[cfg]
     kg2 = _prep_2d(kgy)
     ka2 = _prep_2d(k_all)
     kx2 = ka2[:, :C]

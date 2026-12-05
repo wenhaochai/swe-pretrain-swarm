@@ -729,18 +729,31 @@ def resolve_kernel_set(kernel_set: str = "auto", size: str | None = None) -> str
     return ks
 
 
+# Pre-A4 kernel sets preserve stock short-conv paths unchanged if `model.py` is taken whole into the ladder repo.
+PRE_A4_KERNEL_SETS = ("v2_base", "gd_g1", "gd_g1h128", "gd_a2")
 USE_KV_SCONV = sr35_static_sconv_kv is not None
 _COMPILE_KW = None
 
 
+def set_a4_enabled(enabled: bool) -> None:
+    """Toggle Area A4 Part C sliding-attention paired KV short-conv path."""
+    global USE_KV_SCONV
+    on = bool(enabled)
+    kv_fn = globals().get("set_kv_sconv_mode")
+    if kv_fn is not None:
+        kv_fn(on)
+    else:
+        USE_KV_SCONV = on and (sr35_static_sconv_kv is not None)
+
+
 def configure_kernel_set(kernel_set: str = "auto", size: str | None = None) -> str:
-    global _InklingTritonAttn, ACTIVE_KERNEL_SET, USE_KV_SCONV
+    global _InklingTritonAttn, ACTIVE_KERNEL_SET
     resolved = resolve_kernel_set(kernel_set, size=size)
     inkling_attn_fused.set_kernel_set(resolved)
     _InklingTritonAttn = inkling_attn_fused.ACTIVE_ATTN_CLS
     if resolved == "v2_base" and inkling_static_sconv is not None and hasattr(inkling_static_sconv, "BWD_IMPL"):
         inkling_static_sconv.BWD_IMPL.clear()
-    USE_KV_SCONV = (resolved != "v2_base") and (sr35_static_sconv_kv is not None)
+    set_a4_enabled(resolved not in PRE_A4_KERNEL_SETS)
     ACTIVE_KERNEL_SET = resolved
     return resolved
 
@@ -1069,6 +1082,9 @@ def set_kv_sconv_mode(enabled: bool) -> None:
             return
     fn = _sliding_attn_pre_kv if USE_KV_SCONV else _sliding_attn_pre_stock
     _SLIDE_PRE = torch.compile(fn, **_COMPILE_KW) if _COMPILE_KW is not None else _sliding_attn_pre
+
+
+set_a4_enabled(ACTIVE_KERNEL_SET not in PRE_A4_KERNEL_SETS)
 
 
 def compile_blocks(**kw):
