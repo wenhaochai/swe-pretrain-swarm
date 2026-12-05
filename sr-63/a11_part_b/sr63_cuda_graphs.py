@@ -25,6 +25,11 @@ try:
 except Exception:
     _triton = None
 
+try:
+    import sr62_a11_pipeline as _A11_PIPE
+except Exception:
+    _A11_PIPE = None
+
 
 def _cdiv(a: int, b: int) -> int:
     return (a + b - 1) // b
@@ -45,7 +50,7 @@ LADDER_SHAPES: dict[str, dict] = {
     ),
     "1_2b": dict(
         layers=18, hidden=2048, inter=5696, heads=16, kv_heads=4, head_dim=128,
-        qk_l2_clip=22.627416997969522, batch=32, micro=1, act_ckpt=1,
+        qk_l2_clip=16.0, batch=32, micro=1, act_ckpt=1,
     ),
 }
 
@@ -135,6 +140,17 @@ class StaticTrunkMeta:
         self.same2 = torch.ones((max(0, N - 2), 1), dtype=torch.float32, device=device)
         self.same3 = torch.ones((max(0, N - 3), 1), dtype=torch.float32, device=device)
 
+        self._nb64 = _cdiv(N, 64)
+        self._nb32 = _cdiv(N, 32)
+        self._sl_bounds_flat = torch.zeros(2 * self._nb64 + 2 * self._nb32, dtype=torch.int32, device=device)
+        self._kv64 = self._sl_bounds_flat[0 : self._nb64]
+        self._qh64 = self._sl_bounds_flat[self._nb64 : 2 * self._nb64]
+        self._kv32 = self._sl_bounds_flat[2 * self._nb64 : 2 * self._nb64 + self._nb32]
+        self._qh32 = self._sl_bounds_flat[2 * self._nb64 + self._nb32 : 2 * self._nb64 + 2 * self._nb32]
+        self._kv32_64 = torch.zeros(self._nb32, dtype=torch.int32, device=device)
+        self._qh64.fill_(N)
+        self._qh32.fill_(N)
+
         self.bounds_buffers: dict[tuple[int, bool, int, int, int], tuple[torch.Tensor, torch.Tensor]] = {}
         win_set = sorted({self.window, self.rel_ext})
         for is_sl in (True, False):
@@ -142,9 +158,17 @@ class StaticTrunkMeta:
             for w in w_candidates:
                 for bm, bn in _TILE_PAIRS:
                     key = (N, bool(is_sl), int(w), int(bm), int(bn))
-                    kv_lo = torch.zeros(_cdiv(N, bm), dtype=torch.int32, device=device)
-                    q_hi = torch.full((_cdiv(N, bn),), N, dtype=torch.int32, device=device)
-                    self.bounds_buffers[key] = (kv_lo, q_hi)
+                    if is_sl and int(w) == self.window:
+                        if (bm, bn) == (64, 64):
+                            self.bounds_buffers[key] = (self._kv64, self._qh64)
+                        elif (bm, bn) == (32, 32):
+                            self.bounds_buffers[key] = (self._kv32, self._qh32)
+                        else:
+                            self.bounds_buffers[key] = (self._kv32_64, self._qh64)
+                    else:
+                        kv_lo = torch.zeros(_cdiv(N, bm), dtype=torch.int32, device=device)
+                        q_hi = torch.full((_cdiv(N, bn),), N, dtype=torch.int32, device=device)
+                        self.bounds_buffers[key] = (kv_lo, q_hi)
 
         self._meta_graph: Optional[torch.cuda.CUDAGraph] = None
         self.static_meta_tuple = (
@@ -160,7 +184,8 @@ class StaticTrunkMeta:
         )
 
     def _run_meta_ops(self) -> None:
-        ds, de, ls, s1, s2, s3 = self.M.build_doc_meta(
+        ref_fn = getattr(self.M, "_build_doc_meta_ref", self.M.build_doc_meta)
+        ds, de, ls, s1, s2, s3 = ref_fn(
             self.cu_pad, self.N, self.n_floor, self.alpha
         )
         self.doc_start.copy_(ds)
@@ -170,10 +195,13 @@ class StaticTrunkMeta:
         self.same2.copy_(s2)
         self.same3.copy_(s3)
         for (_, is_sl, w, bm, bn), (kv_lo, q_hi) in self.bounds_buffers.items():
+            if is_sl and int(w) == self.window and (bm, bn) == (32, 64):
+                continue
             _compute_bounds_into(
                 self.doc_start, self.doc_end, self.idx_long,
                 self.N, is_sl, w, bm, bn, kv_lo, q_hi,
             )
+        torch.bitwise_and(self._kv32, -64, out=self._kv32_64)
 
     def capture(self, stream: torch.cuda.Stream, pool) -> None:
         if self.device.type != "cuda":
@@ -206,6 +234,92 @@ class StaticTrunkMeta:
                 and _IAF._BOUNDS_OWNER[1] is p_de
             ):
                 return prebuilt_meta
+
+        # Zero-sync Area A11 Part A (`sr62_a11_pipeline.py`) fast-path: writes `doc_meta` directly into
+        # fixed `self.doc_start..self.same3` in 1 SM90 Triton launch, copies CPU-precomputed bounds into
+        # fixed `self._sl_bounds_flat` (12 KiB), and builds `("far", rel_ext)` on GPU with zero host syncs.
+        pre = getattr(cu_seqlens, "_a11_preseed", None)
+        if (
+            pre is not None
+            and _A11_PIPE is not None
+            and getattr(_A11_PIPE, "ENABLED", False)
+            and int(pre.get("N", -1)) == self.N
+            and int(pre.get("window", -1)) == self.window
+            and self.rel_ext == self.window
+        ):
+            ref_fn = getattr(self.M, "_build_doc_meta_ref", self.M.build_doc_meta)
+            ds, de, ls, s1, s2, s3 = _A11_PIPE.build_doc_meta_fast(
+                cu_seqlens,
+                self.N,
+                self.n_floor,
+                self.alpha,
+                ref_fn,
+                out_bufs=(
+                    self.doc_start,
+                    self.doc_end,
+                    self.log_scale,
+                    self.same1,
+                    self.same2,
+                    self.same3,
+                ),
+            )
+            if ds.data_ptr() != self.doc_start.data_ptr():
+                self.doc_start.copy_(ds)
+                self.doc_end.copy_(de)
+                self.log_scale.copy_(ls)
+                self.same1.copy_(s1)
+                self.same2.copy_(s2)
+                self.same3.copy_(s3)
+            bdict = pre["bounds"]
+            t_kv64, t_qh64 = bdict[(self.N, True, self.window, 64, 64)]
+            t_kv32, t_qh32 = bdict[(self.N, True, self.window, 32, 32)]
+            if (
+                t_kv64.is_contiguous()
+                and t_qh64.is_contiguous()
+                and t_kv32.is_contiguous()
+                and t_qh32.is_contiguous()
+                and t_qh64.data_ptr() == t_kv64.data_ptr() + self._nb64 * 4
+                and t_kv32.data_ptr() == t_qh64.data_ptr() + self._nb64 * 4
+                and t_qh32.data_ptr() == t_kv32.data_ptr() + self._nb32 * 4
+                and t_kv64.untyped_storage().data_ptr() == t_qh32.untyped_storage().data_ptr()
+            ):
+                total_i32 = 2 * self._nb64 + 2 * self._nb32
+                src_flat = torch.empty(0, dtype=torch.int32, device=t_kv64.device).set_(
+                    t_kv64.untyped_storage(), t_kv64.storage_offset(), (total_i32,), (1,)
+                )
+                self._sl_bounds_flat.copy_(src_flat)
+            else:
+                self._kv64.copy_(t_kv64)
+                self._qh64.copy_(t_qh64)
+                self._kv32.copy_(t_kv32)
+                self._qh32.copy_(t_qh32)
+            torch.bitwise_and(self._kv32, -64, out=self._kv32_64)
+
+            rel_ext = int(pre["rel_ext"])
+            far_val = _A11_PIPE.build_far_index_from_meta(
+                pre["cu_u"],
+                pre["cu_f"],
+                pre["tot"],
+                pre["far_mx"],
+                rel_ext=rel_ext,
+            )
+            ds_view = self.doc_start.view(self.N)
+            de_view = self.doc_end.view(self.N)
+            _IAF._BOUNDS_CACHE.clear()
+            _IAF._BOUNDS_OWNER = (ds_view, de_view, ds_view._version, de_view._version)
+            _IAF._BOUNDS_CACHE.update(self.bounds_buffers)
+            _IAF._BOUNDS_CACHE[("far", rel_ext)] = far_val
+            return (
+                ds_view,
+                de_view,
+                self.log_scale,
+                self.same1,
+                self.same2,
+                self.same3,
+                cu_seqlens,
+                None,
+                None,
+            )
 
         k = int(cu_seqlens.numel())
         if k > self.N + 1:

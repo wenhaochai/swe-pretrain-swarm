@@ -585,10 +585,21 @@ def run_shape_pair(
         run_step(ids_20, cats_20, step_1idx=20, zero_lr=False)
         torch.cuda.synchronize()
 
+        def _to_cpu_tree(obj):
+            if torch.is_tensor(obj):
+                return obj.detach().cpu().clone()
+            if isinstance(obj, dict):
+                return {k: _to_cpu_tree(v) for k, v in obj.items()}
+            if isinstance(obj, list):
+                return [_to_cpu_tree(v) for v in obj]
+            if isinstance(obj, tuple):
+                return tuple(_to_cpu_tree(v) for v in obj)
+            return obj
+
         saved_model_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
         saved_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
-        saved_mtp_opt_sd = copy.deepcopy(mtp_opt.state_dict())
-        saved_rank_sd = opt.rank_state_dict()
+        saved_mtp_opt_sd = _to_cpu_tree(mtp_opt.state_dict())
+        saved_rank_sd = _to_cpu_tree(opt.rank_state_dict())
         shared_keys = (
             "w_act_tot", "head_act_pad", "adam_state",
             "swa_adam", "swa_late_adam", "ema_fast_adam", "ema_slow_adam",
@@ -607,7 +618,7 @@ def run_shape_pair(
             mtp_opt.load_state_dict(copy.deepcopy(saved_mtp_opt_sd))
             mtp_flat_buf.zero_()
             opt.reset_from_model()
-            opt.load_rank_state_dict(saved_rank_sd, saved_shared_sd)
+            opt.load_rank_state_dict(copy.deepcopy(saved_rank_sd), copy.deepcopy(saved_shared_sd))
             opt.zero_grads()
             model.train()
             if resume_graphed:
@@ -623,6 +634,10 @@ def run_shape_pair(
             losses_21.append(float(l21_avg.item()))
             if resume_graphed:
                 CG.uninstall_graphed_trunk(model, opt)
+        del saved_model_sd, saved_mtp_sd, saved_mtp_opt_sd, saved_rank_sd, saved_shared_sd, shared_obj
+        del ids_20, cats_20, ids_21, cats_21
+        gc.collect()
+        torch.cuda.empty_cache()
         return abs(losses_21[0] - losses_21[1])
 
     resume_switch_abs_dloss = _verify_live_resume_switch()

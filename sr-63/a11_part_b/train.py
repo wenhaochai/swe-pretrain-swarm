@@ -24,6 +24,7 @@ import os
 import shutil
 import tempfile
 
+_orig_judge_tmp = os.environ.get("TMPDIR") or ""
 _local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
 _jit_root = f"/tmp/nanotb_sr63_{os.getuid()}_p{os.getpid()}_r{_local_rank_env}"
 for _jit_sub in ("triton", "inductor", "torch_ext"):
@@ -32,6 +33,7 @@ for _jit_sub in ("triton", "inductor", "torch_ext"):
 os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
 os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
 os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
+_shared_tmp = ""
 try:
     if shutil.disk_usage("/tmp").free >= (32 << 30):
         _shared_tmp = f"/tmp/nanotb_sr63_tmp_{os.getuid()}"
@@ -425,18 +427,24 @@ def main():
     opt = None
     bench_records = []
     try:
-        ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
-            data_dir=args.data,
-            out_dir=args.out,
-            seed=args.seed,
-            frac=float(args.frac),
-            T=T,
-            B=B,
-            rank=rank,
-            world=world,
-            use_ddp=use_ddp,
-            is_cpu_only=(device.type == "cpu"),
-        )
+        _prev_tmp = tempfile.tempdir
+        if _orig_judge_tmp and os.path.isdir(_orig_judge_tmp):
+            tempfile.tempdir = _orig_judge_tmp
+        try:
+            ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
+                data_dir=args.data,
+                out_dir=args.out,
+                seed=args.seed,
+                frac=float(args.frac),
+                T=T,
+                B=B,
+                rank=rank,
+                world=world,
+                use_ddp=use_ddp,
+                is_cpu_only=(device.type == "cpu"),
+            )
+        finally:
+            tempfile.tempdir = _prev_tmp
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
 
