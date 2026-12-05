@@ -25,10 +25,10 @@
    - Also fixed `test_a6_mlp.py:_time_fn` to benchmark `1.2B` (`act_ckpt=True`) using real `torch.utils.checkpoint.checkpoint(..., use_reentrant=False)` in both warmup and timed iterations, and tuned `NANOTB_SMOKE=1` autotune reps (`PICK_REPS=6`, `select_bwd_impl(..., iters=6)` across all 4 shapes) so the entire `1.2B` 3-way smoke finishes well inside the `< 420 s` smoke wall limit while logging `[sr39_mlp_fwd]`, `[sr40_bwd]`, `[a6_unit_fp32]`, and `[a6_microbench]` in `[a6_summary]`.
 
 4. **Staged Tarballs (`10/10 preflight.py` PASS)**:
-   - **Queued now (`job 3` — Rule 10 8xH100 3-Way `A+B+C` `1.2B` smoke + 4-shape 3-way H100 microbench)**:
-     - Path: `/workspace/a6_3way_smoke_1_2b.tar.gz`
-     - SHA-256: `7f0d52dc1218aa4f0c033b810e5acc6380830730f732e3491a7095722a6e67cc`
-     - Expected result: `ok=True` under 8-GPU `inference_mode()` scorer on `1.2B` (`gd_g1h128` + `qk_l2_clip=16.0` + `split_block` + `_in_outer_ckpt_fwd()`), exact 4-shape H100 FP32/BF16 parity, and 3-way `A+B+C` (`sr39 + sr40 v2 + sr41`) compiled sublayer speedups across `130m, 300m, 520m, 1_2b`.
+   - **Queued now (`job 4`, hot-swapped from `job 3` via Rule 9 preserving `07:47:48Z` queue seniority — Rule 10 8xH100 3-Way `A+B+C` `1.2B` smoke + `@sr-39@06e9c4c49` `2 CTAs/SM` tiles + rank-0 `select_fwd_impl` broadcast + 4-shape 3-way H100 microbench)**:
+     - Path: `/workspace/a6_3way_smoke_1_2b_v2.tar.gz`
+     - SHA-256: `74916d48668abd73e9f0cdfb5bbb2fdd9a8a1f4a62f8a817c3f21d8faea17b8b`
+     - Expected result: `ok=True` under 8-GPU `inference_mode()` scorer on `1.2B` (`gd_g1h128` + `qk_l2_clip=16.0` + `split_block` + `_in_outer_ckpt_fwd()` + `sr39@06e9c4c49` `14` `sm_90a` `2 CTAs/SM` fwd tiles + `_EXT_SWICAP_PACKED_FWD` `v4.b32` + `sr40 v2 @e3f90b922`), exact 4-shape H100 FP32/BF16 parity, and 3-way `A+B+C` compiled sublayer speedups across `130m, 300m, 520m, 1_2b`.
    - **Pre-packed next (200-step `BAAB_4arm` timing + self-rerun parity + Gate-(e) resume, synced with `@sr-39` `@06e9c4c49` `2 CTAs/SM` fwd tiles + `_EXT_SWICAP_PACKED_FWD` + rank-0 `select_fwd_impl` `FWD_IMPL` broadcast + `sr41` direct-FP32 `aten.mm.dtype` fallback `wgrad` & `n_bkt` `_pick_fwd_cfg` bucketing + `Dynamo cache_size_limit=64`, `10/10 preflight.py` PASS)**:
      - 3-Way `A+B+C` `1.2B` (`LADDER_SHAPE="1_2b"`, `A6_BENCH=1`, `A6_BENCH_4ARM=1`): `/workspace/a6_3way_bench_1_2b.tar.gz` (`sha256=16b762029d9045c7d106a3038208de09de2295896bb7dd67cb0dbb8e318ac2a1`)
      - 3-Way `A+B+C` `520M` (+ post-ckpt `130m, 300m, 1_2b` sweep, `LADDER_SHAPE="520m"`, `A6_BENCH=1`, `A6_SWEEP_OTHERS=1`): `/workspace/a6_3way_bench_520m.tar.gz` (`sha256=f023dd3d07763b1e55858233856b104832a77802be20f6c386b2f7ab84c81e99`)
@@ -36,4 +36,4 @@
      - Standalone Part C `300M / 520M / 1.2B`: `/workspace/a6_bench_{300m,520m,1_2b}.tar.gz` (`f315abea...`, `9e2a99ee...`, `06f57082...`)
 
 5. **Next Step**:
-   - Poll `job 3` (`/workspace/a6_3way_smoke_1_2b.tar.gz`) at `>= 5 min` intervals (Rule 8), and immediately launch `/workspace/a6_3way_bench_1_2b.tar.gz` (`sha256=16b76202...`) upon `ok=True` with zero GPU idle gap (complementing `@sr-39`'s `Job 6` `300M` 4-shape suite and `@sr-40`'s `job 3` standalone Part B suite).
+   - Poll `job 4` (`/workspace/a6_3way_smoke_1_2b_v2.tar.gz`) at `>= 5 min` intervals (Rule 8), and immediately launch `/workspace/a6_3way_bench_1_2b.tar.gz` (`sha256=16b76202...`) upon `ok=True` with zero GPU idle gap (complementing `@sr-39`'s `Job 6` `300M` 4-shape suite and `@sr-40`'s `job 3` standalone Part B suite).
