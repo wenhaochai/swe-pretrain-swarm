@@ -4,11 +4,15 @@ Base: `v1_130m` + `gd_g1h128` (`sr-53/v2-g1-hd128-w8@5e97c0e4`, Rule 12 `1.2B` b
 
 ## 1. Part A (`sr-53`): `sr53_attn_dq128.py` (`op == "dq"` at `HD = 128`)
 
-- **`_bwd_dq_kernel_2cta_kvring`** (`HP in {1, 2, 4}`, `BM = 64 // HP`, `BN = 64`, `NW = 4`):
+- **`_bwd_dq_kernel_2cta_kvring`** (`dq_2cta_hp1/2/4`, `HP in {1, 2, 4}`, `BM = 64 // HP`, `BN = 64`, `NW = 4`):
   - Ring-buffers `K` and `V` inside a single shared `[2, 64, 128]` `bf16` SMEM allocation (`32 KiB` vs `64 KiB`), lowering total dynamic SMEM from `139.0 KiB` (`1 CTA/SM = 4 warps/SM` in `_dq_gl2h`) to **`109,568 B` (`107.00 KiB <= 112.50 KiB`) -> `2 CTAs/SM = 8 warps/SM`** on H100 (`sm_90a`).
   - Splits `r_smem @ pwb^T` and `t_smem @ pwb` across both halves and stores `ds` into `t_smem` before `dq = ds_bf16 @ kb` so the 32-register fp32 `ds` tensor dies early -> **`0 B` stack frame, `0 B` spill stores, `0 B` spill loads** at `HP in {2, 4}` (`8 B` at `HP = 1`), with zero cross-warpgroup SMEM bounce.
   - Multi-head GQA packing (`HP in {2, 4}`) with `H0_OFF = BN - BM` dead-column pruning (`-50%` / `-75%` on half-0 `th0`/`dr0` WGMMA and `PB` fetches) and `2x` / `4x` fewer global `DPS` atomics.
-  - Exact same op math & precision (`fp32` softmax/accumulators, `bf16` MMA operands). `HD == 64`, `fwd`, and `dkv` are 100% untouched.
+- **`_bwd_dq_kernel_2cta_pipe`** (`dq_pipe_hp1/2/4`, `HP in {1, 2, 4}`, `NW = 4`, `107.00 KiB -> 2 CTAs/SM`, `0 B` spill at `HP in {2, 4}`):
+  - **SFU `gl.exp` + Tensor Core `dP = dO @ V^T` async overlap**: issues `dp_tok = warpgroup_mma(do_smem, vb^T, ..., is_async=True)` and executes all 32 SFU `MUFU.EX2` (`p = gl.exp(qk)`) ops concurrently with `dP` WGMMA.
+  - **Non-stalling 2-group `PB` + `K` `cp.async` pipeline**: separates `V[n0]` and `PB[n0+BN]` commit groups so `cp.wait_group(1)` waits only for `V[n0]` while `PB[n0+BN]` stays in flight across the entire loop body.
+  - **GQA + Sliding-Window L1/L2 CTA Swizzle (`grid = (cdiv(N, BM) * (GQA // HP), KV)`)**: co-schedules sibling GQA head-groups and consecutive query blocks sharing `94%` overlapping `K`/`V` sliding-window tiles.
+- Exact same op math & precision (`fp32` softmax/accumulators, `bf16` MMA operands). `HD == 64`, `fwd`, and `dkv` are 100% untouched.
 
 ## 2. Shared Area A2 `1.2B` Harness (`train.py` + `hd128_a2_verify.py` + `inkling_attn_fused.py`)
 

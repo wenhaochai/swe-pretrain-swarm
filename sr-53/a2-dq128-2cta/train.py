@@ -881,6 +881,8 @@ def main():
 
                 # 3) Switch back to gd_g1h128 for 3-step A2 timing, then restore candidate a2_mode
                 IAF.set_a2_attn_mode("gd_g1h128")
+                run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
+                torch.cuda.synchronize()
                 t_a2 = []
                 for _ in range(3):
                     torch.cuda.synchronize()
@@ -891,6 +893,8 @@ def main():
                     torch.cuda.synchronize()
                     t_a2.append((time.perf_counter() - ts0) * 1000.0)
                 IAF.set_a2_attn_mode(args.a2_mode)
+                run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
+                torch.cuda.synchronize()
 
                 loss_pair = torch.stack([l_g1.float(), l_a2.float()])
                 if world > 1:

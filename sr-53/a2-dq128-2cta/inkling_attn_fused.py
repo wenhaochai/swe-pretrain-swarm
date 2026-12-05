@@ -587,6 +587,36 @@ def _dq_2cta_hp4(*args):
     return _dq_2cta_run(*args, hp=4)
 
 
+def _dq_pipe_run(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext, hp):
+    A = InklingAttnFused
+    N, H, HD = q.shape
+    KV, DR = k.shape[1], r.shape[-1]
+    BM, BN, NW = 64 // hp, 64, 4
+    g_pack = (H // KV) // hp
+    kv_lo, _ = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
+    dq, dr = torch.empty_like(q), torch.empty_like(r)
+    dps = torch.zeros((A.N_SLOTS, rel_ext, DR), dtype=torch.float32, device=q.device)
+    _GLDQ128._bwd_dq_kernel_2cta_pipe[(triton.cdiv(N, BM) * g_pack, KV)](
+        q, k, v, r, P.to(torch.bfloat16).contiguous(), do, lse, delta, doc_start, kv_lo, dq, dr, dps,
+        q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
+        N, HD ** -0.5, A.N_SLOTS,
+        GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN, LAGW=2 * BN,
+        HP=hp, NW=NW, num_warps=NW)
+    return dq, dr, dps.sum(0)
+
+
+def _dq_pipe_hp1(*args):
+    return _dq_pipe_run(*args, hp=1)
+
+
+def _dq_pipe_hp2(*args):
+    return _dq_pipe_run(*args, hp=2)
+
+
+def _dq_pipe_hp4(*args):
+    return _dq_pipe_run(*args, hp=4)
+
+
 def _dkv_w8(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
     N, H, HD = q.shape
     KV, DR = k.shape[1], r.shape[-1]
@@ -683,7 +713,7 @@ def set_a2_attn_mode(mode: str):
         A.GL_DQ128 = True
         A.GL_DKV_A2 = True
         A.GL_FWD_A2 = True
-    elif mode in ("dq_2cta_hp1", "dq_2cta_hp2", "dq_2cta_hp4"):
+    elif mode in ("dq_2cta_hp1", "dq_2cta_hp2", "dq_2cta_hp4", "dq_pipe_hp1", "dq_pipe_hp2", "dq_pipe_hp4"):
         A.GL_FWD = True
         A.GL_DQ = True
         A.GL_DKV = True
@@ -737,7 +767,8 @@ def _ms(fn, reps):
 _GL_IMPLS = {"fwd": (_band_fwd_v3, _band_fwd_gl, _band_fwd_gl2, _band_fwd_gl2p, _band_fwd_gl2h,
                      _band_fwd_gl2h_tf, _band_fwd_gl2p_tf),
              "dq": (_dq_v3, _dq_gl, _dq_gl2, _dq_gl2p, _dq_gl2h, _dq_w8,
-                    _dq_2cta_hp1, _dq_2cta_hp2, _dq_2cta_hp4),
+                    _dq_2cta_hp1, _dq_2cta_hp2, _dq_2cta_hp4,
+                    _dq_pipe_hp1, _dq_pipe_hp2, _dq_pipe_hp4),
              "dkv": (_dkv_v3, _dkv_gl, _dkv_gl2, None, _dkv_gl2h, _dkv_gl2s, _dkv_w8)}
 
 
@@ -795,6 +826,9 @@ def _gl_check(op, args):
                         ("dq_2cta_hp1", impls[6], _GLDQ128, force_dq == "dq_2cta_hp1" and A.GL_DQ128 and DR == 16),
                         ("dq_2cta_hp2", impls[7], _GLDQ128, force_dq == "dq_2cta_hp2" and A.GL_DQ128 and DR == 16 and gqa % 2 == 0),
                         ("dq_2cta_hp4", impls[8], _GLDQ128, force_dq == "dq_2cta_hp4" and A.GL_DQ128 and DR == 16 and gqa % 4 == 0),
+                        ("dq_pipe_hp1", impls[9], _GLDQ128, force_dq == "dq_pipe_hp1" and A.GL_DQ128 and DR == 16),
+                        ("dq_pipe_hp2", impls[10], _GLDQ128, force_dq == "dq_pipe_hp2" and A.GL_DQ128 and DR == 16 and gqa % 2 == 0),
+                        ("dq_pipe_hp4", impls[11], _GLDQ128, force_dq == "dq_pipe_hp4" and A.GL_DQ128 and DR == 16 and gqa % 4 == 0),
                     ]
                 else:
                     cand_specs += [
@@ -802,6 +836,9 @@ def _gl_check(op, args):
                         ("dq_2cta_hp1", impls[6], _GLDQ128, is128 and A.GL_DQ128 and DR == 16),
                         ("dq_2cta_hp2", impls[7], _GLDQ128, is128 and A.GL_DQ128 and DR == 16 and gqa % 2 == 0),
                         ("dq_2cta_hp4", impls[8], _GLDQ128, is128 and A.GL_DQ128 and DR == 16 and gqa % 4 == 0),
+                        ("dq_pipe_hp1", impls[9], _GLDQ128, is128 and A.GL_DQ128 and DR == 16),
+                        ("dq_pipe_hp2", impls[10], _GLDQ128, is128 and A.GL_DQ128 and DR == 16 and gqa % 2 == 0),
+                        ("dq_pipe_hp4", impls[11], _GLDQ128, is128 and A.GL_DQ128 and DR == 16 and gqa % 4 == 0),
                     ]
                     if is128 and A.GL_DQ128:
                         for _en, _ef in _A2_EXTRA_CANDS["dq"]:
