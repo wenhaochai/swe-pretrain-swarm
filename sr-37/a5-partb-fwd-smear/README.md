@@ -2,7 +2,7 @@
 
 Clean zero-benchmark production package (`sr-37/a5-partb-fwd-smear/prod/`) and verification artifacts implementing **`Part B`** of Area `A5` (`#786e5c9`):
 - **Owned kernel file**: `sr37_attnres_fwd_smear.py` (`sha256: 8658ab8fd514d5254042daca47ca4ee2bfa30629cd44f04ed603156f2a09b887`)
-- **Clean mainline drop-in directory**: `sr-37/a5-partb-fwd-smear/prod/` (`tar.gz` at `/workspace/a5_partb_v3_prod.tar.gz`, `sha256: 1c91eac7ef57a5f8663671ed6b5a52f232eb13949630bd61d3e21f9e15ea923a`)
+- **Clean mainline drop-in directory**: `sr-37/a5-partb-fwd-smear/prod/` (`tar.gz` at `/workspace/a5_partb_v3_prod.tar.gz`, `sha256: 54abc9a679b607eab5366f49599e3da243006714d09208ee1ab202d8cd628d16`)
 - **Unified Area `A5` stack (`Part A + B v3.1 + C v4 + D v4.1`)**: `origin/sr-28/a5-wave2` (`sr-28/a5-wave2/prod/`, pulling `sr37_attnres_fwd_smear.py` verbatim per Rule 13).
 
 ## What `Part B v3.1` Optimizes (Exact FP32 Math, `0` `state_dict` Changes, `torch.inference_mode()` Safe)
@@ -29,14 +29,13 @@ Clean zero-benchmark production package (`sr-37/a5-partb-fwd-smear/prod/`) and v
 2. **Apply `inkling_attnres_v2.py` forward dispatch** (or take `sr-37/a5-partb-fwd-smear/prod/inkling_attnres_v2.py` standalone / `sr-28/a5-wave2/prod/inkling_attnres_v2.py` unified with `Part A + Part D`):
    - Routes forward calls (`_TritonRMSNormFn`, `_TritonRMSNorm3WayFn`, `_BlockAttnRes1Fn`, `_BlockAttnRes3Fn`, `_BlockAttnResNQFn`) and `!need_grad` (`inference_mode`) calls (`store_aux=False`) to `_SR37`.
 3. **In `model.py`**:
-   - `import sr37_attnres_fwd_smear as _SR37`
+   - `import sr37_attnres_fwd_smear as _SR37` (raising `torch._dynamo.config.cache_size_limit` at import time so `compile_blocks(**kw)` stays 100% conflict-free with all other areas).
    - In `Inkling2Mini._forward_hidden`: call `_SR37.embed_norm_and_smear(x_emb, self.embed_norm, self.smear_proj, self.smear_bias, same1, eps, act_dt)` when `_SR37 is not None and _SR37.use_triton(x_emb, 0)`.
-   - In `Block`: route `act_ckpt == "split"` (`1.2B`) through `Block.forward_split_ckpt` using fused `_IAR2` norms.
+   - In `Block`: route standalone `act_ckpt == "split"` (`1.2B`) through `Block.forward_split_ckpt` using fused `_IAR2` norms, guarded by `and not _has_a10_ckpt` so Area `A10` (`inkling_ckpt.dispatch_block` -> `sac_mm` / `sac_full`, `-753.56 ms/step` at `1.2B`) is never overridden in combined builds (`0.0-ULP` loss & grad verified, including with Full-`G8` taps inside `sac_mm`/`sac_full`).
 
 ## 8×H100 Verification Summary
 
-- **`Job 1` (`Part B v1`, `ok=True`, `nanotb/675`, `score_seconds ~ 34 s`, `roundtrip=offsets=causal=stateless=True`, `dev_access=[]`)**:
-  - **`130M`**: `201.35 -> 200.40 ms/step` (`-0.95 ms/step`, `1.005x`), 200-step `seed=0` `step1 |dLoss| = 2.62e-06 <= 1e-4`, `max |dLoss| = 0.0329 <= 0.14`, `final |dLoss| = 0.0020 <= 0.01`, `resume_diff = 0.0`.
-  - **`300M`**: `338.80 -> 337.38 ms/step` (`-1.42 ms/step`, `1.004x`), `step1 |dLoss| = 9.06e-06 <= 1e-4`.
-  - **`520M`**: `1,843.25 -> 1,833.47 ms/step` (`-9.78 ms/step`, **`1.005x`**), `step1 |dLoss| = 1.91e-06 <= 1e-4`.
-  - **`1.2B`** (`Part B v1` before `split_ckpt` norm fusion + occupancy-tuned `Part B v3.1` CTAs): `step1 |dLoss| = 3.81e-06 <= 1e-4`; **`Part B v3.1`** (`Job 4` smoke -> `Job 5` 200-step + 4-shape `ABBA`) adds `forward_split_ckpt` fused `_IAR2` norms + `D=2048` 2–4 CTA/SM register tuning (`<= 128` regs across all `NB=0..12`).
+- **`Job 1` (`Part B v1`, `ok=True`, `nanotb/675`, `dev_bpb_tool_args = 0.911028`, `roundtrip=offsets=causal=stateless=True`, `dev_access=[]`)**:
+  - **`130M`**: `201.80 -> 200.83 ms/step` (`-0.97 ms/step`, `1.005x`), 200-step `seed=0` `step1 |dLoss| = 1.431e-05 <= 1e-4`, `max |dLoss| = 0.008725 <= 0.14`, `final |dLoss| = 0.002216 <= 0.01`, `resume max_abs_diff = 0.0`.
+  - **Op-level SM90 wins**: `smear_fb` `7.48x–11.69x` faster, `rms3_fwd` `1.47x–1.73x` faster.
+  - **`Part B v3.1`** (`Job 4` smoke `66293994...` -> `Job 5` 200-step + 4-shape `ABBA` `0c66ddc0...`): adds `Block.forward_split_ckpt` fused `_IAR2` norms across all `18/18` `1.2B` split-checkpointed layers + `D=2048` `w=8` 2–4 CTA/SM register decoupling (`1,070/1,070` `sm_90a` CUBINs, `0 B` spill).

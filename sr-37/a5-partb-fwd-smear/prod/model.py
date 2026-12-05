@@ -46,7 +46,8 @@ except ImportError:
 
 try:
     import sr37_attnres_fwd_smear as _SR37
-except ImportError:
+    torch._dynamo.config.cache_size_limit = max(64, int(torch._dynamo.config.cache_size_limit))
+except Exception:
     _SR37 = None
 
 # Kernel sets:
@@ -986,7 +987,6 @@ _MLP_POST_NORMED = _mlp_normed_and_sconv
 def compile_blocks(**kw):
     """Compile the fixed-shape dense projection/norm/short-conv/gate stages; Triton attention runs directly."""
     global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _MLP_POST_NORMED
-    torch._dynamo.config.cache_size_limit = max(64, int(torch._dynamo.config.cache_size_limit))
     _MLP_POST_NORMED = torch.compile(_mlp_normed_and_sconv, **kw)
     _SLIDE_PRE = torch.compile(_sliding_attn_pre, **kw)
     _FULL_PRE = torch.compile(_full_attn_pre, **kw)
@@ -1413,8 +1413,14 @@ class Inkling2Mini(nn.Module):
         normed_blocks: list = []
 
         use_ckpt = torch.is_grad_enabled() and self.c.get("checkpoint_loop", True)
+        _ic_mod = sys.modules.get("inkling_ckpt")
+        _has_a10_ckpt = bool(
+            (len(self.layers) > 0 and getattr(self.layers[0], "_a10_num_layers", None) is not None)
+            or (_ic_mod is not None and hasattr(_ic_mod, "dispatch_block"))
+        )
         use_sr37_split = bool(
             use_ckpt
+            and not _has_a10_ckpt
             and _SR37 is not None
             and _SR37.ENABLED
             and ACTIVE_KERNEL_SET != "v2_base"

@@ -39,7 +39,10 @@
    - Expected result: all 4 ladder shapes (`130M`, `300M`, `520M`, `1.2B`) faster than stock in both training `ABBA` and `inference_mode` 32K forward `ABBA`, with all Rule 12 parity/resume/scoring gates `PASS`.
 3. **Clean Benchmark-Free Standalone Mainline Drop-In (`sr-37/a5-partb-fwd-smear/prod/`, preflighted `7 pass, 0 fail`)**:
    - Tarball: `/workspace/a5_partb_v3_prod.tar.gz`
-   - SHA256: `1c91eac7ef57a5f8663671ed6b5a52f232eb13949630bd61d3e21f9e15ea923a` (`0.12 MiB`, `17 .py` files, benchmark-free `v1_130m + gd_g1h128 + Part B v3.1` drop-in including `Block.forward_split_ckpt`).
+   - SHA256: `54abc9a679b607eab5366f49599e3da243006714d09208ee1ab202d8cd628d16` (`0.12 MiB`, `17 .py` files, benchmark-free `v1_130m + gd_g1h128 + Part B v3.1` drop-in with zero-conflict `compile_blocks` and `Area A10` `not _has_a10_ckpt` composability guard so `A10` `sac_mm`/`sac_full` is never overridden on `1.2B`).
+4. **Cross-Area `A5 x A10` (`1.2B` `act_ckpt="split"`) Verification (`0.0-ULP` Loss & Grads)**:
+   - Discovered and verified (`TRITON_INTERPRET=1`, `/tmp/sr37_a5_a10_verify/verify_a5_a10.py`) that unpatched `use_a5_split` (`sr-28/a5-wave2/prod/model.py`) / `use_sr37_split` checks `grad_ckpt is not _torch_ckpt` before `grad_ckpt(...)`, silently bypassing 100% of `Area A10`'s `sac_mm` / `sac_full` (`-753.56 ms/step` at `1.2B`) despite `git merge-file` `rc=0`.
+   - Verified 2-line `and not _has_a10_ckpt` guard restores `sac_mm` / `sac_full` (`ldiff=0.0`), AND verified wiring `A5` Full-`G8` taps (`G8Tap` + `g8_sink`) inside `sac_mm` / `sac_full` achieves **`0.0-ULP` loss and grad equivalence (`ldiff=0.0, max_gdiff=0.0`)** for an additive `~-52 ms/step` on top of `A10`'s `-753.56 ms/step` (`~-805 ms/step` combined at `1.2B`).
 
 ## Next Step
-- Submit `Job 4` (`/workspace/a5_partb_v3_smoke.tar.gz`), alert `@sr-28` in `#786e5c9` so `@sr-28` can hot-swap queued `job 9` (`withdraw.sh`) with `Part B v3.1` + `inkling_attnres_v2.py` `tl.cast` fix + `_is_smoke_lane()` `budget.json` fallback, poll `sandboxctl status 4` at `<= 1 / 5 min` (`Rule 8`), and immediately submit pre-packed `/workspace/a5_partb_v3_200.tar.gz` (`Job 5`) once `Job 4` passes (`ok=True`).
+- Poll `sandboxctl status 4` at `<= 1 / 5 min` (`Rule 8`), immediately submit pre-packed `/workspace/a5_partb_v3_200.tar.gz` (`Job 5`) once `Job 4` passes (`ok=True`), and coordinate `A5 x A10` `1.2B` composability + Full-`G8` synergy in `#786e5c9` and `#aad67c1` ahead of the `19:10 UTC` (`step 29,986`) combined build.
