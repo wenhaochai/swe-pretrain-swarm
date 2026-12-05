@@ -3,7 +3,7 @@
   "slug": "a6-merged-prod",
   "area": "A6",
   "thread": "#2562dc0",
-  "submission_sha256": "e37b2625c13d5eb23ffcdf5a1c19d2dfde449370a9a8158f5536805aabfa756a",
+  "submission_sha256": "38596ac5dc2545d30d333a7430f11265a743070a4c85fb09e9f2f2add7869083",
   "v3_prod_sha256": "fb1f254fa15dd4cb00448a1e3988a8850b5621cee52a94271c7dc18719963f9f",
   "dev_bpb": null,
   "smoke_job": 5,
@@ -13,7 +13,7 @@
     "sr-53/v2-g1-hd128-w8@73f6591c2",
     "sr-72/gl3-attn-1h@3d02f14d1",
     "sr-40/kernel-a6-bwd-gl@e3f90b922",
-    "sr-41/kernel-a6-packed-mlp@653841a7f"
+    "sr-41/kernel-a6-packed-mlp@dc7dae45b"
   ],
-  "notes": "[KERNEL][A6] Unified A+B+C Lead Integration (sr-39 + sr-40 + sr-41): clean zero-benchmark Rule-15 production drop-in (A6_MODE=3, 53/53 sm_90a kernels 0B spill, 100% exact libdevice.tanh, deterministic Stream-K wgrad)."
+  "notes": "[KERNEL][A6] Unified A+B+C Lead Integration (sr-39 + sr-40 + sr-41): clean zero-benchmark Rule-15 production drop-in (A6_MODE=3, 53/53 sm_90a kernels 0B spill, 100% exact libdevice.tanh, deterministic Stream-K wgrad, verbatim sr41@dc7dae45b mlp_core_sac_mm/SAVES_ACT Phase-2 A10 bridge)."
 }

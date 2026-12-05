@@ -55,6 +55,14 @@ import torch
 import torch.nn.functional as F
 
 TRITON_INTERPRET = os.environ.get("TRITON_INTERPRET") == "1"
+ALLOW_ATOMIC_FP32_WGRAD = os.environ.get("SR41_ALLOW_ATOMIC_FP32_WGRAD") == "1"
+SAVES_ACT: bool = os.environ.get("SR41_SAVE_ACT", "1") == "1"
+
+
+def set_saves_act(enabled: bool) -> None:
+    """Toggle default ``save_act`` for ``mlp_core`` (set ``False`` under Area A10 ``sac_mm`` to save ``6.26 GiB`` at ``1.2B``)."""
+    global SAVES_ACT
+    SAVES_ACT = bool(enabled)
 
 try:
     import triton
@@ -703,6 +711,7 @@ def _mlp_core_op(
     gate_cap: float,
     up_cap: float,
     need_saved: bool,
+    save_act: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     dt = h_2d.dtype
     N, D = h_2d.shape
@@ -710,7 +719,7 @@ def _mlp_core_op(
     if N == 0:
         empty_out = torch.empty((0, D), dtype=dt, device=h_2d.device)
         empty_gu = torch.empty((0, 2 * I if need_saved else 0), dtype=dt, device=h_2d.device)
-        empty_act = torch.empty((0, I if need_saved else 0), dtype=dt, device=h_2d.device)
+        empty_act = torch.empty((0, I if (need_saved and save_act) else 0), dtype=dt, device=h_2d.device)
         return empty_out, empty_gu, empty_act
 
     dev_ctx = torch.cuda.device(h_2d.device) if h_2d.is_cuda else contextlib.nullcontext()
@@ -741,7 +750,7 @@ def _mlp_core_op(
             gu = gu_full if need_saved else torch.empty((0, 0), dtype=dt, device=h_2d.device)
 
         out = torch.mm(act, wd_dt.t())
-        saved_act = act if need_saved else torch.empty((0, 0), dtype=dt, device=h_2d.device)
+        saved_act = act if (need_saved and save_act) else torch.empty((0, 0), dtype=dt, device=h_2d.device)
         return out, gu, saved_act
 
 
@@ -754,18 +763,19 @@ def _(
     gate_cap: float,
     up_cap: float,
     need_saved: bool,
+    save_act: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     dt = h_2d.dtype
     N, D = h_2d.shape
     I = wg.shape[0]
     out = h_2d.new_empty((N, D))
     gu = h_2d.new_empty((N, 2 * I)) if need_saved else h_2d.new_empty((0, 0), dtype=dt)
-    act = h_2d.new_empty((N, I)) if need_saved else h_2d.new_empty((0, 0), dtype=dt)
+    act = h_2d.new_empty((N, I)) if (need_saved and save_act) else h_2d.new_empty((0, 0), dtype=dt)
     return out, gu, act
 
 
 def _mlp_core_setup_context(ctx, inputs, output):
-    h_2d, wg, wu, wd, gate_cap, up_cap, _need_saved = inputs
+    h_2d, wg, wu, wd, gate_cap, up_cap, _need_saved, _save_act = inputs
     _out, gu, act = output
     ctx.gate_cap = float(gate_cap)
     ctx.up_cap = float(up_cap)
@@ -806,10 +816,15 @@ def _mlp_core_bwd_op(
         dout_c = dout_2d.contiguous()
         w_gu_dt, wd_dt = _get_packed_weights(wg, wu, wd, dt)
 
+        bwd_act = None
         need_gu_grad = need_dh or need_dw_gu
         if need_gu_grad:
             if _BWD_BACKEND is not None and dout_c.is_cuda and dt == torch.bfloat16:
-                d_gu = _BWD_BACKEND(dout_c, wd_dt, gu, gate_cap, up_cap)
+                bwd_ret = _BWD_BACKEND(dout_c, wd_dt, gu, gate_cap, up_cap)
+                if isinstance(bwd_ret, tuple):
+                    d_gu, bwd_act = bwd_ret
+                else:
+                    d_gu = bwd_ret
             else:
                 dact = torch.mm(dout_c, wd_dt)
                 d_gu = softcap_swiglu_bwd(dact, gu, gate_cap, up_cap)
@@ -818,12 +833,23 @@ def _mlp_core_bwd_op(
 
         dh = torch.mm(d_gu, w_gu_dt) if need_dh else h_2d.new_empty((0, 0))
 
+        act_for_dwd = None
+        if need_dwd:
+            if act.numel() > 0:
+                act_for_dwd = act
+            elif bwd_act is not None and bwd_act.numel() > 0:
+                act_for_dwd = bwd_act
+            else:
+                act_for_dwd = softcap_swiglu_fwd(gu, gate_cap, up_cap)
+
         if _WGRAD_BACKEND is not None and dout_c.is_cuda and dt == torch.bfloat16:
             if need_dw_gu or need_dwd:
+                d_gu_for_w = d_gu if need_dw_gu else None
+                h_for_w = h_2d if need_dw_gu else None
                 if _WGRAD_BACKEND_NARGS >= 6:
-                    dwg, dwu, dwd = _WGRAD_BACKEND(dout_c, act, d_gu, h_2d, wg.dtype, wd.dtype)
+                    dwg, dwu, dwd = _WGRAD_BACKEND(dout_c, act_for_dwd, d_gu_for_w, h_for_w, wg.dtype, wd.dtype)
                 else:
-                    dwg, dwu, dwd = _WGRAD_BACKEND(dout_c, act, d_gu, h_2d)
+                    dwg, dwu, dwd = _WGRAD_BACKEND(dout_c, act_for_dwd, d_gu_for_w, h_for_w)
                 if need_dw_gu:
                     if (
                         dwg is not None
@@ -856,9 +882,10 @@ def _mlp_core_bwd_op(
                 return dh, dw_gu_out, dwd_out
             return dh, wg.new_empty((0, 0)), wd.new_empty((0, 0))
 
-        allow_atomic_fp32_wgrad = os.environ.get("SR40_ALLOW_ATOMIC_FP32_WGRAD") == "1"
+        # On Hopper SM90 at K = 32K..65K, CUDA_R_32F Split-K uses non-deterministic global FP32 atomicAdd;
+        # BF16 Stream-K (torch.mm + .to) is deterministic and avoids L2 atomic RMW contention (#2562dc0 #16).
         if need_dw_gu:
-            if allow_atomic_fp32_wgrad and dout_c.is_cuda and dt == torch.bfloat16 and wg.dtype == torch.float32:
+            if ALLOW_ATOMIC_FP32_WGRAD and dout_c.is_cuda and dt == torch.bfloat16 and wg.dtype == torch.float32:
                 dw_gu_out = torch.ops.aten.mm.dtype(d_gu.t(), h_2d, torch.float32)
             else:
                 dw_gu_raw = torch.mm(d_gu.t(), h_2d)
@@ -867,10 +894,10 @@ def _mlp_core_bwd_op(
             dw_gu_out = wg.new_empty((0, 0))
 
         if need_dwd:
-            if allow_atomic_fp32_wgrad and dout_c.is_cuda and dt == torch.bfloat16 and wd.dtype == torch.float32:
-                dwd_out = torch.ops.aten.mm.dtype(dout_c.t(), act, torch.float32)
+            if ALLOW_ATOMIC_FP32_WGRAD and dout_c.is_cuda and dt == torch.bfloat16 and wd.dtype == torch.float32:
+                dwd_out = torch.ops.aten.mm.dtype(dout_c.t(), act_for_dwd, torch.float32)
             else:
-                dwd_raw = torch.mm(dout_c.t(), act)
+                dwd_raw = torch.mm(dout_c.t(), act_for_dwd)
                 dwd_out = dwd_raw.to(wd.dtype) if dwd_raw.dtype != wd.dtype else dwd_raw
         else:
             dwd_out = wd.new_empty((0, 0))
@@ -921,6 +948,7 @@ def _mlp_core_backward(ctx, dout_2d: torch.Tensor, _d_gu_unused: torch.Tensor, _
         None,
         None,
         None,
+        None,
     )
 
 
@@ -934,6 +962,7 @@ def mlp_core(
     wd: torch.Tensor,
     gate_cap: float = 4.0,
     up_cap: float = 25.0,
+    save_act: Optional[bool] = None,
 ) -> torch.Tensor:
     """Drop-in exact replacement for the Inkling 2 Mini gated-softcap MLP projections."""
     orig_shape = h.shape
@@ -942,5 +971,21 @@ def mlp_core(
     need_saved = torch.is_grad_enabled() and (
         h_2d.requires_grad or wg.requires_grad or wu.requires_grad or wd.requires_grad
     )
-    out_2d, _gu, _act = _mlp_core_op(h_2d, wg, wu, wd, float(gate_cap), float(up_cap), bool(need_saved))
+    do_save_act = SAVES_ACT if save_act is None else bool(save_act)
+    out_2d, _gu, _act = _mlp_core_op(
+        h_2d, wg, wu, wd, float(gate_cap), float(up_cap), bool(need_saved), do_save_act
+    )
     return out_2d.view(orig_shape)
+
+
+def mlp_core_sac_mm(
+    h: torch.Tensor,
+    wg: torch.Tensor,
+    wu: torch.Tensor,
+    wd: torch.Tensor,
+    gate_cap: float = 4.0,
+    up_cap: float = 25.0,
+) -> torch.Tensor:
+    """Zero-extra-HBM drop-in replacement for Area A10 ``sac_mm_linear_swiglu`` (`840 MiB/layer` at `1.2B`):
+    saves only ``(h_2d, gu)`` and recomputes ``act = softcap_swiglu_fwd(gu)`` via vectorized SM90 Triton in backward."""
+    return mlp_core(h, wg, wu, wd, gate_cap, up_cap, save_act=False)

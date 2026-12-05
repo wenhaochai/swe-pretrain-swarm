@@ -12,15 +12,15 @@
   "active_200step_archive": "/workspace/a6_sr39_abc_parity200_v3.tar.gz",
   "prior_200step_job": 8,
   "prior_200step_sha256": "843fd1ae08dba27a0df1dac90f35f0629f611d5e427750098c3b53fde6cd4fac",
-  "staged_v5_200step_archive": "/workspace/a6_sr39_abc_parity200_v5.tar.gz",
-  "staged_v5_200step_sha256": "54452d446e2e1b051d1377c01d208783784e401d75ff3cfd47df4c1de22e330d",
-  "staged_v5_1_2b_sha256": "f0729460ee1d3f65bc9f843a52af476045913c50f87f07c9bcc365a75273aba7",
+  "staged_v5b_200step_archive": "/workspace/a6_sr39_abc_parity200_v5b.tar.gz",
+  "staged_v5b_200step_sha256": "12322de347d233c3dbb39ba3a412e18899d715f3298283cd537dc858b2fa255f",
+  "staged_v5b_1_2b_sha256": "3345fc8aa5b55857e4888f6033614d95bdca2d4873a5619d6b19ee3ca510f774",
   "prod_dropin_dir": "sr-39/a6-merged-prod",
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@73f6591c2",
     "sr-72/gl3-attn-1h@3d02f14d1",
     "sr-40/kernel-a6-bwd-gl@e3f90b922",
-    "sr-41/kernel-a6-packed-mlp@653841a7f"
+    "sr-41/kernel-a6-packed-mlp@dc7dae45b"
   ],
-  "notes": "[KERNEL][A6] Unified A+B+C Lead Integration (sr-39 + sr-40 + sr-41, #2562dc0): Zero-repack SM90 Hopper Gluon Dual-TMA-Slice + Full-Width wgmma.m64n128k16/m64n256k16 (90/154 regs, 2-3 CTAs/SM, async warpgroup_mma_wait(1) + 2x-SM persistent gl_pers2x_128x64_s3_w8, 53/53 sm_90a 0B spill, 100% exact libdevice.tanh) + sr-40 Gluon TMA/cp.async bwd + deterministic SM90 BF16 Stream-K wgrad + sr-41 step-cached packed slab & _in_outer_ckpt_fwd (-53.75 GiB/step on 1.2B). Single-job 8-GPU DDP 4-shape ABCD-DCBA + 200-step parity + Gate-(e) resume + 300M Dev score."
+  "notes": "[KERNEL][A6] Unified A+B+C Lead Integration (sr-39 + sr-40 + sr-41, #2562dc0): Zero-repack SM90 Hopper Gluon Dual-TMA-Slice + Full-Width wgmma.m64n128k16/m64n256k16 (90/154 regs, 2-3 CTAs/SM, async warpgroup_mma_wait(1) + 2x-SM persistent gl_pers2x_128x64_s3_w8, 53/53 sm_90a 0B spill, 100% exact libdevice.tanh) + sr-40 Gluon TMA/cp.async bwd + deterministic SM90 BF16 Stream-K wgrad + verbatim sr-41@dc7dae45b step-cached packed slab & _in_outer_ckpt_fwd (-53.75 GiB/step on 1.2B) & mlp_core_sac_mm/SAVES_ACT (-6.26 GiB Phase-2 A6xA10 bridge)."
 }
