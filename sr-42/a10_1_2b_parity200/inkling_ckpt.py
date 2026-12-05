@@ -247,10 +247,11 @@ def _post(M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta):
             normed_br = M._IAR2.unweighted_rms_norm_bf16(block_residual, blk.eps, dtype)
             mlp_blocks = [*normed_blocks, normed_br]
         elif g2k:
+            g2_extra = (M.G2_BWD2,) if hasattr(M, "G2_BWD2") else ()
             try:
                 residual = M._ATTN_POST_RES_K(
                     attn_out, q_in, blk.o_gate_proj.weight, blk.o_proj.weight,
-                    blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale, block_residual,
+                    blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale, block_residual, *g2_extra,
                 )
             except Exception as e:
                 M._g2k_disable(e)
@@ -272,10 +273,11 @@ def _post(M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta):
             mlp_blocks, residual, blk.mlp_res_query, blk.post_attention_layernorm, blk.eps, mlp_dt
         )
         if g2k:
+            g2_extra = (M.G2_BWD2,) if hasattr(M, "G2_BWD2") else ()
             out = M._MLP_POST_RES_K(
                 m_h, blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
                 blk.post_mlp_sconv, same1, same2, same3, blk.gate_cap, blk.up_cap, blk.post_mlp_scale,
-                residual, dtype,
+                residual, dtype, *g2_extra,
             )
             return out, normed_br
         out = M._MLP_POST_RES(

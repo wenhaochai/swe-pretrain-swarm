@@ -357,6 +357,16 @@ def main():
         torch.backends.cuda.matmul.allow_tf32 = True
     else:
         device = torch.device("cpu")
+        args.layers = min(int(args.layers), 6)
+        args.hidden = min(int(args.hidden), 256)
+        args.inter = min(int(args.inter), 512)
+        args.heads = min(int(args.heads), 2)
+        args.kv_heads = min(int(args.kv_heads), 1)
+        args.seq_len = min(int(args.seq_len), 512)
+        args.batch = min(int(args.batch), max(2, world))
+        args.ce_chunk = min(int(args.ce_chunk), 512)
+        args.mtp_cap = min(int(args.mtp_cap), 128)
+        args.max_steps = min(int(args.max_steps), 2)
 
     T = int(args.seq_len)
     B = max(world, int(args.batch))
