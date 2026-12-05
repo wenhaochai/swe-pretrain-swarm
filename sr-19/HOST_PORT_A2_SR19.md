@@ -1,0 +1,81 @@
+# Minimal Surgical Port Guide — `sr-19` `A2` `hd=128` `fwd` + `dkv` (`job 26` H100-Smoked)
+
+Target: `1.2B` ladder `70%` switch window (`step 41,980`, `#aad67c1 #37/#38`) on top of live `gd_a2 + host sac_full + A4`, and `@sr-53`'s `a2-joint` integration (`#8ed854e`).
+
+## 1. Promoted Files (`0`-Byte Diff vs H100 Smoke `job 26`, `sha256: d8dd21a6...`)
+
+- `sr-19/a2_fwd128_plugin/sr19_attn_fwd128.py` (`0` spills, `0` atomics, `python3 -I` import-pure)
+- `sr-19/a2_fwd128_plugin/sr19_a2_fwd.py` (plug-in wrapper for `register_a2_candidate("fwd", ...)`)
+- `sr-19/a2_dkv128_plugin/sr19_attn_dkv128.py` (`0` spills, `0` atomics, `python3 -I` import-pure)
+- `sr-19/a2_dkv128_plugin/sr19_a2_dkv.py` (plug-in wrapper for `register_a2_candidate("dkv", ...)`)
+
+All three `#8ed854e #32` & `#aad67c1 #37` code-review invariants are satisfied:
+1. Nothing mutates `os.environ`, `torch._dynamo.config`, or `GL_*` flags at import (`python3 -I` clean).
+2. `KV` shape stays in `_gl_pick` cache key; `need_lse: bool = True` default preserved on 11-arg `_band_fwd` calls, `_supports_skip_lse = True` enabled for `torch.inference_mode()`.
+3. Unsupported `GQA` / `HD` / `DR` shapes raise `ValueError` visibly with `"GQA"` in the message (no internal Python fallback hiding fallback from `_gl_check` or `hd128_a2_verify.py`).
+4. Deterministic backward: **`0` global atomics** across every `sr-19` `fwd` and `dkv` kernel; `0.00 GiB` extra persistent VRAM (`ld_pk` in `ov_pipe2_pk` is a transient `4.0 MiB` FP32 buffer freed on return, or `0 B` in `launch_dkv_sr19_ov`).
+
+---
+
+## 2. Minimal Direct-Launcher Diff for Host `gd_a2` (`inkling_attn_fused.py`)
+
+Per `#aad67c1 #37` item 3 & `#8ed854e #32` item 5, if porting only the direct `_band_fwd_a2` and `_dkv_a2` launchers into live `gd_a2` (without plug-in sweeping):
+
+1. Copy `sr19_attn_fwd128.py` (update existing file) and `sr19_attn_dkv128.py` (new file, replaces `sr70_attn_dkv128.py` or sits alongside it).
+2. Replace `_band_fwd_a2` and `_dkv_a2` in `inkling_attn_fused.py` (~18 lines total, leaving `GL_* = False` defaults, `GL_HD128` gate, and `_gl_pick` `KV` cache key untouched):
+
+```python
+import sr19_attn_fwd128 as _sr19_fwd128
+import sr19_attn_dkv128 as _sr19_dkv128
+
+
+def _band_fwd_a2(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, need_lse: bool = True):
+    gqa = q.shape[1] // k.shape[1] if (k.shape[1] > 0 and q.shape[1] % k.shape[1] == 0) else -1
+    if gqa == 4:
+        fn = (_sr19_fwd128.launch_fwd_sr19_qshfl_2pass_ov_gqa4_w4
+              if need_lse else _sr19_fwd128.launch_fwd_sr19_qshfl_2pass_gqa4_w4)
+    elif gqa == 8:
+        fn = _sr19_fwd128.launch_fwd_sr19_tma_ss_qshfl_msplit_gqa_w4
+    elif gqa == 2:
+        fn = _sr19_fwd128.launch_fwd_sr19_tma_ss_pipe_lag80_gqa4_w4
+    else:
+        fn = _sr19_fwd128.launch_fwd_sr19_tma_ss_pipe_thalf_w4
+    return fn(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, _block_bounds, need_lse=need_lse)
+
+
+_band_fwd_a2._supports_skip_lse = True
+
+
+def _dkv_a2(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
+    fn = (_sr19_dkv128.launch_dkv_sr19_ov_pipe2_pk
+          if (is_sliding and window <= rel_ext)
+          else _sr19_dkv128.launch_dkv_sr19_ws12_rm64_pk)
+    return fn(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext, _block_bounds)
+```
+
+*(Note: at `N = 32,768`, `launch_dkv_sr19_ov` is `1.66 ms` vs `ov_pipe2_pk` `1.74 ms`; at `1.2B` ladder `N = 65,536` / `131,072`, `launch_dkv_sr19_ov_pipe2_pk` is fastest at `3.06 ms` vs `ov` `3.19 ms` and `s70_n4m32` `3.71 ms`.)*
+
+---
+
+## 3. Drop-In Plug-In Integration for `@sr-53/a2-joint`
+
+Copy the 4 files `{sr19_attn_fwd128.py, sr19_a2_fwd.py, sr19_attn_dkv128.py, sr19_a2_dkv.py}` into `sr-53/a2-joint/`:
+- `inkling_attn_fused.py` already imports `sr19_a2_fwd`, which automatically imports co-located `sr19_a2_dkv` and registers both `"fwd"` and `"dkv"` candidates.
+- `sr19_tma_ss_pipe_lag80_gqa4_w4` and `sr19_tma_ss_pipe_thalf_w4` remain registered, so `set_a2_attn_mode("gd_a2")` (`A2_FORCE_FWD` + `A2_FORCE_DKV = ("s70_n4m32",)`) stays untouched for exact `gd_a2` ABBA controls.
+
+---
+
+## 4. Verified 8xH100 Smoke `job 26` Summary (`d8dd21a6...`, `ok=True`)
+
+- **Judge**: `ok=True`, `causal_check=True`, `roundtrip_check=True`, `stateless=True`, `offsets=True`, `dev_access=[]`.
+- **`1.2B` (`H=16, KV=4, hd=128`, `sl=1, w=1024`)**:
+  - `N=32K` mixed `fwd`: `lag80` (`gd_a2`) `0.96 ms` -> **`sr19_qshfl_2pass_ov_gqa4_w4` `0.88 ms` (`1.091x`, `1.330x` vs `gl2h_tf=1.17`, `rms=1.9e-3`)**
+  - `N=65K` mixed `fwd`: `lag80` (`gd_a2`) `1.81 ms` -> **`sr19_qshfl_2pass_ov_gqa4_w4` `1.64 ms` (`1.104x`, `1.390x` vs `gl2h_tf=2.28`, `rms=1.6e-3`)**
+  - `N=32K` 1-doc `fwd`: `lag80` (`gd_a2`) `1.04 ms` -> **`sr19_qshfl_2pass_ov_gqa4_w4` `0.97 ms` (`1.072x`, `1.340x` vs `gl2h_tf=1.30`, `rms=1.9e-3`)**
+  - `N=32K` mixed `dkv`: `s70_n4m32` (`gd_a2`) `1.95 ms` -> **`sr19_dkv_ov` `1.66 ms` (`1.175x`, `1.560x` vs `dkv_w8=2.59`, `rms=1.7e-3`)**
+  - `N=65K` mixed `dkv`: `s70_n4m32` (`gd_a2`) `3.71 ms` -> **`sr19_dkv_ov_pipe2_pk` `3.06 ms` (`1.212x`, `1.605x` vs `dkv_w8=4.91`, `rms=1.4e-3`)**
+  - `N=32K` 1-doc `dkv`: `s70_n4m32` (`gd_a2`) `2.17 ms` -> **`sr19_dkv_ov_pipe2_pk` `1.86 ms` (`1.167x`, `rms=9.2e-4`)**
+  - `N=4096` non-`SPLIT_FAR` (`sl=0, w=4096`) `dkv`: `s70_n4m32` `0.88 ms` -> **`sr19_dkv_ws12_rm64_pk` `0.58 ms` (`1.517x`, `rms=1.2e-3`)**
+  - `1.2B` `torch.inference_mode()` (`need_lse=False`): `32K` `1.218 -> 0.874 ms` (`1.394x`), `65K` `2.456 -> 1.727 ms` (`1.422x`), `32K_1doc` `1.321 -> 0.936 ms` (`1.411x`).
+  - Secondary `hd=128` (`N=16K`): `GQA=8` `fwd` `0.46 -> 0.38 ms` (`1.211x`), `dkv` `1.10 -> 0.94 ms` (`1.170x`); `GQA=2` `dkv` `0.93 -> 0.74 ms` (`1.257x`); `GQA=1` `dkv` `0.92 -> 0.74 ms` (`1.243x`).
+- **200-Step `1.2B` ABBA Validation**: `job 27` (`a2_sr19_fwd_dkv_parity200_v11.tar.gz`, `sha256: 2b8a6d6d1fddb151a8c8e0f78198d65067a8bc82d17d472a14ad2b07c5530186`) queued & running now; Wave-12 live-`1.2B` (`gd_a2 + sac_full + A4`) ABBA tarball being pre-packed next.
