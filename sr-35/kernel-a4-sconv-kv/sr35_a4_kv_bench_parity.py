@@ -236,10 +236,24 @@ def run_ddp_ckpt_resume_check(device: torch.device, rank: int, world: int) -> di
             assert pd <= 1e-4, f"[{mode_name} r{rank}] P_sh[{k}] diff={pd}"
 
         if mode_name == "unlooped":
+            def _tree_to_cpu(obj_in):
+                if torch.is_tensor(obj_in):
+                    return obj_in.detach().cpu().clone()
+                if isinstance(obj_in, dict):
+                    return {k: _tree_to_cpu(v) for k, v in obj_in.items()}
+                if isinstance(obj_in, list):
+                    return [_tree_to_cpu(v) for v in obj_in]
+                if isinstance(obj_in, tuple):
+                    return tuple(_tree_to_cpu(v) for v in obj_in)
+                return obj_in
+
             mod_s2, opt_s2, _ = _run_ddp_unit_steps(cfg, device, rank, world, kv_sconv=True, steps=2, n_micro=2)
             msd2 = {k: v.detach().cpu().clone() for k, v in mod_s2.state_dict().items()}
-            rsd2 = opt_s2.rank_state_dict()
-            obj = [rsd2 if rank == 0 else None]
+            rsd2 = _tree_to_cpu(opt_s2.rank_state_dict())
+            shared_keys = (
+                "w_act_tot", "head_act_pad", "adam_state", "swa_adam", "swa_late_adam", "ema_fast_adam", "ema_slow_adam"
+            )
+            obj = [{k: rsd2[k] for k in shared_keys} if rank == 0 else None]
             if world > 1:
                 dist.broadcast_object_list(obj, src=0)
             shared2 = obj[0]
