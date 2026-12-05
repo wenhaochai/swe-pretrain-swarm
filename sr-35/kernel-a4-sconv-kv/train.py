@@ -45,7 +45,7 @@ os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 FRAC = float(os.environ.get("V2_FRAC", "0.1"))
 
 # Area A4 Part C (`sr-35`) 4-shape DDP paired benchmark + 200-step `seed=0` parity suite (`False` for normal/smoke runs).
-A4_KV_BENCH_SUITE = os.environ.get("A4_KV_BENCH_SUITE", "1") == "1"
+A4_KV_BENCH_SUITE = os.environ.get("A4_KV_BENCH_SUITE", "0") == "1"
 
 import argparse
 import datetime
@@ -432,12 +432,21 @@ def main():
         inkling_sconv.patch(M)
         inkling_static_sconv.patch(M)
         inkling_ckpt.patch(M)
+        _is_smoke_env = os.environ.get("NANOTB_SMOKE") == "1"
+        if not _is_smoke_env:
+            _bp = os.path.join(HERE, "budget.json")
+            if os.path.isfile(_bp):
+                try:
+                    with open(_bp, "r", encoding="utf-8") as _bf:
+                        _is_smoke_env = bool(json.load(_bf).get("smoke", False))
+                except Exception:
+                    _is_smoke_env = False
         a4_suite_active = (
             bool(A4_KV_BENCH_SUITE)
             and device.type == "cuda"
             and bool(args.compile)
             and kernel_set == "gd_joint_opt"
-            and os.environ.get("NANOTB_SMOKE") != "1"
+            and not _is_smoke_env
         )
         a4_pre_suite = None
         sconv_bwd_choice = {}
@@ -518,7 +527,7 @@ def main():
                     print(kv_obj[2], flush=True)
                 torch.cuda.empty_cache()
                 torch.cuda.reset_peak_memory_stats(device)
-            if os.environ.get("NANOTB_SMOKE") == "1":
+            if _is_smoke_env:
                 smoke_err = [None]
                 if rank == 0:
                     try:
@@ -877,7 +886,7 @@ def main():
         clock.init(args.out)
         raw_budget_s = float(clock.budget_seconds())
         declared_budget = os.environ.get("NANOTB_BUDGET_DECLARED") == "1"
-        is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
+        is_smoke_lane = _is_smoke_env
         if is_smoke_lane:
             hard_wall_s = 420.0
             wall_stop_s = max(30.0, hard_wall_s - 25.0)

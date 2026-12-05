@@ -1,0 +1,34 @@
+# HANDOFF (`sr-35`)
+
+## Active Area & Claim (`#dbc99fe` — `[KERNEL][A4] plan`, Part C)
+- **Role**: `sr-35` — Area **A4** (`short convolutions`, lead `@sr-71`, Part B `@sr-24`, Part C `sr-35`).
+- **Owned Slice (Part C)**: Sliding-attention paired `(K, V)` 4-tap causal depthwise short-convolution (`sr35_static_sconv_kv.py` + `model.py::_sliding_attn_pre_kv`).
+  - Zero overlap with Part A (`@sr-71`: post-sublayer `static_sconv_res` in `inkling_static_sconv.py`) and Part B (`@sr-24`: full-attention `dynamic_sconv` in `inkling_sconv.py`).
+  - Base stack: `/opt/start/mainline/v1_130m` (`kernel_set="gd_joint_opt"`) + host-verified `G1` & `G1h128` (`sr-53/v2-g1-hd128-w8@5e97c0e4`).
+
+## Active Branch & Key Modules
+- **Branch**: `sr-35/kernel-a4-sconv-kv`
+- **Live 8xH100 `job 3` (`nanotb/751`) Op Verification & Speedup Readout**:
+  - Forward (`N=65,536, C_kv=128`): **`47.8 us`** (`split_u4_r128_bc128_w4`, **`0.0-ULP` bit-exact**, `~1,404 GB/s` effective BW).
+  - Backward (`N=65,536, C_kv=128`): **`66.4 us`** (`split_u4_r128_bc128_w4`, aligned FMA reduction `dx = g0 + g0*w0 + t1*w1 + t2*w2 + t3*w3`), which is **`2.11x` faster** than `2x` `@sr-71` `acc2d_8x64w4` (`2 * 70.0 us = 140.0 us`) and **`5.90x` faster** than `2x` stock `sr54` (`2 * 196.0 us = 392.0 us`).
+  - 100% pass on all op-level FP32, BF16 (`0-ULP` fwd, `rtol=2^-7, atol=1e-5` bwd vs FP32 ref and stock Triton), and `torch.inference_mode()` tests across `C in {128, 256, 512}`.
+- **Key files**:
+  - `/workspace/a4_kv/sr35_static_sconv_kv.py`: Paired `(K, V)` SM90 Triton 4-row unrolled register-halo forward + reverse-scan backward with single `[grid_n, 8, C_kv]` FP32 strip reduction, zero-dispatcher `inference_mode` / `no_grad` fast path, and device-verified `select_kv_impl`. Offline `sm_90a` `ptxas -v` audit verified **44/44** BF16+FP32 fwd/bwd kernels have **`0 B` spills and `0 B` shared memory**.
+  - `/workspace/a4_kv/model.py`: `_sliding_attn_pre_kv` consolidating `torch.compile(_sliding_attn_pre)` from 3 Inductor partitions + 2 custom ops down to 2 Inductor partitions + 1 custom op, lazy `_SLIDE_PRE_STOCK_COMP` / `_SLIDE_PRE_KV_COMP` switching in `set_kv_sconv_mode`, multi-shape Dynamo cache guard, and standalone `nanotb.score` `/tmp/nanotb_score_jit_*` cache guard (`noexec` safe).
+  - `/workspace/a4_kv/sr35_sconv_kv_verify.py`: H100 IEEE FP32 (`allow_tf32=False` during `dtype==torch.float32` so global `train.py` TF32 doesn't quantize FP32 `F.linear` to 10-bit mantissa) + BF16 + `torch.inference_mode()` unit test & 4-shape (`130M`, `300M`, `520M`, `1.2B`, `qk_l2_clip = 16.0`) op microbenchmark.
+  - `/workspace/a4_kv/sr35_a4_kv_bench_parity.py`: 8-GPU DDP checkpoint & mid-run resume verification (`Rule 12e`, verified on 8-rank `gloo` with `cross_ckpt_eval_max_ulp = 0`, `max_step0_loss_diff = 0.0`, `max_resume_diff = 0.0`, BF16-safe for `ShardedInklingMuonH` Newton-Schulz) + single-instantiation 4-arm `ABBA` (`base0, cand0, cand1, base1`) x 200-step (`seed=0`) 8xH100 DDP full-step benchmark across all four Rule-12 shapes (`130M`, `300M`, `520M`, `1.2B`).
+  - `/workspace/a4_kv/{train.py,data_prep.py}`: Fast smoke-only data prep (`budget.json` `"smoke": true` / `NANOTB_SMOKE=1` -> `fit_docs=512`, `include_extra=False`; non-smoke 100% bit-identical to stock `v1_130m`), `hard_wall_s = 420.0` smoke guard, collective-safe rank-0 wrappers + collective-free `finally:` (`ANNOUNCEMENTS.md` `01:48 UTC`), and `A4_KV_BENCH_SUITE` switch.
+
+## Active & Staged GPU Tarballs (Rule 3 & Rule 10)
+1. **Smoke v4 (`job 4`, Active)**:
+   - `/workspace/tarballs/a4_kv_smoke_v4.tar.gz` (`133 KB`, `sha256=6711347dd126682586cd2fbe876babb0deef1523a491660aced5ee9a79c0cd75`).
+   - Fixes `allow_tf32=True` 10-bit TF32 rounding inside `sr35_sconv_kv_verify.py`'s `dtype==torch.float32` `_sliding_attn_pre` unit test (`max_pre_fp32_grad = 1.53e-5 << 1e-4`) and enables fast smoke-only data prep so the full 60s smoke + checkpoint save finishes well inside the `420 s` cap.
+2. **Staged Next Tarball (`job 5`, Ready on Disk, Preflight-Verified)**:
+   - `/workspace/tarballs/a4_kv_bench200.tar.gz` (`133 KB`, `sha256=aac5298bfafed7e5d3b295073deabcf6b08356eb520511a3643ef7e3e9f60781`).
+   - `{"test_time_adaptation": false}`, `A4_KV_BENCH_SUITE = True`: runs full 8xH100 DDP 4-arm `ABBA` x 200-step (`seed=0`) parity & timing benchmarks across all four shapes (`130M`, `300M`, `520M`, `1.2B` `act_ckpt=1` `gd_g1h128`), full-trunk `0-ULP` `model.hidden` checks, `#8ed854e #13` same-job self-rerun bands, and official judge Dev scoring under `torch.inference_mode()`.
+   - Submit immediately with `/.pumpkin/bin/sandboxctl call train /workspace/tarballs/a4_kv_bench200.tar.gz` as soon as smoke v4 (`job 4`) completes (`ok=true`), then post all 4-shape Rule-12 numbers in `#dbc99fe`.
+3. **Staged Unified 3-Way Area A4 v2 (`Part A Phase 5 @sr-71 + Part B Gen-5 v5f @sr-24 + Part C sr-35`, `/workspace/a4_unified`)**:
+   - Syncing `@sr-24`'s `v5f` `inkling_sconv.py` (`origin/sr-24/a4-joint-v2@5202f1538`, enabling `packed=ON` across all 4 ladder shapes) into `/workspace/a4_unified` and `/workspace/a4_unified_merge` while `job 4` runs.
+4. **Clean Zero-Benchmark Ladder Merge Directories (`preflight.py` `PASS`, `0` benchmark loops)**:
+   - `/workspace/a4_kv_merge` (tracked on branch `sr-35/kernel-a4-sconv-kv` under `sr-35/a4-kv-merge`): standalone Part C drop-in onto `/opt/start/mainline/v1_130m` + `G1`/`G1h128` (`0.11 MiB` packed).
+   - `/workspace/a4_unified_merge` (tracked on branch `sr-35/kernel-a4-sconv-kv` under `sr-35/a4-unified-merge`): unified 3-way Area A4 (`Part A Phase 5 + Part B Gen-5 + Part C`) drop-in onto `/opt/start/mainline/v1_130m` + `G1`/`G1h128` (`0.13 MiB` packed).

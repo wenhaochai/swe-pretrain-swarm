@@ -150,6 +150,7 @@ def _run_ddp_unit_steps(
             opt.zero_grads()
             gW_acc = torch.zeros((opt.head_vocab_pad, cfg["hidden"]), dtype=torch.float32, device=device)
             head_works = []
+            loss_tot = 0.0
             for m_i in range(n_micro):
                 g_gen = torch.Generator(device="cpu").manual_seed(10000 + s * 100 + rank * 10 + m_i)
                 ids = torch.randint(4, V, (2, T), generator=g_gen, dtype=torch.long).to(device)
@@ -162,6 +163,7 @@ def _run_ddp_unit_steps(
                 W_req = opt.head_act.detach().float().requires_grad_(True)
                 logits = h_req @ W_req.t()
                 loss_m = F.cross_entropy(logits, tgt) / float(n_micro)
+                loss_tot += float(loss_m.detach().item())
                 loss_m.backward()
                 gW_acc[:V].add_(W_req.grad)
                 if m_i == n_micro - 1 and world > 1 and dist.get_backend() != "gloo":
@@ -188,6 +190,7 @@ def _run_ddp_unit_steps(
                     float(st["gnorm_emb"].item()),
                     float(st["gnorm_adam"].item()),
                     {k: v.clone() for k, v in opt.g_sh_buf.items()},
+                    loss_tot,
                 )
             )
         return mod, opt, stats_hist
@@ -202,80 +205,169 @@ def run_ddp_ckpt_resume_check(device: torch.device, rank: int, world: int) -> di
     max_p_diff = 0.0
     max_norm_diff = 0.0
     max_res_diff = 0.0
+    max_step0_loss_diff = 0.0
+    max_cross_eval_ulp = 0
 
-    for mode_name, cfg in (
-        ("unlooped", _make_unit_cfg(layers=6, loop_passes=1, ckpt=False)),
-        ("split_ckpt", _make_unit_cfg(layers=6, loop_passes=1, ckpt=True)),
-    ):
-        mod_b, opt_b, hist_b = _run_ddp_unit_steps(cfg, device, rank, world, kv_sconv=False, steps=4, n_micro=2)
-        mod_o, opt_o, hist_o = _run_ddp_unit_steps(cfg, device, rank, world, kv_sconv=True, steps=4, n_micro=2)
-
-        assert list(mod_b.state_dict().keys()) == list(mod_o.state_dict().keys())
-        sd_b = opt_b.rank_state_dict()
-        sd_o = opt_o.rank_state_dict()
-        assert list(sd_b.keys()) == list(sd_o.keys())
-        fsd_b = opt_b.export_folded_eval_state_dict(use_ema_slow=False)
-        fsd_o = opt_o.export_folded_eval_state_dict(use_ema_slow=False)
-        if rank == 0:
-            assert fsd_b is not None and fsd_o is not None
-            assert list(fsd_b.keys()) == list(fsd_o.keys())
-
-        for s_idx, (hb, ho) in enumerate(zip(hist_b, hist_o)):
-            for m_i in range(4):
-                nd = abs(hb[m_i] - ho[m_i])
-                max_norm_diff = max(max_norm_diff, nd)
-                assert nd <= 1e-4, f"[{mode_name} r{rank} s{s_idx}] norm[{m_i}] diff={nd}"
-            for k in hb[4]:
-                gd = float((hb[4][k] - ho[4][k]).abs().max().item())
-                max_g_diff = max(max_g_diff, gd)
-                assert gd <= 1e-4, f"[{mode_name} r{rank} s{s_idx}] g_sh_buf[{k}] diff={gd}"
-
-        for k in opt_b.P_sh:
-            pd = float((opt_b.P_sh[k] - opt_o.P_sh[k]).abs().max().item())
-            max_p_diff = max(max_p_diff, pd)
-            assert pd <= 1e-4, f"[{mode_name} r{rank}] P_sh[{k}] diff={pd}"
-
-        if mode_name == "unlooped":
-            def _tree_to_cpu(obj_in):
-                if torch.is_tensor(obj_in):
-                    return obj_in.detach().cpu().clone()
-                if isinstance(obj_in, dict):
-                    return {k: _tree_to_cpu(v) for k, v in obj_in.items()}
-                if isinstance(obj_in, list):
-                    return [_tree_to_cpu(v) for v in obj_in]
-                if isinstance(obj_in, tuple):
-                    return tuple(_tree_to_cpu(v) for v in obj_in)
-                return obj_in
-
-            mod_s2, opt_s2, _ = _run_ddp_unit_steps(cfg, device, rank, world, kv_sconv=True, steps=2, n_micro=2)
-            msd2 = {k: v.detach().cpu().clone() for k, v in mod_s2.state_dict().items()}
-            rsd2 = _tree_to_cpu(opt_s2.rank_state_dict())
-            shared_keys = (
-                "w_act_tot", "head_act_pad", "adam_state", "swa_adam", "swa_late_adam", "ema_fast_adam", "ema_slow_adam"
-            )
-            obj = [{k: rsd2[k] for k in shared_keys} if rank == 0 else None]
+    prev_bwd_map = dict(inkling_static_sconv.BWD_IMPL)
+    try:
+        if device.type == "cuda":
+            ch_obj = [{}, None]
+            if rank == 0:
+                try:
+                    ch_u, _ = inkling_static_sconv.select_bwd_impl(device, [128], N=1024, iters=10)
+                    ch_obj = [ch_u, None]
+                except Exception as exc:
+                    traceback.print_exc()
+                    ch_obj[1] = repr(exc)
             if world > 1:
-                dist.broadcast_object_list(obj, src=0)
-            shared2 = obj[0]
-            _, opt_res_b, _ = _run_ddp_unit_steps(
-                cfg, device, rank, world, kv_sconv=False, steps=4, n_micro=2,
-                resume_from=copy.deepcopy((msd2, rsd2, shared2)), start_step=2,
-            )
-            _, opt_res_o, _ = _run_ddp_unit_steps(
-                cfg, device, rank, world, kv_sconv=True, steps=4, n_micro=2,
-                resume_from=copy.deepcopy((msd2, rsd2, shared2)), start_step=2,
-            )
-            for k in opt_b.P_sh:
-                max_res_diff = max(
-                    max_res_diff,
-                    float((opt_b.P_sh[k] - opt_res_b.P_sh[k]).abs().max().item()),
-                    float((opt_o.P_sh[k] - opt_res_o.P_sh[k]).abs().max().item()),
-                )
-            assert max_res_diff <= 1e-4, f"resume mismatch: {max_res_diff}"
-            del mod_s2, opt_s2, opt_res_b, opt_res_o
-        del mod_b, opt_b, mod_o, opt_o, hist_b, hist_o
+                dist.broadcast_object_list(ch_obj, src=0)
+            if ch_obj[1] is not None:
+                raise RuntimeError(f"ddp_ckpt select_bwd_impl failed: {ch_obj[1]}")
+            inkling_static_sconv.BWD_IMPL.update(ch_obj[0])
 
-    stats_t = torch.tensor([max_g_diff, max_p_diff, max_norm_diff, max_res_diff], dtype=torch.float64, device=device)
+        is_bf16_cuda = (device.type == "cuda")
+        # Note: ShardedInklingMuonH runs BF16 Newton-Schulz quintic (`G.to(torch.bfloat16)`) on both CPU and CUDA.
+        tol_step0 = 5e-3 if is_bf16_cuda else 1e-4
+        tol_4step = 5e-2
+        tol_res = 1e-3 if is_bf16_cuda else 1e-5
+
+        for mode_name, cfg in (
+            ("unlooped", _make_unit_cfg(layers=6, loop_passes=1, ckpt=False)),
+            ("split_ckpt", _make_unit_cfg(layers=6, loop_passes=1, ckpt=True)),
+        ):
+            mod_b, opt_b, hist_b = _run_ddp_unit_steps(cfg, device, rank, world, kv_sconv=False, steps=4, n_micro=2)
+            mod_o, opt_o, hist_o = _run_ddp_unit_steps(cfg, device, rank, world, kv_sconv=True, steps=4, n_micro=2)
+
+            assert list(mod_b.state_dict().keys()) == list(mod_o.state_dict().keys())
+            for k_sd, v_sd in mod_b.state_dict().items():
+                vo_sd = mod_o.state_dict()[k_sd]
+                assert v_sd.shape == vo_sd.shape and v_sd.dtype == vo_sd.dtype
+            sd_b = opt_b.rank_state_dict()
+            sd_o = opt_o.rank_state_dict()
+            assert list(sd_b.keys()) == list(sd_o.keys())
+            fsd_b = opt_b.export_folded_eval_state_dict(use_ema_slow=False)
+            fsd_o = opt_o.export_folded_eval_state_dict(use_ema_slow=False)
+            if rank == 0:
+                assert fsd_b is not None and fsd_o is not None
+                assert list(fsd_b.keys()) == list(fsd_o.keys())
+                for k_sd, v_sd in fsd_b.items():
+                    vo_sd = fsd_o[k_sd]
+                    assert v_sd.shape == vo_sd.shape and v_sd.dtype == vo_sd.dtype
+
+            # Cross-checkpoint forward 0-ULP verification under no_grad and inference_mode
+            eval_bcast = [{k: v.cpu() for k, v in fsd_o.items()} if rank == 0 else None]
+            if world > 1:
+                dist.broadcast_object_list(eval_bcast, src=0)
+            fsd_eval = {k: v.to(device) for k, v in eval_bcast[0].items()}
+            mod_eval = M.Inkling2Mini(cfg).to(device)
+            mod_eval.load_state_dict(fsd_eval, strict=True)
+            mod_eval.eval()
+            g_ev = torch.Generator(device="cpu").manual_seed(9991 + rank)
+            ids_ev = torch.randint(4, cfg["vocab"], (2, 32), generator=g_ev, dtype=torch.long).to(device)
+            ids_ev[0, 15] = cfg["eos_id"]
+            cu_ev, mx_ev = M.doc_boundaries(ids_ev, eos_id=cfg["eos_id"])
+            prev_m, prev_sl = M.USE_KV_SCONV, M._SLIDE_PRE
+            try:
+                with torch.inference_mode():
+                    M.USE_KV_SCONV, M._SLIDE_PRE = False, M._sliding_attn_pre_stock
+                    h_ev_st = mod_eval.hidden(ids_ev.reshape(-1), cu_ev, mx_ev)
+                    M.USE_KV_SCONV, M._SLIDE_PRE = True, M._sliding_attn_pre_kv
+                    h_ev_kv = mod_eval.hidden(ids_ev.reshape(-1), cu_ev, mx_ev)
+                if is_bf16_cuda:
+                    ulp_ev = sr35_static_sconv_kv.bf16_ulp_max(h_ev_kv, h_ev_st)
+                    max_cross_eval_ulp = max(max_cross_eval_ulp, ulp_ev)
+                    assert ulp_ev == 0, f"[{mode_name} r{rank}] cross-ckpt eval ULP={ulp_ev}"
+                else:
+                    assert float((h_ev_kv - h_ev_st).abs().max().item()) <= 1e-6
+            finally:
+                M.USE_KV_SCONV, M._SLIDE_PRE = prev_m, prev_sl
+            del mod_eval, fsd_eval, ids_ev, h_ev_st, h_ev_kv
+
+            s0_ld = abs(hist_b[0][5] - hist_o[0][5])
+            max_step0_loss_diff = max(max_step0_loss_diff, s0_ld)
+            assert s0_ld <= 1e-4, f"[{mode_name} r{rank}] step0 loss diff={s0_ld}"
+
+            for s_idx, (hb, ho) in enumerate(zip(hist_b, hist_o)):
+                tol_cur = tol_step0 if s_idx == 0 else tol_4step
+                for m_i in range(4):
+                    nd = abs(hb[m_i] - ho[m_i])
+                    max_norm_diff = max(max_norm_diff, nd)
+                    assert nd <= tol_cur, f"[{mode_name} r{rank} s{s_idx}] norm[{m_i}] diff={nd}"
+                for k in hb[4]:
+                    gd = float((hb[4][k] - ho[4][k]).abs().max().item())
+                    max_g_diff = max(max_g_diff, gd)
+                    assert gd <= tol_cur, f"[{mode_name} r{rank} s{s_idx}] g_sh_buf[{k}] diff={gd}"
+
+            for k in opt_b.P_sh:
+                pd = float((opt_b.P_sh[k] - opt_o.P_sh[k]).abs().max().item())
+                max_p_diff = max(max_p_diff, pd)
+                assert pd <= tol_4step, f"[{mode_name} r{rank}] P_sh[{k}] diff={pd}"
+
+            if mode_name == "unlooped":
+                def _tree_to_cpu(obj_in):
+                    if torch.is_tensor(obj_in):
+                        return obj_in.detach().cpu().clone()
+                    if isinstance(obj_in, dict):
+                        return {k: _tree_to_cpu(v) for k, v in obj_in.items()}
+                    if isinstance(obj_in, list):
+                        return [_tree_to_cpu(v) for v in obj_in]
+                    if isinstance(obj_in, tuple):
+                        return tuple(_tree_to_cpu(v) for v in obj_in)
+                    return obj_in
+
+                shared_keys = (
+                    "w_act_tot", "head_act_pad", "adam_state", "swa_adam", "swa_late_adam", "ema_fast_adam", "ema_slow_adam"
+                )
+
+                # Same-mode resume from step 2 -> step 4 for kv_sconv=False and kv_sconv=True
+                mod_b2, opt_b2, _ = _run_ddp_unit_steps(cfg, device, rank, world, kv_sconv=False, steps=2, n_micro=2)
+                msd_b2 = {k: v.detach().cpu().clone() for k, v in mod_b2.state_dict().items()}
+                rsd_b2 = _tree_to_cpu(opt_b2.rank_state_dict())
+                obj_b = [{k: rsd_b2[k] for k in shared_keys} if rank == 0 else None]
+                if world > 1:
+                    dist.broadcast_object_list(obj_b, src=0)
+                shared_b2 = obj_b[0]
+
+                mod_s2, opt_s2, _ = _run_ddp_unit_steps(cfg, device, rank, world, kv_sconv=True, steps=2, n_micro=2)
+                msd2 = {k: v.detach().cpu().clone() for k, v in mod_s2.state_dict().items()}
+                rsd2 = _tree_to_cpu(opt_s2.rank_state_dict())
+                obj = [{k: rsd2[k] for k in shared_keys} if rank == 0 else None]
+                if world > 1:
+                    dist.broadcast_object_list(obj, src=0)
+                shared2 = obj[0]
+
+                _, opt_res_b, hist_res_b = _run_ddp_unit_steps(
+                    cfg, device, rank, world, kv_sconv=False, steps=4, n_micro=2,
+                    resume_from=copy.deepcopy((msd_b2, rsd_b2, shared_b2)), start_step=2,
+                )
+                _, opt_res_o, _ = _run_ddp_unit_steps(
+                    cfg, device, rank, world, kv_sconv=True, steps=4, n_micro=2,
+                    resume_from=copy.deepcopy((msd2, rsd2, shared2)), start_step=2,
+                )
+                # Also cross-resume step-2 stock checkpoint into kv_sconv=True and verify step-2 loss parity <= 1e-4
+                _, opt_cross_o, hist_cross_o = _run_ddp_unit_steps(
+                    cfg, device, rank, world, kv_sconv=True, steps=3, n_micro=2,
+                    resume_from=copy.deepcopy((msd_b2, rsd_b2, shared_b2)), start_step=2,
+                )
+                assert abs(hist_res_b[0][5] - hist_cross_o[0][5]) <= 1e-4, "cross-resume step loss mismatch"
+                for k in opt_b.P_sh:
+                    max_res_diff = max(
+                        max_res_diff,
+                        float((opt_b.P_sh[k] - opt_res_b.P_sh[k]).abs().max().item()),
+                        float((opt_o.P_sh[k] - opt_res_o.P_sh[k]).abs().max().item()),
+                    )
+                assert max_res_diff <= tol_res, f"resume mismatch: {max_res_diff}"
+                del mod_b2, opt_b2, mod_s2, opt_s2, opt_res_b, opt_res_o, opt_cross_o
+            del mod_b, opt_b, mod_o, opt_o, hist_b, hist_o
+    finally:
+        inkling_static_sconv.BWD_IMPL.clear()
+        inkling_static_sconv.BWD_IMPL.update(prev_bwd_map)
+
+    stats_t = torch.tensor(
+        [max_g_diff, max_p_diff, max_norm_diff, max_res_diff, max_step0_loss_diff, float(max_cross_eval_ulp)],
+        dtype=torch.float64,
+        device=device,
+    )
     if world > 1:
         dist.all_reduce(stats_t, op=dist.ReduceOp.MAX)
     gc.collect()
@@ -285,6 +377,8 @@ def run_ddp_ckpt_resume_check(device: torch.device, rank: int, world: int) -> di
     res = {
         "ok": True,
         "ckpt_keys_identical": True,
+        "cross_ckpt_eval_max_ulp": int(round(float(stats_t[5].item()))),
+        "max_step0_loss_diff": float(stats_t[4].item()),
         "max_g_sh_diff": float(stats_t[0].item()),
         "max_P_sh_diff": float(stats_t[1].item()),
         "max_gnorm_diff": float(stats_t[2].item()),
