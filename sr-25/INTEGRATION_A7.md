@@ -11,6 +11,101 @@ All four ladder shapes (`130M`, `300M`, `520M`, `1.2B`, `qk_l2_clip = 16.0`), ex
 | `mtp_kernels.py` | `@sr-25` | SM90 Gen-3 `v14` (`7d33f6316a47a11bc77abe3eb0d3fc19dca41e6efbcb7cec3ba3826a6d405263`) | **44 zero-spill SM90 NVRTC kernels**: 2-stage tile-parallel `doc_boundaries` (`defer_doc_sync=True`), batched `2*n_micro` `topk` (`rng_bit_exact=True`), multi-CTA `gather_mtp_sel_parallel_kernel`, single-alloc `MTPForkGather`, `FusedDualMTPHorizonOp` (`horizon_heads_dual_forward` + co-located `w_proj_both` `bmm` + `comm_pack` NVLink `all_reduce` overlap), vectorized `FusedMTPAdamW(..., zero_grad_after_step=True)` |
 | `train.py` | Shared (`sr-25/kernel-a7-merged/train.py`) | Clean Rule-15 (`5400 s` budget, `0` benchmark files/flags) | Wires `StepMTPPrepWorkspace`, `LEX.begin/finish_step_embed_grad`, 1-shot detached `LEX.embed` MTP gather, `FusedBatchedMTPDenseBF16CE`, `comm_pack`, and `FusedMTPAdamW` |
 
+### 1.1 Minimal Live `1.2B` Ladder `train.py` Port (`gd_a2 + sac_full` at `step 35,983`, `0` Edits to `model.py` / `data_prep.py` / `inkling_ckpt.py`)
+
+Dropping `cuda_kernels.py` (`71daaf66...`), `lexical.py` (`ca2a2fcc...`), and `mtp_kernels.py` (`7d33f631...`) into the ladder directory activates Part 2 `DualSurface` `LEX.embed` / `compose_vocab` / `scatter_surface_grad_` automatically (`0`-byte diff to `model.py`, `data_prep.py`, and `inkling_ckpt.py`; deterministic fixed kernels, `0` import-time env mutations, `0` auto-planners). In `train.py`:
+
+```python
+import mtp_kernels as MK
+
+# --- One-time setup (after model / opt / mtp_mod / mtp_opt creation) ---
+if device.type == "cuda":
+    MK.get_mtp_kernels()
+fused_mtp_opt = MK.FusedMTPAdamW(mtp_mod, mtp_params, mtp_flat_buf, mtp_opt)  # pre-allocates states pre-step-1
+_mtp_buf_dirty = [False]
+mtp_works: list = []
+# (On checkpoint resume: after mtp_mod.load_state_dict & mtp_opt.load_state_dict -> fused_mtp_opt.sync_from_torch_opt())
+# (On checkpoint save: before mtp_opt.state_dict() -> fused_mtp_opt.sync_to_torch_opt())
+mtp_ws = CK.DenseBF16CEWorkspace(
+    chunk=2 * mtp_cap_micro, vocab=ctok.vocab_size, hidden=mcfg["hidden"],
+    device=device, world=1, alloc_wgrad=False, alloc_z_cat=True,
+)
+ce_ws = CK.DenseBF16CEWorkspace(
+    chunk=min(32768, N_micro), vocab=ctok.vocab_size, hidden=mcfg["hidden"],
+    device=device, world=world, surf_rows=model.head_surface_rows,
+)  # replaces gW_acc (-256 MiB at 1.2B)
+mtp_prep_ws = MK.StepMTPPrepWorkspace(
+    n_micro=n_micro, micro=micro, seq_len=T, mtp_cap_micro=mtp_cap_micro,
+    phi_lut_gpu=phi_lut_gpu, conj_cat_lut=conj_cat_lut, mtp_cat_lut=mtp_cat_lut,
+    eos_id=eos_id, device=device,
+)
+
+# --- Inside run_step(ids_bl, cats_bl, ...) ---
+micro_inputs, w_stats = mtp_prep_ws.run_prep(
+    ids_bl, cats_bl, w_lut_9_np.tolist(), beta_conj_cur, lam2_cur, lam3_cur,
+    M.doc_boundaries, defer_doc_sync=True,
+)
+w_work = dist.all_reduce(w_stats, op=dist.ReduceOp.AVG, async_op=True) if world > 1 else None
+opt.zero_grads()
+if _mtp_buf_dirty[0]:
+    mtp_flat_buf.zero_()
+    _mtp_buf_dirty[0] = False
+if mtp_active:
+    _mtp_buf_dirty[0] = True
+    for fv, p in zip(mtp_flat_views, mtp_params):
+        if p.grad is not fv:
+            p.grad = fv
+head_works.clear()
+mtp_works.clear()
+ce_ws.reset_step_stats()
+e_step_all = None
+emb_stride_step = 0
+if mtp_active and micro_inputs and micro_inputs[0][13] is not None and micro_inputs[0][13].numel() > 0:
+    emb_stride_step = int(micro_inputs[0][13].numel())
+    tok_ids_step = mtp_prep_ws.tok_emb_ids_all.view(-1)[: n_micro * emb_stride_step]
+    e_step_all = LEX.embed(tok_ids_step, model.embed.weight.detach(), model.surface_rows)  # -256 MiB vs compose_vocab
+
+W_det = None
+LEX.begin_step_embed_grad(model.embed.weight, model.surface_rows)
+micro_inputs = mtp_prep_ws.resolve_doc_slices(micro_inputs)
+try:
+    for m_i, (ids_1d, cu, mx, tgt_1d, w_m, a_mask_m, conj_m, idx2, w2_sel, tgt2_pre, idx3, w3_sel, tgt3_pre, _) in enumerate(micro_inputs):
+        is_last = (m_i == n_micro - 1)
+        h = model.hidden(ids_1d, cu, mx)
+        if mtp_active and W_det is None:
+            W_det = opt.head_act.detach()  # also preserves A9 Head-Last AG overlap if enabled
+        if head_drop_cur > 0.0 and model.training:
+            h = F.dropout(h, p=head_drop_cur, training=True)
+        do_m2 = bool(mtp_active and lam2_cur > 0.0 and idx2 is not None and idx2.numel() > 0)
+        do_m3 = bool(mtp_active and lam3_cur > 0.0 and idx3 is not None and idx3.numel() > 0)
+        h_for_ce, h2_in, h3_in = MK.MTPForkGather.apply(h, idx2 if do_m2 else None, idx3 if do_m3 else None, True) if (do_m2 or do_m3) else (h, None, None)
+        loss_m = CK.FusedDenseBF16CE.apply(
+            h_for_ce, opt.head_act, tgt_1d, w_m, a_mask_m, w_stats, (w_work if m_i == 0 else None), 1.0, ce_ws,
+            (opt.g_head_sh if is_last else None), (head_works if is_last else None), None,
+            conj_m, beta_conj_cur, True, 0.0, (m_i > 0), is_last, True, 0, True,
+        )
+        tot_m = loss_m
+        if do_m2 and do_m3:
+            e_all = e_step_all[m_i * emb_stride_step : (m_i + 1) * emb_stride_step]
+            m2, m3 = idx2.numel(), idx3.numel()
+            mtp_comm = ((mtp_flat_buf, mtp_works, getattr(opt, "pg_ctrl", None)) if (is_last and world > 1 and dist.get_backend() != "gloo") else None)
+            z2, z3 = MK.horizon_heads_dual_forward(mtp_mod, h2_in, h3_in, e_all[:m2], e_all[m2 : m2 + m3], e_all[m2 + m3 : m2 + 2 * m3], mtp_comm)
+            tot_m = tot_m + CK.FusedBatchedMTPDenseBF16CE.apply(z2, z3, W_det, tgt2_pre, tgt3_pre, w2_sel, w3_sel, w_stats, lam2_cur, lam3_cur, 8.0, mtp_ws, True, True)
+        tot_m.backward()
+finally:
+    LEX.finish_step_embed_grad()
+
+loss_step, args_nll_sum, args_cnt_sum = ce_ws.read_step_stats()
+mtp_work = mtp_works[0] if mtp_works else (dist.all_reduce(mtp_flat_buf, op=dist.ReduceOp.AVG, async_op=True) if (mtp_active and world > 1) else None)
+st = opt.step(lr_cur, adam_lr_cur, ce_ws.gW_fp32_pad, head_works, mom_cd_frac=mom_cd_cur, batch_mult=batch_mult, fball_radius_scale=1.0)
+if mtp_active:
+    if mtp_work is not None:
+        mtp_work.wait()
+    if lr_cur > 0.0:
+        fused_mtp_opt.clip_and_step(peak_mtp_lr * (lr_cur / max(1e-12, peak_lr)), zero_grad_after_step=True)
+        _mtp_buf_dirty[0] = False
+```
+
 ## 2. Phase-2 Cross-Area Wiring (`A1–A12` — 12/12 Areas Execution-Verified `0.0` ULP)
 
 - **`A1–A6` & `A12` (`sr-08/a1-fwd64-v7`, `sr-53/a2-joint@5bb143043`, `sr-20/a3_v2_prod`, `sr-24/a4-joint-v4@61b18e019`, `sr-28/a5-wave2@1cd72af6f` Wave-6 `v3`, `sr-39/kernel-a6-fwd-gl@c0b50204e` Unified `v6`, `sr-68/a12-prod@840a80054`) — all verified `dloss=0.0, dg_emb=0.0, dg_head=0.0, dmtp=0.0`**:
