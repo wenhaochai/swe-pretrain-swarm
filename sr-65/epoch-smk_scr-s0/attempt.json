@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "d9d2a08d022e663f72968ce482eba247a01225bcbba8be214decffd591b5e2d1",
+  "builds_on": [
+    "sr-72/wip@d7babd78e"
+  ],
+  "notes": "[EPOCH] SMK_SCR s0 unchanged from /shared/epoch/smk_scr.tar.gz (sr-72/wip@d7babd78e): Scratch-mode 2-pass smoke `smk_scr` (`FRAC=0.0008`, `EP_PASSES=2`, `EP_MODE=scratch`, `seed=0`, 178 steps = 2x89, `smoke=True` \u2014 lane swap `#32`)"
+}
