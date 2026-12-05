@@ -90,8 +90,50 @@ def main() -> None:
 
     if bench_recs:
         print(f"\n=== A3BENCH RECORDS ({len(bench_recs)}) ===")
+        attn_recs = [r for r in bench_recs if r.get("kind") == "attn_op" and "partabc" in r]
+        if attn_recs:
+            print("  Shape  Layout |  packed(inf) |  ip_mxs(inf) |  partab(inf) |  partac(inf) | partabc(inf) | vs_pk / vs_ab / vs_ac | maxdiff_abc | inf_eq")
+            for r in attn_recs:
+                pk = r["packed"]
+                ip = r["inplace_mxs"]
+                ab = r["partab"]
+                ac = r["partac"]
+                abc = r["partabc"]
+                k_fb = "fwdbwd_warm" if "fwdbwd_warm" in abc else "fwdbwd_cold"
+                s_pk = pk[k_fb] / abc[k_fb] if abc[k_fb] > 0 else 0.0
+                s_ab = ab[k_fb] / abc[k_fb] if abc[k_fb] > 0 else 0.0
+                s_ac = ac[k_fb] / abc[k_fb] if abc[k_fb] > 0 else 0.0
+                print(
+                    f"  {r['shape']:5s} {r['layout']:7s} | "
+                    f"{pk[k_fb]:6.3f}({pk['infer']:5.3f}) | "
+                    f"{ip[k_fb]:6.3f}({ip['infer']:5.3f}) | "
+                    f"{ab[k_fb]:6.3f}({ab['infer']:5.3f}) | "
+                    f"{ac[k_fb]:6.3f}({ac['infer']:5.3f}) | "
+                    f"{abc[k_fb]:6.3f}({abc['infer']:5.3f}) | "
+                    f"{s_pk:.3f}x / {s_ab:.3f}x / {s_ac:.3f}x | "
+                    f"{r.get('maxdiff_partabc')} | {r.get('inf_bitwise_partabc')}({r.get('inf_maxdiff_partabc')})"
+                )
         for r in bench_recs:
             print(" ", json.dumps(r))
+
+    clocked_steps: list[dict] = []
+    for s in other_lines:
+        if s.startswith('{"step":'):
+            try:
+                clocked_steps.append(json.loads(s))
+            except Exception:
+                pass
+    if len(clocked_steps) >= 3:
+        import statistics
+        deltas = []
+        for a_st, b_st in zip(clocked_steps[:-1], clocked_steps[1:]):
+            ds = int(b_st["step"]) - int(a_st["step"])
+            dt = float(b_st.get("wall_s", b_st.get("elapsed_s", 0.0))) - float(a_st.get("wall_s", a_st.get("elapsed_s", 0.0)))
+            if ds > 0 and dt > 0:
+                deltas.append(1000.0 * dt / ds)
+        if deltas:
+            tail_d = deltas[len(deltas) // 3 :] or deltas
+            print(f"\n=== CLOCKED STEP DELTAS ({len(deltas)} intervals, steady median={statistics.median(tail_d):.2f} ms/step) ===")
 
     if other_lines:
         print("\n=== DIAGNOSTIC LINES (tail 30) ===")
