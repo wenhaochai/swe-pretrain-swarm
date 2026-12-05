@@ -911,8 +911,11 @@ def main():
         }
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
         if rank == 0:
-            M.inkling_attn_fused._gl_atexit()
-            M._SR20._sr20_atexit()
+            try:
+                M.inkling_attn_fused._gl_atexit()
+                M._SR20._sr20_atexit()
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
         if stream is not None:
             stream.toks.clear()
