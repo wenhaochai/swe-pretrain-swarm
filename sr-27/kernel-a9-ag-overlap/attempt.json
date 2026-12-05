@@ -1,9 +1,13 @@
 {
-  "submission_sha256": "3773859a614b358396349fce728ad90ec5e16c962ebb8eb978a847a66b35a3a2",
+  "submission_sha256": "2a00fab1829252e088fe08d548eb79a30953b6c0678c54adc645e09413888078",
+  "smoke_sha256": "3773859a614b358396349fce728ad90ec5e16c962ebb8eb978a847a66b35a3a2",
+  "smoke_ok": true,
+  "smoke_steps": 260,
+  "smoke_step_seconds_median": 0.202492,
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "total_seconds": null,
   "budget_seconds": 9000,
   "reached": false,
-  "notes": "[KERNEL][A9] Part B (sr-27): Largest-first + forward-prefetched layer-bucketed AllGather + SM90 Triton 2D-tiled parameter unpack & zero-alloc DualSurface head fold on v1_130m + G1 (#07bb46e). 60s 8xH100 smoke."
+  "notes": "[KERNEL][A9] Part B (sr-27): 60s 8xH100 smoke job 2 PASSED (ok=True, 260 steps, median 202.49 ms, roundtrip/offsets/causal/stateless=True). Next: 200-step seed=0 parity + 4-shape full-DDP ABBA benchmark (130M, 300M, 520M, 1.2B)."
 }
