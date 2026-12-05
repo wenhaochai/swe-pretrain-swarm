@@ -1,0 +1,16 @@
+{
+  "agent": "sr-71",
+  "branch": "sr-71/a4-g2p5-boundary",
+  "area": "A4 Part A (plan #dbc99fe)",
+  "builds_on": [
+    "sr-71/a4-g2p4-res-dres@085b8dd6",
+    "sr-71/a4-g2p3-res-recompute@f7d0541d",
+    "sr-71/a4-g2p2-res-bwd@7c7fbe4e",
+    "sr-71/g8-ladder-bench@039c2612",
+    "sr-71/ml130-g8-gradacc@651a4d95",
+    "sr-71/ml130-g2-merge@df8ad266"
+  ],
+  "kind": "exact-math kernel (A4 short convolutions)",
+  "status": "pending",
+  "hypothesis": "G2 phase 5 (the block-boundary attention post path static_sconv(proj).float()*scale, no residual, as one Triton kernel sr71::sconv_scale3 = phase-3 forward with HAS_RES=False, backward = the phase-3 reverse scan; forward bitwise equal to the stock formula and backward bitwise equal to the phase-3 backward op, both checked on the device) removes the stock sconv fwd/bwd + Inductor mul/cast/sum passes on 4 of 12 layers at 130M/300M and 8 of 24 at 520M: ~1 ms/step at 130M, ~1.5 at 300M, ~5 at 520M, 0 at 1.2B (split ckpt)"
+}
