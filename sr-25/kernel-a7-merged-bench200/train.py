@@ -1,14 +1,14 @@
-"""Main Line v2 baseline submission (`v1_130m`) with full Gen-14 3-way Area A7 stack (`#90c1a4b`):
+"""Main Line v2 baseline submission (`v1_130m`) with True Gen-16 3-way Area A7 stack (`#90c1a4b`):
   - Part 1 (`@sr-47`, Gen-13 `cuda_kernels.py`): zero-spill SM90 `reg1024`/`smem256` auto-selected CE,
     `out_dtype=torch.float32` Hopper `addmm`, cross-micro `gW_fp32_pad`, `FusedBatchedMTPDenseBF16CE`,
     zero-copy `unit_grad_out=True` backward, and `ws.world > 1` DDP guard.
   - Part 2 (`@sr-48`, SM90 Gen-4 `lexical.py`): multi-row CTA (`ROWS_PER_CTA=8`) `DualSurface` `embed`/compose/fold,
     wide-512 `MLP=4` sorted `embed` bwd, LPT Wave-0 `MLP=4` heavy/light-split CSR `scatter_surface_grad_`, and
     direct cross-micro `begin_step_embed_grad` / `finish_step_embed_grad` (`0.0 ULP` bit-exact).
-  - Part 3 (`@sr-25`, Gen-2 `mtp_kernels.py` + 1-shot detached `LEX.embed` MTP gather): 37 zero-spill SM90
-    NVRTC kernels (`StepMTPPrepWorkspace` with 1-launch `doc_boundaries_all_micro_kernel` + `defer_doc_sync=True`,
-    single-alloc `MTPForkGather`, `FusedDualMTPHorizonOp` `horizon_heads_dual_forward` + mixed `(bf16, fp32)`
-    RMSNorm + `UntypedStorage` wgrad guard, `FusedMTPAdamW`, and deferred `args_nll` sync).
+  - Part 3 (`@sr-25`, SM90 Gen-3 `mtp_kernels.py` + 1-shot detached `LEX.embed` MTP gather): 44 zero-spill SM90
+    NVRTC kernels (`StepMTPPrepWorkspace` with 2-stage tile-parallel `doc_boundaries` + batched `2*n_micro` `topk`,
+    single-alloc `MTPForkGather`, `FusedDualMTPHorizonOp` `horizon_heads_dual_forward` + co-located `w_proj_both` `bmm`
+    + `comm_pack` NVLink `all_reduce` overlap, and vectorized `FusedMTPAdamW(..., zero_grad_after_step=True)`).
 """
 from __future__ import annotations
 

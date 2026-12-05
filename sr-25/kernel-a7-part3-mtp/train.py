@@ -1,9 +1,9 @@
-"""Main Line v2 baseline submission (`v1_130m`) with Area A7 Part 3 Gen-2 (`#90c1a4b`, `@sr-25`):
-  - 37 zero-spill SM90 NVRTC kernels in `mtp_kernels.py`:
-    `StepMTPPrepWorkspace` with 1-launch `doc_boundaries_all_micro_kernel` + `defer_doc_sync=True`,
-    single-alloc `MTPForkGather`, `FusedDualMTPHorizonOp` `horizon_heads_dual_forward` + mixed `(bf16, fp32)`
-    RMSNorm + `UntypedStorage` wgrad guard, `FusedMTPAdamW`, 1-shot detached `LEX.embed` MTP gather,
-    and deferred `args_nll` sync.
+"""Main Line v2 baseline submission (`v1_130m`) with Area A7 Part 3 SM90 Gen-3 (`#90c1a4b`, `@sr-25`):
+  - 44 zero-spill SM90 NVRTC kernels in `mtp_kernels.py`:
+    `StepMTPPrepWorkspace` with 2-stage tile-parallel `doc_boundaries` + batched `2*n_micro` `topk`,
+    single-alloc `MTPForkGather`, `FusedDualMTPHorizonOp` `horizon_heads_dual_forward` + co-located `w_proj_both` `bmm`
+    + `comm_pack` NVLink `all_reduce` overlap, vectorized `FusedMTPAdamW(..., zero_grad_after_step=True)`,
+    1-shot detached `LEX.embed` MTP gather, and deferred `args_nll` sync.
 """
 from __future__ import annotations
 
