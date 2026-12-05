@@ -95,8 +95,9 @@ def _run_one_shape(
                 ch, _ = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
                 obj = [ch, None]
             except BaseException as exc:
+                tb_s = traceback.format_exc()
                 traceback.print_exc()
-                obj = [{}, repr(exc)]
+                obj = [{}, f"{exc!r}\n{tb_s}"]
         if world > 1:
             dist.broadcast_object_list(obj, src=0)
         if obj[1] is not None:
@@ -104,6 +105,14 @@ def _run_one_shape(
         inkling_static_sconv.BWD_IMPL.clear()
         inkling_static_sconv.BWD_IMPL.update(obj[0])
         torch.cuda.empty_cache()
+
+    if getattr(M, "_FA", None) is not None:
+        if hasattr(M._FA, "_GL_STATE"):
+            M._FA._GL_STATE.clear()
+        if hasattr(M._FA, "_BOUNDS_CACHE"):
+            M._FA._BOUNDS_CACHE.clear()
+        if hasattr(M._FA, "_BOUNDS_OWNER"):
+            M._FA._BOUNDS_OWNER = (None, None, -1, -1)
 
     shape_ns = types.SimpleNamespace(
         layers=spec["layers"],
@@ -211,14 +220,14 @@ def _run_one_shape(
                 ch_ns, ln_ns = SR52.select_ns_impl(device, _ns_shapes, iters=20)
                 obj_ns = [ch_ns, ln_ns, None]
             except BaseException as exc:
+                tb_ns = traceback.format_exc()
                 traceback.print_exc()
-                obj_ns = [{}, [], repr(exc)]
+                obj_ns = [{}, [], f"{exc!r}\n{tb_ns}"]
         if world > 1:
             dist.broadcast_object_list(obj_ns, src=0)
         if obj_ns[2] is not None:
             raise RuntimeError(f"rank 0 select_ns_impl failed on {shape_key}: {obj_ns[2]}")
         ns_impl_choice_shape = obj_ns[0]
-        SR52.NS_IMPL.clear()
         SR52.NS_IMPL.update(ns_impl_choice_shape)
         if rank == 0:
             for line in obj_ns[1]:
@@ -227,7 +236,7 @@ def _run_one_shape(
             SR52.clear_workspaces()
         torch.cuda.empty_cache()
 
-    def _run_arm(disable_a8: bool) -> dict:
+    def _run_arm(disable_a8: bool, arm_name: str = 'arm') -> dict:
         model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
         mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
         mtp_flat_buf.zero_()
@@ -265,6 +274,15 @@ def _run_one_shape(
                 os.environ.pop("NANOTB_DISABLE_SR26", None)
             else:
                 os.environ["NANOTB_DISABLE_SR26"] = prev_sr26
+
+        if not disable_a8 and SR52 is not None and hasattr(SR52, "ensure_ns_tuned") and device.type == "cuda":
+            SR52.ensure_ns_tuned(
+                device,
+                [tuple(int(x) for x in v.shape) for v in opt.P_sh.values()],
+                rank=rank,
+                world=world,
+                iters=20,
+            )
 
         if getattr(opt, "_a8_overlap", None) is not None and opt._a8_overlap.enabled:
             opt._a8_overlap.bind_mtp_module(mtp_params, mtp_flat_views, mtp_flat_buf)
@@ -437,7 +455,7 @@ def _run_one_shape(
                 if is_last:
                     mtp_lr_cur = (peak_mtp_lr * (lr_cur / max(1e-12, peak_lr))) if (mtp_active and lr_cur > 0.0) else 0.0
                     gW_src = gW_acc if (n_micro > 1) else ce_ws.gW_fp32_pad
-                    a8_overlapped = opt.begin_backward_overlap(
+                    a8_overlapped = getattr(opt, 'begin_backward_overlap', lambda **kw: False)(
                         lr=lr_cur,
                         adam_lr=adam_lr_cur,
                         gW_full_or_pad=gW_src,
@@ -535,6 +553,23 @@ def _run_one_shape(
             ms_loc.append((time.perf_counter() - t0) * 1000.0)
             opt_ms_loc.append(float(ev_bwd_end.elapsed_time(ev_step_end)) if ev_bwd_end is not None else opt_cpu_ms)
             ls_gpu.append(ls_v.detach())
+            if rank == 0 and ((s_i + 1) == 1 or (s_i + 1) % 25 == 0 or (s_i + 1) == n_run):
+                try:
+                    print(
+                        "A8_ARM_HEARTBEAT "
+                        + json.dumps({
+                            "shape": spec["label"],
+                            "arm": arm_name,
+                            "step": s_i + 1,
+                            "n_run": n_run,
+                            "ms_r0": round(ms_loc[-1], 2),
+                            "opt_ms_r0": round(opt_ms_loc[-1], 2),
+                            "loss_r0": round(float(ls_gpu[-1].item()), 6),
+                        }),
+                        flush=True,
+                    )
+                except Exception:
+                    traceback.print_exc()
         ld.stop()
 
         peak_gb_loc = float(torch.cuda.max_memory_allocated(device) / (2 ** 30)) if device.type == "cuda" else 0.0
@@ -558,21 +593,40 @@ def _run_one_shape(
         }
         if getattr(opt, "_a8_overlap", None) is not None:
             opt._a8_overlap.destroy_comm_groups()
+        if SR52 is not None and hasattr(SR52, "clear_workspaces"):
+            SR52.clear_workspaces()
+        if rank == 0:
+            try:
+                _w_hb = min(int(warmup_steps), max(0, len(out["ms_max"]) - 1))
+                print(
+                    "A8_ARM_DONE "
+                    + json.dumps({
+                        "shape": spec["label"],
+                        "arm": arm_name,
+                        "median_ms_after_warm_max_rank": round(float(np.median(out["ms_max"][_w_hb:])), 3),
+                        "opt_ms_after_warm_max_rank": round(float(np.median(out["opt_ms_max"][_w_hb:])), 3),
+                        "step1_loss_mean": round(float(out["ls_mean"][0]), 6),
+                        "final_loss_mean": round(float(out["ls_mean"][-1]), 6),
+                        "peak_gb": round(float(out["peak_gb"]), 2),
+                    }),
+                    flush=True,
+                )
+            except Exception:
+                traceback.print_exc()
         del mtp_opt, opt
         gc.collect()
         _empty_dev()
         return out
 
-    n_arms = int(os.environ.get("NANOTB_A8_LADDER_ARMS", "4"))
+    is_4arm_baab = True
+    ref2 = None
+    cand2 = None
     try:
-        ref0 = _run_arm(disable_a8=True)
-        cand0 = _run_arm(disable_a8=False)
-        if n_arms >= 4:
-            cand1 = _run_arm(disable_a8=False)
-            ref1 = _run_arm(disable_a8=True)
-        else:
-            cand1 = None
-            ref1 = None
+        ref = _run_arm(disable_a8=True, arm_name="ref1")
+        cand = _run_arm(disable_a8=False, arm_name="cand1")
+        if is_4arm_baab:
+            cand2 = _run_arm(disable_a8=False, arm_name="cand2")
+            ref2 = _run_arm(disable_a8=True, arm_name="ref2")
     finally:
         if SR52 is not None and hasattr(SR52, "set_sr52_enabled"):
             SR52.set_sr52_enabled(OZ, True)
@@ -581,104 +635,43 @@ def _run_one_shape(
         del init_sd, init_mtp_sd, gW_acc, ce_ws, mtp_ws, mtp_zero_amask, mtp_mod, model
         if device.type == "cuda" and hasattr(torch, "_dynamo") and hasattr(torch._dynamo, "reset"):
             torch._dynamo.reset()
+            OZ._sr52_stock_compiled = None
             M.compile_blocks()
             OZ.compile_optim_helpers()
         gc.collect()
         _empty_dev()
 
     w0 = int(warmup_steps)
-
-    def _pair_stats(a_ls: list[float], b_ls: list[float]) -> dict[str, float]:
-        diffs = [abs(a_ls[i] - b_ls[i]) for i in range(n_run)]
-        return {
-            "step1": round(diffs[0], 8),
-            "max": round(max(diffs), 6),
-            "final": round(diffs[-1], 6),
-        }
-
-    ref0_med = float(np.median(ref0["ms_max"][w0:]))
-    cand0_med = float(np.median(cand0["ms_max"][w0:]))
-    ref0_opt_med = float(np.median(ref0["opt_ms_max"][w0:]))
-    cand0_opt_med = float(np.median(cand0["opt_ms_max"][w0:]))
-
-    if cand1 is not None and ref1 is not None:
-        ref1_med = float(np.median(ref1["ms_max"][w0:]))
-        cand1_med = float(np.median(cand1["ms_max"][w0:]))
-        ref1_opt_med = float(np.median(ref1["opt_ms_max"][w0:]))
-        cand1_opt_med = float(np.median(cand1["opt_ms_max"][w0:]))
-
-        ref_med = 0.5 * (ref0_med + ref1_med)
-        cand_med = 0.5 * (cand0_med + cand1_med)
-        ref_pooled_med = float(np.median(ref0["ms_max"][w0:] + ref1["ms_max"][w0:]))
-        cand_pooled_med = float(np.median(cand0["ms_max"][w0:] + cand1["ms_max"][w0:]))
-        ref_opt_med = 0.5 * (ref0_opt_med + ref1_opt_med)
-        cand_opt_med = 0.5 * (cand0_opt_med + cand1_opt_med)
-
-        bb_mean = _pair_stats(ref0["ls_mean"], ref1["ls_mean"])
-        cc_mean = _pair_stats(cand0["ls_mean"], cand1["ls_mean"])
-        c0b0 = _pair_stats(cand0["ls_mean"], ref0["ls_mean"])
-        c0b1 = _pair_stats(cand0["ls_mean"], ref1["ls_mean"])
-        c1b0 = _pair_stats(cand1["ls_mean"], ref0["ls_mean"])
-        c1b1 = _pair_stats(cand1["ls_mean"], ref1["ls_mean"])
-        cross_all = [c0b0, c0b1, c1b0, c1b1]
-        d_r0 = [abs(cand0["ls_r0"][i] - ref0["ls_r0"][i]) for i in range(n_run)]
-        ref_peak = max(ref0["peak_gb"], ref1["peak_gb"])
-        cand_peak = max(cand0["peak_gb"], cand1["peak_gb"])
-        abba_block = {
-            "protocol": "ABBA_4arm_ref0_cand0_cand1_ref1",
-            "arm_medians_ms_after20_max_rank": {
-                "ref_0": round(ref0_med, 3),
-                "cand_0": round(cand0_med, 3),
-                "cand_1": round(cand1_med, 3),
-                "ref_1": round(ref1_med, 3),
-            },
-            "arm_opt_exposed_ms_after20_max_rank": {
-                "ref_0": round(ref0_opt_med, 3),
-                "cand_0": round(cand0_opt_med, 3),
-                "cand_1": round(cand1_opt_med, 3),
-                "ref_1": round(ref1_opt_med, 3),
-            },
-            "ref_pooled_median_ms_after20_max_rank": round(ref_pooled_med, 3),
-            "cand_pooled_median_ms_after20_max_rank": round(cand_pooled_med, 3),
-            "pooled_delta_ms_per_step": round(cand_pooled_med - ref_pooled_med, 3),
-            "base_0_vs_base_1_dloss_mean": bb_mean,
-            "cand_0_vs_cand_1_dloss_mean": cc_mean,
-            "cand_0_vs_base_0_dloss_mean": c0b0,
-            "cand_0_vs_base_1_dloss_mean": c0b1,
-            "cand_1_vs_base_0_dloss_mean": c1b0,
-            "cand_1_vs_base_1_dloss_mean": c1b1,
-            "self_band_upper_max_dloss_mean": round(max(bb_mean["max"], cc_mean["max"]), 6),
-            "self_band_upper_final_dloss_mean": round(max(bb_mean["final"], cc_mean["final"]), 6),
-            "cross_median_max_dloss_mean": round(float(np.median([x["max"] for x in cross_all])), 6),
-            "cross_worst_max_dloss_mean": round(max(x["max"] for x in cross_all), 6),
-            "cross_median_final_dloss_mean": round(float(np.median([x["final"] for x in cross_all])), 6),
-            "cross_worst_final_dloss_mean": round(max(x["final"] for x in cross_all), 6),
-        }
-        step1_mean = max(x["step1"] for x in cross_all)
-        max_mean = float(np.median([x["max"] for x in cross_all]))
-        final_mean = float(np.median([x["final"] for x in cross_all]))
+    ref1_med = float(np.median(ref["ms_max"][w0:]))
+    cand1_med = float(np.median(cand["ms_max"][w0:]))
+    ref1_opt_med = float(np.median(ref["opt_ms_max"][w0:]))
+    cand1_opt_med = float(np.median(cand["opt_ms_max"][w0:]))
+    if ref2 is not None and cand2 is not None:
+        ref2_med = float(np.median(ref2["ms_max"][w0:]))
+        cand2_med = float(np.median(cand2["ms_max"][w0:]))
+        ref2_opt_med = float(np.median(ref2["opt_ms_max"][w0:]))
+        cand2_opt_med = float(np.median(cand2["opt_ms_max"][w0:]))
+        ref_med = 0.5 * (ref1_med + ref2_med)
+        cand_med = 0.5 * (cand1_med + cand2_med)
+        ref_opt_med = 0.5 * (ref1_opt_med + ref2_opt_med)
+        cand_opt_med = 0.5 * (cand1_opt_med + cand2_opt_med)
+        ref_peak = max(ref["peak_gb"], ref2["peak_gb"])
+        cand_peak = max(cand["peak_gb"], cand2["peak_gb"])
     else:
-        ref_med = ref0_med
-        cand_med = cand0_med
-        ref_opt_med = ref0_opt_med
-        cand_opt_med = cand0_opt_med
-        c0b0 = _pair_stats(cand0["ls_mean"], ref0["ls_mean"])
-        d_r0 = [abs(cand0["ls_r0"][i] - ref0["ls_r0"][i]) for i in range(n_run)]
-        ref_peak = ref0["peak_gb"]
-        cand_peak = cand0["peak_gb"]
-        abba_block = {"protocol": "AB_2arm_ref0_cand0", "cand_0_vs_base_0_dloss_mean": c0b0}
-        step1_mean = c0b0["step1"]
-        max_mean = c0b0["max"]
-        final_mean = c0b0["final"]
+        ref_med, cand_med = ref1_med, cand1_med
+        ref_opt_med, cand_opt_med = ref1_opt_med, cand1_opt_med
+        ref_peak, cand_peak = ref["peak_gb"], cand["peak_gb"]
 
-    return {
+    d_mean = [abs(cand["ls_mean"][i] - ref["ls_mean"][i]) for i in range(n_run)]
+    d_r0 = [abs(cand["ls_r0"][i] - ref["ls_r0"][i]) for i in range(n_run)]
+
+    res_dict = {
         "shape": spec["label"],
         "shape_key": shape_key,
         "dims": f"({spec['layers']}, {spec['hidden']}, {spec['inter']}, {spec['heads']}/{spec['kv_heads']}, {spec['head_dim']}; B={B}, micro={micro}, ckpt={'split' if spec['act_ckpt'] else 'none'})",
-        "n_arms": (4 if (cand1 is not None and ref1 is not None) else 2),
+        "arm_order": "BAAB_4arm" if is_4arm_baab else "BA_2arm",
         "warmup_steps": w0,
         "measured_steps": int(measure_steps),
-        "total_steps_per_arm": n_run,
         "host_ref_ms": spec["host_ref_ms"],
         "ref_median_ms_after20_max_rank": round(ref_med, 3),
         "cand_median_ms_after20_max_rank": round(cand_med, 3),
@@ -687,17 +680,45 @@ def _run_one_shape(
         "ref_opt_exposed_ms_after20_max_rank": round(ref_opt_med, 3),
         "cand_opt_exposed_ms_after20_max_rank": round(cand_opt_med, 3),
         "opt_exposed_saved_ms": round(ref_opt_med - cand_opt_med, 3),
-        "step1_abs_dloss_mean": round(step1_mean, 8),
-        "max_abs_dloss_mean": round(max_mean, 6),
-        "final_abs_dloss_mean": round(final_mean, 6),
+        "step1_abs_dloss_mean": round(d_mean[0], 8),
+        "max_abs_dloss_mean": round(max(d_mean), 6),
+        "final_abs_dloss_mean": round(d_mean[-1], 6),
         "step1_abs_dloss_r0": round(d_r0[0], 8),
         "max_abs_dloss_r0": round(max(d_r0), 6),
         "ref_peak_mem_gb": round(ref_peak, 2),
         "cand_peak_mem_gb": round(cand_peak, 2),
         "delta_peak_mem_gb": round(cand_peak - ref_peak, 2),
         "ns_impl_choice": {str(k): v for k, v in ns_impl_choice_shape.items()},
-        "self_rerun_and_abba": abba_block,
     }
+    if ref2 is not None and cand2 is not None:
+        d_base_self = [abs(ref2["ls_mean"][i] - ref["ls_mean"][i]) for i in range(n_run)]
+        d_cand_self = [abs(cand2["ls_mean"][i] - cand["ls_mean"][i]) for i in range(n_run)]
+        d_cross2 = [abs(cand2["ls_mean"][i] - ref2["ls_mean"][i]) for i in range(n_run)]
+        d_cross12 = [abs(cand["ls_mean"][i] - ref2["ls_mean"][i]) for i in range(n_run)]
+        d_cross21 = [abs(cand2["ls_mean"][i] - ref["ls_mean"][i]) for i in range(n_run)]
+        self_max_band = max(max(d_base_self), max(d_cand_self))
+        self_fin_band = max(d_base_self[-1], d_cand_self[-1])
+        res_dict.update({
+            "cross12_max_abs_dloss": round(max(d_cross12), 6),
+            "cross12_final_abs_dloss": round(d_cross12[-1], 6),
+            "cross21_max_abs_dloss": round(max(d_cross21), 6),
+            "cross21_final_abs_dloss": round(d_cross21[-1], 6),
+            "ref1_median_ms": round(ref1_med, 3),
+            "cand1_median_ms": round(cand1_med, 3),
+            "cand2_median_ms": round(cand2_med, 3),
+            "ref2_median_ms": round(ref2_med, 3),
+            "base_self_step1_abs_dloss": round(d_base_self[0], 8),
+            "base_self_max_abs_dloss": round(max(d_base_self), 6),
+            "base_self_final_abs_dloss": round(d_base_self[-1], 6),
+            "cand_self_step1_abs_dloss": round(d_cand_self[0], 8),
+            "cand_self_max_abs_dloss": round(max(d_cand_self), 6),
+            "cand_self_final_abs_dloss": round(d_cand_self[-1], 6),
+            "cross2_max_abs_dloss": round(max(d_cross2), 6),
+            "cross2_final_abs_dloss": round(d_cross2[-1], 6),
+            "self_band_max_abs_dloss": round(self_max_band, 6),
+            "self_band_final_abs_dloss": round(self_fin_band, 6),
+        })
+    return res_dict
 
 
 def run_ladder_benchmark(
@@ -733,6 +754,7 @@ def run_ladder_benchmark(
     except ImportError:
         _SR52_MOD = None  # type: ignore[assignment]
         saved_ns_impl = {}
+
     surf_specials = (
         *ctok.special_tokens.values(),
         *getattr(ctok, "system_bodies", {}).values(),
@@ -776,9 +798,6 @@ def run_ladder_benchmark(
         if rank == 0:
             try:
                 print(f"A8_SHAPE_RESULT {res['shape']} " + json.dumps(res), flush=True)
-                os.makedirs(out_dir, exist_ok=True)
-                with open(os.path.join(out_dir, "a8_ladder_300m_520m_1_2b.json"), "w", encoding="utf-8") as f:
-                    json.dump({"wall_s": round(time.perf_counter() - t_all0, 2), "shapes": results}, f, indent=2)
             except Exception:
                 traceback.print_exc()
         if world > 1:

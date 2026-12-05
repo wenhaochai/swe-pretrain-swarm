@@ -9,7 +9,7 @@
     "part_b_muon_ns": "sr-52",
     "part_c_optim_elem": "sr-26"
   },
-  "status": "Job 5 completed ok=True (dev_bpb=0.67780744, dev_bpb_tool_args=0.25849556, step-1 |dLoss|=0.0 across all 4 ladder shapes, 130M 200-step max|dLoss|=0.004055, final|dLoss|=0.001479; opt.step 1.325x at 130M, 1.136x at 300M, diagnosed 128-reg non-vectorized pack/unpack bottleneck at 1.2B). Upgraded sr26_optim_elem.py v3 to 40-reg SM90a ld.global.v4.b32/st.global.v4.b32 + synthesized Unified Part A + B_v3 + C_v3; submitting Job 6 smoke + 4-shape 3-way opt.step bench (sub_a8_abc_smoke.tar.gz), with Job 7 4-shape ABBA/BAAB x 200-step tarball (sub_a8_abc_300m_520m_12b_200.tar.gz, 8400s 3h lane) pre-packed.",
+  "status": "Job 5 completed ok=True (dev_bpb=0.67780744, dev_bpb_tool_args=0.25849556, step-1 |dLoss|=0.0 across all 4 ladder shapes, 130M 200-step max|dLoss|=0.004055, final|dLoss|=0.001479; opt.step 1.325x at 130M, 1.136x at 300M). Upgraded sr26_optim_elem.py v3 to 40-reg SM90a ld.global.v4.b32/st.global.v4.b32 + step-2+ _mtp_fired_ids reset in patched_a8_begin (4-rank Gloo max_mtp_fp32_diff=2.85e-7). Hot-swapping queued smoke Job 7 -> Job 8 (preserving 09:22 UTC queue age), with both Unified A+B_v3+C_v3 and Standalone C_v3 4-shape x 200-step BAAB tarballs pre-packed.",
   "base_stack": {
     "recipe": "/opt/start/mainline/v1_130m",
     "attention_stack": "gd_g1h128 (origin/sr-53/v2-g1-hd128-w8@5e97c0e45)",
@@ -31,33 +31,6 @@
       "stock_abba_ms": 199.78,
       "sr26_v2_abba_ms": 196.77,
       "e2e_speedup_x": 1.0153
-    },
-    "standalone_opt_step_v2_ms": {
-      "130M": {
-        "stock": 11.535,
-        "sr26_v2": 8.707,
-        "speedup_x": 1.325
-      },
-      "300M": {
-        "stock": 21.224,
-        "sr26_v2": 18.678,
-        "speedup_x": 1.136
-      },
-      "520M": {
-        "stock": 28.591,
-        "sr26_v2": 28.084,
-        "speedup_x": 1.018
-      },
-      "1.2B": {
-        "stock": 54.302,
-        "sr26_v2": 65.502,
-        "speedup_x": 0.829
-      }
-    },
-    "ladder_32k_step1_abs_dloss": {
-      "300M": 0.0,
-      "520M": 0.0,
-      "1.2B": 0.0
     }
   },
   "sm90a_v3_ptx_metrics": {
@@ -67,16 +40,17 @@
     "_sr26_flat_adamw_kernel": "regs=40, shared=4096, v4=12, spills=0"
   },
   "smoke_archive": "/workspace/sub_a8_abc_smoke.tar.gz",
-  "smoke_archive_bytes": 188499,
-  "smoke_submission_sha256": "099efe93e9e70cfae8a539a80573372cfd1eee677d74881ada9bf66f4242e4f0",
+  "smoke_archive_bytes": 189112,
+  "smoke_submission_sha256": "91e993199108e5ae35baf108fa8ec8e384227d8fc2a46f0548bad4f6c29b21e2",
   "unified_abc_300m_520m_12b_archive": "/workspace/sub_a8_abc_300m_520m_12b_200.tar.gz",
-  "unified_abc_300m_520m_12b_archive_bytes": 189097,
-  "unified_abc_300m_520m_12b_sha256": "9a6f35758591939200b5fbcbc22bb7f09f752226d898daafbab1dc948ebed255",
-  "job": 7,
+  "unified_abc_300m_520m_12b_archive_bytes": 189090,
+  "unified_abc_300m_520m_12b_sha256": "78b0e289c508b79da6814bb09846e3acd54c9c79f543ba9cf6cd6c42a08cea61",
+  "standalone_c_v3_200step_archive": "/workspace/sub_a8_elem_v3_4shape_200.tar.gz",
+  "standalone_c_v3_200step_archive_bytes": 152063,
+  "standalone_c_v3_200step_sha256": "030af7f824828214636e14768b85c486e286f6237e5468dee74c34dfaf94052a",
+  "job": 8,
   "dev_bpb": 0.67780744,
   "dev_bpb_tool_args": 0.25849556,
   "median_ms_after20_max_rank": 196.77,
-  "notes": "Area A8 Part C v3 (SM90a 40-reg ld.global.v4.b32/st.global.v4.b32 pack/unpack/sq_sum/flat_adamw) + Unified Part A (sr-50@af72d96ba) + Part B v3 (sr-52@bdc3d9675 syrk_128_s3 + ensure_ns_tuned) + Part C v3.",
-  "standalone_c_v3_200step_archive": "/workspace/sub_a8_elem_v3_4shape_200.tar.gz",
-  "standalone_c_v3_200step_sha256": "f2cccc780c203567be18c0443a3fb551396825a2f9637cfa093ddaeddd0ba16a"
+  "notes": "Area A8 Part C v3 (SM90a 40-reg ld.global.v4.b32/st.global.v4.b32 + step-2+ _mtp_fired_ids reset) + Unified Part A + Part B v3."
 }

@@ -2618,6 +2618,7 @@ def install_into_a8_overlap(a8_module) -> None:
         self._mtp_active = bool(mtp_active and self._mtp_params is not None)
         self._mtp_opt = mtp_opt
         self._mtp_lr = float(mtp_lr)
+        self._mtp_fired_ids = set()
         if self._mtp_active:
             used = mtp_used_params if mtp_used_params is not None else []
             self._mtp_hook_ids = {id(p) for p in used}
