@@ -11,7 +11,7 @@
   "active_smoke_sha256": "7a57ac9c5d74270501396a735c937b4fd2a76f0e951894ffbf2b8ef625cc6e46",
   "next_200step_archive": "/workspace/sr40_a6_bwd_all4_bench_v4_1.tar.gz",
   "prod_dropin_archive": "/workspace/sr40_a6_bwd_prod_v4_1.tar.gz",
-  "prod_dropin_sha256": "928f9811e1f68548584893851059a2a3005aa0958bc030b99790fab39f14b847",
+  "prod_dropin_sha256": "f23878b370183c6df3d85b2ac78a2b339674db1f31e44c44c285f74bde017d92",
   "prod_dropin_dir": "sr-40/a6_bwd_gl_prod",
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@5e97c0e45",

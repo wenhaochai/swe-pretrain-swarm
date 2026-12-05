@@ -41,7 +41,7 @@ except ImportError:
 # - "gd_joint_opt" (default): sr-72 v3 register-tiled band bias (`BIAS_MODE="tile"`, `nanotb/566`) +
 #   sr-71 2-pass Triton `static_sconv` backward (`select_bwd_impl`, `nanotb/518`) + sr-53 tail-only zero (`nanotb/560`).
 # - "v2_base" (selectable fallback): `data_ref_v2` (`nanotb/463` `BIAS_MODE="hyb"` + `sr-54` 1-pass `static_sconv` bwd).
-KERNEL_SETS = ("gd_joint_opt", "gd_g1", "gd_g1h128", "v2_base")
+KERNEL_SETS = ("gd_joint_opt", "v2_base")
 DEFAULT_KERNEL_SET = "gd_joint_opt"
 SIZE_KERNEL_SET = {
     "130m": "gd_joint_opt",
@@ -57,12 +57,6 @@ try:
     import inkling_static_sconv
 except ImportError:
     inkling_static_sconv = None
-
-try:
-    import sr40_mlp_bwd_gl
-except ImportError:
-    sr40_mlp_bwd_gl = None
-_A6_MLP = sr40_mlp_bwd_gl
 
 _INKLING_SB = None   # v1's separate split-band module is replaced by SPLIT_FAR inside inkling_attn_fused
 
@@ -701,8 +695,6 @@ def resolve_kernel_set(kernel_set: str = "auto", size: str | None = None) -> str
             ks = DEFAULT_KERNEL_SET
     if ks not in KERNEL_SETS:
         raise ValueError(f"Unknown kernel_set {ks!r}; expected 'auto' or one of {KERNEL_SETS}")
-    if ks in ("gd_g1", "gd_g1h128"):
-        ks = "gd_joint_opt"
     return ks
 
 
@@ -922,6 +914,14 @@ def _attn_out_and_sconv(
     proj = F.linear(gated, wo.to(dt))
     out = static_sconv(proj, pa_sconv_w, same1, same2, same3).float()
     return out * pa_scale.float() if pa_scale is not None else out
+
+
+try:
+    import sr40_mlp_bwd_gl
+except ImportError:
+    sr40_mlp_bwd_gl = None
+_A6_MLP = sr40_mlp_bwd_gl
+USE_A6_MLP = sr40_mlp_bwd_gl is not None
 
 
 def _mlp_and_sconv(
