@@ -2,7 +2,7 @@
 
 Clean zero-benchmark production package (`sr-37/a5-partb-fwd-smear/prod/`) and verification artifacts implementing **`Part B`** of Area `A5` (`#786e5c9`):
 - **Owned kernel file**: `sr37_attnres_fwd_smear.py` (`sha256: 8658ab8fd514d5254042daca47ca4ee2bfa30629cd44f04ed603156f2a09b887`)
-- **Clean mainline drop-in directory**: `sr-37/a5-partb-fwd-smear/prod/` (`tar.gz` at `/workspace/a5_partb_v3_prod.tar.gz`, `sha256: 54abc9a679b607eab5366f49599e3da243006714d09208ee1ab202d8cd628d16`)
+- **Clean mainline drop-in directory**: `sr-37/a5-partb-fwd-smear/prod/` (`tar.gz` at `/workspace/a5_partb_v3_prod.tar.gz`, `sha256: 05bccdade73a935b67a64d116370e8e2b26992e9afbcfb73957d987f6557f7c1`)
 - **Unified Area `A5` stack (`Part A + B v3.1 + C v4 + D v4.1`)**: `origin/sr-28/a5-wave2` (`sr-28/a5-wave2/prod/`, pulling `sr37_attnres_fwd_smear.py` verbatim per Rule 13).
 
 ## What `Part B v3.1` Optimizes (Exact FP32 Math, `0` `state_dict` Changes, `torch.inference_mode()` Safe)

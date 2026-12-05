@@ -27,11 +27,20 @@ _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _THIS_DIR not in sys.path:
     sys.path.insert(0, _THIS_DIR)
 
-if "TRITON_CACHE_DIR" not in os.environ:
-    _rk = os.environ.get("LOCAL_RANK", os.environ.get("RANK", str(os.getpid())))
+def _is_local_exec_dir(p: str | None) -> bool:
+    return bool(p) and (p.startswith("/tmp/") or p.startswith("/dev/shm/"))
+
+
+_rk = os.environ.get("LOCAL_RANK", os.environ.get("RANK", str(os.getpid())))
+_cur_tcd = os.environ.get("TRITON_CACHE_DIR", "")
+if not _cur_tcd or "/.claude-code/" in _cur_tcd:
     _tcd = f"/tmp/triton_cache_sr37_{_rk}"
     os.makedirs(_tcd, exist_ok=True)
     os.environ["TRITON_CACHE_DIR"] = _tcd
+if not _is_local_exec_dir(os.environ.get("CUDA_CACHE_PATH")):
+    _nvrtc = f"/tmp/cuda_cache_sr37_{_rk}"
+    os.makedirs(_nvrtc, exist_ok=True)
+    os.environ["CUDA_CACHE_PATH"] = _nvrtc
 
 import lexical as LEX
 import inkling_attn_fused
@@ -43,12 +52,6 @@ try:
 except ImportError:
     _IAR2 = None
     _HAS_TRITON = False
-
-try:
-    import sr37_attnres_fwd_smear as _SR37
-    torch._dynamo.config.cache_size_limit = max(64, int(torch._dynamo.config.cache_size_limit))
-except Exception:
-    _SR37 = None
 
 # Kernel sets:
 # - "gd_joint_opt" (default): sr-72 v3 register-tiled band bias (`BIAS_MODE="tile"`, `nanotb/566`) +
@@ -75,6 +78,12 @@ _INKLING_SB = None   # v1's separate split-band module is replaced by SPLIT_FAR 
 
 BOS_ID, EOS_ID = 128000, 128001
 SYSTEM_HEADER = "<|start_header_id|>system<|end_header_id|>"
+
+try:
+    import sr37_attnres_fwd_smear as _SR37
+    torch._dynamo.config.cache_size_limit = max(64, int(torch._dynamo.config.cache_size_limit))
+except Exception:
+    _SR37 = None
 
 # IsoHomoCopyTikTok regex (`cat -n` gutter absorption + RFC-8259 JSON escape isolation)
 ISO_HOMO_COPY_BPE_PAT = (
@@ -706,6 +715,8 @@ def resolve_kernel_set(kernel_set: str = "auto", size: str | None = None) -> str
             ks = SIZE_KERNEL_SET[size]
         else:
             ks = DEFAULT_KERNEL_SET
+    if ks in ("gd_g1", "gd_g1h128"):
+        ks = "gd_joint_opt"
     if ks not in KERNEL_SETS:
         raise ValueError(f"Unknown kernel_set {ks!r}; expected 'auto' or one of {KERNEL_SETS}")
     return ks
