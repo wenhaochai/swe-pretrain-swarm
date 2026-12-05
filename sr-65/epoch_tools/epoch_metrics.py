@@ -11,9 +11,33 @@ NATS_TO_BPB_DIVISOR = 0.6931471805599453 * 5.013  # ln(2) * ~5.013 bytes/CopyTik
 
 def compute_stage_a(arms: dict) -> dict:
     """arms: {(arm, seed): {slice: float, ...}}"""
-    out = {"per_seed": {}, "partial_continue_per_seed": {}, "mean": {}}
+    out = {
+        "per_seed": {},
+        "partial_scratch_per_seed": {},
+        "partial_continue_per_seed": {},
+        "mean": {},
+    }
     seeds = sorted({s for (_, s) in arms.keys() if (0 <= s <= 1)})
     for s in seeds:
+        if all((a, s) in arms for a in ("A1", "A2", "A4")) and ("A3", s) not in arms:
+            srow = {}
+            for k in SLICES:
+                a1 = arms[("A1", s)][k]
+                a2 = arms[("A2", s)][k]
+                a4 = arms[("A4", s)][k]
+                g_rep = a1 - a2
+                g_fresh = a1 - a4
+                r_scr = (g_rep / g_fresh) if abs(g_fresh) > 1e-12 else None
+                srow[k] = {
+                    "A1": round(a1, 6),
+                    "A2": round(a2, 6),
+                    "A4": round(a4, 6),
+                    "gain_repeated_A1_minus_A2": round(g_rep, 6),
+                    "gain_fresh_A1_minus_A4": round(g_fresh, 6),
+                    "recovered_r": None if r_scr is None else round(r_scr, 4),
+                    "pair_diff_A2_minus_A4": round(a2 - a4, 6),
+                }
+            out["partial_scratch_per_seed"][str(s)] = srow
         if all((a, s) in arms for a in ("A1", "A3", "A4")) and ("A2", s) not in arms:
             prow = {}
             for k in SLICES:

@@ -151,6 +151,7 @@ def extrapolate_slice(
     sigma_single_seed: float = 0.0007,
     matched_triples_override: dict[float, dict] | None = None,
     matched_cont_cost_u01: float | None = None,
+    require_matched_cont_seeds: bool = False,
 ) -> dict:
     """
     one_ep: {U: BPB} for available U in {0.05, 0.10, 0.20, 0.40, 1.00}
@@ -319,7 +320,7 @@ def extrapolate_slice(
         preds_u1["cross_ladder_tok_per_non_emb_matched"] = cross_ladder
 
     cost_cont = matched_cont_cost_u01
-    if cost_cont is None and cont_u01 is not None and 0.10 in two_ep:
+    if cost_cont is None and not require_matched_cont_seeds and cont_u01 is not None and 0.10 in two_ep:
         cost_cont = cont_u01 - two_ep[0.10]
     if cost_cont is not None:
         preds_u1["continue_penalty_at_U0p10"] = round(cost_cont, 6)
@@ -426,7 +427,9 @@ def main():
             sigma_single_seed=0.0007,
             matched_triples_override=matched_triples,
             matched_cont_cost_u01=matched_cont_cost,
+            require_matched_cont_seeds=True,
         )
+        res["matched_continue_vs_scratch_seeds"] = c_cont_seeds
         res["slice"] = k
         res["empirical_seed_stats"] = {
             "n_two_seed_arms": len(pair_vars),
