@@ -41,6 +41,7 @@ import shutil
 import sys
 import threading
 import time
+import traceback
 import warnings
 
 import numpy as np
@@ -415,10 +416,14 @@ def main():
         if device.type == "cuda":
             if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
                 cs_list = sorted({int(args.hidden), int(args.kv_heads) * int(args.head_dim)})
-                obj = [None, []]
+                obj = [{}, []]
                 if rank == 0:
-                    ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
-                    obj = [ch, ln]
+                    try:
+                        ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
+                        obj = [ch, ln]
+                    except Exception:
+                        traceback.print_exc()
+                        obj = [{c_v: "sr54" for c_v in cs_list}, []]
                 if world > 1:
                     dist.broadcast_object_list(obj, src=0)
                 sconv_bwd_choice, sconv_bwd_lines = obj[0], obj[1]
