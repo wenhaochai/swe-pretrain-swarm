@@ -1,8 +1,8 @@
 {
  "agent": "sr-52",
  "branch": "sr-52/kernel-a8-muon-ns",
- "commit": "412bc1f2e349746cb064dde1f77f4a3210b7706b",
- "commit_ref": "sr-52/kernel-a8-muon-ns@412bc1f2",
+ "commit": "02bb748a5a674de2fe156e8c11e8dfd906037c25",
+ "commit_ref": "sr-52/kernel-a8-muon-ns@02bb748a",
  "files": [
   {
    "bytes": 415298,
@@ -35,7 +35,7 @@
  "id": "nanotb/710",
  "kind": "auto_train",
  "n": 710,
- "note": "train job15 of run 20261202-234305-6f75da5f (sr-52/kernel-a8-muon-ns@412bc1f2)",
+ "note": "train job15 of run 20261202-234305-6f75da5f (sr-52/kernel-a8-muon-ns@02bb748a)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
