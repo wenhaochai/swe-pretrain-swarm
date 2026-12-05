@@ -42,7 +42,10 @@ except Exception:
 
 _INV_SQRT5 = 1.0 / math.sqrt(5.0)
 _INV_3 = 1.0 / 3.0
-_ENABLED: bool = os.environ.get("A12_DISABLE_INFER_TRUNK") != "1"
+_ENABLED: bool = (
+    os.environ.get("OTINK_DISABLE_A12", "0") != "1"
+    and os.environ.get("A12_DISABLE_INFER_TRUNK") != "1"
+)
 _W2_ENABLED: bool = os.environ.get("A12_DISABLE_PARTC_W2") != "1"
 _W3_ENABLED: bool = os.environ.get("A12_DISABLE_PARTC_W3") != "1"
 _PREWARM_SKIP_ATTN: bool = False
