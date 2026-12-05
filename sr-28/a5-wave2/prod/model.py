@@ -1035,18 +1035,27 @@ def install_a10_g8_bridge() -> None:
 
         orig_sr63_fbps = getattr(sac, "sr63_full_block_post_sac", None)
         if orig_sr63_fbps is not None and not getattr(orig_sr63_fbps, "_a5_g8_wrapped", False):
+            has_sr63_mode = hasattr(orig_sr63_fbps, "__code__") and ("mode" in orig_sr63_fbps.__code__.co_varnames)
+
             def _a5_g8_sr63_full_block_post_sac(
                 M_mod, blk, attn_out, q_in, hidden_states, normed_blocks: list, meta: tuple,
-                save_sc: bool = False, _orig=orig_sr63_fbps,
+                save_sc: bool = False, mode: str | None = None, _orig=orig_sr63_fbps,
             ):
-                if not _a5_g8_ready(M_mod, blk, hidden_states, None):
+                eff_mode = mode if mode is not None else ("sac_full" if save_sc else "sac_mm")
+                if eff_mode in ("fused_split", "legacy_split") or not _a5_g8_ready(M_mod, blk, hidden_states, None):
+                    if has_sr63_mode:
+                        return _orig(
+                            M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, meta,
+                            save_sc=save_sc, mode=mode,
+                        )
                     return _orig(
                         M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, meta, save_sc=save_sc
                     )
                 IAR = M_mod._IAR2
                 dtype = hidden_states.dtype
                 _, _, _, same1, same2, same3, _, _, _ = meta
-                sc_kw = {"save_sc": save_sc} if has_save_sc else {"sconv_ckpt": not save_sc}
+                save_sc_eff = eff_mode in ("sac_full", "sac_mm_ns")
+                sc_kw = {"save_sc": save_sc_eff} if has_save_sc else {"sconv_ckpt": not save_sc_eff}
                 residual, mlp_blocks, normed_br = sac._sac_attn_post_and_residual(
                     M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, same1, same2, same3, dtype, True, **sc_kw
                 )
@@ -1059,9 +1068,21 @@ def install_a10_g8_bridge() -> None:
                     mlp_blocks, residual, blk.mlp_res_query, blk.post_attention_layernorm, blk.eps, mlp_dt, dp_tap=tap_r
                 )
                 residual_g = IAR.g8_tap(residual, tap_r)
-                out = sac._sac_mlp_sac_mm_exec(
-                    M_mod, blk, m_h, residual_g, same1, same2, same3, dtype, **sc_kw
-                )
+                if eff_mode == "mlp_only":
+                    cb_a9 = getattr(sac, "_fire_a9_pre_mlp_cb", None)
+                    if callable(cb_a9):
+                        cb_a9(blk.gate_proj.weight)
+                    m_f32 = _torch_ckpt(
+                        M_mod._MLP_POST_NORMED,
+                        m_h, blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
+                        blk.post_mlp_sconv, same1, same2, same3, blk.gate_cap, blk.up_cap, blk.post_mlp_scale,
+                        use_reentrant=False, preserve_rng_state=False,
+                    )
+                    out = (residual_g + m_f32).to(dtype)
+                else:
+                    out = sac._sac_mlp_sac_mm_exec(
+                        M_mod, blk, m_h, residual_g, same1, same2, same3, dtype, **sc_kw
+                    )
                 if normed_br is not None:
                     normed_blocks = [*normed_blocks, normed_br]
                 return out, normed_blocks
@@ -1424,13 +1445,10 @@ def _mlp_normed_sconv_res(
     residual: torch.Tensor,
     out_dtype: torch.dtype,
 ):
-    if _mlp_normed_and_sconv_a6ac is not None:
-        if A6_MODE <= 0 and _mlp_normed_and_sconv_stock is not None:
-            mlp_fn = _mlp_normed_and_sconv_stock
-        elif A6_MODE == 1:
-            mlp_fn = _mlp_normed_and_sconv
-        else:
-            mlp_fn = _mlp_normed_and_sconv_a6ac
+    if A6_MODE <= 0 and _mlp_normed_and_sconv_stock is not None:
+        mlp_fn = _mlp_normed_and_sconv_stock
+    elif _mlp_normed_and_sconv_a6ac is not None:
+        mlp_fn = _mlp_normed_and_sconv if A6_MODE == 1 else _mlp_normed_and_sconv_a6ac
     else:
         mlp_fn = _mlp_normed_and_sconv
     return (residual + mlp_fn(

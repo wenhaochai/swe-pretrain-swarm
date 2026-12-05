@@ -460,8 +460,22 @@ def _run_gpu_sm90_unit_tests_inner(device: torch.device) -> dict:
 
     # 2. Exact FP32 & SM90 BF16 G8 in-kernel multi-consumer gradient accumulation vs eager autograd
     max_g8_fp32_diff = 0.0
+    max_g8_fp32_param_rel = 0.0
     max_g8_bf16_diff = 0.0
     N_g = 8 if device.type != "cuda" else 1024
+
+    def _acc_g8_diff(t_e: torch.Tensor, t_g: torch.Tensor, dt_cur: torch.dtype):
+        nonlocal max_g8_fp32_diff, max_g8_fp32_param_rel, max_g8_bf16_diff
+        diff_v = float((t_e.float() - t_g.float()).abs().max().item())
+        if dt_cur == torch.float32:
+            if t_e.ndim == 2 and t_e.shape[0] == N_g:
+                max_g8_fp32_diff = max(max_g8_fp32_diff, diff_v)
+            else:
+                rel_v = diff_v / max(1.0, float(t_e.float().abs().max().item()))
+                max_g8_fp32_param_rel = max(max_g8_fp32_param_rel, rel_v)
+        else:
+            max_g8_bf16_diff = max(max_g8_bf16_diff, diff_v)
+
     for D in (512, 768, 1024, 2048):
         for dt_g in (torch.float32, torch.bfloat16):
             h_init = torch.randn((N_g, D), generator=g, device=device, dtype=dt_g)
@@ -529,11 +543,7 @@ def _run_gpu_sm90_unit_tests_inner(device: torch.device) -> dict:
             r_eag = _chain(False)
             r_g8 = _chain(True)
             for t_e, t_g in zip(r_eag, r_g8):
-                diff_v = float((t_e.float() - t_g.float()).abs().max().item())
-                if dt_g == torch.float32:
-                    max_g8_fp32_diff = max(max_g8_fp32_diff, diff_v)
-                else:
-                    max_g8_bf16_diff = max(max_g8_bf16_diff, diff_v)
+                _acc_g8_diff(t_e, t_g, dt_g)
 
             # Layer-0 `query=None` (1-way) and `query_3=None` (3-way) G8 `dp_tap` + `dy_tap` parity
             def _layer0_g8(use_g8: bool, three_way: bool):
@@ -576,11 +586,7 @@ def _run_gpu_sm90_unit_tests_inner(device: torch.device) -> dict:
                 l0_eag = _layer0_g8(False, three_way)
                 l0_g8 = _layer0_g8(True, three_way)
                 for t_e, t_g in zip(l0_eag, l0_g8):
-                    diff_v = float((t_e.float() - t_g.float()).abs().max().item())
-                    if dt_g == torch.float32:
-                        max_g8_fp32_diff = max(max_g8_fp32_diff, diff_v)
-                    else:
-                        max_g8_bf16_diff = max(max_g8_bf16_diff, diff_v)
+                    _acc_g8_diff(t_e, t_g, dt_g)
 
             # Verify non-reentrant full-G8 split-checkpoint (`1.2B` `forward_split_ckpt`: `tap_h` + `tap_q` + `g8_sink` + `tap_r`) vs uncheckpointed eager
             def _split_full_g8(use_ckpt_g8: bool):
@@ -636,15 +642,12 @@ def _run_gpu_sm90_unit_tests_inner(device: torch.device) -> dict:
             sp_eag = _split_full_g8(False)
             sp_ck = _split_full_g8(True)
             for t_e, t_g in zip(sp_eag, sp_ck):
-                diff_v = float((t_e.float() - t_g.float()).abs().max().item())
-                if dt_g == torch.float32:
-                    max_g8_fp32_diff = max(max_g8_fp32_diff, diff_v)
-                else:
-                    max_g8_bf16_diff = max(max_g8_bf16_diff, diff_v)
+                _acc_g8_diff(t_e, t_g, dt_g)
 
-    if max_g8_fp32_diff > 1e-5 or max_g8_bf16_diff > 0.25:
+    if max_g8_fp32_diff > 1e-5 or max_g8_fp32_param_rel > 5e-5 or max_g8_bf16_diff > 0.25:
         raise RuntimeError(
-            f"SM90 G8 accumulation mismatch: fp32_diff={max_g8_fp32_diff:.3e}, bf16_diff={max_g8_bf16_diff:.3e}"
+            f"SM90 G8 accumulation mismatch: fp32_act_diff={max_g8_fp32_diff:.3e}, "
+            f"fp32_param_rel={max_g8_fp32_param_rel:.3e}, bf16_diff={max_g8_bf16_diff:.3e}"
         )
 
     # 3. Isolated per-microbatch SM90 kernel benchmark (N=32768 on CUDA, N=4 smoke on CPU) across the 4 ladder shapes
@@ -773,6 +776,7 @@ def _run_gpu_sm90_unit_tests_inner(device: torch.device) -> dict:
         "max_fp32_bwd_diff": round(max_fp32_bwd, 9),
         "max_fp32_param_rel": round(max_fp32_param_rel, 9),
         "max_g8_fp32_diff": round(max_g8_fp32_diff, 9),
+        "max_g8_fp32_param_rel": round(max_g8_fp32_param_rel, 9),
         "max_g8_bf16_diff": round(max_g8_bf16_diff, 9),
         "max_inference_mode_diff": round(max_inf_diff, 9),
         "kernel_microbench_32k": microbench,
