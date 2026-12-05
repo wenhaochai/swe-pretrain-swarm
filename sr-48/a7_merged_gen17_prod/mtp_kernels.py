@@ -44,14 +44,13 @@ _PARTIAL_BUF_CACHE: dict[tuple[int, int], torch.Tensor] = {}
 def _ensure_cuda_include_dirs() -> list[str]:
     sp = os.path.dirname(os.path.dirname(torch.__file__))
     nv_rt = os.path.join(sp, "nvidia", "cuda_runtime")
-    if (not os.environ.get("CUDA_HOME") or not os.path.isdir(os.environ.get("CUDA_HOME", ""))) and os.path.isdir(nv_rt):
-        os.environ["CUDA_HOME"] = nv_rt
-        try:
-            import torch.utils.cpp_extension as _cext
-            _cext.CUDA_HOME = nv_rt
-        except Exception:
-            pass
-    inc = [p for p in (os.path.join(nv_rt, "include"), "/usr/local/cuda/include") if os.path.isdir(p)]
+    cuda_home = os.environ.get("CUDA_HOME", "")
+    cands = []
+    if cuda_home:
+        cands.append(os.path.join(cuda_home, "include"))
+    cands.append(os.path.join(nv_rt, "include"))
+    cands.append("/usr/local/cuda/include")
+    inc = [p for p in cands if os.path.isdir(p)]
     return inc or ["/usr/local/cuda/include"]
 
 
@@ -102,6 +101,24 @@ class F32Scalar(_StrictCStruct):
     _fields_ = [("v", ctypes.c_float)]
 
 
+class TopkRadixParams(_StrictCStruct):
+    __slots__ = ()
+    _fields_ = [
+        ("score2", ctypes.c_uint64),
+        ("score3", ctypes.c_uint64),
+        ("idx2", ctypes.c_uint64),
+        ("idx3", ctypes.c_uint64),
+        ("n_micro", ctypes.c_int32),
+        ("stride2", ctypes.c_int32),
+        ("stride3", ctypes.c_int32),
+        ("S2", ctypes.c_int32),
+        ("S3", ctypes.c_int32),
+        ("k2", ctypes.c_int32),
+        ("k3", ctypes.c_int32),
+        ("do_m2", ctypes.c_int32),
+    ]
+
+
 class DualMultiNormFwdParams(_StrictCStruct):
     __slots__ = ()
     _fields_ = [
@@ -135,6 +152,9 @@ class DualResNormBwdParams(_StrictCStruct):
         ("out_ln2", ctypes.c_uint64),
         ("out_ln3", ctypes.c_uint64),
         ("part_dw_both", ctypes.c_uint64),
+        ("dw_acc2", ctypes.c_uint64),
+        ("dw_acc3", ctypes.c_uint64),
+        ("retire_cnt", ctypes.c_uint64),
         ("K2", ctypes.c_int32),
         ("K3", ctypes.c_int32),
         ("G2", ctypes.c_int32),
@@ -159,6 +179,9 @@ class DualHorizonBwdParams(_StrictCStruct):
         ("dh2_out", ctypes.c_uint64),
         ("dh3_out", ctypes.c_uint64),
         ("part_dw_both", ctypes.c_uint64),
+        ("dw_acc2", ctypes.c_uint64),
+        ("dw_acc3", ctypes.c_uint64),
+        ("retire_cnt", ctypes.c_uint64),
         ("K2", ctypes.c_int32),
         ("K3", ctypes.c_int32),
         ("G2", ctypes.c_int32),
@@ -212,6 +235,21 @@ struct PrepParams {
     int pad0;
 };
 
+struct TopkRadixParams {
+    u64 score2;
+    u64 score3;
+    u64 idx2;
+    u64 idx3;
+    int n_micro;
+    int stride2;
+    int stride3;
+    int S2;
+    int S3;
+    int k2;
+    int k3;
+    int do_m2;
+};
+
 struct MTPAdamWParams {
     u64 p_ptrs[10];
     u64 bf16_ptrs[10];
@@ -259,6 +297,9 @@ struct DualResNormBwdParams {
     u64 out_ln2;
     u64 out_ln3;
     u64 part_dw_both;
+    u64 dw_acc2;
+    u64 dw_acc3;
+    u64 retire_cnt;
     int K2;
     int K3;
     int G2;
@@ -280,6 +321,9 @@ struct DualHorizonBwdParams {
     u64 dh2_out;
     u64 dh3_out;
     u64 part_dw_both;
+    u64 dw_acc2;
+    u64 dw_acc3;
+    u64 retire_cnt;
     int K2;
     int K3;
     int G2;
@@ -320,6 +364,63 @@ __device__ __forceinline__ float from_f32<float>(float x) { return x; }
 
 template <>
 __device__ __forceinline__ __nv_bfloat16 from_f32<__nv_bfloat16>(float x) { return __float2bfloat16_rn(x); }
+
+__device__ __forceinline__ void stcg_f32(float* ptr, float val) {
+    asm volatile("st.global.cg.f32 [%0], %1;" :: "l"(ptr), "f"(val) : "memory");
+}
+
+__device__ __forceinline__ float ldcg_f32(const float* ptr) {
+    float val;
+    asm volatile("ld.global.cg.f32 %0, [%1];" : "=f"(val) : "l"(ptr));
+    return val;
+}
+
+__device__ __forceinline__ u32 float_to_ord_u32(float x) {
+    u32 u = __float_as_uint(x);
+    if ((u & 0x7fffffffu) == 0u) return 0x80000000u;
+    if ((u & 0x7fffffffu) > 0x7f800000u) return 0xffffffffu;
+    return (u & 0x80000000u) ? (~u) : (u ^ 0x80000000u);
+}
+
+__device__ __forceinline__ u32 warp_min_u32(u32 v) {
+#if __CUDA_ARCH__ >= 800
+    u32 r;
+    asm("redux.sync.min.u32 %0, %1, 0xffffffff;" : "=r"(r) : "r"(v));
+    return r;
+#else
+    #pragma unroll
+    for (int m = 16; m > 0; m >>= 1) {
+        u32 o = __shfl_xor_sync(0xffffffffu, v, m);
+        if (o < v) v = o;
+    }
+    return v;
+#endif
+}
+
+__device__ __forceinline__ u32 warp_max_u32(u32 v) {
+#if __CUDA_ARCH__ >= 800
+    u32 r;
+    asm("redux.sync.max.u32 %0, %1, 0xffffffff;" : "=r"(r) : "r"(v));
+    return r;
+#else
+    #pragma unroll
+    for (int m = 16; m > 0; m >>= 1) {
+        u32 o = __shfl_xor_sync(0xffffffffu, v, m);
+        if (o > v) v = o;
+    }
+    return v;
+#endif
+}
+
+__device__ __forceinline__ u32 match_any_u32(u32 key) {
+#if __CUDA_ARCH__ >= 700
+    u32 peers;
+    asm("match.any.sync.b32 %0, %1, 0xffffffff;" : "=r"(peers) : "r"(key));
+    return peers;
+#else
+    return __match_any_sync(0xffffffffu, key);
+#endif
+}
 
 __device__ __forceinline__ float warp_sum(float v) {
     #pragma unroll
@@ -675,6 +776,242 @@ void doc_boundaries_all_micro_kernel(
     }
 }
 
+extern "C" __global__ __launch_bounds__(512, 2)
+void mtp_topk_radix_idx_kernel(const __grid_constant__ TopkRadixParams p) {
+    __shared__ u32 sm_hist[256];
+    __shared__ u32 sm_min_u;
+    __shared__ u32 sm_max_u;
+    __shared__ u32 sm_prefix;
+    __shared__ int sm_k_rem;
+    __shared__ int sm_done;
+    __shared__ u32 sm_piv_u;
+    __shared__ u32 sm_warp_scan[16];
+    __shared__ u32 sm_tile_tot;
+
+    const int bid = (int)blockIdx.x;
+    const int tid = (int)threadIdx.x;
+    const int lane = tid & 31;
+    const int warp = tid >> 5;
+
+    const bool is_m2 = (p.do_m2 != 0) && (bid < p.n_micro);
+    const int m_i = is_m2 ? bid : (bid - ((p.do_m2 != 0) ? p.n_micro : 0));
+    const float* row_ptr = reinterpret_cast<const float*>(is_m2 ? p.score2 : p.score3)
+        + (i64)m_i * (i64)(is_m2 ? p.stride2 : p.stride3);
+    i64* dst_idx = reinterpret_cast<i64*>(is_m2 ? p.idx2 : p.idx3)
+        + (i64)m_i * (i64)(is_m2 ? p.k2 : p.k3);
+    const int S = is_m2 ? p.S2 : p.S3;
+    const int k = is_m2 ? p.k2 : p.k3;
+
+    if (k <= 0 || S <= 0) return;
+    if (k >= S) {
+        for (int i = tid; i < k; i += 512) {
+            dst_idx[i] = (i64)((i < S) ? i : 0);
+        }
+        return;
+    }
+
+    if (tid == 0) {
+        sm_prefix = 0u;
+        sm_k_rem = k;
+        sm_done = 0;
+        sm_piv_u = 0u;
+    }
+    __syncthreads();
+
+    const int shift_back = (int)(((u64)row_ptr >> 2) & 3ULL);
+
+    for (int p_idx = 0; p_idx < 4; ++p_idx) {
+        if (tid < 256) {
+            sm_hist[tid] = 0u;
+        }
+        if (tid == 0) {
+            sm_min_u = 0xffffffffu;
+            sm_max_u = 0u;
+        }
+        __syncthreads();
+
+        const int shift = 24 - 8 * p_idx;
+        const u32 mask = (p_idx == 0) ? 0u : (0xffffffffu << (32 - 8 * p_idx));
+        const u32 prefix = sm_prefix;
+
+        u32 local_min = 0xffffffffu;
+        u32 local_max = 0u;
+
+        for (int tile_start = -shift_back; tile_start < S; tile_start += 2048) {
+            const int idx0 = tile_start + tid * 4;
+            u32 u0 = 0u, u1 = 0u, u2 = 0u, u3 = 0u;
+            bool m0 = false, m1 = false, m2 = false, m3 = false;
+
+            if (idx0 >= 0 && idx0 + 4 <= S) {
+                const float4 f4 = *reinterpret_cast<const float4*>(row_ptr + idx0);
+                u0 = float_to_ord_u32(f4.x);
+                u1 = float_to_ord_u32(f4.y);
+                u2 = float_to_ord_u32(f4.z);
+                u3 = float_to_ord_u32(f4.w);
+                m0 = ((u0 & mask) == prefix);
+                m1 = ((u1 & mask) == prefix);
+                m2 = ((u2 & mask) == prefix);
+                m3 = ((u3 & mask) == prefix);
+            } else {
+                if (idx0 + 0 >= 0 && idx0 + 0 < S) { u0 = float_to_ord_u32(row_ptr[idx0 + 0]); m0 = ((u0 & mask) == prefix); }
+                if (idx0 + 1 >= 0 && idx0 + 1 < S) { u1 = float_to_ord_u32(row_ptr[idx0 + 1]); m1 = ((u1 & mask) == prefix); }
+                if (idx0 + 2 >= 0 && idx0 + 2 < S) { u2 = float_to_ord_u32(row_ptr[idx0 + 2]); m2 = ((u2 & mask) == prefix); }
+                if (idx0 + 3 >= 0 && idx0 + 3 < S) { u3 = float_to_ord_u32(row_ptr[idx0 + 3]); m3 = ((u3 & mask) == prefix); }
+            }
+
+            if (m0) { if (u0 < local_min) local_min = u0; if (u0 > local_max) local_max = u0; }
+            if (m1) { if (u1 < local_min) local_min = u1; if (u1 > local_max) local_max = u1; }
+            if (m2) { if (u2 < local_min) local_min = u2; if (u2 > local_max) local_max = u2; }
+            if (m3) { if (u3 < local_min) local_min = u3; if (u3 > local_max) local_max = u3; }
+
+            const u32 b0 = (u0 >> shift) & 0xffu;
+            const u32 b1 = (u1 >> shift) & 0xffu;
+            const u32 b2 = (u2 >> shift) & 0xffu;
+            const u32 b3 = (u3 >> shift) & 0xffu;
+            const u32 b_lane0 = __shfl_sync(0xffffffffu, b0, 0);
+            const bool same_b4 = m0 && m1 && m2 && m3 && (b0 == b1) && (b0 == b2) && (b0 == b3);
+            if (__all_sync(0xffffffffu, same_b4 && (b0 == b_lane0))) {
+                if (lane == 0) {
+                    atomicAdd(&sm_hist[b_lane0], 128u);
+                }
+            } else {
+                const u32 p0 = match_any_u32(m0 ? b0 : 0xffffffffu);
+                if (m0 && lane == (__ffs(p0) - 1)) atomicAdd(&sm_hist[b0], (u32)__popc(p0));
+                const u32 p1 = match_any_u32(m1 ? b1 : 0xffffffffu);
+                if (m1 && lane == (__ffs(p1) - 1)) atomicAdd(&sm_hist[b1], (u32)__popc(p1));
+                const u32 p2 = match_any_u32(m2 ? b2 : 0xffffffffu);
+                if (m2 && lane == (__ffs(p2) - 1)) atomicAdd(&sm_hist[b2], (u32)__popc(p2));
+                const u32 p3 = match_any_u32(m3 ? b3 : 0xffffffffu);
+                if (m3 && lane == (__ffs(p3) - 1)) atomicAdd(&sm_hist[b3], (u32)__popc(p3));
+            }
+        }
+
+        const u32 w_min = warp_min_u32(local_min);
+        const u32 w_max = warp_max_u32(local_max);
+        if (lane == 0 && w_min <= w_max) {
+            atomicMin(&sm_min_u, w_min);
+            atomicMax(&sm_max_u, w_max);
+        }
+        __syncthreads();
+
+        if (tid == 0) {
+            if (sm_min_u == sm_max_u) {
+                sm_piv_u = sm_min_u;
+                sm_done = 1;
+            } else {
+                int rem = sm_k_rem;
+                u32 chosen_b = 0u;
+                for (int b = 255; b >= 0; --b) {
+                    const int c = (int)sm_hist[b];
+                    if (c >= rem) {
+                        chosen_b = (u32)b;
+                        break;
+                    }
+                    rem -= c;
+                }
+                sm_k_rem = rem;
+                if (p_idx == 3) {
+                    sm_piv_u = sm_prefix | chosen_b;
+                    sm_done = 1;
+                } else {
+                    sm_prefix |= (chosen_b << shift);
+                }
+            }
+        }
+        __syncthreads();
+        if (sm_done) break;
+    }
+
+    const u32 piv_u = sm_piv_u;
+    const u32 need_eq = (u32)sm_k_rem;
+    const u32 cnt_gt = (u32)k - need_eq;
+    u32 gt_written = 0u;
+    u32 eq_written = 0u;
+
+    for (int tile_start = -shift_back; tile_start < S; tile_start += 2048) {
+        const int idx0 = tile_start + tid * 4;
+        const bool want_eq = (eq_written < need_eq);
+        u32 u0 = 0u, u1 = 0u, u2 = 0u, u3 = 0u;
+        bool v0 = false, v1 = false, v2 = false, v3 = false;
+
+        if (idx0 >= 0 && idx0 + 4 <= S) {
+            const float4 f4 = *reinterpret_cast<const float4*>(row_ptr + idx0);
+            u0 = float_to_ord_u32(f4.x); v0 = true;
+            u1 = float_to_ord_u32(f4.y); v1 = true;
+            u2 = float_to_ord_u32(f4.z); v2 = true;
+            u3 = float_to_ord_u32(f4.w); v3 = true;
+        } else {
+            if (idx0 + 0 >= 0 && idx0 + 0 < S) { u0 = float_to_ord_u32(row_ptr[idx0 + 0]); v0 = true; }
+            if (idx0 + 1 >= 0 && idx0 + 1 < S) { u1 = float_to_ord_u32(row_ptr[idx0 + 1]); v1 = true; }
+            if (idx0 + 2 >= 0 && idx0 + 2 < S) { u2 = float_to_ord_u32(row_ptr[idx0 + 2]); v2 = true; }
+            if (idx0 + 3 >= 0 && idx0 + 3 < S) { u3 = float_to_ord_u32(row_ptr[idx0 + 3]); v3 = true; }
+        }
+
+        const u32 gt_c = (u32)(v0 && u0 > piv_u) + (u32)(v1 && u1 > piv_u)
+                       + (u32)(v2 && u2 > piv_u) + (u32)(v3 && u3 > piv_u);
+        const u32 eq_c = want_eq
+            ? ((u32)(v0 && u0 == piv_u) + (u32)(v1 && u1 == piv_u)
+             + (u32)(v2 && u2 == piv_u) + (u32)(v3 && u3 == piv_u))
+            : 0u;
+        const u32 packed = gt_c | (eq_c << 16);
+
+        u32 w_scan = packed;
+        #pragma unroll
+        for (int off = 1; off < 32; off <<= 1) {
+            const u32 n = __shfl_up_sync(0xffffffffu, w_scan, off);
+            if (lane >= off) w_scan += n;
+        }
+        if (lane == 31) {
+            sm_warp_scan[warp] = w_scan;
+        }
+        __syncthreads();
+
+        if (warp == 0) {
+            u32 wv = (lane < 16) ? sm_warp_scan[lane] : 0u;
+            #pragma unroll
+            for (int off = 1; off < 16; off <<= 1) {
+                const u32 n = __shfl_up_sync(0xffffffffu, wv, off);
+                if (lane >= off) wv += n;
+            }
+            if (lane < 16) {
+                sm_warp_scan[lane] = wv;
+            }
+            if (lane == 15) {
+                sm_tile_tot = wv;
+            }
+        }
+        __syncthreads();
+
+        const u32 exc = ((warp > 0) ? sm_warp_scan[warp - 1] : 0u) + w_scan - packed;
+        u32 gt_pos = gt_written + (exc & 0xffffu);
+        u32 eq_pos = eq_written + (exc >> 16);
+
+        if (v0) {
+            if (u0 > piv_u) dst_idx[gt_pos++] = (i64)(idx0 + 0);
+            else if (want_eq && u0 == piv_u && eq_pos < need_eq) dst_idx[cnt_gt + (eq_pos++)] = (i64)(idx0 + 0);
+        }
+        if (v1) {
+            if (u1 > piv_u) dst_idx[gt_pos++] = (i64)(idx0 + 1);
+            else if (want_eq && u1 == piv_u && eq_pos < need_eq) dst_idx[cnt_gt + (eq_pos++)] = (i64)(idx0 + 1);
+        }
+        if (v2) {
+            if (u2 > piv_u) dst_idx[gt_pos++] = (i64)(idx0 + 2);
+            else if (want_eq && u2 == piv_u && eq_pos < need_eq) dst_idx[cnt_gt + (eq_pos++)] = (i64)(idx0 + 2);
+        }
+        if (v3) {
+            if (u3 > piv_u) dst_idx[gt_pos++] = (i64)(idx0 + 3);
+            else if (want_eq && u3 == piv_u && eq_pos < need_eq) dst_idx[cnt_gt + (eq_pos++)] = (i64)(idx0 + 3);
+        }
+
+        const u32 tile_tot = sm_tile_tot;
+        gt_written += (tile_tot & 0xffffu);
+        const u32 next_eq = eq_written + (tile_tot >> 16);
+        eq_written = (next_eq < need_eq) ? next_eq : need_eq;
+        if (gt_written >= cnt_gt && eq_written >= need_eq) break;
+        __syncthreads();
+    }
+}
+
 extern "C" __global__ __launch_bounds__(256, 4)
 void gather_mtp_sel_parallel_kernel(
     const i64* __restrict__ tgt_all,
@@ -688,16 +1025,24 @@ void gather_mtp_sel_parallel_kernel(
     i64* __restrict__ tgt3_all,
     i64* __restrict__ tok_emb_ids_all,
     float* __restrict__ part_s23,
+    const float* __restrict__ block_w_sums,
+    float* __restrict__ w_stats,
+    u32* __restrict__ retire_cnt,
     int n_micro,
     int N_loc,
     int k2,
-    int k3
+    int k3,
+    int tot_wb
 ) {
+    __shared__ float sm_red0[9];
     __shared__ float sm_red2[9];
     __shared__ float sm_red3[9];
+    __shared__ int sm_is_last;
     const int tid = (int)threadIdx.x;
+    const int warp = tid >> 5;
     const int gid = (int)blockIdx.x * 256 + tid;
-    const int stride = (int)gridDim.x * 256;
+    const int G_gather = (int)gridDim.x;
+    const int stride = G_gather * 256;
     const int tot2 = n_micro * k2;
     const int tot3 = n_micro * k3;
     const int tot_items = tot2 + tot3;
@@ -734,9 +1079,66 @@ void gather_mtp_sel_parallel_kernel(
 
     const float cta_s2 = block_sum_256(s2, sm_red2);
     const float cta_s3 = block_sum_256(s3, sm_red3);
+
+    if (w_stats == nullptr) {
+        if (tid == 0) {
+            part_s23[(int)blockIdx.x * 2 + 0] = cta_s2;
+            part_s23[(int)blockIdx.x * 2 + 1] = cta_s3;
+        }
+        return;
+    }
+
+    if (G_gather == 1) {
+        float s0 = 0.0f;
+        for (int i = tid; i < tot_wb; i += 256) {
+            s0 += block_w_sums[i];
+        }
+        const float tot0 = block_sum_256(s0, sm_red0);
+        if (tid == 0) {
+            part_s23[0] = cta_s2;
+            part_s23[1] = cta_s3;
+            w_stats[0] = tot0;
+            w_stats[1] = cta_s2;
+            w_stats[2] = cta_s3;
+        }
+        return;
+    }
+
     if (tid == 0) {
-        part_s23[(int)blockIdx.x * 2 + 0] = cta_s2;
-        part_s23[(int)blockIdx.x * 2 + 1] = cta_s3;
+        asm volatile("st.global.cg.v2.f32 [%0], {%1, %2};"
+                     :: "l"(part_s23 + (int)blockIdx.x * 2), "f"(cta_s2), "f"(cta_s3) : "memory");
+        __threadfence();
+        const u32 prev = atomicAdd(retire_cnt, 1u);
+        const int last = ((prev + 1u) == (u32)G_gather) ? 1 : 0;
+        sm_is_last = last;
+        if (last) {
+            *(volatile u32*)retire_cnt = 0u;
+            __threadfence();
+        }
+    }
+    __syncthreads();
+
+    if (sm_is_last) {
+        float s0 = 0.0f;
+        for (int i = tid; i < tot_wb; i += 256) {
+            s0 += block_w_sums[i];
+        }
+        const float tot0 = block_sum_256(s0, sm_red0);
+        if (warp == 0) {
+            float v2 = 0.0f;
+            float v3 = 0.0f;
+            if (tid < G_gather) {
+                asm volatile("ld.global.cg.v2.f32 {%0, %1}, [%2];"
+                             : "=f"(v2), "=f"(v3) : "l"(part_s23 + tid * 2));
+            }
+            v2 = warp_sum(v2);
+            v3 = warp_sum(v3);
+            if (tid == 0) {
+                w_stats[0] = tot0;
+                w_stats[1] = v2;
+                w_stats[2] = v3;
+            }
+        }
     }
 }
 
@@ -852,7 +1254,6 @@ void doc_boundaries_compact_kernel(
     int num_tiles
 ) {
     __shared__ int sm_warp_cnt[8];
-    __shared__ int sm_cnt[256];
     __shared__ int sm_exc[257];
 
     const int m_i = (int)blockIdx.x;
@@ -912,7 +1313,6 @@ void doc_boundaries_compact_kernel(
                 }
             }
         } else {
-            sm_cnt[tid] = cnt;
             sm_exc[tid] = exc;
             if (tid == 0) {
                 sm_exc[256] = chunk_sum;
@@ -1195,13 +1595,67 @@ __device__ __forceinline__ void mtp_swiglu_fwd_impl(
     }
 }
 
+__device__ __forceinline__ __nv_bfloat162 u32_to_bf162(u32 u) {
+    union { u32 u; __nv_bfloat162 b; } cvt;
+    cvt.u = u;
+    return cvt.b;
+}
+
+__device__ __forceinline__ u32 bf162_to_u32(__nv_bfloat162 b) {
+    union { u32 u; __nv_bfloat162 b; } cvt;
+    cvt.b = b;
+    return cvt.u;
+}
+
+__device__ __forceinline__ u32 swiglu_fwd_bf162_u32(u32 gu, u32 cu) {
+    const float2 gf = __bfloat1622float2(u32_to_bf162(gu));
+    const float2 cf = __bfloat1622float2(u32_to_bf162(cu));
+    const float sig0 = 1.0f / (1.0f + expf(-gf.x));
+    const float sig1 = 1.0f / (1.0f + expf(-gf.y));
+    const float s0 = __bfloat162float(__float2bfloat16_rn(gf.x * sig0));
+    const float s1 = __bfloat162float(__float2bfloat16_rn(gf.y * sig1));
+    return bf162_to_u32(__floats2bfloat162_rn(s0 * cf.x, s1 * cf.y));
+}
+
+__device__ __forceinline__ void swiglu_bwd_bf162_u32(u32 gu, u32 cu, u32 dgu, u32& dg_out, u32& dc_out) {
+    const float2 gf = __bfloat1622float2(u32_to_bf162(gu));
+    const float2 cf = __bfloat1622float2(u32_to_bf162(cu));
+    const float2 dgf = __bfloat1622float2(u32_to_bf162(dgu));
+    const float sig0 = 1.0f / (1.0f + expf(-gf.x));
+    const float sig1 = 1.0f / (1.0f + expf(-gf.y));
+    const float s0 = __bfloat162float(__float2bfloat16_rn(gf.x * sig0));
+    const float s1 = __bfloat162float(__float2bfloat16_rn(gf.y * sig1));
+    const float ds0 = __bfloat162float(__float2bfloat16_rn(dgf.x * cf.x));
+    const float ds1 = __bfloat162float(__float2bfloat16_rn(dgf.y * cf.y));
+    dg_out = bf162_to_u32(__floats2bfloat162_rn(
+        ds0 * sig0 * (1.0f + gf.x * (1.0f - sig0)),
+        ds1 * sig1 * (1.0f + gf.y * (1.0f - sig1))
+    ));
+    dc_out = bf162_to_u32(__floats2bfloat162_rn(dgf.x * s0, dgf.y * s1));
+}
+
 extern "C" __global__ __launch_bounds__(256, 4)
 void mtp_swiglu_fwd_bf16(const __nv_bfloat16* gc, __nv_bfloat16* gated, int mid) {
     const int row = (int)blockIdx.x;
     const __nv_bfloat16* g_row = gc + (i64)row * (i64)(2 * mid);
     const __nv_bfloat16* c_row = g_row + mid;
     __nv_bfloat16* out_row = gated + (i64)row * (i64)mid;
-    if (((mid & 1) == 0) && (((((u64)g_row) | ((u64)c_row) | ((u64)out_row)) & 3ULL) == 0ULL)) {
+    if (((mid & 7) == 0) && (((((u64)g_row) | ((u64)c_row) | ((u64)out_row)) & 15ULL) == 0ULL)) {
+        const int mid8 = mid >> 3;
+        const uint4* g8 = reinterpret_cast<const uint4*>(g_row);
+        const uint4* c8 = reinterpret_cast<const uint4*>(c_row);
+        uint4* o8 = reinterpret_cast<uint4*>(out_row);
+        for (int j = (int)threadIdx.x; j < mid8; j += 256) {
+            const uint4 gv = g8[j];
+            const uint4 cv = c8[j];
+            o8[j] = make_uint4(
+                swiglu_fwd_bf162_u32(gv.x, cv.x),
+                swiglu_fwd_bf162_u32(gv.y, cv.y),
+                swiglu_fwd_bf162_u32(gv.z, cv.z),
+                swiglu_fwd_bf162_u32(gv.w, cv.w)
+            );
+        }
+    } else if (((mid & 1) == 0) && (((((u64)g_row) | ((u64)c_row) | ((u64)out_row)) & 3ULL) == 0ULL)) {
         const int mid2 = mid >> 1;
         const __nv_bfloat162* g2 = reinterpret_cast<const __nv_bfloat162*>(g_row);
         const __nv_bfloat162* c2 = reinterpret_cast<const __nv_bfloat162*>(c_row);
@@ -1226,7 +1680,21 @@ void mtp_swiglu_fwd_fp32(const float* gc, float* gated, int mid) {
     const float* g_row = gc + (i64)row * (i64)(2 * mid);
     const float* c_row = g_row + mid;
     float* out_row = gated + (i64)row * (i64)mid;
-    if (((mid & 1) == 0) && (((((u64)g_row) | ((u64)c_row) | ((u64)out_row)) & 7ULL) == 0ULL)) {
+    if (((mid & 3) == 0) && (((((u64)g_row) | ((u64)c_row) | ((u64)out_row)) & 15ULL) == 0ULL)) {
+        const int mid4 = mid >> 2;
+        const float4* g4 = reinterpret_cast<const float4*>(g_row);
+        const float4* c4 = reinterpret_cast<const float4*>(c_row);
+        float4* o4 = reinterpret_cast<float4*>(out_row);
+        for (int j = (int)threadIdx.x; j < mid4; j += 256) {
+            const float4 gf = g4[j];
+            const float4 cf = c4[j];
+            const float sig0 = 1.0f / (1.0f + expf(-gf.x));
+            const float sig1 = 1.0f / (1.0f + expf(-gf.y));
+            const float sig2 = 1.0f / (1.0f + expf(-gf.z));
+            const float sig3 = 1.0f / (1.0f + expf(-gf.w));
+            o4[j] = make_float4((gf.x * sig0) * cf.x, (gf.y * sig1) * cf.y, (gf.z * sig2) * cf.z, (gf.w * sig3) * cf.w);
+        }
+    } else if (((mid & 1) == 0) && (((((u64)g_row) | ((u64)c_row) | ((u64)out_row)) & 7ULL) == 0ULL)) {
         const int mid2 = mid >> 1;
         const float2* g2 = reinterpret_cast<const float2*>(g_row);
         const float2* c2 = reinterpret_cast<const float2*>(c_row);
@@ -1273,7 +1741,24 @@ void mtp_swiglu_bwd_inplace_bf16(const __nv_bfloat16* dgated, __nv_bfloat16* gc_
     const __nv_bfloat16* dg_in = dgated + (i64)row * (i64)mid;
     __nv_bfloat16* g_row = gc_io + (i64)row * (i64)(2 * mid);
     __nv_bfloat16* c_row = g_row + mid;
-    if (((mid & 1) == 0) && (((((u64)dg_in) | ((u64)g_row) | ((u64)c_row)) & 3ULL) == 0ULL)) {
+    if (((mid & 7) == 0) && (((((u64)dg_in) | ((u64)g_row) | ((u64)c_row)) & 15ULL) == 0ULL)) {
+        const int mid8 = mid >> 3;
+        const uint4* dg8 = reinterpret_cast<const uint4*>(dg_in);
+        uint4* g8 = reinterpret_cast<uint4*>(g_row);
+        uint4* c8 = reinterpret_cast<uint4*>(c_row);
+        for (int j = (int)threadIdx.x; j < mid8; j += 256) {
+            const uint4 gv = g8[j];
+            const uint4 cv = c8[j];
+            const uint4 dgv = dg8[j];
+            u32 dg0, dc0, dg1, dc1, dg2, dc2, dg3, dc3;
+            swiglu_bwd_bf162_u32(gv.x, cv.x, dgv.x, dg0, dc0);
+            swiglu_bwd_bf162_u32(gv.y, cv.y, dgv.y, dg1, dc1);
+            swiglu_bwd_bf162_u32(gv.z, cv.z, dgv.z, dg2, dc2);
+            swiglu_bwd_bf162_u32(gv.w, cv.w, dgv.w, dg3, dc3);
+            g8[j] = make_uint4(dg0, dg1, dg2, dg3);
+            c8[j] = make_uint4(dc0, dc1, dc2, dc3);
+        }
+    } else if (((mid & 1) == 0) && (((((u64)dg_in) | ((u64)g_row) | ((u64)c_row)) & 3ULL) == 0ULL)) {
         const int mid2 = mid >> 1;
         const __nv_bfloat162* dg2 = reinterpret_cast<const __nv_bfloat162*>(dg_in);
         __nv_bfloat162* g2 = reinterpret_cast<__nv_bfloat162*>(g_row);
@@ -1305,7 +1790,30 @@ void mtp_swiglu_bwd_inplace_fp32(const float* dgated, float* gc_io, int mid) {
     const float* dg_in = dgated + (i64)row * (i64)mid;
     float* g_row = gc_io + (i64)row * (i64)(2 * mid);
     float* c_row = g_row + mid;
-    if (((mid & 1) == 0) && (((((u64)dg_in) | ((u64)g_row) | ((u64)c_row)) & 7ULL) == 0ULL)) {
+    if (((mid & 3) == 0) && (((((u64)dg_in) | ((u64)g_row) | ((u64)c_row)) & 15ULL) == 0ULL)) {
+        const int mid4 = mid >> 2;
+        const float4* dg4 = reinterpret_cast<const float4*>(dg_in);
+        float4* g4 = reinterpret_cast<float4*>(g_row);
+        float4* c4 = reinterpret_cast<float4*>(c_row);
+        for (int j = (int)threadIdx.x; j < mid4; j += 256) {
+            const float4 gf = g4[j];
+            const float4 cf = c4[j];
+            const float4 dgf = dg4[j];
+            const float sig0 = 1.0f / (1.0f + expf(-gf.x));
+            const float sig1 = 1.0f / (1.0f + expf(-gf.y));
+            const float sig2 = 1.0f / (1.0f + expf(-gf.z));
+            const float sig3 = 1.0f / (1.0f + expf(-gf.w));
+            const float s0 = gf.x * sig0, s1 = gf.y * sig1, s2 = gf.z * sig2, s3 = gf.w * sig3;
+            const float ds0 = dgf.x * cf.x, ds1 = dgf.y * cf.y, ds2 = dgf.z * cf.z, ds3 = dgf.w * cf.w;
+            g4[j] = make_float4(
+                ds0 * sig0 * (1.0f + gf.x * (1.0f - sig0)),
+                ds1 * sig1 * (1.0f + gf.y * (1.0f - sig1)),
+                ds2 * sig2 * (1.0f + gf.z * (1.0f - sig2)),
+                ds3 * sig3 * (1.0f + gf.w * (1.0f - sig3))
+            );
+            c4[j] = make_float4(dgf.x * s0, dgf.y * s1, dgf.z * s2, dgf.w * s3);
+        }
+    } else if (((mid & 1) == 0) && (((((u64)dg_in) | ((u64)g_row) | ((u64)c_row)) & 7ULL) == 0ULL)) {
         const int mid2 = mid >> 1;
         const float2* dg2 = reinterpret_cast<const float2*>(dg_in);
         float2* g2 = reinterpret_cast<float2*>(g_row);
@@ -1634,33 +2142,77 @@ __device__ __forceinline__ void mtp_dual_multi_rmsnorm_fwd_impl(const DualMultiN
         }
     }
 
-    float sq = 0.0f;
-    if (src_h != nullptr) {
-        for (int c = (int)threadIdx.x; c < D; c += 256) {
-            float x = to_f32(src_h[c]);
-            sq += x * x;
+    const int tid = (int)threadIdx.x;
+    if (D <= 2048) {
+        float x_reg[8];
+        float sq = 0.0f;
+        if (src_h != nullptr) {
+            #pragma unroll
+            for (int k = 0; k < 8; ++k) {
+                const int c = tid + k * 256;
+                float x = (c < D) ? to_f32(src_h[c]) : 0.0f;
+                x_reg[k] = x;
+                sq += x * x;
+            }
+        } else {
+            #pragma unroll
+            for (int k = 0; k < 8; ++k) {
+                const int c = tid + k * 256;
+                float x = (c < D) ? to_f32(src_e[c]) : 0.0f;
+                x_reg[k] = x;
+                sq += x * x;
+            }
+        }
+        sq = block_sum_256(sq, sm_red);
+        const float rstd = rsqrtf(sq / (float)D + p.eps);
+        if (tid == 0 && rstd_ptr != nullptr) {
+            *rstd_ptr = rstd;
+        }
+        if (src_h != nullptr) {
+            #pragma unroll
+            for (int k = 0; k < 8; ++k) {
+                const int c = tid + k * 256;
+                if (c < D) {
+                    dst[c] = from_f32<TH>(x_reg[k] * rstd * ln_w[c]);
+                }
+            }
+        } else {
+            #pragma unroll
+            for (int k = 0; k < 8; ++k) {
+                const int c = tid + k * 256;
+                if (c < D) {
+                    dst[c] = from_f32<TH>(x_reg[k] * rstd);
+                }
+            }
         }
     } else {
-        for (int c = (int)threadIdx.x; c < D; c += 256) {
-            float x = to_f32(src_e[c]);
-            sq += x * x;
+        float sq = 0.0f;
+        if (src_h != nullptr) {
+            for (int c = tid; c < D; c += 256) {
+                float x = to_f32(src_h[c]);
+                sq += x * x;
+            }
+        } else {
+            for (int c = tid; c < D; c += 256) {
+                float x = to_f32(src_e[c]);
+                sq += x * x;
+            }
         }
-    }
-    sq = block_sum_256(sq, sm_red);
-    const float rstd = rsqrtf(sq / (float)D + p.eps);
-    if (threadIdx.x == 0 && rstd_ptr != nullptr) {
-        *rstd_ptr = rstd;
-    }
-
-    if (src_h != nullptr) {
-        for (int c = (int)threadIdx.x; c < D; c += 256) {
-            float x = to_f32(src_h[c]);
-            dst[c] = from_f32<TH>(x * rstd * ln_w[c]);
+        sq = block_sum_256(sq, sm_red);
+        const float rstd = rsqrtf(sq / (float)D + p.eps);
+        if (tid == 0 && rstd_ptr != nullptr) {
+            *rstd_ptr = rstd;
         }
-    } else {
-        for (int c = (int)threadIdx.x; c < D; c += 256) {
-            float x = to_f32(src_e[c]);
-            dst[c] = from_f32<TH>(x * rstd);
+        if (src_h != nullptr) {
+            for (int c = tid; c < D; c += 256) {
+                float x = to_f32(src_h[c]);
+                dst[c] = from_f32<TH>(x * rstd * ln_w[c]);
+            }
+        } else {
+            for (int c = tid; c < D; c += 256) {
+                float x = to_f32(src_e[c]);
+                dst[c] = from_f32<TH>(x * rstd);
+            }
         }
     }
 }
@@ -1695,27 +2247,58 @@ __device__ __forceinline__ void mtp_dual_res_rmsnorm_fwd_impl(
 ) {
     __shared__ float sm_red[9];
     const int b = (int)blockIdx.x;
+    const int tid = (int)threadIdx.x;
     const bool is_h3 = (b >= K2);
     const T* h_row = is_h3 ? (h3 + (i64)(b - K2) * (i64)D) : (h2 + (i64)b * (i64)D);
     const float* out_ln = is_h3 ? out_ln3 : out_ln2;
     T* u_row = u_both + (i64)b * (i64)D;
     T* z_row = z_both + (i64)b * (i64)D;
 
-    float sq = 0.0f;
-    for (int c = (int)threadIdx.x; c < D; c += 256) {
-        T u_dt = from_f32<T>(to_f32(h_row[c]) + to_f32(u_row[c]));
-        u_row[c] = u_dt;
-        float uf = to_f32(u_dt);
-        sq += uf * uf;
-    }
-    sq = block_sum_256(sq, sm_red);
-    const float rstd = rsqrtf(sq / (float)D + eps);
-    if (threadIdx.x == 0 && rstd_out_both != nullptr) {
-        rstd_out_both[b] = rstd;
-    }
-    for (int c = (int)threadIdx.x; c < D; c += 256) {
-        float uf = to_f32(u_row[c]);
-        z_row[c] = from_f32<T>(uf * rstd * out_ln[c]);
+    if (D <= 2048) {
+        float u_reg[8];
+        float sq = 0.0f;
+        #pragma unroll
+        for (int k = 0; k < 8; ++k) {
+            const int c = tid + k * 256;
+            if (c < D) {
+                T u_dt = from_f32<T>(to_f32(h_row[c]) + to_f32(u_row[c]));
+                u_row[c] = u_dt;
+                float uf = to_f32(u_dt);
+                u_reg[k] = uf;
+                sq += uf * uf;
+            } else {
+                u_reg[k] = 0.0f;
+            }
+        }
+        sq = block_sum_256(sq, sm_red);
+        const float rstd = rsqrtf(sq / (float)D + eps);
+        if (tid == 0 && rstd_out_both != nullptr) {
+            rstd_out_both[b] = rstd;
+        }
+        #pragma unroll
+        for (int k = 0; k < 8; ++k) {
+            const int c = tid + k * 256;
+            if (c < D) {
+                z_row[c] = from_f32<T>(u_reg[k] * rstd * out_ln[c]);
+            }
+        }
+    } else {
+        float sq = 0.0f;
+        for (int c = tid; c < D; c += 256) {
+            T u_dt = from_f32<T>(to_f32(h_row[c]) + to_f32(u_row[c]));
+            u_row[c] = u_dt;
+            float uf = to_f32(u_dt);
+            sq += uf * uf;
+        }
+        sq = block_sum_256(sq, sm_red);
+        const float rstd = rsqrtf(sq / (float)D + eps);
+        if (tid == 0 && rstd_out_both != nullptr) {
+            rstd_out_both[b] = rstd;
+        }
+        for (int c = tid; c < D; c += 256) {
+            float uf = to_f32(u_row[c]);
+            z_row[c] = from_f32<T>(uf * rstd * out_ln[c]);
+        }
     }
 }
 
@@ -1740,7 +2323,9 @@ void mtp_dual_res_rmsnorm_fwd_fp32(
 template <typename T>
 __device__ __forceinline__ void mtp_dual_res_rmsnorm_bwd_impl(const DualResNormBwdParams& p) {
     __shared__ float sm_red[9];
+    __shared__ int sm_is_last;
     const int b = (int)blockIdx.x;
+    const int tid = (int)threadIdx.x;
     const int D = p.D;
     const float inv_D = 1.0f / (float)D;
     const bool is_h3 = (b >= p.G2);
@@ -1753,39 +2338,142 @@ __device__ __forceinline__ void mtp_dual_res_rmsnorm_bwd_impl(const DualResNormB
     const float* rstd_out = reinterpret_cast<const float*>(p.rstd_out_both) + (is_h3 ? p.K2 : 0);
     const float* out_ln = reinterpret_cast<const float*>(is_h3 ? p.out_ln3 : p.out_ln2);
     float* dw_cta = reinterpret_cast<float*>(p.part_dw_both) + (i64)b * (i64)D;
+    float* dw_acc = reinterpret_cast<float*>(is_h3 ? p.dw_acc3 : p.dw_acc2);
 
-    for (int c = (int)threadIdx.x; c < D; c += 256) {
-        dw_cta[c] = 0.0f;
-    }
-
-    for (int row = cta; row < K; row += G) {
-        const T* dz_row = dz + (i64)row * (i64)D;
-        T* u_row = u_io + (i64)row * (i64)D;
-        const float rstd = rstd_out[row];
-
-        float dot = 0.0f;
-        for (int c = (int)threadIdx.x; c < D; c += 256) {
-            float dzf = to_f32(dz_row[c]);
-            float xhat = to_f32(u_row[c]) * rstd;
-            dw_cta[c] += dzf * xhat;
-            dot += (dzf * out_ln[c]) * xhat;
+    if (D <= 2048) {
+        float dw_reg[8];
+        float w_reg[8];
+        #pragma unroll
+        for (int k = 0; k < 8; ++k) {
+            const int c = tid + k * 256;
+            dw_reg[k] = 0.0f;
+            w_reg[k] = (c < D) ? out_ln[c] : 0.0f;
         }
-        const float c1 = block_sum_256(dot, sm_red) * inv_D;
-        for (int c = (int)threadIdx.x; c < D; c += 256) {
-            float dzf = to_f32(dz_row[c]);
-            float xhat = to_f32(u_row[c]) * rstd;
-            float dy = dzf * out_ln[c];
-            u_row[c] = from_f32<T>(rstd * (dy - xhat * c1));
+
+        for (int row = cta; row < K; row += G) {
+            const T* dz_row = dz + (i64)row * (i64)D;
+            T* u_row = u_io + (i64)row * (i64)D;
+            const float rstd = rstd_out[row];
+
+            float dz_reg[8];
+            float xhat_reg[8];
+            float dot = 0.0f;
+            #pragma unroll
+            for (int k = 0; k < 8; ++k) {
+                const int c = tid + k * 256;
+                if (c < D) {
+                    float dzf = to_f32(dz_row[c]);
+                    float xhat = to_f32(u_row[c]) * rstd;
+                    dz_reg[k] = dzf;
+                    xhat_reg[k] = xhat;
+                    dw_reg[k] += dzf * xhat;
+                    dot += (dzf * w_reg[k]) * xhat;
+                } else {
+                    dz_reg[k] = 0.0f;
+                    xhat_reg[k] = 0.0f;
+                }
+            }
+            const float c1 = block_sum_256(dot, sm_red) * inv_D;
+            #pragma unroll
+            for (int k = 0; k < 8; ++k) {
+                const int c = tid + k * 256;
+                if (c < D) {
+                    float dy = dz_reg[k] * w_reg[k];
+                    u_row[c] = from_f32<T>(rstd * (dy - xhat_reg[k] * c1));
+                }
+            }
+        }
+
+        if (p.retire_cnt != 0ULL) {
+            if (dw_acc != nullptr) {
+                if (G <= 1) {
+                    #pragma unroll
+                    for (int k = 0; k < 8; ++k) {
+                        const int c = tid + k * 256;
+                        if (c < D) {
+                            dw_acc[c] += dw_reg[k];
+                        }
+                    }
+                } else {
+                    #pragma unroll
+                    for (int k = 0; k < 8; ++k) {
+                        const int c = tid + k * 256;
+                        if (c < D) {
+                            stcg_f32(&dw_cta[c], dw_reg[k]);
+                        }
+                    }
+                    __threadfence();
+                    __syncthreads();
+                    if (tid == 0) {
+                        u32* rc = reinterpret_cast<u32*>(p.retire_cnt) + (is_h3 ? 1 : 0);
+                        u32 prev = atomicAdd(rc, 1u);
+                        if (prev == (u32)(G - 1)) {
+                            *rc = 0u;
+                            sm_is_last = 1;
+                        } else {
+                            sm_is_last = 0;
+                        }
+                    }
+                    __syncthreads();
+                    if (sm_is_last) {
+                        const float* head_part = reinterpret_cast<const float*>(p.part_dw_both)
+                            + (is_h3 ? ((i64)p.G2 * (i64)D) : 0LL);
+                        #pragma unroll
+                        for (int k = 0; k < 8; ++k) {
+                            const int c = tid + k * 256;
+                            if (c < D) {
+                                float s = 0.0f;
+                                for (int g = 0; g < G; ++g) {
+                                    s += ldcg_f32(&head_part[(i64)g * (i64)D + c]);
+                                }
+                                dw_acc[c] += s;
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            #pragma unroll
+            for (int k = 0; k < 8; ++k) {
+                const int c = tid + k * 256;
+                if (c < D) {
+                    dw_cta[c] = dw_reg[k];
+                }
+            }
+        }
+    } else {
+        for (int c = tid; c < D; c += 256) {
+            dw_cta[c] = 0.0f;
+        }
+        for (int row = cta; row < K; row += G) {
+            const T* dz_row = dz + (i64)row * (i64)D;
+            T* u_row = u_io + (i64)row * (i64)D;
+            const float rstd = rstd_out[row];
+
+            float dot = 0.0f;
+            for (int c = tid; c < D; c += 256) {
+                float dzf = to_f32(dz_row[c]);
+                float xhat = to_f32(u_row[c]) * rstd;
+                dw_cta[c] += dzf * xhat;
+                dot += (dzf * out_ln[c]) * xhat;
+            }
+            const float c1 = block_sum_256(dot, sm_red) * inv_D;
+            for (int c = tid; c < D; c += 256) {
+                float dzf = to_f32(dz_row[c]);
+                float xhat = to_f32(u_row[c]) * rstd;
+                float dy = dzf * out_ln[c];
+                u_row[c] = from_f32<T>(rstd * (dy - xhat * c1));
+            }
         }
     }
 }
 
-extern "C" __global__ __launch_bounds__(256, 4)
+extern "C" __global__ __launch_bounds__(256, 3)
 void mtp_dual_res_rmsnorm_bwd_bf16(const __grid_constant__ DualResNormBwdParams p) {
     mtp_dual_res_rmsnorm_bwd_impl<__nv_bfloat16>(p);
 }
 
-extern "C" __global__ __launch_bounds__(256, 4)
+extern "C" __global__ __launch_bounds__(256, 3)
 void mtp_dual_res_rmsnorm_bwd_fp32(const __grid_constant__ DualResNormBwdParams p) {
     mtp_dual_res_rmsnorm_bwd_impl<float>(p);
 }
@@ -1793,7 +2481,9 @@ void mtp_dual_res_rmsnorm_bwd_fp32(const __grid_constant__ DualResNormBwdParams 
 template <typename T>
 __device__ __forceinline__ void mtp_dual_rmsnorm_h_bwd_impl(const DualHorizonBwdParams& p) {
     __shared__ float sm_red[9];
+    __shared__ int sm_is_last;
     const int b = (int)blockIdx.x;
+    const int tid = (int)threadIdx.x;
     const int D = p.D;
     const float inv_D = 1.0f / (float)D;
     const bool is_h3 = (b >= p.G2);
@@ -1810,47 +2500,157 @@ __device__ __forceinline__ void mtp_dual_rmsnorm_h_bwd_impl(const DualHorizonBwd
     const float* ln_h = reinterpret_cast<const float*>(is_h3 ? p.ln_h3 : p.ln_h2);
     T* dh_out = reinterpret_cast<T*>(is_h3 ? p.dh3_out : p.dh2_out);
     float* dw_cta = reinterpret_cast<float*>(p.part_dw_both) + (i64)b * (i64)D;
+    float* dw_acc = reinterpret_cast<float*>(is_h3 ? p.dw_acc3 : p.dw_acc2);
     const bool compute_dh = (dh_out != nullptr);
 
-    for (int c = (int)threadIdx.x; c < D; c += 256) {
-        dw_cta[c] = 0.0f;
-    }
+    if (D <= 2048) {
+        float dw_reg[8];
+        float w_reg[8];
+        #pragma unroll
+        for (int k = 0; k < 8; ++k) {
+            const int c = tid + k * 256;
+            dw_reg[k] = 0.0f;
+            w_reg[k] = (compute_dh && c < D) ? ln_h[c] : 0.0f;
+        }
 
-    for (int row = cta; row < K; row += G) {
-        const T* dc_row = d_cat + (i64)row * (i64)(n_parts * D);
-        const T* h_row = h_sel + (i64)row * (i64)D;
-        const float rstd = rstd_in[row * rstd_stride];
+        for (int row = cta; row < K; row += G) {
+            const T* dc_row = d_cat + (i64)row * (i64)(n_parts * D);
+            const T* h_row = h_sel + (i64)row * (i64)D;
+            const float rstd = rstd_in[row * rstd_stride];
 
-        float dot = 0.0f;
-        for (int c = (int)threadIdx.x; c < D; c += 256) {
-            float dcf = to_f32(dc_row[c]);
-            float xhat = to_f32(h_row[c]) * rstd;
-            dw_cta[c] += dcf * xhat;
+            float dc_reg[8];
+            float xhat_reg[8];
+            float dot = 0.0f;
+            #pragma unroll
+            for (int k = 0; k < 8; ++k) {
+                const int c = tid + k * 256;
+                if (c < D) {
+                    float dcf = to_f32(dc_row[c]);
+                    float xhat = to_f32(h_row[c]) * rstd;
+                    dc_reg[k] = dcf;
+                    xhat_reg[k] = xhat;
+                    dw_reg[k] += dcf * xhat;
+                    if (compute_dh) {
+                        dot += (dcf * w_reg[k]) * xhat;
+                    }
+                } else {
+                    dc_reg[k] = 0.0f;
+                    xhat_reg[k] = 0.0f;
+                }
+            }
             if (compute_dh) {
-                dot += (dcf * ln_h[c]) * xhat;
+                const float c1 = block_sum_256(dot, sm_red) * inv_D;
+                const T* du_row = du_res + (i64)row * (i64)D;
+                T* dh_row = dh_out + (i64)row * (i64)D;
+                #pragma unroll
+                for (int k = 0; k < 8; ++k) {
+                    const int c = tid + k * 256;
+                    if (c < D) {
+                        float dy = dc_reg[k] * w_reg[k];
+                        T dh_norm_dt = from_f32<T>(rstd * (dy - xhat_reg[k] * c1));
+                        dh_row[c] = from_f32<T>(to_f32(dh_norm_dt) + to_f32(du_row[c]));
+                    }
+                }
             }
         }
-        if (compute_dh) {
-            const float c1 = block_sum_256(dot, sm_red) * inv_D;
-            const T* du_row = du_res + (i64)row * (i64)D;
-            T* dh_row = dh_out + (i64)row * (i64)D;
-            for (int c = (int)threadIdx.x; c < D; c += 256) {
+
+        if (p.retire_cnt != 0ULL) {
+            if (dw_acc != nullptr) {
+                if (G <= 1) {
+                    #pragma unroll
+                    for (int k = 0; k < 8; ++k) {
+                        const int c = tid + k * 256;
+                        if (c < D) {
+                            dw_acc[c] += dw_reg[k];
+                        }
+                    }
+                } else {
+                    #pragma unroll
+                    for (int k = 0; k < 8; ++k) {
+                        const int c = tid + k * 256;
+                        if (c < D) {
+                            stcg_f32(&dw_cta[c], dw_reg[k]);
+                        }
+                    }
+                    __threadfence();
+                    __syncthreads();
+                    if (tid == 0) {
+                        u32* rc = reinterpret_cast<u32*>(p.retire_cnt) + (is_h3 ? 1 : 0);
+                        u32 prev = atomicAdd(rc, 1u);
+                        if (prev == (u32)(G - 1)) {
+                            *rc = 0u;
+                            sm_is_last = 1;
+                        } else {
+                            sm_is_last = 0;
+                        }
+                    }
+                    __syncthreads();
+                    if (sm_is_last) {
+                        const float* head_part = reinterpret_cast<const float*>(p.part_dw_both)
+                            + (is_h3 ? ((i64)p.G2 * (i64)D) : 0LL);
+                        #pragma unroll
+                        for (int k = 0; k < 8; ++k) {
+                            const int c = tid + k * 256;
+                            if (c < D) {
+                                float s = 0.0f;
+                                for (int g = 0; g < G; ++g) {
+                                    s += ldcg_f32(&head_part[(i64)g * (i64)D + c]);
+                                }
+                                dw_acc[c] += s;
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            #pragma unroll
+            for (int k = 0; k < 8; ++k) {
+                const int c = tid + k * 256;
+                if (c < D) {
+                    dw_cta[c] = dw_reg[k];
+                }
+            }
+        }
+    } else {
+        for (int c = tid; c < D; c += 256) {
+            dw_cta[c] = 0.0f;
+        }
+        for (int row = cta; row < K; row += G) {
+            const T* dc_row = d_cat + (i64)row * (i64)(n_parts * D);
+            const T* h_row = h_sel + (i64)row * (i64)D;
+            const float rstd = rstd_in[row * rstd_stride];
+
+            float dot = 0.0f;
+            for (int c = tid; c < D; c += 256) {
                 float dcf = to_f32(dc_row[c]);
                 float xhat = to_f32(h_row[c]) * rstd;
-                float dy = dcf * ln_h[c];
-                T dh_norm_dt = from_f32<T>(rstd * (dy - xhat * c1));
-                dh_row[c] = from_f32<T>(to_f32(dh_norm_dt) + to_f32(du_row[c]));
+                dw_cta[c] += dcf * xhat;
+                if (compute_dh) {
+                    dot += (dcf * ln_h[c]) * xhat;
+                }
+            }
+            if (compute_dh) {
+                const float c1 = block_sum_256(dot, sm_red) * inv_D;
+                const T* du_row = du_res + (i64)row * (i64)D;
+                T* dh_row = dh_out + (i64)row * (i64)D;
+                for (int c = tid; c < D; c += 256) {
+                    float dcf = to_f32(dc_row[c]);
+                    float xhat = to_f32(h_row[c]) * rstd;
+                    float dy = dcf * ln_h[c];
+                    T dh_norm_dt = from_f32<T>(rstd * (dy - xhat * c1));
+                    dh_row[c] = from_f32<T>(to_f32(dh_norm_dt) + to_f32(du_row[c]));
+                }
             }
         }
     }
 }
 
-extern "C" __global__ __launch_bounds__(256, 4)
+extern "C" __global__ __launch_bounds__(256, 3)
 void mtp_dual_rmsnorm_h_bwd_bf16(const __grid_constant__ DualHorizonBwdParams p) {
     mtp_dual_rmsnorm_h_bwd_impl<__nv_bfloat16>(p);
 }
 
-extern "C" __global__ __launch_bounds__(256, 4)
+extern "C" __global__ __launch_bounds__(256, 3)
 void mtp_dual_rmsnorm_h_bwd_fp32(const __grid_constant__ DualHorizonBwdParams p) {
     mtp_dual_rmsnorm_h_bwd_impl<float>(p);
 }
@@ -1915,17 +2715,46 @@ __device__ __forceinline__ void mtp_dual_unweighted_bwd_impl(const DualUnweighte
         rstd = reinterpret_cast<const float*>(p.rstd3)[row * p.rstd_stride3 + 2];
     }
 
-    float dot = 0.0f;
-    for (int c = (int)threadIdx.x; c < D; c += 256) {
-        float dcf = to_f32(dc_row[c]);
-        float xhat = to_f32(e_row[c]) * rstd;
-        dot += dcf * xhat;
-    }
-    const float c1 = block_sum_256(dot, sm_red) / (float)D;
-    for (int c = (int)threadIdx.x; c < D; c += 256) {
-        float dcf = to_f32(dc_row[c]);
-        float xhat = to_f32(e_row[c]) * rstd;
-        de_row[c] = from_f32<TE>(rstd * (dcf - xhat * c1));
+    const int tid = (int)threadIdx.x;
+    if (D <= 2048) {
+        float dc_reg[8];
+        float xhat_reg[8];
+        float dot = 0.0f;
+        #pragma unroll
+        for (int k = 0; k < 8; ++k) {
+            const int c = tid + k * 256;
+            if (c < D) {
+                float dcf = to_f32(dc_row[c]);
+                float xhat = to_f32(e_row[c]) * rstd;
+                dc_reg[k] = dcf;
+                xhat_reg[k] = xhat;
+                dot += dcf * xhat;
+            } else {
+                dc_reg[k] = 0.0f;
+                xhat_reg[k] = 0.0f;
+            }
+        }
+        const float c1 = block_sum_256(dot, sm_red) / (float)D;
+        #pragma unroll
+        for (int k = 0; k < 8; ++k) {
+            const int c = tid + k * 256;
+            if (c < D) {
+                de_row[c] = from_f32<TE>(rstd * (dc_reg[k] - xhat_reg[k] * c1));
+            }
+        }
+    } else {
+        float dot = 0.0f;
+        for (int c = tid; c < D; c += 256) {
+            float dcf = to_f32(dc_row[c]);
+            float xhat = to_f32(e_row[c]) * rstd;
+            dot += dcf * xhat;
+        }
+        const float c1 = block_sum_256(dot, sm_red) / (float)D;
+        for (int c = tid; c < D; c += 256) {
+            float dcf = to_f32(dc_row[c]);
+            float xhat = to_f32(e_row[c]) * rstd;
+            de_row[c] = from_f32<TE>(rstd * (dcf - xhat * c1));
+        }
     }
 }
 
@@ -2096,6 +2925,7 @@ void mtp_adamw_step_and_cache_kernel(
 _KERNEL_NAMES = [
     "prep_all_micro_u8_kernel",
     "prep_all_micro_i64_kernel",
+    "mtp_topk_radix_idx_kernel",
     "gather_mtp_sel_and_stats_kernel",
     "gather_mtp_sel_parallel_kernel",
     "reduce_mtp_w_stats_kernel",
@@ -2141,8 +2971,12 @@ _KERNEL_NAMES = [
 ]
 
 
+_RAW_STREAM_FN = getattr(torch._C, "_cuda_getCurrentRawStream", None)
+_GET_DEV_FN = getattr(torch._C, "_cuda_getDevice", None)
+
+
 class _RawCudaKernel:
-    """Fast `cuLaunchKernel` wrapper with explicit C scalar / `__grid_constant__` struct support."""
+    """Pre-bound `cuLaunchKernel` wrapper with zero-alloc C scalar / `__grid_constant__` struct packing."""
 
     def __init__(self, func: ctypes.c_void_p, libcuda: ctypes.CDLL):
         self.func = func
@@ -2162,6 +2996,7 @@ class _RawCudaKernel:
             ctypes.c_void_p,
         ]
         self._launch.restype = ctypes.c_int
+        self._sig_cache: dict[tuple, tuple[list, ctypes.Array]] = {}
 
     def __call__(
         self,
@@ -2172,32 +3007,58 @@ class _RawCudaKernel:
     ) -> None:
         _Tensor = torch.Tensor
         _Struct = ctypes.Structure
-        _void_p = ctypes.c_void_p
-        _int32 = ctypes.c_int32
-        _float = ctypes.c_float
-        _byref = ctypes.byref
-        _cast = ctypes.cast
+        _addressof = ctypes.addressof
 
-        n = len(args)
-        keepalive = [None] * n
-        c_ptrs = (_void_p * n)()
+        sig = tuple(
+            0 if (isinstance(a, _Tensor) or a is None)
+            else 1 if isinstance(a, _Struct)
+            else 2 if isinstance(a, (int, bool))
+            else 3 if isinstance(a, float)
+            else 4
+            for a in args
+        )
+        cached = self._sig_cache.get(sig)
+        if cached is None:
+            n = len(sig)
+            slots = []
+            c_ptrs = (ctypes.c_uint64 * n)()
+            for i, kind in enumerate(sig):
+                if kind == 0:
+                    slot = ctypes.c_uint64(0)
+                    slots.append(slot)
+                    c_ptrs[i] = _addressof(slot)
+                elif kind == 1:
+                    slots.append(None)
+                    c_ptrs[i] = 0
+                elif kind == 2:
+                    slot = ctypes.c_int32(0)
+                    slots.append(slot)
+                    c_ptrs[i] = _addressof(slot)
+                elif kind == 3:
+                    slot = ctypes.c_float(0.0)
+                    slots.append(slot)
+                    c_ptrs[i] = _addressof(slot)
+                else:
+                    raise TypeError(f"Unsupported kernel arg at {i}: {type(args[i])}")
+            cached = (slots, c_ptrs)
+            self._sig_cache[sig] = cached
+
+        slots, c_ptrs = cached
         for i, a in enumerate(args):
-            if isinstance(a, _Tensor):
-                v = _void_p(a.data_ptr())
-            elif a is None:
-                v = _void_p(0)
-            elif isinstance(a, _Struct):
-                v = a
-            elif isinstance(a, bool):
-                v = _int32(1 if a else 0)
-            elif isinstance(a, int):
-                v = _int32(a)
-            elif isinstance(a, float):
-                v = _float(a)
+            kind = sig[i]
+            if kind == 0:
+                slots[i].value = 0 if a is None else a.data_ptr()
+            elif kind == 1:
+                c_ptrs[i] = _addressof(a)
+            elif kind == 2:
+                slots[i].value = int(a)
             else:
-                raise TypeError(f"Unsupported kernel arg at {i}: {type(a)}")
-            keepalive[i] = v
-            c_ptrs[i] = _cast(_byref(v), _void_p)
+                slots[i].value = a
+
+        if _RAW_STREAM_FN is not None and _GET_DEV_FN is not None and torch.cuda.is_available():
+            stream_ptr = _RAW_STREAM_FN(_GET_DEV_FN())
+        else:
+            stream_ptr = torch.cuda.current_stream().cuda_stream
 
         res = self._launch(
             self.func,
@@ -2208,7 +3069,7 @@ class _RawCudaKernel:
             block[1],
             block[2],
             shared_mem,
-            _void_p(torch.cuda.current_stream().cuda_stream),
+            stream_ptr,
             c_ptrs,
             None,
         )
@@ -2252,8 +3113,25 @@ def compile_mtp_ptx_offline(arch: str = "90", cubin: bool = False) -> bytes:
     return ptx_buf.value
 
 
+def _mtp_kernel_env_enabled() -> bool:
+    req = os.environ.get("INK_A7_MTP_KERNEL", "").strip()
+    if not req:
+        return True
+    req_lo = req.lower()
+    if req_lo in ("auto", "1", "on", "cuda", "sm90"):
+        return True
+    if req_lo in ("0", "off", "none", "eager"):
+        return False
+    raise ValueError(
+        f"Unknown INK_A7_MTP_KERNEL={req!r}; expected one of "
+        "('auto', '1', 'on', 'cuda', 'sm90', '0', 'off', 'none', 'eager')"
+    )
+
+
 def get_mtp_kernels() -> Optional[dict[str, _RawCudaKernel]]:
-    """Compiles and caches all 34 `extern "C"` kernels in a single native-SASS NVRTC module on the active CUDA device."""
+    """Compiles and caches all 45 `extern "C"` kernels in a single native-SASS NVRTC module on the active CUDA device."""
+    if not _mtp_kernel_env_enabled():
+        return None
     if not torch.cuda.is_available():
         return None
     dev_idx = torch.cuda.current_device()
@@ -2295,11 +3173,14 @@ _ALLOW_MOCK_DISPATCH: bool = False
 
 
 def _is_kern_tensor(t: torch.Tensor) -> bool:
-    return t.is_cuda or _ALLOW_MOCK_DISPATCH
+    return (t.is_cuda or _ALLOW_MOCK_DISPATCH) and _mtp_kernel_env_enabled()
 
 
 def _is_kern_dev(d: torch.device) -> bool:
-    return d.type == "cuda" or _ALLOW_MOCK_DISPATCH
+    return (d.type == "cuda" or _ALLOW_MOCK_DISPATCH) and _mtp_kernel_env_enabled()
+
+
+_DUAL_RETIRE_CACHE: dict[tuple[str, int], torch.Tensor] = {}
 
 
 def _get_partial_dw_buf(device: torch.device, G: int, D: int) -> torch.Tensor:
@@ -2309,6 +3190,15 @@ def _get_partial_dw_buf(device: torch.device, G: int, D: int) -> torch.Tensor:
         buf = torch.empty((max(128, G), D), dtype=torch.float32, device=device)
         _PARTIAL_BUF_CACHE[key] = buf
     return buf[:G]
+
+
+def _get_dual_retire_buf(device: torch.device) -> torch.Tensor:
+    key = (device.type, device.index or 0)
+    buf = _DUAL_RETIRE_CACHE.get(key)
+    if buf is None:
+        buf = torch.zeros((8,), dtype=torch.int32, device=device)
+        _DUAL_RETIRE_CACHE[key] = buf
+    return buf
 
 
 # ---------------------------------------------------------------------------
@@ -2384,13 +3274,34 @@ class StepMTPPrepWorkspace:
         k_both_alloc = max(k2_alloc, k3_alloc)
         self.topk_val_both = torch.empty((2 * self.n_micro, k_both_alloc), dtype=torch.float32, device=device)
         self.topk_idx_both = torch.empty((2 * self.n_micro, k_both_alloc), dtype=torch.long, device=device)
+        self.idx2_alloc = torch.empty((self.n_micro, k2_alloc), dtype=torch.long, device=device)
+        self.idx3_alloc = torch.empty((self.n_micro, k3_alloc), dtype=torch.long, device=device)
         self.w2_sel_all = torch.empty((self.n_micro, k2_alloc), dtype=torch.float32, device=device)
         self.tgt2_all = torch.empty((self.n_micro, k2_alloc), dtype=torch.long, device=device)
         self.w3_sel_all = torch.empty((self.n_micro, k3_alloc), dtype=torch.float32, device=device)
         self.tgt3_all = torch.empty((self.n_micro, k3_alloc), dtype=torch.long, device=device)
         self.tok_emb_ids_all = torch.empty((self.n_micro, emb_stride_max), dtype=torch.long, device=device)
         self.gather_part_s23 = torch.empty((64,), dtype=torch.float32, device=device)
+        self.gather_retire_cnt = torch.zeros((4,), dtype=torch.int32, device=device)
         self.w_stats = torch.zeros((3,), dtype=torch.float32, device=device)
+
+        self._tgt_slices = [self.tgt_all[m_i] for m_i in range(self.n_micro)]
+        self._w_slices = [self.w_all[m_i] for m_i in range(self.n_micro)]
+        self._amask_slices = [self.amask_all[m_i] for m_i in range(self.n_micro)]
+        self._conj_slices = [self.conj_all[m_i] for m_i in range(self.n_micro)]
+        self._idx2_slices = [self.idx2_alloc[m_i] for m_i in range(self.n_micro)]
+        self._idx3_slices = [self.idx3_alloc[m_i] for m_i in range(self.n_micro)]
+        self._w2_sel_slices = [self.w2_sel_all[m_i] for m_i in range(self.n_micro)]
+        self._tgt2_slices = [self.tgt2_all[m_i] for m_i in range(self.n_micro)]
+        self._w3_sel_slices = [self.w3_sel_all[m_i] for m_i in range(self.n_micro)]
+        self._tgt3_slices = [self.tgt3_all[m_i] for m_i in range(self.n_micro)]
+        self._tok_full_slices = [self.tok_emb_ids_all[m_i] for m_i in range(self.n_micro)]
+        self._w2_sel_flat = self.w2_sel_all.view(-1)
+        self._tgt2_flat = self.tgt2_all.view(-1)
+        self._w3_sel_flat = self.w3_sel_all.view(-1)
+        self._tgt3_flat = self.tgt3_all.view(-1)
+        self._tok_emb_flat = self.tok_emb_ids_all.view(-1)
+        self._tp_params = TopkRadixParams()
 
         # Tile-parallel `doc_boundaries` workspace (`1` deferred event sync instead of `2 * n_micro` syncs)
         is_cuda = (device.type == "cuda" and torch.cuda.is_available())
@@ -2543,28 +3454,61 @@ class StepMTPPrepWorkspace:
 
         idx2_all = None
         idx3_all = None
-        if do_m2 and do_m3 and k2 == k3:
-            val_out = self.topk_val_both[:, :k2]
-            idx_out = self.topk_idx_both[:, :k2]
-            if not val_out.is_contiguous():
-                val_out = torch.empty((2 * self.n_micro, k2), dtype=torch.float32, device=self.device)
-                idx_out = torch.empty((2 * self.n_micro, k2), dtype=torch.long, device=self.device)
-            torch.topk(self.score_both, k=k2, dim=-1, largest=True, sorted=False, out=(val_out, idx_out))
-            idx2_all = idx_out[: self.n_micro]
-            idx3_all = idx_out[self.n_micro :]
-        else:
-            if do_m2:
-                _, idx2_all = torch.topk(self.score2_all, k=k2, dim=-1, largest=True, sorted=False)
-            if do_m3:
-                _, idx3_all = torch.topk(self.score3_pad[:, : max(1, self.N_loc - 2)], k=k3, dim=-1, largest=True, sorted=False)
+        if k2 > 0 or k3 > 0:
+            tp = self._tp_params
+            tp.n_micro = self.n_micro
+            if k2 > 0 and k3 > 0:
+                tp.score2 = int(self.score2_all.data_ptr())
+                tp.score3 = int(self.score3_pad.data_ptr())
+                tp.idx2 = int(self.idx2_alloc.data_ptr())
+                tp.idx3 = int(self.idx3_alloc.data_ptr())
+                tp.stride2 = int(self.score2_all.stride(0))
+                tp.stride3 = int(self.score3_pad.stride(0))
+                tp.S2 = self.N_loc - 1
+                tp.S3 = self.N_loc - 2
+                tp.k2 = k2
+                tp.k3 = k3
+                tp.do_m2 = 1
+                kerns["mtp_topk_radix_idx_kernel"]((2 * self.n_micro, 1, 1), (512, 1, 1), [tp])
+                idx2_all = self.idx2_alloc
+                idx3_all = self.idx3_alloc
+            elif k2 > 0:
+                tp.score2 = int(self.score2_all.data_ptr())
+                tp.score3 = 0
+                tp.idx2 = int(self.idx2_alloc.data_ptr())
+                tp.idx3 = 0
+                tp.stride2 = int(self.score2_all.stride(0))
+                tp.stride3 = 0
+                tp.S2 = self.N_loc - 1
+                tp.S3 = 0
+                tp.k2 = k2
+                tp.k3 = 0
+                tp.do_m2 = 1
+                kerns["mtp_topk_radix_idx_kernel"]((self.n_micro, 1, 1), (512, 1, 1), [tp])
+                idx2_all = self.idx2_alloc
+            else:
+                tp.score2 = 0
+                tp.score3 = int(self.score3_pad.data_ptr())
+                tp.idx2 = 0
+                tp.idx3 = int(self.idx3_alloc.data_ptr())
+                tp.stride2 = 0
+                tp.stride3 = int(self.score3_pad.stride(0))
+                tp.S2 = 0
+                tp.S3 = self.N_loc - 2
+                tp.k2 = 0
+                tp.k3 = k3
+                tp.do_m2 = 0
+                kerns["mtp_topk_radix_idx_kernel"]((self.n_micro, 1, 1), (512, 1, 1), [tp])
+                idx3_all = self.idx3_alloc
 
         emb_stride = k2 + 2 * k3
-        w2_sel_flat = self.w2_sel_all.view(-1)
-        tgt2_flat = self.tgt2_all.view(-1)
-        w3_sel_flat = self.w3_sel_all.view(-1)
-        tgt3_flat = self.tgt3_all.view(-1)
-        tok_emb_flat = self.tok_emb_ids_all.view(-1)
+        w2_sel_flat = self._w2_sel_flat
+        tgt2_flat = self._tgt2_flat
+        w3_sel_flat = self._w3_sel_flat
+        tgt3_flat = self._tgt3_flat
+        tok_emb_flat = self._tok_emb_flat
         tot_gather = self.n_micro * (k2 + k3)
+        tot_wb = self.n_micro * self.num_w_blocks
         if tot_gather > 0:
             G_gather = min(32, max(1, (tot_gather + 255) // 256))
             kerns["gather_mtp_sel_parallel_kernel"](
@@ -2582,25 +3526,28 @@ class StepMTPPrepWorkspace:
                     tgt3_flat,
                     tok_emb_flat,
                     self.gather_part_s23,
+                    self.block_w_sums,
+                    self.w_stats,
+                    self.gather_retire_cnt,
                     self.n_micro,
                     self.N_loc,
                     k2,
                     k3,
+                    tot_wb,
                 ],
             )
         else:
-            G_gather = 0
-        kerns["reduce_mtp_w_stats_kernel"](
-            (1, 1, 1),
-            (256, 1, 1),
-            [
-                self.block_w_sums,
-                self.gather_part_s23,
-                self.w_stats,
-                self.n_micro * self.num_w_blocks,
-                G_gather,
-            ],
-        )
+            kerns["reduce_mtp_w_stats_kernel"](
+                (1, 1, 1),
+                (256, 1, 1),
+                [
+                    self.block_w_sums,
+                    self.gather_part_s23,
+                    self.w_stats,
+                    tot_wb,
+                    0,
+                ],
+            )
 
         if use_gpu_doc and not defer_doc_sync:
             self._ensure_doc_synced()
@@ -2615,6 +3562,7 @@ class StepMTPPrepWorkspace:
             self._fallback_doc_bounds = fb_bounds
             self._doc_meta_synced = True
 
+        full_tok_slices = (do_m2 and do_m3 and k2 == self.k2_max and k3 == self.k3_max and emb_stride > 0)
         micro_inputs = []
         for m_i in range(self.n_micro):
             ids_2d = ids_c[m_i * self.micro : (m_i + 1) * self.micro]
@@ -2623,17 +3571,22 @@ class StepMTPPrepWorkspace:
             else:
                 cu, mx = self.get_doc_bounds(m_i)
             ids_1d = ids_2d.reshape(-1)
-            tgt_1d = self.tgt_all[m_i]
-            w_m = self.w_all[m_i]
-            a_mask_m = self.amask_all[m_i]
-            conj_m = self.conj_all[m_i] if do_conj else None
-            idx2 = idx2_all[m_i] if do_m2 else None
-            w2_sel = w2_sel_flat[m_i * k2 : (m_i + 1) * k2] if do_m2 else None
-            tgt2 = tgt2_flat[m_i * k2 : (m_i + 1) * k2] if do_m2 else None
-            idx3 = idx3_all[m_i] if do_m3 else None
-            w3_sel = w3_sel_flat[m_i * k3 : (m_i + 1) * k3] if do_m3 else None
-            tgt3 = tgt3_flat[m_i * k3 : (m_i + 1) * k3] if do_m3 else None
-            tok_ids_m = tok_emb_flat[m_i * emb_stride : (m_i + 1) * emb_stride] if emb_stride > 0 else None
+            tgt_1d = self._tgt_slices[m_i]
+            w_m = self._w_slices[m_i]
+            a_mask_m = self._amask_slices[m_i]
+            conj_m = self._conj_slices[m_i] if do_conj else None
+            idx2 = self._idx2_slices[m_i] if do_m2 else None
+            w2_sel = self._w2_sel_slices[m_i] if do_m2 else None
+            tgt2 = self._tgt2_slices[m_i] if do_m2 else None
+            idx3 = self._idx3_slices[m_i] if do_m3 else None
+            w3_sel = self._w3_sel_slices[m_i] if do_m3 else None
+            tgt3 = self._tgt3_slices[m_i] if do_m3 else None
+            if full_tok_slices:
+                tok_ids_m = self._tok_full_slices[m_i]
+            elif emb_stride > 0:
+                tok_ids_m = tok_emb_flat[m_i * emb_stride : (m_i + 1) * emb_stride]
+            else:
+                tok_ids_m = None
             micro_inputs.append(
                 (ids_1d, cu, mx, tgt_1d, w_m, a_mask_m, conj_m, idx2, w2_sel, tgt2, idx3, w3_sel, tgt3, tok_ids_m)
             )
@@ -2853,6 +3806,7 @@ def _accum_linear_wgrad(w: torch.Tensor, dy_2d: torch.Tensor, x_2d: torch.Tensor
 
 
 _CAN_FP32_OUT_MM: Optional[bool] = None
+_CAN_FP32_OUT_BADDBMM: Optional[bool] = None
 
 
 def _can_use_bf16_mm_fp32_out(device: torch.device) -> bool:
@@ -2871,6 +3825,33 @@ def _can_use_bf16_mm_fp32_out(device: torch.device) -> bool:
     return _CAN_FP32_OUT_MM
 
 
+def _can_use_bf16_baddbmm_fp32_out(device: torch.device) -> bool:
+    global _CAN_FP32_OUT_BADDBMM
+    if _CAN_FP32_OUT_BADDBMM is not None:
+        return _CAN_FP32_OUT_BADDBMM
+    if device.type != "cuda":
+        return False
+    try:
+        a = torch.ones((2, 16, 16), dtype=torch.bfloat16, device=device)
+        buf = torch.zeros((1024,), dtype=torch.float32, device=device)
+        o = torch.as_strided(buf, (2, 16, 16), (512, 16, 1), 0)
+        torch.baddbmm(o, a.transpose(1, 2), a, beta=1.0, alpha=1.0, out_dtype=torch.float32, out=o)
+        _CAN_FP32_OUT_BADDBMM = bool(float(o[0, 0, 0].item()) == 16.0 and float(o[1, 0, 0].item()) == 16.0)
+    except Exception:
+        _CAN_FP32_OUT_BADDBMM = False
+    return _CAN_FP32_OUT_BADDBMM
+
+
+def _same_grad_storage(g1: torch.Tensor, g2: torch.Tensor, min_end_elems: int) -> bool:
+    b1 = g1._base
+    if b1 is not None and b1 is g2._base:
+        return min_end_elems <= b1.numel() + b1.storage_offset()
+    return (
+        g1.untyped_storage().data_ptr() == g2.untyped_storage().data_ptr()
+        and min_end_elems * g1.element_size() <= g1.untyped_storage().nbytes()
+    )
+
+
 def _accum_gc_pair_wgrad(
     wg_p: torch.Tensor,
     wc_p: torch.Tensor,
@@ -2882,26 +3863,27 @@ def _accum_gc_pair_wgrad(
     use_fp32_mm: bool,
 ) -> tuple[Optional[torch.Tensor], Optional[torch.Tensor]]:
     """Single-GEMM `[w_gate; w_cand]` wgrad accumulation when adjacent in `mtp_flat_buf`, else split fallback."""
+    wg_g = wg_p.grad
+    wc_g = wc_p.grad
     if (
         wg_p.requires_grad
         and wc_p.requires_grad
-        and wg_p.grad is not None
-        and wc_p.grad is not None
-        and wg_p.grad.dtype == torch.float32
-        and wc_p.grad.dtype == torch.float32
-        and wg_p.grad.is_contiguous()
-        and wc_p.grad.is_contiguous()
-        and wg_p.grad.untyped_storage().data_ptr() == wc_p.grad.untyped_storage().data_ptr()
-        and wc_p.grad.storage_offset() == wg_p.grad.storage_offset() + wg_p.grad.numel()
-        and (wg_p.grad.storage_offset() + 2 * mid * in_d) * wg_p.grad.element_size() <= wg_p.grad.untyped_storage().nbytes()
+        and wg_g is not None
+        and wc_g is not None
+        and wg_g.dtype == torch.float32
+        and wc_g.dtype == torch.float32
+        and wg_g.is_contiguous()
+        and wc_g.is_contiguous()
+        and wc_g.data_ptr() == wg_g.data_ptr() + mid * in_d * 4
+        and _same_grad_storage(wg_g, wc_g, wg_g.storage_offset() + 2 * mid * in_d)
         and not torch.is_grad_enabled()
         and (dt == torch.float32 or use_fp32_mm)
     ):
         g_gc_view = torch.as_strided(
-            wg_p.grad,
+            wg_g,
             (2 * mid, in_d),
             (in_d, 1),
-            wg_p.grad.storage_offset(),
+            wg_g.storage_offset(),
         )
         if dt == torch.bfloat16:
             torch.addmm(g_gc_view, d_gc.t(), cat_in, beta=1.0, alpha=1.0, out_dtype=torch.float32, out=g_gc_view)
@@ -2911,6 +3893,68 @@ def _accum_gc_pair_wgrad(
     d_w_gate = _accum_linear_wgrad(wg_p, d_gc[:, :mid], cat_in, use_fp32_mm)
     d_w_cand = _accum_linear_wgrad(wc_p, d_gc[:, mid:], cat_in, use_fp32_mm)
     return d_w_gate, d_w_cand
+
+
+def _accum_wproj_pair_wgrad(
+    wp2_p: torch.Tensor,
+    wp3_p: torch.Tensor,
+    u_both: torch.Tensor,
+    gated_both: torch.Tensor,
+    K: int,
+    D: int,
+    mid: int,
+    dt: torch.dtype,
+    use_fp32_mm: bool,
+    dev: torch.device,
+) -> tuple[Optional[torch.Tensor], Optional[torch.Tensor]]:
+    """Single batched-GEMM `(w_proj2, w_proj3)` wgrad via strided `baddbmm` into `mtp_flat_buf` when `K2 == K3`."""
+    wp2_g = wp2_p.grad
+    wp3_g = wp3_p.grad
+    if (
+        wp2_p.requires_grad
+        and wp3_p.requires_grad
+        and wp2_g is not None
+        and wp3_g is not None
+        and wp2_g.dtype == torch.float32
+        and wp3_g.dtype == torch.float32
+        and wp2_g.is_contiguous()
+        and wp3_g.is_contiguous()
+        and not torch.is_grad_enabled()
+    ):
+        off2 = wp2_g.storage_offset()
+        off3 = wp3_g.storage_offset()
+        n_elem = D * mid
+        if (
+            off3 >= off2 + n_elem
+            and wp3_g.data_ptr() == wp2_g.data_ptr() + (off3 - off2) * 4
+            and _same_grad_storage(wp2_g, wp3_g, off3 + n_elem)
+        ):
+            if dt == torch.float32:
+                g_pair = torch.as_strided(wp2_g, (2, D, mid), (off3 - off2, mid, 1), off2)
+                torch.baddbmm(
+                    g_pair,
+                    u_both.view(2, K, D).transpose(1, 2),
+                    gated_both.view(2, K, mid),
+                    beta=1.0,
+                    alpha=1.0,
+                    out=g_pair,
+                )
+                return None, None
+            if dt == torch.bfloat16 and _can_use_bf16_baddbmm_fp32_out(dev):
+                g_pair = torch.as_strided(wp2_g, (2, D, mid), (off3 - off2, mid, 1), off2)
+                torch.baddbmm(
+                    g_pair,
+                    u_both.view(2, K, D).transpose(1, 2),
+                    gated_both.view(2, K, mid),
+                    beta=1.0,
+                    alpha=1.0,
+                    out_dtype=torch.float32,
+                    out=g_pair,
+                )
+                return None, None
+    d_w_proj2 = _accum_linear_wgrad(wp2_p, u_both[:K], gated_both[:K], use_fp32_mm)
+    d_w_proj3 = _accum_linear_wgrad(wp3_p, u_both[K:], gated_both[K:], use_fp32_mm)
+    return d_w_proj2, d_w_proj3
 
 
 def _prep_rmsnorm_dw_dst(param: torch.Tensor, need_grad: bool, D: int, dev: torch.device) -> tuple[Optional[torch.Tensor], Optional[torch.Tensor]]:
@@ -3401,11 +4445,17 @@ class FusedDualMTPHorizonOp(torch.autograd.Function):
 
         dz2_c = torch.zeros((K2, D), dtype=dt, device=dev) if dz2 is None else (dz2 if dz2.is_contiguous() else dz2.contiguous())
         dz3_c = torch.zeros((K3, D), dtype=dt, device=dev) if dz3 is None else (dz3 if dz3.is_contiguous() else dz3.contiguous())
-        G2 = min(K2, 128)
-        G3 = min(K3, 128)
+        G2 = min(K2, 64)
+        G3 = min(K3, 64)
         part_dw = _get_partial_dw_buf(dev, G2 + G3, D)
+        fuse_dw = (D <= 2048)
+        retire_buf = _get_dual_retire_buf(dev) if fuse_dw else None
 
-        # 1. Joint `(out_ln2, out_ln3)` RMSNorm + residual split (`u_both` overwritten in-place with `[du2; du3]`)
+        dst_oln2, d_out_ln2 = _prep_rmsnorm_dw_dst(ctx.out_ln2_param, bool(ctx.needs_input_grad[9]), D, dev)
+        dst_oln3, d_out_ln3 = _prep_rmsnorm_dw_dst(ctx.out_ln3_param, bool(ctx.needs_input_grad[14]), D, dev)
+        has_oln_dw = (dst_oln2 is not None or dst_oln3 is not None)
+
+        # 1. Joint `(out_ln2, out_ln3)` RMSNorm + residual split + fused last-CTA `part_dw` retirement
         p_rb = DualResNormBwdParams()
         p_rb.dz2 = int(dz2_c.data_ptr())
         p_rb.dz3 = int(dz3_c.data_ptr())
@@ -3414,6 +4464,9 @@ class FusedDualMTPHorizonOp(torch.autograd.Function):
         p_rb.out_ln2 = int(out_ln2_c.data_ptr())
         p_rb.out_ln3 = int(out_ln3_c.data_ptr())
         p_rb.part_dw_both = int(part_dw.data_ptr())
+        p_rb.dw_acc2 = int(dst_oln2.data_ptr()) if (fuse_dw and dst_oln2 is not None) else 0
+        p_rb.dw_acc3 = int(dst_oln3.data_ptr()) if (fuse_dw and dst_oln3 is not None) else 0
+        p_rb.retire_cnt = int(retire_buf.data_ptr()) if (fuse_dw and has_oln_dw) else 0
         p_rb.K2 = K2
         p_rb.K3 = K3
         p_rb.G2 = G2
@@ -3422,9 +4475,7 @@ class FusedDualMTPHorizonOp(torch.autograd.Function):
         p_rb.pad0 = 0
         kerns[f"mtp_dual_res_rmsnorm_bwd_{sfx}"]((G2 + G3, 1, 1), (256, 1, 1), [p_rb])
 
-        dst_oln2, d_out_ln2 = _prep_rmsnorm_dw_dst(ctx.out_ln2_param, bool(ctx.needs_input_grad[9]), D, dev)
-        dst_oln3, d_out_ln3 = _prep_rmsnorm_dw_dst(ctx.out_ln3_param, bool(ctx.needs_input_grad[14]), D, dev)
-        if dst_oln2 is not None or dst_oln3 is not None:
+        if (not fuse_dw) and has_oln_dw:
             kerns["mtp_dual_reduce_part_dw_fp32"](
                 ((D + 255) // 256, 2, 1),
                 (256, 1, 1),
@@ -3433,7 +4484,7 @@ class FusedDualMTPHorizonOp(torch.autograd.Function):
         du2 = u_both[:K2]
         du3 = u_both[K2:]
 
-        # 2. `w_proj2` & `w_proj3` backward into shared `d_gated_both` (`1` batched `bmm` when `K2 == K3`)
+        # 2. `w_proj2` & `w_proj3` backward into shared `d_gated_both` (`1` batched `bmm` + `1` strided `baddbmm` when `K2 == K3`)
         use_fp32_mm = _can_use_bf16_mm_fp32_out(dev)
         d_gated_both = torch.empty((K_tot, mid), dtype=dt, device=dev)
         w_proj_both_dt = _as_paired_w_proj(w_proj2_dt, w_proj3_dt) if K2 == K3 else None
@@ -3442,8 +4493,13 @@ class FusedDualMTPHorizonOp(torch.autograd.Function):
         else:
             torch.mm(du2, w_proj2_dt, out=d_gated_both[:K2])
             torch.mm(du3, w_proj3_dt, out=d_gated_both[K2:])
-        d_w_proj2 = _accum_linear_wgrad(ctx.w_proj2_param, du2, gated_both[:K2], use_fp32_mm)
-        d_w_proj3 = _accum_linear_wgrad(ctx.w_proj3_param, du3, gated_both[K2:], use_fp32_mm)
+        if K2 == K3:
+            d_w_proj2, d_w_proj3 = _accum_wproj_pair_wgrad(
+                ctx.w_proj2_param, ctx.w_proj3_param, u_both, gated_both, K2, D, mid, dt, use_fp32_mm, dev
+            )
+        else:
+            d_w_proj2 = _accum_linear_wgrad(ctx.w_proj2_param, du2, gated_both[:K2], use_fp32_mm)
+            d_w_proj3 = _accum_linear_wgrad(ctx.w_proj3_param, du3, gated_both[K2:], use_fp32_mm)
 
         # 3. Single-launch in-place SwiGLU backward across `K2 + K3` rows
         kerns[f"mtp_swiglu_bwd_inplace_{sfx}"]((K_tot, 1, 1), (256, 1, 1), [d_gated_both, gc_both, mid])
@@ -3466,7 +4522,7 @@ class FusedDualMTPHorizonOp(torch.autograd.Function):
             d_cat2_in = torch.mm(d_gc2, w_gc2_dt)
             d_cat3_in = torch.mm(d_gc3, w_gc3_dt)
 
-        # 5. Joint `(ln_h2, ln_h3)` RMSNorm backward + `+ du` residual in 1 launch
+        # 5. Joint `(ln_h2, ln_h3)` RMSNorm backward + `+ du` residual + fused last-CTA `part_dw` retirement in 1 launch
         need_dh2 = bool(ctx.needs_input_grad[0])
         need_dh3 = bool(ctx.needs_input_grad[1])
         if need_dh2 and need_dh3:
@@ -3476,6 +4532,10 @@ class FusedDualMTPHorizonOp(torch.autograd.Function):
         else:
             dh2_out = torch.empty_like(h2_c) if need_dh2 else None
             dh3_out = torch.empty_like(h3_c) if need_dh3 else None
+
+        dst_lnh2, d_ln_h2 = _prep_rmsnorm_dw_dst(ctx.ln_h2_param, bool(ctx.needs_input_grad[5]), D, dev)
+        dst_lnh3, d_ln_h3 = _prep_rmsnorm_dw_dst(ctx.ln_h3_param, bool(ctx.needs_input_grad[10]), D, dev)
+        has_lnh_dw = (dst_lnh2 is not None or dst_lnh3 is not None)
 
         p_hb = DualHorizonBwdParams()
         p_hb.d_cat2 = int(d_cat2_in.data_ptr())
@@ -3490,6 +4550,9 @@ class FusedDualMTPHorizonOp(torch.autograd.Function):
         p_hb.dh2_out = int(dh2_out.data_ptr()) if dh2_out is not None else 0
         p_hb.dh3_out = int(dh3_out.data_ptr()) if dh3_out is not None else 0
         p_hb.part_dw_both = int(part_dw.data_ptr())
+        p_hb.dw_acc2 = int(dst_lnh2.data_ptr()) if (fuse_dw and dst_lnh2 is not None) else 0
+        p_hb.dw_acc3 = int(dst_lnh3.data_ptr()) if (fuse_dw and dst_lnh3 is not None) else 0
+        p_hb.retire_cnt = (int(retire_buf.data_ptr()) + 8) if (fuse_dw and has_lnh_dw) else 0
         p_hb.K2 = K2
         p_hb.K3 = K3
         p_hb.G2 = G2
@@ -3500,9 +4563,7 @@ class FusedDualMTPHorizonOp(torch.autograd.Function):
         p_hb.pad0 = 0
         kerns[f"mtp_dual_rmsnorm_h_bwd_{sfx}"]((G2 + G3, 1, 1), (256, 1, 1), [p_hb])
 
-        dst_lnh2, d_ln_h2 = _prep_rmsnorm_dw_dst(ctx.ln_h2_param, bool(ctx.needs_input_grad[5]), D, dev)
-        dst_lnh3, d_ln_h3 = _prep_rmsnorm_dw_dst(ctx.ln_h3_param, bool(ctx.needs_input_grad[10]), D, dev)
-        if dst_lnh2 is not None or dst_lnh3 is not None:
+        if (not fuse_dw) and has_lnh_dw:
             kerns["mtp_dual_reduce_part_dw_fp32"](
                 ((D + 255) // 256, 2, 1),
                 (256, 1, 1),
@@ -3684,8 +4745,8 @@ def get_dual_horizon_bf16_caches(
     """Returns `(w_gc2, w_proj2, w_gc3, w_proj3)` with `(w_proj2, w_proj3)` co-located in one `(2, D, mid)` storage."""
     head2 = mtp_mod.head2
     head3 = mtp_mod.head3
-    wp2 = head2.w_proj.weight
-    wp3 = head3.w_proj.weight
+    wg2, wc2, wp2 = head2.w_gate.weight, head2.w_cand.weight, head2.w_proj.weight
+    wg3, wc3, wp3 = head3.w_gate.weight, head3.w_cand.weight, head3.w_proj.weight
     if (
         _is_kern_tensor(wp2)
         and wp2.shape == wp3.shape
@@ -3693,6 +4754,31 @@ def get_dual_horizon_bf16_caches(
         and not wp2.is_inference()
         and not wp3.is_inference()
     ):
+        dual_ver = (
+            wg2._version,
+            wc2._version,
+            wp2._version,
+            wg3._version,
+            wc3._version,
+            wp3._version,
+            wg2.data_ptr(),
+            wc2.data_ptr(),
+            wp2.data_ptr(),
+            wg3.data_ptr(),
+            wc3.data_ptr(),
+            wp3.data_ptr(),
+            wp2.device,
+        )
+        cached_tup = getattr(mtp_mod, "_dual_bf16_tup", None)
+        if (
+            cached_tup is not None
+            and getattr(mtp_mod, "_dual_bf16_ver", None) == dual_ver
+            and getattr(head2, "_bf16_ver", None) is not None
+            and getattr(head3, "_bf16_ver", None) is not None
+            and not cached_tup[0].is_inference()
+            and not cached_tup[1].is_inference()
+        ):
+            return cached_tup
         D, mid = wp2.shape
         wp_both = getattr(mtp_mod, "_w_proj_both_bf16", None)
         if (
@@ -3713,10 +4799,14 @@ def get_dual_horizon_bf16_caches(
                 head3._w_proj_bf16 = wp_both[1]
                 head2._bf16_ver = None
                 head3._bf16_ver = None
-    elif _is_kern_tensor(wp2) and wp2.shape == wp3.shape and wp2.device == wp3.device:
+        w_gc2_c, w_proj2_c = get_horizon_head_bf16_cache(head2)
+        w_gc3_c, w_proj3_c = get_horizon_head_bf16_cache(head3)
+        res_tup = (w_gc2_c, w_proj2_c, w_gc3_c, w_proj3_c)
+        mtp_mod._dual_bf16_tup = res_tup
+        mtp_mod._dual_bf16_ver = dual_ver
+        return res_tup
+    if _is_kern_tensor(wp2) and wp2.shape == wp3.shape and wp2.device == wp3.device:
         # `inference_mode` path: still co-locate `(w_proj2, w_proj3)` so `torch.bmm` runs in inference too
-        wg2, wc2 = head2.w_gate.weight, head2.w_cand.weight
-        wg3, wc3 = head3.w_gate.weight, head3.w_cand.weight
         mid2, in2 = wg2.shape
         mid3, in3 = wg3.shape
         w_gc2 = torch.empty((2 * mid2, in2), dtype=torch.bfloat16, device=wg2.device)
@@ -3901,12 +4991,16 @@ class FusedMTPAdamW:
             else None
         )
         if kerns is None:
+            self.sync_to_torch_opt()
             mtp_norm = self.mtp_flat_buf.norm()
             self.mtp_flat_buf.mul_(torch.clamp(1.0 / mtp_norm.clamp(min=1e-12), max=1.0))
             self.mtp_opt.step()
             if zero_grad_after_step and not write_clipped_grad:
                 self.mtp_flat_buf.zero_()
             self.step_count += 1
+            self.mtp_mod._dual_bf16_ver = None
+            self.mtp_mod.head2._bf16_ver = None
+            self.mtp_mod.head3._bf16_ver = None
             return
 
         if self.sq_partials is None:
@@ -4116,5 +5210,48 @@ def verify_a7_part3_on_device(hidden: int, device: torch.device) -> None:
                 mx_got = int(meta_cpu[m_i, 1].item())
                 if mx_got != mx_ref or not torch.equal(cu_all[m_i, : nd + 1], cu_ref):
                     raise RuntimeError(f"A7 Part 3 doc_boundaries self-check failed on micro {m_i}")
+
+            # Verify `mtp_topk_radix_idx_kernel` across mixed zero/positive + tie-breaking scores
+            s2_t = torch.zeros((2, 8191), dtype=torch.float32, device=device)
+            s3_t = torch.zeros((2, 8191), dtype=torch.float32, device=device)
+            r2_t = torch.rand((2, 8191), generator=g, dtype=torch.float32).to(device)
+            r3_t = torch.rand((2, 8190), generator=g, dtype=torch.float32).to(device)
+            cats2_t = torch.tensor([0.0, 1.0, 1.4, 2.0], device=device)[
+                torch.randint(0, 4, (2, 8191), generator=g).to(device)
+            ]
+            cats3_t = torch.tensor([0.0, 1.0, 1.4, 2.0], device=device)[
+                torch.randint(0, 4, (2, 8190), generator=g).to(device)
+            ]
+            s2_t.copy_(cats2_t + 1e-4 * r2_t * (cats2_t > 0.0).float())
+            s3_t[0, :8190].copy_(cats3_t[0] + 1e-4 * r3_t[0] * (cats3_t[0] > 0.0).float())
+            # Row 1 of s3_t: all zeros (tests 100% tie-break & early exit)
+            s3_t[1].zero_()
+            idx2_t = torch.empty((2, 768), dtype=torch.long, device=device)
+            idx3_t = torch.empty((2, 512), dtype=torch.long, device=device)
+            tp_t = TopkRadixParams()
+            tp_t.score2 = int(s2_t.data_ptr())
+            tp_t.score3 = int(s3_t.data_ptr())
+            tp_t.idx2 = int(idx2_t.data_ptr())
+            tp_t.idx3 = int(idx3_t.data_ptr())
+            tp_t.n_micro = 2
+            tp_t.stride2 = 8191
+            tp_t.stride3 = 8191
+            tp_t.S2 = 8191
+            tp_t.S3 = 8190
+            tp_t.k2 = 768
+            tp_t.k3 = 512
+            tp_t.do_m2 = 1
+            kerns["mtp_topk_radix_idx_kernel"]((4, 1, 1), (512, 1, 1), [tp_t])
+            for r_i in range(2):
+                if int(idx2_t[r_i].unique().numel()) != 768 or int(idx3_t[r_i].unique().numel()) != 512:
+                    raise RuntimeError("A7 Part 3 mtp_topk_radix_idx_kernel duplicate index")
+                v2_ref = torch.topk(s2_t[r_i], k=768, largest=True, sorted=True).values
+                v2_got = s2_t[r_i].index_select(0, idx2_t[r_i]).sort(descending=True).values
+                v3_ref = torch.topk(s3_t[r_i, :8190], k=512, largest=True, sorted=True).values
+                v3_got = s3_t[r_i, :8190].index_select(0, idx3_t[r_i]).sort(descending=True).values
+                if not torch.equal(v2_ref, v2_got) or not torch.equal(v3_ref, v3_got):
+                    raise RuntimeError("A7 Part 3 mtp_topk_radix_idx_kernel value multiset mismatch")
+            if not torch.equal(idx3_t[1], torch.arange(512, device=device, dtype=torch.long)):
+                raise RuntimeError("A7 Part 3 mtp_topk_radix_idx_kernel lowest-index tie-break mismatch")
     finally:
         torch.backends.cuda.matmul.allow_tf32 = prev_tf32

@@ -14,10 +14,11 @@ Exact-Math SM90 Gen-6 Upgrades over Stock `v1_130m`, `G2b`, and Gen-3..Gen-5 (`0
      from `r_pack64` (`[V]`, `256 KB`, `-33%` L2 footprint), upgrades FP32 `D >= 1024` (`520M` & `1.2B`)
      to `(BLOCK_D = 1024, num_warps = 8)` (`-50%` CTAs & `IDS_ptr` loads, `0` `surface_rows` reads on
      `[0, 1024)` at `1.2B`, `-21.2%` SASS instructions, `32` regs, `0` spills, `100%` `LDG.E.128`/`STG.E.128`).
-  2. Compact Hardware-Loop + `ATOMG.E.ADD.F32x4` + `STG.E.128` Sorted `embed` Backward
-     (`_lex_sorted_scatter_bwd_kernel`):
-     Keeps the uniform-token `MLP = 4` fast path 100% unrolled while compiling the mixed-token branch as
-     a compact hardware loop (`-45.4%` SASS I-cache vs Gen-5: `776 -> 424` instructions, `34` regs, `0` spills).
+  2. Zero-Atomic (`0` `tl.atomic_add`, `0` `ATOMG`), 100% Bit-Deterministic 2-Pass L2 Boundary-Carry
+     Sorted `embed` Backward (`_lex_sorted_scatter_bwd_kernel` + `_lex_sorted_bwd_boundary_kernel`):
+     Eliminates all global FP32 atomics (`ATOMG`) and L2 ROP atomic contention on high-frequency tokens
+     by writing interior runs directly via `STG.E.128` (`GROUP_N = 64`, hardware `MLP = 4` loop, `0` spills)
+     and reducing group-straddling boundary carries deterministically left-to-right in L2 (`0.0 ULP`).
   3. Direct Step-Scoped `embed.weight.grad` Accumulation (`begin_step_embed_grad` /
      `finish_step_embed_grad`):
      Scatters microbatch token gradients straight into pre-zeroed FP32 `embed.weight.grad`
@@ -66,9 +67,24 @@ _CSR_HEAVY_THRESH = 16
 _CSR_LIGHT_BATCH = 8
 
 
+def set_eager_mode(enabled: bool) -> None:
+    """Toggle exact-math PyTorch eager fallback in-process (e.g. for 4-arm `ABBA` parity/speed validation)."""
+    global _FORCE_EAGER, _DIRECT_EMBED_STATE
+    _FORCE_EAGER = bool(enabled)
+    if _FORCE_EAGER:
+        _DIRECT_EMBED_STATE = None
+
+
 def _can_use_triton(t: torch.Tensor) -> bool:
     if not _HAS_TRITON or _FORCE_EAGER:
         return False
+    mode = os.environ.get("INK_A7_LEX_KERNEL")
+    if mode is not None:
+        tag = mode.strip().lower()
+        if tag in ("0", "off", "eager", "false"):
+            return False
+        if tag not in ("", "1", "on", "auto", "triton", "true"):
+            raise ValueError(f"Unknown INK_A7_LEX_KERNEL={mode!r}; expected auto|on|off|eager")
     return bool(t.is_cuda or _TRITON_CPU_TEST)
 
 
@@ -114,7 +130,7 @@ def _half_row_tile_cfg(half_d: int, elem_bytes: int = 2, n_rows: int = 32768) ->
 
 
 def _bwd_tile_cfg(d: int) -> tuple[int, int]:
-    """Select `(BLOCK_D, num_warps)` for `4`-elem/thread (`STG.E.128` + `ATOMG.F32x4`) sorted `embed` backward."""
+    """Select `(BLOCK_D, num_warps)` for `4`-elem/thread (`STG.E.128`, `0`-atomic) sorted `embed` backward."""
     if d >= 1024 and (d % 1024) == 0:
         return 1024, 8
     if d >= 512 and (d % 512) == 0:
@@ -680,16 +696,21 @@ if _HAS_TRITON:
         SORTED_ptr,
         DOUT_ptr,
         DW_ptr,
+        HEAD_BUF_ptr,
+        TAIL_BUF_ptr,
+        TAIL_ID_ptr,
         n_tokens,
         d,
         stride_od,
         stride_wd,
+        stride_bd,
         IS_PACK32: tl.constexpr,
         GROUP_N: tl.constexpr,
         BLOCK_D: tl.constexpr,
+        USE_BOUNDARY: tl.constexpr = True,
         ACCUM_EXISTING: tl.constexpr = False,
     ):
-        """Sorted-run FP32 `embed` backward with `MLP = 4` uniform fast path & compact mixed-token loop."""
+        """Zero-atomic deterministic Pass-1 sorted-run FP32 `embed` backward (`MLP = 4` uniform + L2 boundary carry)."""
         pid_g = tl.program_id(0)
         pid_d = tl.program_id(1)
         base = pid_g * GROUP_N
@@ -701,61 +722,71 @@ if _HAS_TRITON:
         mask_d = offs_d < d
         st_od = stride_od.to(tl.int64)
         st_wd = stride_wd.to(tl.int64)
+        st_bd = stride_bd.to(tl.int64)
 
         first_pk = tl.load(SORTED_ptr + base)
         last_pk = tl.load(SORTED_ptr + base + rem - 1)
         if IS_PACK32:
             first_tid = (first_pk >> 16).to(tl.int32)
             last_tid = (last_pk >> 16).to(tl.int32)
-            prev_tid = (tl.load(SORTED_ptr + tl.maximum(base - 1, 0)) >> 16).to(tl.int32)
-            next_tid = (tl.load(SORTED_ptr + tl.minimum(base + rem, n_tokens - 1)) >> 16).to(tl.int32)
+            prev_tid = (tl.load(SORTED_ptr + tl.maximum(base - 1, 0)) >> 16).to(tl.int32) if USE_BOUNDARY else first_tid
+            next_tid = (tl.load(SORTED_ptr + tl.minimum(base + rem, n_tokens - 1)) >> 16).to(tl.int32) if USE_BOUNDARY else last_tid
         else:
             first_tid = (first_pk >> 32).to(tl.int32)
             last_tid = (last_pk >> 32).to(tl.int32)
-            prev_tid = (tl.load(SORTED_ptr + tl.maximum(base - 1, 0)) >> 32).to(tl.int32)
-            next_tid = (tl.load(SORTED_ptr + tl.minimum(base + rem, n_tokens - 1)) >> 32).to(tl.int32)
+            prev_tid = (tl.load(SORTED_ptr + tl.maximum(base - 1, 0)) >> 32).to(tl.int32) if USE_BOUNDARY else first_tid
+            next_tid = (tl.load(SORTED_ptr + tl.minimum(base + rem, n_tokens - 1)) >> 32).to(tl.int32) if USE_BOUNDARY else last_tid
 
-        shared_left = (base > 0) & (prev_tid == first_tid)
-        shared_right = ((base + rem) < n_tokens) & (next_tid == last_tid)
+        shared_left = ((base > 0) & (prev_tid == first_tid)) if USE_BOUNDARY else False
+        shared_right = (((base + rem) < n_tokens) & (next_tid == last_tid)) if USE_BOUNDARY else False
 
         if first_tid == last_tid:
             acc = tl.zeros([BLOCK_D], dtype=tl.float32)
-            if rem == GROUP_N:
-                for k0 in range(0, GROUP_N, 4):
-                    pk0 = tl.load(SORTED_ptr + base + k0 + 0)
-                    pk1 = tl.load(SORTED_ptr + base + k0 + 1)
-                    pk2 = tl.load(SORTED_ptr + base + k0 + 2)
-                    pk3 = tl.load(SORTED_ptr + base + k0 + 3)
-                    if IS_PACK32:
-                        pos0 = (pk0 & 0xFFFF).to(tl.int64)
-                        pos1 = (pk1 & 0xFFFF).to(tl.int64)
-                        pos2 = (pk2 & 0xFFFF).to(tl.int64)
-                        pos3 = (pk3 & 0xFFFF).to(tl.int64)
-                    else:
-                        pos0 = (pk0 & 0xFFFFFFFF).to(tl.int64)
-                        pos1 = (pk1 & 0xFFFFFFFF).to(tl.int64)
-                        pos2 = (pk2 & 0xFFFFFFFF).to(tl.int64)
-                        pos3 = (pk3 & 0xFFFFFFFF).to(tl.int64)
-                    v0 = tl.load(DOUT_ptr + pos0 * st_od + offs_d, mask=mask_d, other=0.0).to(tl.float32)
-                    v1 = tl.load(DOUT_ptr + pos1 * st_od + offs_d, mask=mask_d, other=0.0).to(tl.float32)
-                    v2 = tl.load(DOUT_ptr + pos2 * st_od + offs_d, mask=mask_d, other=0.0).to(tl.float32)
-                    v3 = tl.load(DOUT_ptr + pos3 * st_od + offs_d, mask=mask_d, other=0.0).to(tl.float32)
-                    acc = (((acc + v0) + v1) + v2) + v3
+            k = 0
+            while k + 3 < rem:
+                pk0 = tl.load(SORTED_ptr + base + k + 0)
+                pk1 = tl.load(SORTED_ptr + base + k + 1)
+                pk2 = tl.load(SORTED_ptr + base + k + 2)
+                pk3 = tl.load(SORTED_ptr + base + k + 3)
+                if IS_PACK32:
+                    pos0 = (pk0 & 0xFFFF).to(tl.int64)
+                    pos1 = (pk1 & 0xFFFF).to(tl.int64)
+                    pos2 = (pk2 & 0xFFFF).to(tl.int64)
+                    pos3 = (pk3 & 0xFFFF).to(tl.int64)
+                else:
+                    pos0 = (pk0 & 0xFFFFFFFF).to(tl.int64)
+                    pos1 = (pk1 & 0xFFFFFFFF).to(tl.int64)
+                    pos2 = (pk2 & 0xFFFFFFFF).to(tl.int64)
+                    pos3 = (pk3 & 0xFFFFFFFF).to(tl.int64)
+                v0 = tl.load(DOUT_ptr + pos0 * st_od + offs_d, mask=mask_d, other=0.0).to(tl.float32)
+                v1 = tl.load(DOUT_ptr + pos1 * st_od + offs_d, mask=mask_d, other=0.0).to(tl.float32)
+                v2 = tl.load(DOUT_ptr + pos2 * st_od + offs_d, mask=mask_d, other=0.0).to(tl.float32)
+                v3 = tl.load(DOUT_ptr + pos3 * st_od + offs_d, mask=mask_d, other=0.0).to(tl.float32)
+                acc = (((acc + v0) + v1) + v2) + v3
+                k += 4
+            while k < rem:
+                pk = tl.load(SORTED_ptr + base + k)
+                pos = (pk & 0xFFFF).to(tl.int64) if IS_PACK32 else (pk & 0xFFFFFFFF).to(tl.int64)
+                acc += tl.load(DOUT_ptr + pos * st_od + offs_d, mask=mask_d, other=0.0).to(tl.float32)
+                k += 1
+
+            if USE_BOUNDARY and shared_right:
+                tl.store(TAIL_BUF_ptr + pid_g.to(tl.int64) * st_bd + offs_d, acc, mask=mask_d)
+                if pid_d == 0:
+                    tl.store(TAIL_ID_ptr + pid_g, tl.where(shared_left, -2, first_tid))
+            elif USE_BOUNDARY and shared_left:
+                tl.store(HEAD_BUF_ptr + pid_g.to(tl.int64) * st_bd + offs_d, acc, mask=mask_d)
+                if pid_d == 0:
+                    tl.store(TAIL_ID_ptr + pid_g, -1)
             else:
-                k = 0
-                while k < rem:
-                    pk = tl.load(SORTED_ptr + base + k)
-                    pos = (pk & 0xFFFF).to(tl.int64) if IS_PACK32 else (pk & 0xFFFFFFFF).to(tl.int64)
-                    acc += tl.load(DOUT_ptr + pos * st_od + offs_d, mask=mask_d, other=0.0).to(tl.float32)
-                    k += 1
-            dst_ptr = DW_ptr + first_tid.to(tl.int64) * st_wd + offs_d
-            if shared_left | shared_right:
-                tl.atomic_add(dst_ptr, acc, mask=mask_d)
-            elif ACCUM_EXISTING:
-                prev = tl.load(dst_ptr, mask=mask_d, other=0.0)
-                tl.store(dst_ptr, prev + acc, mask=mask_d)
-            else:
-                tl.store(dst_ptr, acc, mask=mask_d)
+                if USE_BOUNDARY and pid_d == 0:
+                    tl.store(TAIL_ID_ptr + pid_g, -1)
+                dst_ptr = DW_ptr + first_tid.to(tl.int64) * st_wd + offs_d
+                if ACCUM_EXISTING:
+                    prev = tl.load(dst_ptr, mask=mask_d, other=0.0)
+                    tl.store(dst_ptr, prev + acc, mask=mask_d)
+                else:
+                    tl.store(dst_ptr, acc, mask=mask_d)
         else:
             cur_tid = first_tid
             pos0 = (first_pk & 0xFFFF).to(tl.int64) if IS_PACK32 else (first_pk & 0xFFFFFFFF).to(tl.int64)
@@ -773,25 +804,69 @@ if _HAS_TRITON:
                 if tid == cur_tid:
                     acc += vals
                 else:
-                    dst_ptr = DW_ptr + cur_tid.to(tl.int64) * st_wd + offs_d
-                    if (cur_tid == first_tid) & shared_left:
-                        tl.atomic_add(dst_ptr, acc, mask=mask_d)
-                    elif ACCUM_EXISTING:
-                        prev = tl.load(dst_ptr, mask=mask_d, other=0.0)
-                        tl.store(dst_ptr, prev + acc, mask=mask_d)
+                    if USE_BOUNDARY and ((cur_tid == first_tid) & shared_left):
+                        tl.store(HEAD_BUF_ptr + pid_g.to(tl.int64) * st_bd + offs_d, acc, mask=mask_d)
                     else:
-                        tl.store(dst_ptr, acc, mask=mask_d)
+                        dst_ptr = DW_ptr + cur_tid.to(tl.int64) * st_wd + offs_d
+                        if ACCUM_EXISTING:
+                            prev = tl.load(dst_ptr, mask=mask_d, other=0.0)
+                            tl.store(dst_ptr, prev + acc, mask=mask_d)
+                        else:
+                            tl.store(dst_ptr, acc, mask=mask_d)
                     cur_tid = tid
                     acc = vals
                 k += 1
-            dst_ptr = DW_ptr + cur_tid.to(tl.int64) * st_wd + offs_d
-            if shared_right:
-                tl.atomic_add(dst_ptr, acc, mask=mask_d)
-            elif ACCUM_EXISTING:
-                prev = tl.load(dst_ptr, mask=mask_d, other=0.0)
-                tl.store(dst_ptr, prev + acc, mask=mask_d)
+            if USE_BOUNDARY and shared_right:
+                tl.store(TAIL_BUF_ptr + pid_g.to(tl.int64) * st_bd + offs_d, acc, mask=mask_d)
+                if pid_d == 0:
+                    tl.store(TAIL_ID_ptr + pid_g, cur_tid)
             else:
-                tl.store(dst_ptr, acc, mask=mask_d)
+                if USE_BOUNDARY and pid_d == 0:
+                    tl.store(TAIL_ID_ptr + pid_g, -1)
+                dst_ptr = DW_ptr + cur_tid.to(tl.int64) * st_wd + offs_d
+                if ACCUM_EXISTING:
+                    prev = tl.load(dst_ptr, mask=mask_d, other=0.0)
+                    tl.store(dst_ptr, prev + acc, mask=mask_d)
+                else:
+                    tl.store(dst_ptr, acc, mask=mask_d)
+
+    @triton.jit
+    def _lex_sorted_bwd_boundary_kernel(
+        HEAD_BUF_ptr,
+        TAIL_BUF_ptr,
+        TAIL_ID_ptr,
+        DW_ptr,
+        num_groups,
+        d,
+        stride_bd,
+        stride_wd,
+        BLOCK_D: tl.constexpr,
+        ACCUM_EXISTING: tl.constexpr = False,
+    ):
+        """Zero-atomic deterministic Pass-2 left-to-right L2 reduction for group-straddling token runs."""
+        pid_g = tl.program_id(0)
+        tid = tl.load(TAIL_ID_ptr + pid_g)
+        if tid < 0:
+            return
+        pid_d = tl.program_id(1)
+        offs_d = pid_d * BLOCK_D + tl.arange(0, BLOCK_D)
+        mask_d = offs_d < d
+        st_bd = stride_bd.to(tl.int64)
+        st_wd = stride_wd.to(tl.int64)
+
+        acc = tl.load(TAIL_BUF_ptr + pid_g.to(tl.int64) * st_bd + offs_d, mask=mask_d, other=0.0)
+        q = pid_g + 1
+        while (q + 1 < num_groups) & (tl.load(TAIL_ID_ptr + q) == -2):
+            acc += tl.load(TAIL_BUF_ptr + q.to(tl.int64) * st_bd + offs_d, mask=mask_d, other=0.0)
+            q += 1
+        acc += tl.load(HEAD_BUF_ptr + q.to(tl.int64) * st_bd + offs_d, mask=mask_d, other=0.0)
+
+        dst_ptr = DW_ptr + tid.to(tl.int64) * st_wd + offs_d
+        if ACCUM_EXISTING:
+            prev = tl.load(dst_ptr, mask=mask_d, other=0.0)
+            tl.store(dst_ptr, prev + acc, mask=mask_d)
+        else:
+            tl.store(dst_ptr, acc, mask=mask_d)
 
 
 class _ScatterPlan(NamedTuple):
@@ -1248,6 +1323,79 @@ def finish_step_embed_grad() -> None:
         scatter_surface_grad_(st.grad_buf, st.rows_dev)
 
 
+def _run_sorted_scatter_bwd(
+    sorted_packed: torch.Tensor,
+    dout: torch.Tensor,
+    dw: torch.Tensor,
+    n: int,
+    d: int,
+    is_pack32: bool,
+    accum_existing: bool,
+) -> None:
+    block_d, num_warps = _bwd_tile_cfg(d)
+    group_n = 64
+    num_groups = triton.cdiv(n, group_n)
+    grid = (num_groups, triton.cdiv(d, block_d))
+    if num_groups <= 1:
+        _lex_sorted_scatter_bwd_kernel[grid](
+            sorted_packed,
+            dout,
+            dw,
+            dw,
+            dw,
+            sorted_packed,
+            n,
+            d,
+            dout.stride(0),
+            dw.stride(0),
+            dw.stride(0),
+            IS_PACK32=is_pack32,
+            GROUP_N=group_n,
+            BLOCK_D=block_d,
+            USE_BOUNDARY=False,
+            ACCUM_EXISTING=accum_existing,
+            num_warps=num_warps,
+        )
+        return
+
+    scratch = torch.empty((2 * num_groups, d), dtype=torch.float32, device=dout.device)
+    head_buf = scratch[:num_groups]
+    tail_buf = scratch[num_groups:]
+    tail_id = torch.empty((num_groups,), dtype=torch.int32, device=dout.device)
+    _lex_sorted_scatter_bwd_kernel[grid](
+        sorted_packed,
+        dout,
+        dw,
+        head_buf,
+        tail_buf,
+        tail_id,
+        n,
+        d,
+        dout.stride(0),
+        dw.stride(0),
+        scratch.stride(0),
+        IS_PACK32=is_pack32,
+        GROUP_N=group_n,
+        BLOCK_D=block_d,
+        USE_BOUNDARY=True,
+        ACCUM_EXISTING=accum_existing,
+        num_warps=num_warps,
+    )
+    _lex_sorted_bwd_boundary_kernel[grid](
+        head_buf,
+        tail_buf,
+        tail_id,
+        dw,
+        num_groups,
+        d,
+        scratch.stride(0),
+        dw.stride(0),
+        BLOCK_D=block_d,
+        ACCUM_EXISTING=accum_existing,
+        num_warps=num_warps,
+    )
+
+
 class _LexEmbedFn(torch.autograd.Function):
     @staticmethod
     def forward(ctx, ids: torch.Tensor, weight: torch.Tensor, rows: torch.Tensor) -> torch.Tensor:
@@ -1287,24 +1435,15 @@ class _LexEmbedFn(torch.autograd.Function):
             and (st.grad_buf.device == dout.device)
         ):
             if n > 0:
-                accum_existing = st.bwd_calls > 0
                 sorted_packed = torch.msort(pack_buf)
-                block_d, num_warps = _bwd_tile_cfg(d)
-                group_n = 32
-                grid = (triton.cdiv(n, group_n), triton.cdiv(d, block_d))
-                _lex_sorted_scatter_bwd_kernel[grid](
+                _run_sorted_scatter_bwd(
                     sorted_packed,
                     dout,
                     st.grad_buf,
                     n,
                     d,
-                    dout.stride(0),
-                    st.grad_buf.stride(0),
-                    IS_PACK32=ctx.is_pack32,
-                    GROUP_N=group_n,
-                    BLOCK_D=block_d,
-                    ACCUM_EXISTING=accum_existing,
-                    num_warps=num_warps,
+                    ctx.is_pack32,
+                    st.bwd_calls > 0,
                 )
                 st.bwd_calls += 1
             if st.finalize_next_bwd or (st.target_bwd_calls > 0 and st.bwd_calls >= st.target_bwd_calls):
@@ -1316,22 +1455,14 @@ class _LexEmbedFn(torch.autograd.Function):
         dweight = torch.zeros((v, d), dtype=torch.float32, device=dout.device)
         if n > 0:
             sorted_packed = torch.msort(pack_buf)
-            block_d, num_warps = _bwd_tile_cfg(d)
-            group_n = 32
-            grid = (triton.cdiv(n, group_n), triton.cdiv(d, block_d))
-            _lex_sorted_scatter_bwd_kernel[grid](
+            _run_sorted_scatter_bwd(
                 sorted_packed,
                 dout,
                 dweight,
                 n,
                 d,
-                dout.stride(0),
-                dweight.stride(0),
-                IS_PACK32=ctx.is_pack32,
-                GROUP_N=group_n,
-                BLOCK_D=block_d,
-                ACCUM_EXISTING=False,
-                num_warps=num_warps,
+                ctx.is_pack32,
+                False,
             )
             scatter_surface_grad_(dweight, rows_dev)
 
