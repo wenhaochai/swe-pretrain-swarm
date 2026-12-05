@@ -1,6 +1,0 @@
-{
-  "status": "job 24 (8xH100, sha a62bd6ba, seed 0, judge ok=True): all-3-shape 200-step ABBA (g1 vs all three A1 kernels). 130M 1.0418 times faster (193.75 vs 201.85 ms/step; step-1 0, max 0.0109, final 0.0024 = PASS). 300M 1.0318x (329.70 vs 340.18; step-1 1.9e-5, max 0.093, final 0.022; g1 self pair max 0.291 / final 0.068). 520M 1.0376x (1784.24 vs 1851.34; step-1 0, max 0.190, final 0.017; g1 self pair max 0.134 / final 0.015). Checkpoint keys unchanged (290).",
-  "closest": "sr-72/a1-all3 (job 23: 1.0399 / 1.029 / 1.0348x with dq _dq_a1_l0a0s64d1)",
-  "new": "dq pick _dq_a2_i1q1p0d1 (sr72_attn_dq64._bwd_dq_kernel_a2: DSB dq + sr-08 fwd latency hiding: interior tiles skip the mask, qk async under the bias read, dq async over the dr operand load) 1.65 ms vs a1 DSB 1.69 ms vs gl2 1.78 ms (130M, N=65536, w=1024). a2 1000 1.66, 0100 1.67, 1100 1.65, 1010 1.70, 1011 1.69. WS dq (sr72_attn_dqws.py) rejected: its child probe failed and the harness cleared the probe's log line; exp_dq3 (job 25) carries the diagnosis.",
-  "notes": "Exact math (no FP8/TF32/approx). Harness flags as in sr-72/a1-all3."
-}

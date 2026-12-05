@@ -523,29 +523,39 @@ def _dq_a2_cfg(cfg):
 _WS_PROBE = {}
 
 
-def _ws_probe_ok(dev):
-    """the WS dq's first launch on this GPU runs in a child process (sr72_dqws_probe.py) with a timeout: a deadlocked
-    mbarrier ring would hang this rank for good, a hung child is only killed"""
-    ok = _WS_PROBE.get(dev)
-    if ok is None:
+def _ws_probe(dev, shape):
+    """the WS dq's first launch per GPU and problem shape (H, KV, DR, REL, WINDOW) runs in a child process
+    (sr72_dqws_probe.py) with a timeout: a deadlocked mbarrier ring would hang this rank for good, a hung child is
+    only killed. -> (configs that matched the a1 dq, message). The message also goes into the candidate's exception
+    text, since the A/B harness clears _GL_REPORT (job 24 lost the probe line that way)"""
+    key = (dev,) + tuple(shape)
+    res = _WS_PROBE.get(key)
+    if res is None:
         import os
         import subprocess
         import sys
         if os.environ.get("SR72_WS_PROBE_CHILD") == "1":
-            ok, msg = True, "child"
+            res = (None, "child")
         else:
             here = os.path.dirname(os.path.abspath(__file__))
             try:
-                res = subprocess.run([sys.executable, os.path.join(here, "sr72_dqws_probe.py"), str(dev)], cwd=here,
+                out = subprocess.run([sys.executable, os.path.join(here, "sr72_dqws_probe.py"), str(dev)]
+                                     + [str(x) for x in shape], cwd=here,
                                      env=dict(os.environ, SR72_WS_PROBE_CHILD="1"), capture_output=True, text=True,
                                      timeout=InklingAttnFused.WS_PROBE_S)
-                ok = res.returncode == 0 and "WS_PROBE_OK" in res.stdout
-                msg = " ".join((res.stdout + res.stderr).split())[-400:]
-            except subprocess.TimeoutExpired:
-                ok, msg = False, f"timeout after {InklingAttnFused.WS_PROBE_S} s"
-        _gl_say(f"[gl] dq ws probe cuda:{dev}: {'ok' if ok else 'FAILED'} ({msg})")
-        _WS_PROBE[dev] = ok
-    return ok
+                ok = set()
+                for line in out.stdout.splitlines():
+                    if line.startswith("WS_CFG_OK "):
+                        ok.add(tuple(int(x) for x in line.split()[1:3]))
+                msg = f"rc={out.returncode} " + " ".join((out.stdout + out.stderr).split())[-400:]
+                res = (ok, msg)
+            except subprocess.TimeoutExpired as e:
+                part = e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+                res = (set(), f"timeout after {InklingAttnFused.WS_PROBE_S} s, last: " + " ".join(part.split())[-200:])
+        _gl_say(f"[gl] dq ws probe cuda:{dev} {shape}: ok={sorted(res[0]) if res[0] is not None else 'child'} "
+                f"({res[1]})")
+        _WS_PROBE[key] = res
+    return res
 
 
 def _dq_ws(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext, cfg=(2, 240)):
@@ -554,8 +564,13 @@ def _dq_ws(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window
     KV, DR = k.shape[1], r.shape[-1]
     BM, BN, _ = A.GL_TILE
     nst, cregs = cfg
-    if (H // KV) % 2 or rel_ext % 64 or (is_sliding and window % 64) or not _ws_probe_ok(q.device.index):
-        raise RuntimeError("ws dq: odd GQA, REL / window not a multiple of 64, or the probe failed")
+    if (H // KV) % 2:
+        raise RuntimeError(f"ws dq: odd GQA {H // KV}")
+    if rel_ext % 64 or (is_sliding and window % 64):
+        raise RuntimeError(f"ws dq: REL {rel_ext} / window {window} not a multiple of 64")
+    ok, msg = _ws_probe(q.device.index, (H, KV, DR, rel_ext, window))
+    if ok is not None and tuple(cfg) not in ok:
+        raise RuntimeError(f"ws dq probe: {msg[-180:]}")
     n_slots = 64
     kv_lo, _ = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
     dq, dr = torch.empty_like(q), torch.empty_like(r)
@@ -991,10 +1006,10 @@ class InklingAttnFused(torch.autograd.Function):
     # A1 dq candidates at head_dim 64, each (LIM, ASYNC, n_slots, DSB): _gl_pick checks and times them with the rest
     A1_DQ = ((0, 0, 64, 1),)    # None = off; the job 21/22 pick (DSB); the other configs never won
     # a2 (sr-08's fwd latency hiding in the dq): (IM, QOV, DPA, DQA) configs, all 0 spill offline; None = off
-    A2_DQ = ((1, 0, 0, 0), (0, 1, 0, 0), (1, 1, 0, 0), (1, 1, 0, 1), (1, 0, 1, 0), (1, 0, 1, 1))
+    A2_DQ = ((1, 0, 0, 0), (1, 1, 0, 0), (1, 1, 0, 1))  # job 24: 1.65-1.66 ms vs a1 1.69; 0100/1010/1011 never won
     # warp-specialized dq (NST, consumer regs), 0 spill offline; even GQA only (130M, 520M); None = off
     WS_DQ = ((2, 240), (3, 240))
-    WS_PROBE_S = 300    # timeout of the WS dq's probe child (compile + one checked launch)
+    WS_PROBE_S = 400    # timeout of the WS dq's probe child (compile + one checked launch)
     GL_DKV64 = True  # sr-45 [KERNEL][A1] Part B: sr45_attn_dkv64 dkv candidates at head_dim 64
     A1_FWD = True   # sr-08 [KERNEL][A1] Part C: HD=64 multi-head KV-sharing + async wgmma forward kernels
     A1_DKV = True   # sr-45 harness toggle (with GL_DKV64)
