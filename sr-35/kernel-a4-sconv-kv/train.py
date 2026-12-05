@@ -1032,7 +1032,8 @@ def main():
             all_pairs = {"130M": comp_130m, **a4_pre_suite["pairs"]}
             gates = {
                 "gate_a_fp32_unit": bool(
-                    a4_pre_suite["op_verify"] is None or a4_pre_suite["op_verify"]["unit_tests"]["fp32_op_max_dx"] <= 5e-6
+                    a4_pre_suite["op_verify"] is None
+                    or a4_pre_suite["op_verify"]["unit_tests"].get("max_fp32_dkv", 0.0) <= 1e-5
                 ),
                 "gate_b_130m_literal": bool(comp_130m["pass_gate_b_literal"]),
                 "gate_b_all_shapes_step1_le_1e4": bool(

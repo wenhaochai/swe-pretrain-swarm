@@ -840,8 +840,8 @@ def run_shape_abba(
         h_ref_im = model.hidden(ids_1d_chk, cu_chk, mx_chk)
         M.set_kv_sconv_mode(True)
         h_opt_im = model.hidden(ids_1d_chk, cu_chk, mx_chk)
-    ulp_ng = int((h_opt_ng.view(torch.int16).int() - h_ref_ng.view(torch.int16).int()).abs().max().item())
-    ulp_im = int((h_opt_im.view(torch.int16).int() - h_ref_im.view(torch.int16).int()).abs().max().item())
+    ulp_ng = sr35_static_sconv_kv.bf16_ulp_max(h_opt_ng, h_ref_ng)
+    ulp_im = sr35_static_sconv_kv.bf16_ulp_max(h_opt_im, h_ref_im)
     abs_ng = float((h_opt_ng.float() - h_ref_ng.float()).abs().max().item())
     abs_im = float((h_opt_im.float() - h_ref_im.float()).abs().max().item())
     h_chk_t = torch.tensor([float(max(ulp_ng, ulp_im)), max(abs_ng, abs_im)], dtype=torch.float64, device=device)
@@ -1158,19 +1158,22 @@ def run_pre_clock_suite(
 
     # 1a. Rank-0 FP32 + BF16 + inference_mode unit tests & 4-shape op + compiled `_sliding_attn_pre` microbench
     op_verify = None
-    op_err = [None]
+    op_msg = [None, None]
     if rank == 0:
         try:
             op_verify = sr35_sconv_kv_verify.run_smoke_checks(device, args.out, compile_pre=True, emit_atexit=False)
             emit_a4_kv("unit_tests", op_verify["unit_tests"], rank=0)
             emit_a4_kv("op_microbench", op_verify["bench"], rank=0)
+            op_msg[1] = op_verify["unit_tests"]
         except Exception as exc:
             traceback.print_exc()
-            op_err[0] = repr(exc)
+            op_msg[0] = repr(exc)
     if world > 1:
-        dist.broadcast_object_list(op_err, src=0)
-    if op_err[0] is not None:
-        raise RuntimeError(f"run_smoke_checks rank-0 failure: {op_err[0]}")
+        dist.broadcast_object_list(op_msg, src=0)
+    if op_msg[0] is not None:
+        raise RuntimeError(f"run_smoke_checks rank-0 failure: {op_msg[0]}")
+    if op_verify is None and op_msg[1] is not None:
+        op_verify = {"unit_tests": op_msg[1]}
 
     # 1b. 8-GPU DDP FP32 checkpoint keys & mid-run resume check (`Rule 12e`)
     ddp_res = run_ddp_ckpt_resume_check(device, rank, world)

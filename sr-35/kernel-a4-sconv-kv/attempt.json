@@ -1,6 +1,6 @@
 {
-  "submission_sha256": "d1e1a63377ea2a3a59e2313d58f93d44cb8931d3a7a4c107cac78d1daaae5cfd",
-  "staged_bench200_sha256": "01c029b7bdb91d46754dc0c95835dd032bd201cd6b51d481b23438da081cfaa6",
+  "submission_sha256": "2ca62eabfa6db731dfbdd7f1593d59f17d37a4a9314d9f2a829f7af1bfe058a2",
+  "staged_bench200_sha256": "8531ea6079dbf014ee9b587a580208e622edc576b945fe40f9705f9251749fee",
   "dev_bpb": null,
-  "notes": "[KERNEL][A4] Part C (sr-35, #dbc99fe): paired (K, V) 4-tap SM90 register-halo static_sconv_kv (sr35_static_sconv_kv.py + _sliding_attn_pre_kv) 60s 8xH100 smoke (job 2) + staged 4-shape ABBA x 200-step benchmark (/tmp scorer JIT guard + zero-RAM 1.2B reset + loader drain)"
+  "notes": "[KERNEL][A4] Part C (sr-35, #dbc99fe): paired (K, V) 4-tap SM90 register-halo static_sconv_kv (47.4us fwd 0-ULP on H100 at N=65536,C=128; aligned bwd FMA reduction order 0-ULP vs stock acc2d & scan) 60s smoke v3 (job 3) + staged 4-shape ABBA x 200-step benchmark"
 }

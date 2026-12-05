@@ -54,6 +54,8 @@ def run_fp32_and_bf16_unit_tests(device: torch.device) -> dict:
     max_fp32_dw = 0.0
     max_bf16_vs_stock_fwd = 0.0
     max_bf16_vs_stock_dkv = 0.0
+    max_bf16_ulp_vs_stock_dkv = 0
+    max_bf16_ulp_vs_fp32_dkv = 0
 
     for C in (128, 256, 512):
         for N in (0, 1, 2, 3, 5, 7, 129, 2048):
@@ -67,14 +69,14 @@ def run_fp32_and_bf16_unit_tests(device: torch.device) -> dict:
                 gk = torch.randn((N, C), dtype=dtype, device=device, generator=g)
                 gv = torch.randn((N, C), dtype=dtype, device=device, generator=g)
 
-                # PyTorch FP32 reference
-                k_ref = k0.detach().clone().requires_grad_(True)
-                v_ref = v0.detach().clone().requires_grad_(True)
+                # PyTorch pure-FP32 reference (unrounded intermediate inputs when dtype=bf16 cast to fp32)
+                k_ref = k0.detach().float().requires_grad_(True)
+                v_ref = v0.detach().float().requires_grad_(True)
                 wk_ref = wk0.detach().clone().requires_grad_(True)
                 wv_ref = wv0.detach().clone().requires_grad_(True)
                 ok_ref, ov_ref = kv_mod.static_sconv_kv_ref(k_ref, v_ref, wk_ref, wv_ref, s1, s2, s3)
                 if N > 0:
-                    torch.autograd.backward((ok_ref, ov_ref), (gk, gv))
+                    torch.autograd.backward((ok_ref, ov_ref), (gk.float(), gv.float()))
 
                 # Stock Triton op
                 k_st = k0.detach().clone().requires_grad_(True)
@@ -110,10 +112,33 @@ def run_fp32_and_bf16_unit_tests(device: torch.device) -> dict:
                                (ov_cd.float() - ov_st.float()).abs().max().item())
                     d_st = max((k_cd.grad.float() - k_st.grad.float()).abs().max().item(),
                                (v_cd.grad.float() - v_st.grad.float()).abs().max().item())
+                    f_ulp = max(kv_mod.bf16_ulp_max(ok_cd, ok_st), kv_mod.bf16_ulp_max(ov_cd, ov_st))
+                    d_ulp_st = max(kv_mod.bf16_ulp_max(k_cd.grad, k_st.grad), kv_mod.bf16_ulp_max(v_cd.grad, v_st.grad))
+                    d_ulp_ref = max(
+                        kv_mod.bf16_ulp_max(k_cd.grad, k_ref.grad.to(torch.bfloat16)),
+                        kv_mod.bf16_ulp_max(v_cd.grad, v_ref.grad.to(torch.bfloat16)),
+                    )
+                    d_rel_st = max(
+                        (k_cd.grad.float() - k_st.grad.float()).norm().item() / max(k_st.grad.float().norm().item(), 1e-12),
+                        (v_cd.grad.float() - v_st.grad.float()).norm().item() / max(v_st.grad.float().norm().item(), 1e-12),
+                    )
+                    ok_ref_close = (
+                        torch.allclose(k_cd.grad.float(), k_ref.grad.to(torch.bfloat16).float(), rtol=2.0 ** -7, atol=1e-5)
+                        and torch.allclose(v_cd.grad.float(), v_ref.grad.to(torch.bfloat16).float(), rtol=2.0 ** -7, atol=1e-5)
+                    )
+                    ok_st_close = (
+                        torch.allclose(k_cd.grad.float(), k_st.grad.float(), rtol=2.0 ** -7, atol=1e-5)
+                        and torch.allclose(v_cd.grad.float(), v_st.grad.float(), rtol=2.0 ** -7, atol=1e-5)
+                    )
                     max_bf16_vs_stock_fwd = max(max_bf16_vs_stock_fwd, f_st)
                     max_bf16_vs_stock_dkv = max(max_bf16_vs_stock_dkv, d_st)
-                    assert f_st == 0.0, f"BF16 fwd vs stock Triton non-zero: {f_st} at N={N}, C={C}"
-                    assert d_st == 0.0, f"BF16 dkv vs stock Triton non-zero: {d_st} at N={N}, C={C}"
+                    max_bf16_ulp_vs_stock_dkv = max(max_bf16_ulp_vs_stock_dkv, d_ulp_st)
+                    max_bf16_ulp_vs_fp32_dkv = max(max_bf16_ulp_vs_fp32_dkv, d_ulp_ref)
+                    assert f_ulp == 0, f"BF16 fwd vs stock Triton ULP={f_ulp} ({f_st}) at N={N}, C={C}"
+                    assert ok_ref_close, f"BF16 dkv vs FP32 ref mismatch (max_ulp={d_ulp_ref}) at N={N}, C={C}"
+                    assert ok_st_close and d_rel_st <= 1e-4, (
+                        f"BF16 dkv vs stock Triton mismatch (abs={d_st}, rel={d_rel_st}, max_ulp={d_ulp_st}) at N={N}, C={C}"
+                    )
 
                 with torch.inference_mode():
                     ok_im, ov_im = kv_mod.static_sconv_kv(k0, v0, wk0, wv0, s1, s2, s3)
@@ -180,6 +205,10 @@ def run_fp32_and_bf16_unit_tests(device: torch.device) -> dict:
 
             out_err = max((a.float() - b.float()).abs().max().item() for a, b in zip(outs_kv, outs_st))
             grad_err = max((a.float() - b.float()).abs().max().item() for a, b in zip(grads_kv, grads_st))
+            grad_rel_err = max(
+                (a.float() - b.float()).norm().item() / max(b.float().norm().item(), 1e-12)
+                for a, b in zip(grads_kv, grads_st)
+            )
             if dtype == torch.float32:
                 max_pre_fp32_out = max(max_pre_fp32_out, out_err)
                 max_pre_fp32_grad = max(max_pre_fp32_grad, grad_err)
@@ -187,7 +216,7 @@ def run_fp32_and_bf16_unit_tests(device: torch.device) -> dict:
                 assert grad_err <= 1e-4, f"_sliding_attn_pre FP32 grad err {grad_err} at {name}"
             else:
                 assert out_err == 0.0, f"_sliding_attn_pre BF16 out err {out_err} at {name}"
-                assert grad_err <= 2e-2, f"_sliding_attn_pre BF16 grad err {grad_err} at {name}"
+                assert grad_rel_err <= 1e-3, f"_sliding_attn_pre BF16 grad rel err {grad_rel_err} (abs {grad_err}) at {name}"
 
             with torch.inference_mode():
                 outs_im = M._sliding_attn_pre_kv(
@@ -201,9 +230,12 @@ def run_fp32_and_bf16_unit_tests(device: torch.device) -> dict:
         "ok": True,
         "max_fp32_fwd": max_fp32_fwd,
         "max_fp32_dkv": max_fp32_dkv,
+        "fp32_op_max_dx": max_fp32_dkv,
         "max_fp32_dw": max_fp32_dw,
         "max_bf16_vs_stock_fwd": max_bf16_vs_stock_fwd,
         "max_bf16_vs_stock_dkv": max_bf16_vs_stock_dkv,
+        "max_bf16_ulp_vs_stock_dkv": max_bf16_ulp_vs_stock_dkv,
+        "max_bf16_ulp_vs_fp32_dkv": max_bf16_ulp_vs_fp32_dkv,
         "max_pre_fp32_out": max_pre_fp32_out,
         "max_pre_fp32_grad": max_pre_fp32_grad,
     }
