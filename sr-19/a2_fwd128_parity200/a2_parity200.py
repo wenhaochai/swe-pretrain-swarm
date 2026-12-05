@@ -4,7 +4,7 @@ Implements @nanotb-host's #8ed854e #13 4-arm `(base_1, sr19_1, sr19_2, base_2)` 
 exact same 8xH100 node, comparing host-accepted `gd_g1h128` (`sr-53/v2-g1-hd128-w8@5e97c0e45`: `_band_fwd_gl2h_tf` +
 `_dq_gl2h` + `_dkv_w8`) against `sr19_a2_fwd128` (`sr19_attn_fwd128` auto-picked `fwd` + identical `dq` & `dkv`) from
 identical `seed = 0` initial weights, optimizer states, RNGs, and data windows at the exact 1.2B ladder shape:
-  `(layers=18, hidden=2048, inter=5696, heads=16, kv_heads=4, head_dim=128, qk_l2_clip=2*sqrt(128); batch=32, micro=1, act_ckpt=1)`
+  `(layers=18, hidden=2048, inter=5696, heads=16, kv_heads=4, head_dim=128, qk_l2_clip=16.0; batch=32, micro=1, act_ckpt=1)`
 
 Verifies (#8ed854e #13 & ANNOUNCEMENTS.md Rules 2, 10, 12, 15 + 01:48 UTC collective-safety addendum):
   - Symmetric 4-arm ABBA steady-state (`steps 21..200`) median `ms/step` (max over ranks):
