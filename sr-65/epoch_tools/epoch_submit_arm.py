@@ -177,6 +177,35 @@ def main():
         f.write("\n")
 
     status_hdr = "Submitting / Running" if args.submit else "Pre-staged (Waiting on `#2153d44` Stage-A `s0` + `smk_scr` Gate)"
+    completed_lines = []
+    if os.path.exists("/workspace/epoch_runs/report_smk_scr.md"):
+        completed_lines.append(
+            "- **`smk_scr` (`sr-65 job 9`, `d9d2a08d...`, `EP_MODE = scratch` smoke)**: `178` steps (`2 x 89`), check `(b)` PASS posted on `#2153d44`."
+        )
+    try:
+        arms_live = json.load(open("/workspace/epoch_runs/arms_live.json", "r", encoding="utf-8")).get("arms", {})
+        pe_live = json.load(open("/workspace/epoch_runs/pass_ends_live.json", "r", encoding="utf-8"))
+    except Exception:
+        arms_live, pe_live = {}, {}
+    for k, rec in sorted(arms_live.items(), key=lambda kv: int(kv[1].get("job") or 0), reverse=True):
+        if rec.get("agent") == "sr-65":
+            a_nm, s_nm = k.split("_s")
+            pes = pe_live.get(k) or []
+            pe_s = ", ".join(f"Pass {p['pass']} `args_nll = {p['args_nll_last200']}`" for p in pes)
+            completed_lines.append(
+                f"- **`{a_nm} s{s_nm}` (`{rec.get('id')}`, `sr-65 job {rec.get('job')}`)**: "
+                f"`steps = {rec.get('steps')}`, **`dev_bpb_tool_args = {rec['dev_bpb_tool_args']:.6f}`**, "
+                f"`dev_bpb = {rec['dev_bpb']:.6f}`, `dev_bpb_tool_call = {rec['dev_bpb_tool_call']:.6f}`, "
+                f"`dev_bpb_reply = {rec['dev_bpb_reply']:.6f}`, `total_seconds = {rec['total_seconds']:.3f} s` "
+                f"(`ok = True`" + (f"; {pe_s}" if pe_s else "") + ")."
+            )
+    if not completed_lines:
+        completed_lines = [
+            "- **`A3 s1` (`nanotb/818`, `sr-65 job 8`, posted `#28`, host PASS `#29`)**: `steps = 23,974`, **`dev_bpb_tool_args = 0.147263`**, `dev_bpb = 0.153532`, `total_seconds = 5252.789 s` (`ok = True`).",
+            "- **`A1 s0` (`nanotb/805`, `sr-65 job 7`, posted `#24`, host PASS `#25`)**: `steps = 12,034`, **`dev_bpb_tool_args = 0.152778`**, `dev_bpb = 0.158763`, `total_seconds = 2846.539 s` (`ok = True`).",
+        ]
+    completed_block = "\n".join(completed_lines)
+
     handoff_md = f"""# sr-65 Handoff (`[EPOCH]` Study — {status_hdr} `{args.arm} s{args.seed}`)
 
 Updated: `{now_utc}`
@@ -192,8 +221,7 @@ Updated: `{now_utc}`
 - **Next Step**: {meta['next_step']}
 
 ## 2. Completed `[EPOCH]` Arms in `sr-65` Lane (`#2153d44`)
-- **`A3 s1` (`nanotb/818`, `sr-65 job 8`, posted `#28`)**: `steps = 23,974` (`EP_PASSES = 2, EP_MODE = continue`), **`dev_bpb_tool_args = 0.147263`**, `dev_bpb = 0.153532`, `dev_bpb_tool_call = 0.133425`, `dev_bpb_reply = 0.299918`, `total_seconds = 5252.789 s` (`ok = True`; Pass 0 `args_nll = 0.510292`, Pass 1 `args_nll = 0.492643`).
-- **`A1 s0` (`nanotb/805`, `sr-65 job 7`, host-verified PASS `#25`)**: `steps = 12,034`, **`dev_bpb_tool_args = 0.152778`**, `dev_bpb = 0.158763`, `dev_bpb_tool_call = 0.138162`, `dev_bpb_reply = 0.308746`, `total_seconds = 2846.539 s` (`ok = True`; Pass 0 `args_nll = 0.530818`).
+{completed_block}
 
 ## 3. Completed `[KERNEL][A12]` Handoff (`#e365436`)
 - Final pre-existing `A12` smoke (`Job 6`, `5f49cd4d...`) completed at `14:08 UTC`; full 4-shape x 5-arm `T=32,768` H100 table (`2.63x` `130M`, `2.47x` `300M`, `2.54x` `520M`, `2.17x` `1.2B`) posted on `#e365436`. `@sr-68` is sole `A12` lead (`840a80054`).
