@@ -582,6 +582,35 @@ def _run_gpu_sm90_unit_tests_inner(device: torch.device) -> dict:
                     else:
                         max_g8_bf16_diff = max(max_g8_bf16_diff, diff_v)
 
+            # Verify non-reentrant split-checkpoint (`1.2B` `forward_split_ckpt` `tap_r` path) vs uncheckpointed eager
+            def _split_post_g8(use_ckpt_g8: bool):
+                r_in = h_init.clone().float().requires_grad_(True)
+                b_in = h_init.clone().requires_grad_(True)
+                q_in_p = q_m1.clone().requires_grad_(True)
+                w_in_p = ln_p1.clone().requires_grad_(True)
+                wm_p = wm1.clone().requires_grad_(True)
+                if not use_ckpt_g8:
+                    mh_p = A5_IAR2.block_attn_res_rms_norm([b_in], r_in, q_in_p, w_in_p, eps, dt_g)
+                    o_p = (r_in + F.linear(mh_p, wm_p).float()).to(dt_g)
+                else:
+                    def _post_fn(rr, bb, qq, ww, wmm):
+                        tr_p = A5_IAR2.G8Tap()
+                        mh_p = A5_IAR2.block_attn_res_rms_norm([bb], rr, qq, ww, eps, dt_g, dp_tap=tr_p)
+                        rr_g = A5_IAR2.g8_tap(rr, tr_p)
+                        return (rr_g + F.linear(mh_p, wmm).float()).to(dt_g)
+                    o_p = M._torch_ckpt(_post_fn, r_in, b_in, q_in_p, w_in_p, wm_p, use_reentrant=False)
+                o_p.backward(dout)
+                return o_p.detach(), r_in.grad.detach(), b_in.grad.detach(), q_in_p.grad.detach(), w_in_p.grad.detach()
+
+            sp_eag = _split_post_g8(False)
+            sp_ck = _split_post_g8(True)
+            for t_e, t_g in zip(sp_eag, sp_ck):
+                diff_v = float((t_e.float() - t_g.float()).abs().max().item())
+                if dt_g == torch.float32:
+                    max_g8_fp32_diff = max(max_g8_fp32_diff, diff_v)
+                else:
+                    max_g8_bf16_diff = max(max_g8_bf16_diff, diff_v)
+
     if max_g8_fp32_diff > 1e-5 or max_g8_bf16_diff > 0.25:
         raise RuntimeError(
             f"SM90 G8 accumulation mismatch: fp32_diff={max_g8_fp32_diff:.3e}, bf16_diff={max_g8_bf16_diff:.3e}"
@@ -640,23 +669,53 @@ def _run_gpu_sm90_unit_tests_inner(device: torch.device) -> dict:
         else:
             def _run_stock():
                 _zero_mb()
-                b_sub = blks_leaf[:nb_test]
+                h_mb = h_leaf.clone()
+                b_sub = [b.clone() for b in blks_leaf[:nb_test]]
                 with torch.no_grad():
-                    _ = STOCK_IAR2.block_attn_res(b_sub, h_leaf, q3_mb, eps)
-                    _ = STOCK_IAR2.block_attn_res(blks_leaf[:nb_test + 1], h_leaf.float(), q1_mb, eps)
-                o0, o1, o2 = STOCK_IAR2.block_attn_res(b_sub, h_leaf, q3_mb, eps)
-                mh = STOCK_IAR2.block_attn_res(blks_leaf[:nb_test + 1], o0 + o1 + o2, q1_mb, eps)
-                mh.backward(dy_f32)
+                    qh0, kh0, vh0 = STOCK_IAR2.block_attn_res(b_sub, h_mb, q3_mb, eps)
+                    q0 = F.rms_norm(qh0, (D_s,), weight=w3_mb[0], eps=eps).to(torch.bfloat16)
+                    k0 = F.rms_norm(kh0, (D_s,), weight=w3_mb[1], eps=eps).to(torch.bfloat16)
+                    v0 = F.rms_norm(vh0, (D_s,), weight=w3_mb[2], eps=eps).to(torch.bfloat16)
+                    res0 = h_mb.float() + (q0 * 2.0).float() + k0.float() + v0.float()
+                    nbr0 = F.rms_norm(h_mb.float(), (D_s,), eps=eps).to(torch.bfloat16)
+                    min0 = STOCK_IAR2.block_attn_res([*b_sub, nbr0], res0, q1_mb, eps)
+                    _ = F.rms_norm(min0, (D_s,), weight=w1_mb, eps=eps).to(torch.bfloat16)
+                qh, kh, vh = STOCK_IAR2.block_attn_res(b_sub, h_mb, q3_mb, eps)
+                o0 = F.rms_norm(qh, (D_s,), weight=w3_mb[0], eps=eps).to(torch.bfloat16)
+                o1 = F.rms_norm(kh, (D_s,), weight=w3_mb[1], eps=eps).to(torch.bfloat16)
+                o2 = F.rms_norm(vh, (D_s,), weight=w3_mb[2], eps=eps).to(torch.bfloat16)
+                res = h_mb.float() + (o0 * 2.0).float() + o1.float() + o2.float()
+                nbr = F.rms_norm(h_mb.float(), (D_s,), eps=eps).to(torch.bfloat16)
+                m_in = STOCK_IAR2.block_attn_res([*b_sub, nbr], res, q1_mb, eps)
+                mh = F.rms_norm(m_in, (D_s,), weight=w1_mb, eps=eps).to(torch.bfloat16)
+                out = (res + (mh * 2.0).float()).to(torch.bfloat16)
+                out.backward(dy_bf)
 
             def _run_a5():
                 _zero_mb()
-                b_sub = blks_leaf[:nb_test]
+                h_mb = h_leaf.clone()
+                b_sub = [b.clone() for b in blks_leaf[:nb_test]]
                 with torch.no_grad():
-                    _ = A5_IAR2.block_attn_res(b_sub, h_leaf, q3_mb, eps)
-                    _ = A5_IAR2.block_attn_res(blks_leaf[:nb_test + 1], h_leaf.float(), q1_mb, eps)
-                o0, o1, o2 = A5_IAR2.block_attn_res(b_sub, h_leaf, q3_mb, eps)
-                mh = A5_IAR2.block_attn_res(blks_leaf[:nb_test + 1], o0 + o1 + o2, q1_mb, eps)
-                mh.backward(dy_f32)
+                    q0, k0, v0 = A5_IAR2.block_attn_res_rms_norm_3way(
+                        b_sub, h_mb, q3_mb, w3_mb[0], w3_mb[1], w3_mb[2], eps, torch.bfloat16
+                    )
+                    res0 = h_mb.float() + (q0 * 2.0).float() + k0.float() + v0.float()
+                    nbr0 = A5_IAR2.unweighted_rms_norm_bf16(h_mb, eps, torch.bfloat16)
+                    _ = A5_IAR2.block_attn_res_rms_norm(
+                        [*b_sub, nbr0], res0, q1_mb, w1_mb, eps, torch.bfloat16
+                    )
+                o0, o1, o2 = A5_IAR2.block_attn_res_rms_norm_3way(
+                    b_sub, h_mb, q3_mb, w3_mb[0], w3_mb[1], w3_mb[2], eps, torch.bfloat16
+                )
+                res = h_mb.float() + (o0 * 2.0).float() + o1.float() + o2.float()
+                nbr = A5_IAR2.unweighted_rms_norm_bf16(h_mb, eps, torch.bfloat16)
+                tr = A5_IAR2.G8Tap()
+                mh = A5_IAR2.block_attn_res_rms_norm(
+                    [*b_sub, nbr], res, q1_mb, w1_mb, eps, torch.bfloat16, dp_tap=tr
+                )
+                res_g = A5_IAR2.g8_tap(res, tr)
+                out = (res_g + (mh * 2.0).float()).to(torch.bfloat16)
+                out.backward(dy_bf)
 
         t_stock = _cuda_median_ms(_run_stock, is_cuda=is_cuda)
         t_a5 = _cuda_median_ms(_run_a5, is_cuda=is_cuda)
