@@ -288,7 +288,7 @@ def run_ladder_benchmarks_8gpu(
         B_rank = B // world
         n_micro = B_rank // micro
         N_micro = micro * T
-        qk_clip = 2.0 * math.sqrt(float(hd))
+        qk_clip = float(base_args.qk_l2_clip)
 
         s_args = argparse.Namespace(**vars(base_args))
         s_args.layers = L
