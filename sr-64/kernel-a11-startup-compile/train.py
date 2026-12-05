@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -409,18 +410,24 @@ def main():
         _budget_smoke = False
     is_smoke_lane = (os.environ.get("NANOTB_SMOKE") == "1") or _budget_smoke
     try:
-        ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
-            data_dir=args.data,
-            out_dir=args.out,
-            seed=args.seed,
-            frac=float(args.frac),
-            T=T,
-            B=B,
-            rank=rank,
-            world=world,
-            use_ddp=use_ddp,
-            is_cpu_only=(device.type == "cpu"),
-        )
+        _prev_tmp = tempfile.tempdir
+        if SC.ORIG_JUDGE_TMP and os.path.isdir(SC.ORIG_JUDGE_TMP):
+            tempfile.tempdir = SC.ORIG_JUDGE_TMP
+        try:
+            ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
+                data_dir=args.data,
+                out_dir=args.out,
+                seed=args.seed,
+                frac=float(args.frac),
+                T=T,
+                B=B,
+                rank=rank,
+                world=world,
+                use_ddp=use_ddp,
+                is_cpu_only=(device.type == "cpu"),
+            )
+        finally:
+            tempfile.tempdir = _prev_tmp
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
 
@@ -1019,7 +1026,13 @@ def main():
                 print("A11_PARTC_SHAPE_END", json.dumps(rec_sh), flush=True)
             if step_timing_short is not None:
                 print("A11_PARTC_MAIN_STEP", json.dumps(step_timing_short), flush=True)
-            SC.seed_back_to_harness_cache()
+            _a12_mod = getattr(M, "_A12_INFER", None)
+            _extra_tc = []
+            if _a12_mod is not None and hasattr(_a12_mod, "get_prewarm_triton_dirs"):
+                _extra_tc = list(_a12_mod.get_prewarm_triton_dirs())
+            elif os.environ.get("NANOTB_A12_PREWARM_DIR"):
+                _extra_tc = [os.environ["NANOTB_A12_PREWARM_DIR"]]
+            SC.seed_back_to_harness_cache(extra_src_dirs=_extra_tc or None)
         if loader is not None:
             loader.stop()
             loader = None

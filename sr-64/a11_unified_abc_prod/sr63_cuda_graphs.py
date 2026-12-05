@@ -366,10 +366,7 @@ class StaticTrunkMeta:
             _IAF._BOUNDS_CACHE.clear()
             _IAF._BOUNDS_OWNER = (ds_view, de_view, ds_view._version, de_view._version)
             _IAF._BOUNDS_CACHE.update(self.bounds_buffers)
-            if a3_far_inplace:
-                eff_mx = int(max_seqlen) if max_seqlen else int(pre.get("mx", 0))
-                far_or_fl = eff_mx if eff_mx > 0 else None
-            else:
+            if not a3_far_inplace:
                 rel_ext = int(pre["rel_ext"])
                 far_val = _A11_PIPE.build_far_index_from_meta(
                     pre["cu_u"],
@@ -379,7 +376,6 @@ class StaticTrunkMeta:
                     rel_ext=rel_ext,
                 )
                 _IAF._BOUNDS_CACHE[("far", rel_ext)] = far_val
-                far_or_fl = None
             return (
                 ds_view,
                 de_view,
@@ -389,7 +385,7 @@ class StaticTrunkMeta:
                 self.same3,
                 cu_seqlens,
                 None,
-                far_or_fl,
+                None,
             )
 
         k = int(cu_seqlens.numel())
@@ -413,13 +409,7 @@ class StaticTrunkMeta:
         _IAF._BOUNDS_CACHE.clear()
         _IAF._BOUNDS_OWNER = (ds_view, de_view, ds_view._version, de_view._version)
         _IAF._BOUNDS_CACHE.update(self.bounds_buffers)
-        if a3_far_inplace:
-            eff_mx = int(max_seqlen) if max_seqlen else (
-                int((cu_seqlens[1:] - cu_seqlens[:-1]).max().item()) if k >= 2 else self.N
-            )
-            far_or_fl = eff_mx if eff_mx > 0 else None
-        else:
-            far_or_fl = None
+        far_or_fl = int(max_seqlen) if (a3_far_inplace and max_seqlen) else None
         return (
             ds_view,
             de_view,
@@ -445,6 +435,20 @@ def _maybe_refresh_a6_mlp_cache(M_mod, model: nn.Module, is_cuda: bool) -> None:
         and not torch.is_inference_mode_enabled()
     ):
         _a6_mlp.refresh_model_mlp_cache(model)
+
+
+def _drain_a9_all_ag(opt) -> None:
+    """Drain all async Area A9 (`sr27_comm_ag` + `sr36_zero1_adam`) streams before CUDA Graph capture."""
+    if opt is None:
+        return
+    if hasattr(opt, "finish_async_ag"):
+        opt.finish_async_ag()
+    ag_eng = getattr(opt, "_ag_engine", None)
+    if ag_eng is not None and hasattr(ag_eng, "finish_all"):
+        ag_eng.finish_all()
+    z1 = getattr(opt, "zero1_adam", None)
+    if z1 is not None and hasattr(z1, "wait_all_gather"):
+        z1.wait_all_gather()
 
 
 def _maybe_wait_a9_trunk_ag(opt) -> None:
@@ -480,6 +484,15 @@ def _maybe_wait_a9_trunk_ag(opt) -> None:
     if getattr(ag_eng, "_deferred_a6_refresh", None) is not None:
         ag_eng._flush_deferred_a6_refresh()
     ag_eng._active_attn_first = False
+
+
+def _maybe_finish_a9_head_ag(opt) -> None:
+    """Wait any overlapped Area A9 `Head-Last` (`lm_head` AG + `DualSurface` fold) right before `run_hidden` returns."""
+    if opt is None:
+        return
+    ag_eng = getattr(opt, "_ag_engine", None)
+    if ag_eng is not None and hasattr(ag_eng, "has_pending") and ag_eng.has_pending():
+        ag_eng.finish_all()
 
 
 def _stem_forward(M_mod, model, ids: torch.Tensor, same1: torch.Tensor) -> torch.Tensor:
@@ -1046,6 +1059,8 @@ class GraphedTrunkEngine:
     def _sync_a5_g8_flag(self) -> None:
         if hasattr(self.M, "install_a10_g8_bridge") and callable(self.M.install_a10_g8_bridge):
             self.M.install_a10_g8_bridge()
+        if self.use_ckpt and hasattr(_ICKPT, "install_a10_g8_bridge") and callable(_ICKPT.install_a10_g8_bridge):
+            _ICKPT.install_a10_g8_bridge()
         if hasattr(self.M, "_G8_LIVE"):
             self.M._G8_LIVE = bool(
                 getattr(self.M, "G8_ACCUM", False)
@@ -1070,6 +1085,7 @@ class GraphedTrunkEngine:
         K = len(self.full_indices)
         if K == 0:
             (out_h,) = self.raw_callables[0](self._anchor, ids)
+            _maybe_finish_a9_head_ag(self.opt)
             return out_h
         outs = self.raw_callables[0](self._anchor, ids)
         all_nbs = list(outs[7:])
@@ -1080,6 +1096,7 @@ class GraphedTrunkEngine:
             outs = self.raw_callables[j + 1](attn_out, q_in, h, *all_nbs)
             if j + 1 < K:
                 all_nbs.extend(outs[7:])
+        _maybe_finish_a9_head_ag(self.opt)
         return outs[0]
 
     def capture(
@@ -1106,9 +1123,7 @@ class GraphedTrunkEngine:
         self.model.train()
 
         try:
-            if hasattr(self.opt, "finish_async_ag"):
-                self.opt.finish_async_ag()
-            _maybe_wait_a9_trunk_ag(self.opt)
+            _drain_a9_all_ag(self.opt)
             ag_eng = getattr(self.opt, "_ag_engine", None)
             if ag_eng is not None and hasattr(ag_eng, "_defer_mlp_ag"):
                 self._saved_ag_defer_mlp = bool(ag_eng._defer_mlp_ag)
@@ -1128,7 +1143,7 @@ class GraphedTrunkEngine:
             elif isinstance(sample_cu, tuple):
                 sample_mx = int(sample_cu[1])
                 sample_cu = sample_cu[0]
-            elif _is_a3_far_inplace():
+            elif _is_a3_far_inplace() and getattr(sample_cu, "_a11_preseed", None) is None:
                 sample_mx = int((sample_cu[1:] - sample_cu[:-1]).max().item()) if int(sample_cu.numel()) > 1 else self.captured_N
 
             # 1. Capture `meta_prep_graph` and seed static bounds cache for segment capture
@@ -1149,8 +1164,15 @@ class GraphedTrunkEngine:
             static_ids = sample_ids_1d.detach().clone()
             K = len(self.full_indices)
             self.segments = []
+            has_sample_pre = (
+                _A11_PIPE is not None
+                and getattr(_A11_PIPE, "ENABLED", False)
+                and getattr(sample_cu, "_a11_preseed", None) is not None
+            )
             probe_far_or_fl = (
-                (sample_mx if sample_mx > 0 else self.captured_N) if _is_a3_far_inplace() else None
+                int(sample_mx)
+                if (_is_a3_far_inplace() and not has_sample_pre and sample_mx > 0)
+                else None
             )
             meta_full_probe = (
                 self.meta_engine.doc_start.view(self.captured_N),
@@ -1452,10 +1474,12 @@ class GraphedTrunkEngine:
         try:
             _maybe_wait_a9_trunk_ag(self.opt)
             _maybe_refresh_a6_mlp_cache(self.M, self.model, ids.is_cuda or (self.device.type == "cpu"))
+            self._sync_a5_g8_flag()
             meta_full = self.meta_engine.refresh(cu_seqlens, prebuilt_meta=prebuilt_meta, max_seqlen=max_seqlen)
             K = len(self.full_indices)
             if K == 0:
                 (out_h,) = self.segments[0].wrapped_fn(self._anchor, ids)
+                _maybe_finish_a9_head_ag(self.opt)
                 return out_h
             outs = self.segments[0].wrapped_fn(self._anchor, ids)
             all_nbs = list(outs[7:])
@@ -1466,6 +1490,7 @@ class GraphedTrunkEngine:
                 outs = self.segments[j + 1].wrapped_fn(attn_out, q_in, h, *all_nbs)
                 if j + 1 < K:
                     all_nbs.extend(outs[7:])
+            _maybe_finish_a9_head_ag(self.opt)
             return outs[0]
         except Exception:
             self.in_flight = False

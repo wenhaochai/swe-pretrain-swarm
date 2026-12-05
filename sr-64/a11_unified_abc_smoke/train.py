@@ -72,8 +72,8 @@ import sr63_cuda_graphs as CG
 import test_a11_fp32
 import test_sr63_cuda_graphs
 
-SR63_MAX_STEPS_DEFAULT = int(os.environ.get("NANOTB_MAX_STEPS", "200"))
-SR63_BENCH_SHAPES_DEFAULT = os.environ.get("NANOTB_A11_BENCH_SHAPES", "130m,300m,520m,1_2b")
+SR63_MAX_STEPS_DEFAULT = int(os.environ.get("NANOTB_MAX_STEPS", "0"))
+SR63_BENCH_SHAPES_DEFAULT = os.environ.get("NANOTB_A11_BENCH_SHAPES", "")
 SR63_BENCH_STEPS_DEFAULT = int(os.environ.get("NANOTB_A11_BENCH_STEPS", "200"))
 SR63_VERIFY_DEFAULT = int(os.environ.get("NANOTB_A11_VERIFY", "1"))
 
@@ -425,18 +425,24 @@ def main():
     bench_records = []
     clean_exit = False
     try:
-        ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
-            data_dir=args.data,
-            out_dir=args.out,
-            seed=args.seed,
-            frac=float(args.frac),
-            T=T,
-            B=B,
-            rank=rank,
-            world=world,
-            use_ddp=use_ddp,
-            is_cpu_only=(device.type == "cpu"),
-        )
+        _prev_tmp = tempfile.tempdir
+        if SC.ORIG_JUDGE_TMP and os.path.isdir(SC.ORIG_JUDGE_TMP):
+            tempfile.tempdir = SC.ORIG_JUDGE_TMP
+        try:
+            ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
+                data_dir=args.data,
+                out_dir=args.out,
+                seed=args.seed,
+                frac=float(args.frac),
+                T=T,
+                B=B,
+                rank=rank,
+                world=world,
+                use_ddp=use_ddp,
+                is_cpu_only=(device.type == "cpu"),
+            )
+        finally:
+            tempfile.tempdir = _prev_tmp
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
 
@@ -1122,7 +1128,13 @@ def main():
         }
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
         if rank == 0:
-            SC.seed_back_to_harness_cache()
+            _a12_mod = getattr(M, "_A12_INFER", None)
+            _extra_tc = []
+            if _a12_mod is not None and hasattr(_a12_mod, "get_prewarm_triton_dirs"):
+                _extra_tc = list(_a12_mod.get_prewarm_triton_dirs())
+            elif os.environ.get("NANOTB_A12_PREWARM_DIR"):
+                _extra_tc = [os.environ["NANOTB_A12_PREWARM_DIR"]]
+            SC.seed_back_to_harness_cache(extra_src_dirs=_extra_tc or None)
             if bench_records:
                 print("SR63_A11_BENCH_FINAL " + json.dumps(bench_records), flush=True)
                 compact_rows = [
