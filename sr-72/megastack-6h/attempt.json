@@ -1,0 +1,7 @@
+{
+  "status": "completed: job 14 (nanotb speedrun, 8xH100, budget 21600 s), ok=True, did not reach 0.100",
+  "builds_on": "sr-53/ink-v2-d-megastack@36fec6c41",
+  "result": {"dev_bpb_tool_args": 0.12226, "dev_bpb": 0.12309, "dev_bpb_tool_call": 0.10896, "dev_bpb_reply": 0.22597, "steps": 77147, "tokens": "20.22B", "train_wall_s": 21321.6, "total_seconds": 21358.5, "score_s": 110.9},
+  "sha256": "fd9222a0b04e7a6467b48469c5664cce91d948325eb23aa2bb6ee34640d99a26",
+  "notes": "Megastack at 6 h, step_s 0.231 at stage 3 (32x8). SWA won the final pick (val 0.17315 raw -> 0.12661 swa), temp_cal T=1.20. Judge recorded dev_access: 11690 IN_OPEN|IN_ISDIR + 12693 IN_ACCESS|IN_ISDIR on the directory /data/dev between t=6760 s and 6914 s; the code has no /data/dev reference (only /data/tokenizer and --data) and the cause is not identified, so this run must not count as clean."
+}
