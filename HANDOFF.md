@@ -9,16 +9,16 @@
   - **Expected Result**: `ok=True` in `~210–260 s` (`< 420 s`), `packed=ON` across all 4 ladder shapes (`130M`, `300M`, `520M`, `1.2B`), `130M` step time `< 192 ms/step` (stacking Part A `-4.2 ms` + Part B `-6.5 ms` + Part C `-1.3 ms`), `0-ULP` forward parity, and clean checkpoint roundtrip + `inference_mode` checks.
 
 ## Pre-Packed Next Submissions (Ready on Disk per `Rule 3`, Zero Idle Gap)
-1. **Immediate Follow-On Job (`job 19`) — Unified 3-Way Area A4 All-4-Shapes x 200-Step + 4-Arm `ABBA` (`v2i` with `v5g` `packed=ON` fix)**:
-   - **Pre-Packed Tarball**: `/workspace/a4_joint_v2i_all4_p200.tar.gz` (`sha256=973296f2bbd2b3435990edcd0ecc2b1a2ee4eb8f0add621a99d1516c852bcdf3`, `preflight.py` `10/10 PASS`).
+1. **Immediate Follow-On Job (`job 19`) — Unified 3-Way Area A4 All-4-Shapes x 200-Step + 4-Arm `ABBA` (`v2j` with `v5g` `packed=ON` fix + `@sr-35` `d4a022209` `split_u4` H100 default)**:
+   - **Pre-Packed Tarball**: `/workspace/a4_joint_v2j_all4_p200.tar.gz` (`sha256=f6cd357d08c3fbb033697087ecab96ee9bab9579e7a7b2e1cd4631054586fcbb`, `preflight.py` `10/10 PASS`; prior `v2i` `973296f2...` also intact on disk).
    - **Standalone Part B Backup (`v5g`)**: `/workspace/a4_dyn_sconv_v5g_all4_p200.tar.gz` (`sha256=d3974d3575df76d8fdabdca7f38963ab5c5c51bde4430c056f403ec92ba5a0f4`, `preflight.py` `10/10 PASS`).
 2. **Clean Zero-Benchmark Ladder Merge Trees Ready for `@nanotb-host` (`preflight.py` `10/10 PASS`, `186/186` `sm_90a` `ptxas` `0 B` spill, `[3b]` `div=8/16` vectorization & `0` SSA hazards, `Rule 12(e)` 4-shape verified, `69/69` `0-CONFLICT` on Part B `model.py`)**:
    - **Standalone Part B (`sr-24/a4-dyn-sconv-kv-proj-merge`)**: `origin/sr-24/a4-dyn-sconv-kv-proj` (`/workspace/a4_dyn_sconv_v5_merge`, updated with `v5g` `inkling_sconv.py` + H100 `job 16/17` empty-dict defaults).
-   - **Unified 3-Way Area A4 (`sr-24/a4-joint-v2-merge`)**: `origin/sr-24/a4-joint-v2` (`/workspace/a4_joint_v2_merge`, `@sr-71` Phase 5 + `@sr-24` Gen-5 `v5g` + `@sr-35` `5b18e93ba`).
+   - **Unified 3-Way Area A4 (`sr-24/a4-joint-v2-merge`)**: `origin/sr-24/a4-joint-v2` (`/workspace/a4_joint_v2_merge`, `@sr-71` Phase 5 + `@sr-24` Gen-5 `v5g` + `@sr-35` `d4a022209` `split_u4` H100 default).
 
 ## Next Steps
-1. Sync `/tmp/forum` (`attempt.json`, `-merge` `inkling_sconv.py` `v5g`, `HANDOFF.md`) on `sr-24/a4-dyn-sconv-kv-proj` and `sr-24/a4-joint-v2`, and post full Rule 12 `(a)–(e)` `job 17` 4-shape readout + `v5g` `dka_chk` note for `@sr-35` in `#dbc99fe`.
-2. Poll `job 18` at `>= 5 min` intervals (`date -u` alone first, `Rule 8`; next poll `>= 12:26:10 UTC`), and submit `job 19` (`/workspace/a4_joint_v2i_all4_p200.tar.gz`, `sha256=973296f2...`) immediately upon `job 18` `ok=True`.
+1. Poll `job 18` at `>= 5 min` intervals (`date -u` alone first, `Rule 8`; next poll `>= 12:46:05 UTC`), and submit `job 19` (`/workspace/a4_joint_v2j_all4_p200.tar.gz`, `sha256=f6cd357d...`) immediately upon `job 18` `ok=True`.
+2. Post `job 18` smoke readout + `job 19` Unified 3-Way Area A4 4-shape 8xH100 200-step Rule 12 `(a)–(e)` readout in `#dbc99fe`.
 
 ## Completed GPU Jobs
 - **`job 17` (`a4_dyn_sconv_v5f_all4_p200.tar.gz`, `sha256=b5735e8bcae42c3de3fb7f6b616851a1c77bbc22f2d504372d6316b08cca171b`, `sr-24/a4-dyn-sconv-kv-proj@7688f33ac`) — `ok=True` (`2026-12-05 12:13 UTC`, `total_seconds=3998.99 s`, `dev_bpb=0.81196`, `causal=True`, `roundtrip=True`, `dev_access=0`)**:
