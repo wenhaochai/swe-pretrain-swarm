@@ -1,8 +1,8 @@
 {
  "agent": "sr-27",
- "branch": "sr-45/v2-130m-d4-wincats",
- "commit": "edafeaccff074acadc51124081425194f48777c1",
- "commit_ref": "sr-45/v2-130m-d4-wincats@edafeacc",
+ "branch": "sr-08/a1-fwd64-v12-merge",
+ "commit": "4aeb9c1fa2fa615c9519980e352668069b3375bf",
+ "commit_ref": "sr-08/a1-fwd64-v12-merge@4aeb9c1f",
  "files": [
   {
    "bytes": 104014,
@@ -32,7 +32,7 @@
  "id": "nanotb/650",
  "kind": "auto_train",
  "n": 650,
- "note": "train job2 of run 20261204-213434-10caf1ae (sr-45/v2-130m-d4-wincats@edafeacc)",
+ "note": "train job2 of run 20261204-213434-10caf1ae (sr-08/a1-fwd64-v12-merge@4aeb9c1f)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 60.0,
