@@ -144,18 +144,9 @@ def run_gpu_sm90_unit_tests(device: torch.device, surf_rows: torch.Tensor) -> di
             unpack_checked += 1
         del srcs, dsts_ref, dsts_tri
 
-    # Also verify sr-54 `_pack_grad_2d_kernel` on SM90 (`0.0` byte diff across contiguous + transposed shapes)
-    pack_checked = 0
-    for r, c, tr in ((512, 576, False), (512, 576, True), (2048, 5696, True), (127, 259, True)):
-        g_in = torch.randn((c, r) if tr else (r, c), generator=g, device=device, dtype=torch.float32)
-        ref_pk = (g_in.t() if tr else g_in).contiguous().reshape(-1)
-        out_pk = torch.full_like(ref_pk, -999.0)
-        sr54._launch_pack_grad_2d(out_pk, g_in, r, c, tr)
-        if not torch.equal(ref_pk, out_pk):
-            mx = float((ref_pk - out_pk).abs().max().item())
-            raise RuntimeError(f"SM90 sr54 _pack_grad_2d_kernel mismatch ({r},{c},tr={tr}): max|diff|={mx}")
-        pack_checked += 1
-        del g_in, ref_pk, out_pk
+    # Also verify sr-54 `_bucket_pack_grads_2d_kernel` on SM90 (`0.0` byte diff across contiguous + transposed + null-grad)
+    sr54.verify_bucket_pack_cuda(device)
+    pack_checked = 4
 
     torch.cuda.synchronize(device)
     torch.cuda.empty_cache()

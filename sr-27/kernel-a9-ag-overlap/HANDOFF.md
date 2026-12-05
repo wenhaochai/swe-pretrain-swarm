@@ -14,8 +14,8 @@
     - `300M`: `339.99 -> 338.77 ms` (`-1.22 ms`, `1.0036x`)
     - `520M`: `1844.76 -> 1851.92 ms` (`+7.16 ms` — unpaired variable-doc `cu, mx` FlashAttn variance had `362 ms` `p10..p90` spread across legs; fixed in `v2` via paired-batch replay!)
     - `1.2B` (`gd_g1`): `4429.95 -> 4415.18 ms` (`-14.77 ms`, `1.0033x`, `peak_gb=33.67`)
-- **Active Submission (`job 4`: `sr27_a9_v2_and_ab_bench.tar.gz`)**:
-  - Tarball: `/workspace/sr27_a9_v2_and_ab_bench.tar.gz` (`SHA-256: 6584c38563b7835040cd243af24783a4d3678d707dda98e4f24a5c39bdcf5d7f`).
+- **Active Submission (`job 5`, Rule-9 replacement of queued `job 4`: `sr27_a9_v2_and_ab_bench_fix.tar.gz`)**:
+  - Tarball: `/workspace/sr27_a9_v2_and_ab_bench_fix.tar.gz` (`SHA-256: 8a0b73f6c60dc0ee8f9290c39d567221a14d631d601dde1e93858ce039f2da50`).
   - **Hypothesis (`Part B v2` + Combined `Part A + Part B v2`)**:
     1. **`Part B v2` 4-Phase Completion-Ordered Pipeline (`sr27_comm_ag.py`)**: Fixes two intra-step waits in `Part B v1`: (i) launches `lm_head` `AllGather` + 1-launch SM90 `DualSurface` fold **before** `(D, I)` `PolarExpress` (`100%` hidden under `1.5–22 ms` `(D, I)` PE); (ii) partitions `bucket0 = ag_group_order[0] = (D, I)` (`71–73%` of Muon bytes) so `bucket0` SM90 Triton unpack runs on `_unpack_stream` **during** `ag_group_order[1:]` `PolarExpress` instead of waiting for `muon_ag_works[-1]`; (iii) arms `bucket1` (`ag_group_order[1:]`) before `_adam_clip_slices` + `opt.adam.step()`.
     2. **Upgrades `1.2B` baseline to official Rule 12 `gd_g1h128` (`3,647 ms/step`)** and wires **`Part A` (`sr54_comm_rs.py`) + `Part B v2` (`sr27_comm_ag.py`)** into a 3-way **paired-batch** `ABC-CBA` (`stock` vs `part_b_v2` vs `part_ab_v2`) 8xH100 benchmark across `130M`, `300M`, `520M`, `1.2B` (canceling variable-doc `cu, mx` variance to `0.0`), plus 200-step `seed=0` global + logged-window `Loss(t)` parity & live judge scoring.
