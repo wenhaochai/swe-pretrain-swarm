@@ -13,13 +13,15 @@ All four ladder shapes (`130M`, `300M`, `520M`, `1.2B`, `qk_l2_clip = 16.0`), ex
 
 ## 2. Phase-2 Cross-Area Wiring (`A1–A12`)
 
-- **`A1–A6` & `A10` & `A12`**: Zero overlapping files (`model.hidden()` / `inkling_ckpt` / `model.py` untouched). Keep `CUDA_CACHE_PATH` on node-local `/tmp` for NVRTC while sharing `TRITON_CACHE_DIR` across ranks.
-- **`A8` (`sr-50/kernel-a8-unified`)**:
+- **`A1–A6` & `A12`**: Zero overlapping files (`model.hidden()` / `model.py` untouched; verified `0.0` causal & `grad_modes` diff across all 4 ladder shapes `V=32,768` composed with `sr-65/a12-w3-prod@ea28a69c5`, which also inherits SM90 Gen-5 `LEX.embed` / `LEX.compose_vocab` inside `inference_mode`). Keep `CUDA_CACHE_PATH` on node-local `/tmp` for NVRTC while sharing `TRITON_CACHE_DIR` across ranks.
+- **`A10` (`sr-42` / `sr-43` / `sr-59` Wave-3 `sac_mm` / `sac_full`)**: Zero overlapping files (`inkling_ckpt.py` untouched). `MK.FusedMTPAdamW.__init__` eagerly pre-allocates `exp_avg_flat`, `exp_avg_sq_flat`, and the dual-horizon BF16 caches before step 1 — eliminating the `+0.72..0.96 GiB` lazy step-1 `mtp_opt` HBM jump during `A10` pre-step-1 HBM probing — while `A7` reduces `1.2B` peak HBM by `-550+ MiB` (`alloc_wgrad=False` on `FusedBatchedMTPDenseBF16CE` + single-alloc `MTPForkGather`).
+- **`A8` (`sr-50/kernel-a8-unified`) — verified `0.0` 2-rank DDP parity (`embed`, `P_sh`, `mtp`)**:
   - Pass `gW_full_or_pad=ce_ws.gW_fp32_pad, head_works_list=head_works, mtp_active=False` to `opt.begin_backward_overlap(...)` (since `FusedDenseBF16CE.forward` accumulates multi-micro `gW` inside `ce_ws.gW_fp32_pad` and launches `head_works` before `tot_m.backward()`).
+  - When `LEX.begin_step_embed_grad(model.embed.weight, model.surface_rows)` is active across microbatches, `_LexEmbedFn.backward` scatters directly into `opt._adam_flat_views[0]` and returns `(None, None, None)` so `scatter_surface_grad_` runs once inside `LEX.finish_step_embed_grad()`. Immediately after `LEX.finish_step_embed_grad()` (or automatically inside `A8.finish_step()`'s `_drain_unlaunched_hooks_before_finish`), call `if getattr(opt, "_a8_overlap", None) is not None and opt._a8_overlap.enabled: opt._a8_overlap._on_emb_param(model.embed.weight, opt._adam_flat_views[0])` to launch `adam_stream` (`all_reduce` + AdamW) before `opt.step(...)`.
   - Route MTP gradient reduction via `comm_pack=(mtp_flat_buf, mtp_works, getattr(opt, "pg_ctrl", None) or getattr(getattr(opt, "_a8_overlap", None), "adam_pg", None))` and step MTP via `fused_mtp_opt.clip_and_step(mtp_lr_cur, zero_grad_after_step=True)` (initializing `fused_mtp_opt = MK.FusedMTPAdamW(mtp_mod, mtp_params, mtp_flat_buf, mtp_opt)`).
-- **`A9` (`sr-27/kernel-a9-ag-overlap`)**:
-  - `comm_pack` automatically routes async `dist.all_reduce(mtp_flat_buf, AVG)` onto `getattr(opt, "pg_ctrl", None)` during `model.hidden.backward()` (`aux_ar_buf=None`).
-  - Sample `W_det = opt.head_act.detach()` after `model.hidden()` to synchronize cleanly with `Part B` `Head-Last` `all_gather`.
+- **`A9` (`sr-27/kernel-a9-ag-overlap`) — verified `0.0` 2-rank DDP parity (`embed`, `P_sh`, `mtp`)**:
+  - `comm_pack` automatically routes async `dist.all_reduce(mtp_flat_buf, AVG)` onto `getattr(opt, "pg_ctrl", None)` during `model.hidden.backward()`, so pass `aux_ar_buf=None` to `opt.step(...)`.
+  - `LEX.begin/finish_step_embed_grad` composes seamlessly with `ZeRO1AdamController.launch_remaining_rs()` (`if not self._emb_rs_launched:`), and sampling `W_det = opt.head_act.detach()` after `model.hidden()` joins `Part B` `Head-Last` `all_gather`.
 - **`A11` (`sr-62` / `sr-63` / `sr-64`)**:
   - `StepMTPPrepWorkspace.prepare_step(...)` detects `ids_bl._a11_micro_cu_mx` and passes `(cu, mx)` (including `cu._a11_preseed`) through by object identity with `0` host syncs.
   - During `GraphedTrunkEngine` capture (`st.bwd_calls == 0`), `LEX.finish_step_embed_grad()` is an `O(1)` no-op.
