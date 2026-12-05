@@ -554,7 +554,9 @@ def _use_a5_split(M_mod, blk, hidden_states: torch.Tensor) -> bool:
     )
 
 
-_SAC_FULL_MODES = frozenset(("sac_full", "sac_fa", "sac_mm_ns", "sac_mm", "sac_post", "mlp_only"))
+_SAC_FULL_MODES = frozenset(
+    ("sac_full", "sac_fa", "sac_mm_ns", "sac_mm", "sac_post", "mlp_only", "sac_v2", "sac_v2_pre", "sac_v2_exact")
+)
 _SAC_MODE_ATTRS = ("MODE", "CKPT_MODE", "ckpt_mode", "_CKPT_MODE", "_ckpt_mode")
 
 
