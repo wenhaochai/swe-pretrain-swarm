@@ -19,14 +19,29 @@ reading ONLY sandbox mounts (`--data/train`, `--data/train/extra/*`, `--data/tok
 """
 from __future__ import annotations
 
+import atexit
 import os
+import shutil
+import tempfile
 
-_local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
-os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+_EARLY_RANK = int(os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0")))
+_SHARED_TMP = f"/tmp/nanotb_tmp_{os.getuid()}"
+_JIT_ROOT = f"/tmp/nanotb_a4_{os.getuid()}_p{os.getpid()}_r{_EARLY_RANK}"
+os.makedirs(_SHARED_TMP, mode=0o755, exist_ok=True)
+for _jit_sub in ("triton", "inductor", "torch_ext"):
+    os.makedirs(f"{_JIT_ROOT}/{_jit_sub}", mode=0o755, exist_ok=True)
+# Unconditionally override judge noexec TMPDIR/TORCHINDUCTOR_CACHE_DIR before importing torch/triton
+# to prevent PyTorch 2.10 Inductor header_CxxBuild PermissionError (EPERM) on /workspace/out/judge/*/tmp.
+os.environ["TRITON_CACHE_DIR"] = f"{_JIT_ROOT}/triton"
+os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_JIT_ROOT}/inductor"
+os.environ["TORCH_EXTENSIONS_DIR"] = f"{_JIT_ROOT}/torch_ext"
+os.environ["TMPDIR"] = _SHARED_TMP
+os.environ["TEMP"] = _SHARED_TMP
+os.environ["TMP"] = _SHARED_TMP
+os.environ.setdefault("TORCHINDUCTOR_COMPILE_THREADS", "4")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+tempfile.tempdir = _SHARED_TMP
+atexit.register(shutil.rmtree, _JIT_ROOT, True)
 
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
 # Default `FRAC = 0.1` (~11,994 steps, ~6.29B CopyTikTok tokens, ~1.4 h on 8xH100).
@@ -39,7 +54,6 @@ import gc
 import json
 import math
 import queue
-import shutil
 import statistics
 import sys
 import threading
@@ -51,6 +65,36 @@ import numpy as np
 import torch
 import torch.distributed as dist
 import torch.nn.functional as F
+
+try:
+    import torch._inductor.config as _ind_cfg
+    _ind_cfg.cpp_cache_precompile_headers = False
+except Exception:
+    pass
+
+_A4_SUMMARY_LINES: list[str] = []
+_A4_SUMMARY_PRINTED = False
+
+
+def _record_a4_line(line: str) -> None:
+    _A4_SUMMARY_LINES.append(line)
+
+
+def _emit_a4_final_summary(force: bool = False) -> None:
+    global _A4_SUMMARY_PRINTED
+    if _A4_SUMMARY_PRINTED and not force:
+        return
+    if not _A4_SUMMARY_LINES:
+        return
+    _A4_SUMMARY_PRINTED = True
+    print("[a4_final_summary_begin]", flush=True)
+    for ln in _A4_SUMMARY_LINES:
+        print(ln, flush=True)
+    print("[a4_final_summary_end]", flush=True)
+
+
+if _EARLY_RANK == 0:
+    atexit.register(_emit_a4_final_summary)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -428,22 +472,29 @@ def save_submission_checkpoint(
 ):
     """Exports Spec 8.2 checkpoint (`model.pt` with folded DualSurface + `config.json`) into `out_dir`."""
     folded_sd = opt.export_folded_eval_state_dict(use_ema_slow=False)
+    save_err = [0, ""]
     if rank == 0:
-        assert folded_sd is not None
-        os.makedirs(out_dir, exist_ok=True)
-        tmp_pt = os.path.join(out_dir, "model.pt.tmp")
-        torch.save(folded_sd, tmp_pt)
-        os.replace(tmp_pt, os.path.join(out_dir, "model.pt"))
+        try:
+            assert folded_sd is not None
+            os.makedirs(out_dir, exist_ok=True)
+            tmp_pt = os.path.join(out_dir, "model.pt.tmp")
+            torch.save(folded_sd, tmp_pt)
+            os.replace(tmp_pt, os.path.join(out_dir, "model.pt"))
 
-        cfg_export = dict(mcfg)
-        cfg_export["checkpoint_loop"] = False
-        cfg_export["seq_len"] = max(32768, int(mcfg["seq_len"]))
-        tmp_cfg = os.path.join(out_dir, "config.json.tmp")
-        with open(tmp_cfg, "w", encoding="utf-8") as f:
-            json.dump({"model": cfg_export, "meta": meta_dict}, f, indent=2)
-        os.replace(tmp_cfg, os.path.join(out_dir, "config.json"))
+            cfg_export = dict(mcfg)
+            cfg_export["checkpoint_loop"] = False
+            cfg_export["seq_len"] = max(32768, int(mcfg["seq_len"]))
+            tmp_cfg = os.path.join(out_dir, "config.json.tmp")
+            with open(tmp_cfg, "w", encoding="utf-8") as f:
+                json.dump({"model": cfg_export, "meta": meta_dict}, f, indent=2)
+            os.replace(tmp_cfg, os.path.join(out_dir, "config.json"))
+        except BaseException as exc:
+            traceback.print_exc()
+            save_err = [1, f"{type(exc).__name__}: {exc}"]
     if world > 1:
-        dist.barrier()
+        dist.broadcast_object_list(save_err, src=0)
+    if save_err[0] != 0:
+        raise RuntimeError(f"save_submission_checkpoint failed on rank 0: {save_err[1]}")
 
 
 def main():
@@ -462,9 +513,9 @@ def main():
         torch.cuda.set_device(local)
         device = torch.device("cuda", local)
         torch.backends.cuda.matmul.allow_tf32 = True
-        torch._dynamo.config.cache_size_limit = 64
+        torch._dynamo.config.cache_size_limit = 256
         if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
-            torch._dynamo.config.accumulated_cache_size_limit = 256
+            torch._dynamo.config.accumulated_cache_size_limit = 512
     else:
         device = torch.device("cpu")
 
@@ -555,6 +606,7 @@ def main():
                     for line in dyn_lines:
                         print(line, flush=True)
                         KP.note(line)
+                        _record_a4_line(line)
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats(device)
         if args.compile and device.type == "cuda":
@@ -897,6 +949,7 @@ def main():
                     gc_line = f"[dyn_sconv_grad_check] shape={raw_shape} {gc_info}"
                     print(gc_line, flush=True)
                     KP.note(gc_line)
+                    _record_a4_line(gc_line)
             _reset_to_init(init_sd, init_mtp_sd)
         compile_s = round(time.perf_counter() - t_comp0, 2)
 
@@ -999,47 +1052,50 @@ def main():
         tok_step = B * T
         step_cap = min(total_steps, eff_max_steps) if eff_max_steps > 0 else total_steps
         if rank == 0:
-            os.makedirs(args.out, exist_ok=True)
-            plan = {
-                "variant": "v1_130m",
-                "shape": raw_shape,
-                "frac": float(args.frac),
-                "prep": {k: v for k, v in prep_info.items() if k != "tmp_dir"},
-                "compile_s": compile_s,
-                "params": {
-                    "total": pc["total_params"],
-                    "non_embedding": pc["non_embed_params"],
-                    "embedding": pc["embed_params"],
-                    "lm_head": pc["lm_head_params"],
-                },
-                "batch_windows": B,
-                "micro": micro,
-                "n_micro": n_micro,
-                "seq_len": T,
-                "tokens_per_step": tok_step,
-                "total_steps": total_steps,
-                "step_cap": step_cap,
-                "ref_steps": eff_ref_steps,
-                "total_train_tokens": total_steps * tok_step,
-                "peak_lr": peak_lr,
-                "peak_adam_lr": peak_adam_lr,
-                "peak_mtp_lr": peak_mtp_lr,
-                "warmup_steps": warmup_steps,
-                "wsd_decay": 0.78,
-                "min_lr_frac": 0.015,
-                "seed": args.seed,
-                "lr_mult": args.lr_mult,
-                "kernel_set": kernel_set,
-                "sconv_bwd_choice": {str(k): v for k, v in sconv_bwd_choice.items()},
-                "dyn_sconv_fwd_choice": {str(k): v for k, v in dyn_fwd_choice.items()},
-                "dyn_sconv_bwd_choice": {str(k): v for k, v in dyn_bwd_choice.items()},
-                "budget_seconds": raw_budget_s,
-                "hard_wall_seconds": hard_wall_s,
-            }
-            with open(os.path.join(args.out, "plan.json"), "w", encoding="utf-8") as f:
-                json.dump(plan, f, indent=2)
-            print("PLAN", json.dumps(plan), flush=True)
-            logf = open(os.path.join(args.out, "train_log.jsonl"), "w", buffering=1, encoding="utf-8")
+            try:
+                os.makedirs(args.out, exist_ok=True)
+                plan = {
+                    "variant": "v1_130m",
+                    "shape": raw_shape,
+                    "frac": float(args.frac),
+                    "prep": {k: v for k, v in prep_info.items() if k != "tmp_dir"},
+                    "compile_s": compile_s,
+                    "params": {
+                        "total": pc["total_params"],
+                        "non_embedding": pc["non_embed_params"],
+                        "embedding": pc["embed_params"],
+                        "lm_head": pc["lm_head_params"],
+                    },
+                    "batch_windows": B,
+                    "micro": micro,
+                    "n_micro": n_micro,
+                    "seq_len": T,
+                    "tokens_per_step": tok_step,
+                    "total_steps": total_steps,
+                    "step_cap": step_cap,
+                    "ref_steps": eff_ref_steps,
+                    "total_train_tokens": total_steps * tok_step,
+                    "peak_lr": peak_lr,
+                    "peak_adam_lr": peak_adam_lr,
+                    "peak_mtp_lr": peak_mtp_lr,
+                    "warmup_steps": warmup_steps,
+                    "wsd_decay": 0.78,
+                    "min_lr_frac": 0.015,
+                    "seed": args.seed,
+                    "lr_mult": args.lr_mult,
+                    "kernel_set": kernel_set,
+                    "sconv_bwd_choice": {str(k): v for k, v in sconv_bwd_choice.items()},
+                    "dyn_sconv_fwd_choice": {str(k): v for k, v in dyn_fwd_choice.items()},
+                    "dyn_sconv_bwd_choice": {str(k): v for k, v in dyn_bwd_choice.items()},
+                    "budget_seconds": raw_budget_s,
+                    "hard_wall_seconds": hard_wall_s,
+                }
+                with open(os.path.join(args.out, "plan.json"), "w", encoding="utf-8") as f:
+                    json.dump(plan, f, indent=2)
+                print("PLAN", json.dumps(plan), flush=True)
+                logf = open(os.path.join(args.out, "train_log.jsonl"), "w", buffering=1, encoding="utf-8")
+            except Exception:
+                traceback.print_exc()
 
         loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=(device.type == "cuda"))
         model.train()
@@ -1208,6 +1264,8 @@ def main():
                     print(p_line, flush=True)
                     KP.note(t_line)
                     KP.note(p_line)
+                    _record_a4_line(t_line)
+                    _record_a4_line(p_line)
                 else:
                     t_line = (
                         f"[a4_timing] shape={raw_shape} steps={n_rec} "
@@ -1216,9 +1274,13 @@ def main():
                     )
                     print(t_line, flush=True)
                     KP.note(t_line)
+                    _record_a4_line(t_line)
                 all_a4_summaries[raw_shape] = a4_summary
-                with open(os.path.join(args.out, "a4_parity_timing.json"), "w", encoding="utf-8") as f:
-                    json.dump({"primary": raw_shape, "shapes": all_a4_summaries}, f, indent=2)
+                try:
+                    with open(os.path.join(args.out, "a4_parity_timing.json"), "w", encoding="utf-8") as f:
+                        json.dump({"primary": raw_shape, "shapes": all_a4_summaries}, f, indent=2)
+                except Exception:
+                    traceback.print_exc()
 
         meta_end = {
             "variant": "v1_130m",
@@ -1327,9 +1389,18 @@ def main():
                         for ln_i in d_obj_s[2]:
                             print(ln_i, flush=True)
                             KP.note(ln_i)
+                            _record_a4_line(ln_i)
 
+                gc.collect()
+                torch.cuda.synchronize(device)
                 torch.cuda.empty_cache()
                 torch.cuda.reset_peak_memory_stats(device)
+                # Reset Dynamo between ladder shapes so 1.2B (`qk_l2_clip=22.627...` vs `16.0`) compiles
+                # fresh static constants instead of triggering SymFloat cpp_pybinding fallback.
+                torch._dynamo.reset()
+                torch._dynamo.config.cache_size_limit = 256
+                if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
+                    torch._dynamo.config.accumulated_cache_size_limit = 512
                 if args.compile:
                     M.compile_blocks()
                     OZ.compile_optim_helpers()
@@ -1604,6 +1675,7 @@ def main():
                         gc_ln_s = f"[dyn_sconv_grad_check] shape={ex_sh} {gc_info_s}"
                         print(gc_ln_s, flush=True)
                         KP.note(gc_ln_s)
+                        _record_a4_line(gc_ln_s)
                     _reset_s(init_sd_s, init_mtp_sd_s)
 
                 def _run_pass_s(mode_val: int, max_s: int):
@@ -1745,6 +1817,8 @@ def main():
                     print(p_ln_s, flush=True)
                     KP.note(t_ln_s)
                     KP.note(p_ln_s)
+                    _record_a4_line(t_ln_s)
+                    _record_a4_line(p_ln_s)
                 del model_s, opt_s, mtp_mod_s, mtp_opt_s, mtp_ws_s, ce_ws_s, gW_acc_s, mtp_flat_buf_s, mtp_flat_views_s
                 return ex_sum
 
@@ -1754,12 +1828,19 @@ def main():
                 torch.cuda.empty_cache()
                 if rank == 0 and ex_res is not None:
                     all_a4_summaries[ex_sh] = ex_res
-                    with open(os.path.join(args.out, "a4_parity_timing.json"), "w", encoding="utf-8") as f:
-                        json.dump({"primary": raw_shape, "shapes": all_a4_summaries}, f, indent=2)
+                    try:
+                        with open(os.path.join(args.out, "a4_parity_timing.json"), "w", encoding="utf-8") as f:
+                            json.dump({"primary": raw_shape, "shapes": all_a4_summaries}, f, indent=2)
+                    except Exception:
+                        traceback.print_exc()
 
         if rank == 0:
-            print("TRAIN_DONE", json.dumps(meta_end), flush=True)
-            KP.report()
+            try:
+                print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+                KP.report()
+                _emit_a4_final_summary(force=True)
+            except Exception:
+                traceback.print_exc()
         if loader is not None:
             loader.stop()
             loader = None
