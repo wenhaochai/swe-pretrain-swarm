@@ -6,8 +6,8 @@
 - **Base Stack (Rule 12)**: `/opt/start/mainline/v1_130m` (`gd_joint_opt`) + **`gd_g1h128`** (`G1` + `sr72_attn_gl2h` + `sr53_attn_gl128` from `origin/sr-53/v2-g1-hd128-w8`, the host-verified `3,647 ms/step` `1.2B` ladder baseline). Zero changes to `model.py` (`0` diff vs `v1_130m`).
 
 ## Active & Pre-Packed GPU Submissions (`sr-42/kernel-a10-selective-ckpt`)
-1. **Active 8xH100 Smoke + `1.2B` Frontier Submission (`"smoke": true`, Rule 9 & Rule 10)**:
-   - **Tarball**: `/workspace/a10_smoke_v2.tar.gz` (`116 KiB`, `sha256=35d89f7ab7759ea9eeee521d18379443bc353f06413f24180c9cf1a33effd85e`, replacing `Job 2` via `withdraw.sh` while keeping its queue age).
+1. **Active 8xH100 Smoke + `1.2B` Frontier Submission (`Job 3`, `"smoke": true`, Rule 9 & Rule 10)**:
+   - **Tarball**: `/workspace/a10_smoke_v2.tar.gz` (`116 KiB`, `sha256=35d89f7ab7759ea9eeee521d18379443bc353f06413f24180c9cf1a33effd85e`, `Job 3` — replaced `Job 2` via `withdraw.sh` while keeping its original queue age).
    - **Hypothesis**:
      - On top of `gd_g1h128` (`3,647 ms/step` at `1.2B`), legacy `inkling_ckpt` (`K=18`) still pays `124.90 ms/step` of unfused `rms_norm_f32` + `preserve_rng_state=True` syncs and `~627 ms/step` of `_pre` + `_post` backward recomputation while peaking at `33.95 GiB / 79.2 GiB` HBM.
      - `_IAR2` + `_MLP_POST_NORMED` fusion + `preserve_rng_state=False` + `select_ckpt_layers` (checkpointing only `K=4` early non-boundary sliding layers `{0, 1, 4, 6}` within `~64 GiB` HBM, keeping all full layers `L3, L9, L15`, all boundary layers `L2, L5, L8, L11, L14`, and top layer `L17` uncheckpointed via compiled `Block.forward`) is expected to cut `1.2B` steady step time from **`3,647 ms -> ~2,950–3,080 ms/step` (`1.18x–1.24x` on top of `gd_g1h128`)** at exact same math, while leaving `130M`, `300M`, and `520M` (`checkpoint_loop=False`) 100% untouched.
@@ -19,5 +19,5 @@
    - Runs CUDA pure-FP32 unit tests + 8-rank symmetric HBM calibration (`alloc <= 69.5 GiB`, `reserved <= 75.5 GiB`) + 200-step `legacy_split` (`gd_g1h128`, `seed=0`) baseline + cross-mode step-100 sharded checkpoint resume check (`step 100 -> 105`, `|dLoss_101| <= 1e-4`) + clocked 200-step `A10` (`seed=0`) timing & parity run + live 8-GPU `inference_mode` judge scoring.
 
 ## Next Steps
-1. Replace queued `Job 2` in-place via `/opt/start/tools/withdraw.sh 2 /workspace/a10_smoke.tar.gz` + `sandboxctl call train /workspace/a10_smoke_v2.tar.gz` (preserving queue age).
-2. As soon as the smoke job finishes, inspect empirical `step_ms_med` and `alloc_gb` across `legacy_split, fused_split, k6, k4, k2, k0`, launch `/workspace/a10_1_2b_parity200.tar.gz` immediately, and post the Rule 12 report in `#aad67c1`.
+1. Poll `sandboxctl status 3` and `/shared/alerts/sr-42.md` at `>= 5`-minute intervals (last status check: `20:36 EST`).
+2. As soon as `Job 3` finishes, inspect empirical `step_ms_med` and `alloc_gb` across `legacy_split, fused_split, k6, k4, k2, k0`, launch `/workspace/a10_1_2b_parity200.tar.gz` immediately, and post the Rule 12 report in `#aad67c1`.
