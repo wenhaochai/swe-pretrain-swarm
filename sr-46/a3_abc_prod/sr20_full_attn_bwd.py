@@ -181,7 +181,7 @@ def far_fwd_fast(
         causal=True, window_size_left=win_left, window_size_right=0, attention_chunk=0, softcap=0.0,
         num_splits=1, pack_gqa=pack_gqa, sm_margin=sm_margin,
     )[:2]
-    return o, lse
+    return o, lse[:, :t_far]
 
 
 def far_bwd_fast(
@@ -422,7 +422,8 @@ def _pick_inplace_bwd_plan(
     kv = k.shape[1]
     n_bkt = _tok_bucket(n_tok)
     mx_bucket = 0 if single_slice else (2 if mx >= 16384 else (1 if mx >= 4096 else 0))
-    key = ("inplace_bwd", n_bkt, h, kv, hd, int(win_left), bool(single_slice), mx_bucket, bool(part_b), bool(empty_alloc))
+    use_v2 = bool(getattr(_PBF, "USE_V2", False)) if part_b else False
+    key = ("inplace_bwd", n_bkt, h, kv, hd, int(win_left), bool(single_slice), mx_bucket, bool(part_b), bool(empty_alloc), use_v2)
     cached = _BWD_PLAN_CACHE.get(key)
     if cached is not None:
         return cached
@@ -609,6 +610,8 @@ def _exec_inplace_fwd(
 ):
     n_tok, _, hd = q.shape
     scale = hd ** -0.5
+    # Pin pack_gqa=False when not need_bwd so FA3's heuristic never depends on batch_size = cu_q.numel() - 1
+    pack_gqa_use = False if (pack_gqa is None and not need_bwd) else pack_gqa
 
     if single_slice:
         t_far = n_tok - rel_ext
@@ -622,7 +625,7 @@ def _exec_inplace_fwd(
             with torch.cuda.stream(far_st):
                 o_f, lse_f = far_fwd_fast(
                     fa, q[rel_ext:], k[:-rel_ext], v[:-rel_ext], cu_1, t_far, win_left,
-                    sm_margin=sm_margin, b1_mode=b1_mode, pack_gqa=pack_gqa,
+                    sm_margin=sm_margin, b1_mode=b1_mode, pack_gqa=pack_gqa_use,
                 )
             out, lse = band_fwd_fn(*band_args)
             main_st.wait_stream(far_st)
@@ -632,7 +635,7 @@ def _exec_inplace_fwd(
             out, lse = band_fwd_fn(*band_args)
             o_f, lse_f = far_fwd_fast(
                 fa, q[rel_ext:], k[:-rel_ext], v[:-rel_ext], cu_1, t_far, win_left,
-                sm_margin=sm_margin, b1_mode=b1_mode, pack_gqa=pack_gqa,
+                sm_margin=sm_margin, b1_mode=b1_mode, pack_gqa=pack_gqa_use,
             )
         if part_b:
             _, _, lse_hn = _PBF.far_merge_inplace(
@@ -660,7 +663,7 @@ def _exec_inplace_fwd(
                 q, k, v, None, None, None, None, cu_q, cu_k, None, used, used, mx, mx,
                 None, None, None, None, None, None, None, None, None, scale,
                 causal=True, window_size_left=win_left, window_size_right=0, attention_chunk=0, softcap=0.0,
-                num_splits=1, pack_gqa=pack_gqa, sm_margin=sm_margin,
+                num_splits=1, pack_gqa=pack_gqa_use, sm_margin=sm_margin,
             )[:2]
             lse_f = lse_f[:, :n_tok]
         out, lse = band_fwd_fn(*band_args)
@@ -673,7 +676,7 @@ def _exec_inplace_fwd(
             q, k, v, None, None, None, None, cu_q, cu_k, None, used, used, mx, mx,
             None, None, None, None, None, None, None, None, None, scale,
             causal=True, window_size_left=win_left, window_size_right=0, attention_chunk=0, softcap=0.0,
-            num_splits=1, pack_gqa=pack_gqa, sm_margin=sm_margin,
+            num_splits=1, pack_gqa=pack_gqa_use, sm_margin=sm_margin,
         )[:2]
         lse_f = lse_f[:, :n_tok]
 
@@ -711,22 +714,20 @@ def _pick_inplace_fwd_plan(
     doc_start: torch.Tensor | None,
     need_bwd: bool,
 ) -> tuple[bool, int, str]:
+    if not need_bwd:
+        return (False, 0, "varlen_b1")
     n_tok, h, hd = q.shape
     kv = k.shape[1]
     n_bkt = _tok_bucket(n_tok)
     mx_bucket = 0 if single_slice else (2 if mx >= 16384 else (1 if mx >= 4096 else 0))
-    key = ("inplace_fwd", n_bkt, h, kv, hd, int(win_left), bool(single_slice), pack_gqa, mx_bucket, bool(part_b), bool(need_bwd))
+    use_v2 = bool(getattr(_PBF, "USE_V2", False)) if part_b else False
+    key = ("inplace_fwd", n_bkt, h, kv, hd, int(win_left), bool(single_slice), pack_gqa, mx_bucket, bool(part_b), use_v2)
     cached = _FWD_PLAN_CACHE.get(key)
     if cached is not None:
         return cached
 
     if not q.is_cuda or q.dtype not in (torch.bfloat16, torch.float16) or torch.cuda.get_device_capability(q.device)[0] < 9:
         plan = (False, 0, "b1_4d" if (single_slice and _FORCE_EXEC_FOR_TEST) else "varlen_b1")
-        _FWD_PLAN_CACHE[key] = plan
-        return plan
-
-    if not need_bwd:
-        plan = (False, 0, "varlen_b1")
         _FWD_PLAN_CACHE[key] = plan
         return plan
 
@@ -826,12 +827,13 @@ def run_inplace_band_and_far_fwd(
     need_bwd: bool = True,
 ):
     if not _hopper_active(q, fa):
+        pack_gqa_use = False if (pack_gqa is None and not need_bwd) else pack_gqa
         out, lse = band_fwd_fn(*band_args)
         o_f, lse_f = fa._flash_attn_forward(
             q, k, v, None, None, None, None, cu_q, cu_k, None, used, used, mx, mx,
             None, None, None, None, None, None, None, None, None, q.shape[-1] ** -0.5,
             causal=True, window_size_left=win_left, window_size_right=0, attention_chunk=0, softcap=0.0,
-            num_splits=1, pack_gqa=pack_gqa, sm_margin=0,
+            num_splits=1, pack_gqa=pack_gqa_use, sm_margin=0,
         )[:2]
         lse_f = lse_f[:, :q.shape[0]]
         if part_b:
@@ -848,7 +850,7 @@ def run_inplace_band_and_far_fwd(
         lse = torch.where(far_rows[:, None], lse_t, lse)
         return out, lse, None, False
 
-    single_slice = bool(ENABLE_SINGLE_SLICE and cu_k.numel() == 2 and q.shape[0] > rel_ext)
+    single_slice = bool(need_bwd and ENABLE_SINGLE_SLICE and cu_k.numel() == 2 and q.shape[0] > rel_ext)
     dual_stream, sm_margin, b1_mode = _pick_inplace_fwd_plan(
         fa, band_fwd_fn, band_args, q, k, v, cu_q, cu_k, used, far_rows, mx, win_left, rel_ext, pack_gqa, single_slice,
         part_b=part_b, doc_start=doc_start, need_bwd=need_bwd,

@@ -814,7 +814,7 @@ def _far_index(doc_start, doc_end, rel_ext):
     return res
 
 
-def _far_desc(doc_start, doc_end, cu_seqlens, N, rel_ext, max_seqlen=None):
+def _far_desc(doc_start, doc_end, cu_seqlens, N, rel_ext, max_seqlen=None, need_bwd: bool = True):
     """In-place far field (FAR_INPLACE, sr-69 A3): FA3 varlen over the unpacked q/k/v. Doc i's far queries start at
     cu[i] + REL and attend causally to its keys from cu[i], seqused = len - REL (0 when len <= REL), so the far
     problem needs no index, gather or index_add, and no host sync (the doc count is cu_seqlens' shape). far_rows
@@ -822,12 +822,14 @@ def _far_desc(doc_start, doc_end, cu_seqlens, N, rel_ext, max_seqlen=None):
     _ensure_bounds_owner(doc_start, doc_end)
     pb = bool(InklingAttnFused.A3_PARTB_FUSED)
     pc = bool(InklingAttnFused.A3_PARTC_BWD and _SR20.ENABLE_SR20_A3)
-    pre = getattr(cu_seqlens, "_a11_preseed", None) if max_seqlen is None else None
+    # When not need_bwd (inference / causal_check), keep FA3's grid bound `mx` strictly a function of total length `N`
+    # so future EOS tokens in `cu_seqlens` beyond query position `p` can never change `mx` or skip eligibility.
+    pre = getattr(cu_seqlens, "_a11_preseed", None) if (max_seqlen is None and need_bwd) else None
     if pre is not None and int(pre.get("rel_ext", -1)) == int(rel_ext):
         mxs_key = (int(pre["far_mx"]) + int(rel_ext)) if int(pre.get("tot", 0)) > 0 else 0
     else:
-        mxs_key = None if max_seqlen is None else int(max_seqlen)
-    key = ("far_inplace", int(N), int(rel_ext), mxs_key, pb, pc)
+        mxs_key = None if (max_seqlen is None or not need_bwd) else int(max_seqlen)
+    key = ("far_inplace", int(N), int(rel_ext), mxs_key, pb, pc, bool(need_bwd))
     if key in _BOUNDS_CACHE:
         CACHE_STATS["far_hits"] += 1
         return _BOUNDS_CACHE[key]
@@ -835,7 +837,7 @@ def _far_desc(doc_start, doc_end, cu_seqlens, N, rel_ext, max_seqlen=None):
     if (pb or pc) and (int(N) <= int(rel_ext) or (mxs_key is not None and mxs_key <= int(rel_ext))):
         _BOUNDS_CACHE[key] = None
         return None
-    mx = max(min(int(mxs_key if mxs_key is not None else N), int(N)) - int(rel_ext), 1)     # FA3 grid bound: no doc is longer than max_seqlen
+    mx = max(min(int(mxs_key if mxs_key is not None else N), int(N)) - int(rel_ext), 1)     # FA3 grid bound: no doc is longer than mxs_key
     if pb:
         cu_q, cu_k, used = _PBF.far_desc_cu(cu_seqlens, doc_start.device, int(N), int(rel_ext))
         _BOUNDS_CACHE[key] = res = (cu_q, cu_k, used, mx, None)
@@ -853,13 +855,14 @@ def _far_desc(doc_start, doc_end, cu_seqlens, N, rel_ext, max_seqlen=None):
     return res
 
 
-def _far_fwd_inplace(q, k, v, cu_q, cu_k, used, mx, win_left, fa):
+def _far_fwd_inplace(q, k, v, cu_q, cu_k, used, mx, win_left, fa, need_bwd: bool = True):
     """out [N, H, HD] and lse [H, N]; rows outside the far field hold whatever FA3 left there (masked by far_rows)."""
+    pack_gqa = False if (InklingAttnFused.FAR_PACK_GQA is None and not need_bwd) else InklingAttnFused.FAR_PACK_GQA
     o, lse = fa._flash_attn_forward(
         q, k, v, None, None, None, None, cu_q, cu_k, None, used, used, mx, mx,
         None, None, None, None, None, None, None, None, None, q.shape[-1] ** -0.5,
         causal=True, window_size_left=win_left, window_size_right=0, attention_chunk=0, softcap=0.0,
-        num_splits=1, pack_gqa=InklingAttnFused.FAR_PACK_GQA, sm_margin=0)[:2]
+        num_splits=1, pack_gqa=pack_gqa, sm_margin=0)[:2]
     return o, lse[:, :q.shape[0]]
 
 
@@ -970,7 +973,7 @@ def _attn_fwd(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sli
         raise ValueError(f"BIAS_MODE {A.BIAS_MODE!r}: this module has 'tile' and 'hyb' only")
     saved_far, far_cfg = (), None
     if fa is not None:
-        desc = _far_desc(doc_start, doc_end, cu_seqlens, q.shape[0], rel_ext, max_seqlen)
+        desc = _far_desc(doc_start, doc_end, cu_seqlens, q.shape[0], rel_ext, max_seqlen, need_bwd=need_bwd)
         if desc is None:
             out, lse = _band_fwd(q, k, v, r, P, sinks_f, doc_start, doc_end, b_sliding, b_window, rel_ext)
         elif A.A3_PARTC_BWD and _SR20.ENABLE_SR20_A3:
@@ -992,7 +995,7 @@ def _attn_fwd(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sli
             out, lse = _band_fwd(q, k, v, r, P, sinks_f, doc_start, doc_end, b_sliding, b_window, rel_ext)
             cu_q, cu_k, used, mx, far_rows = desc
             win_left = -1 if not is_sliding else window - rel_ext - 1
-            o_f, lse_f = _far_fwd_inplace(q, k, v, cu_q, cu_k, used, mx, win_left, fa)
+            o_f, lse_f = _far_fwd_inplace(q, k, v, cu_q, cu_k, used, mx, win_left, fa, need_bwd=need_bwd)
             if A.A3_PARTB_FUSED:
                 out, lse, lse_hn = _PBF.far_merge_inplace(
                     out, lse, o_f, lse_f, doc_start, rel_ext, save_lse_t=bool(need_bwd),

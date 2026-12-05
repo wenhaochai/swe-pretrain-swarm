@@ -193,6 +193,25 @@ def far_merge_inplace(
     return out, lse, (lse_hn if save_lse_t else None)
 
 
+def far_merge_slice_inplace(
+    out: torch.Tensor,
+    lse: torch.Tensor,
+    o_f: torch.Tensor,
+    lse_f: torch.Tensor,
+    rel_ext: int,
+    save_lse_t: bool = True,
+):
+    """In-place merge of single-doc far slice `out[rel_ext:]`, `lse[rel_ext:]` with `o_f`, `lse_f`."""
+    t_far = int(out.shape[0]) - int(rel_ext)
+    if t_far <= 0:
+        return out, lse, (torch.empty((out.shape[1], 0), dtype=torch.float32, device=out.device) if save_lse_t else None)
+    _, _, lse_f_hn = far_merge_inplace(
+        out[rel_ext:], lse[rel_ext:], o_f, lse_f, None, 0,
+        save_lse_t=bool(save_lse_t), single_slice=True,
+    )
+    return out, lse, lse_f_hn
+
+
 @triton.jit
 def _bwd_prep_kernel(
     DOUT, OUT, SINKS_F, LSE, DO_OUT, DELTA, DSINKS,
@@ -390,4 +409,22 @@ def far_inplace_grad_add_3(
         N, H=H, KV=KV, REL=int(rel_ext), BM=BM, HD=HD,
         SINGLE_SLICE=bool(single_slice), num_warps=4,
     )
+    return dq, dk, dv
+
+
+def far_slice_grad_add_3(
+    dq: torch.Tensor,
+    dk: torch.Tensor,
+    dv: torch.Tensor,
+    dq_f: torch.Tensor,
+    dk_f: torch.Tensor,
+    dv_f: torch.Tensor,
+    rel_ext: int,
+):
+    """Single-launch 3-tensor accumulation into `(dq[rel_ext:], dk[:-rel_ext], dv[:-rel_ext])`."""
+    if int(dq.shape[0]) > int(rel_ext):
+        far_inplace_grad_add_3(
+            dq[rel_ext:], dk[:-rel_ext], dv[:-rel_ext],
+            dq_f, dk_f, dv_f, None, None, 0, single_slice=True,
+        )
     return dq, dk, dv
