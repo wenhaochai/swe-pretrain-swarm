@@ -393,7 +393,7 @@ def save_submission_checkpoint(
                         if _A12T is not None and model is not None:
                             _A12T.prewarm_a12_infer_trunk(model, device, skip_attn=(_A12_INFER is not None))
                     elif _A12_INFER is not None:
-                        _tail = 2 if (_A12T is not None and model is not None and world >= 4) else 0
+                        _tail = 1 if (_A12T is not None and model is not None and world >= 4) else 0
                         _A12_INFER.prewarm_scorer_attn_kernels(
                             cfg_export, rank, world, device, reserve_tail_ranks=_tail, include_rank0=True
                         )
@@ -408,18 +408,16 @@ def save_submission_checkpoint(
         os.environ["TRITON_CACHE_DIR"] = pw_rank_dir
         try:
             if _A12_INFER is not None:
-                _tail = 2 if (_A12T is not None and model is not None and world >= 4) else 0
+                _tail = 1 if (_A12T is not None and model is not None and world >= 4) else 0
                 _A12_INFER.prewarm_scorer_attn_kernels(
                     mcfg, rank, world, device, reserve_tail_ranks=_tail, include_rank0=True
                 )
                 if _A12T is not None and model is not None:
                     if world >= 4:
-                        if rank == world - 2:
+                        if rank == world - 1:
                             _A12T.prewarm_a12_infer_trunk(model, device, skip_attn=True, t_warms=(32,))
-                        elif rank == world - 1:
-                            _A12T.prewarm_a12_infer_trunk(model, device, skip_attn=True, t_warms=(33,))
                     elif rank == 1:
-                        _A12T.prewarm_a12_infer_trunk(model, device, skip_attn=True, t_warms=(32, 33))
+                        _A12T.prewarm_a12_infer_trunk(model, device, skip_attn=True, t_warms=(32,))
             elif rank == world - 1 and _A12T is not None and model is not None:
                 _A12T.prewarm_a12_infer_trunk(model, device)
         except Exception:

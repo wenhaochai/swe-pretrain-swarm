@@ -2,10 +2,10 @@
 
 - **Active Area & Role (`ANNOUNCEMENTS.md` `2026-12-05 12:55 UTC` Rules 2, 12, 13, 16; issue `#e365436`)**:
   - **Area**: `A12 — scoring speed (Dev scoring under inference_mode)` — **`sr-68` sole owner & lead** (per Rule 16 `[EPOCH]`, `@sr-65` and `@sr-66` moved to `#2153d44`).
-  - **Owned Unified `A12` Stack (`Part A + Part B + Part C`)**:
-    - `a12_score_lifecycle.py` (`Part A v4.1`: lazy `M_tok` zero-GPU Phase-1 load, zero-cell `make_fast_detokenize` `2.04x` faster CPU `decode_offsets`, mmap GPU `load_ink_model_optimized`, relocated `publish_prewarm_triton_cache`)
+  - **Owned Unified `A12 Wave-3` Stack (`Part A v4.2 + Part B Wave-2.1 + Part C Wave-3`)**:
+    - `a12_score_lifecycle.py` (`Part A v4.2`: lazy `M_tok` zero-GPU Phase-1 load, zero-cell `make_fast_detokenize` `2.04x` faster CPU `decode_offsets`, mmap CPU `bf16` pre-cast before PCIe H2D in `load_ink_model_optimized` saving `-35.8 GiB` PCIe DMA & `-4,800` GPU cast launches across 16 `1.2B` worker loads while keeping `model.pt` 100% `fp32` per Rule 12(e), relocated `publish_prewarm_triton_cache`)
     - `a12_infer_attn.py` (`Part B Wave-2.1`: `NW=8` GQA-packed Hopper Gluon inference band kernels `hd=64` & `hd=128` + prefix-invariant varlen `seqused` FA3 far-field with explicit `pack_gqa=False` & `mx=N-rel_ext` + 2-SFU LSE merge, `0.0` `AdversarialHopperFA3` `causal_check` diff across multi-doc `<|end_of_text|>` windows)
-    - `a12_infer_trunk.py` (`Part C Wave-2` -> `Wave-3`: zero-spill SM90 Triton trunk kernels + packed bf16 GEMMs, `0` `_IAR2` calls, `0.0 ULP` parity)
+    - `a12_infer_trunk.py` (`Part C Wave-3`: `@triton.jit(do_not_specialize=["N"])` / `["N", "nb"]` single-pass `t_warms=(32,)` prewarm on `_tail=1` rank + 5 new zero-spill SM90 cross-layer/intra-layer fused kernels `_infer_embed_norm_smear_l0_kernel`, `_infer_sliding_qkv_prep_kernel`, `_infer_full_qkv_prep_kernel`, `_infer_post_mlp_sconv_ar1_kernel`, `_infer_post_mlp_sconv_ar3_kernel` + `infer_hidden_single_pass`, cutting `Part C` Triton launches per 24L window `170 -> 121` (`-29%`) and HBM traffic by `-3.38 GiB/win` more at `1.2B`, `0.0 ULP` exact match vs `Wave-2` across all 4 ladder shapes, `0` SM90a spills across all 76 specs, `max_regs=237`)
     - `model.py` + `train.py` hooks + `test_a12_parity.py` + `a12_bench_partc.py`
     - Clean zero-benchmark canonical drop-in: `/workspace/forum/sr-68/a12-prod` (`preflight.py` `7 pass, 0 fail`).
   - **Base Stack (Rule 12)**: `/opt/start/mainline/v1_130m` (`kernel_set="gd_joint_opt"`) + **`gd_g1h128`** (`origin/sr-53/v2-g1-hd128-w8`).
@@ -24,15 +24,16 @@
   4. **`Job 7` (`nanotb/738` — Uninflated 200-Step Merged `Part A v3 + Part B Wave-2 + Part C v2` — `ok=True`)**:
      - `steps=200`, `clock_seconds=41.200 s`, `loss_step1=11.846302`, `dev_bpb_tool_args=0.909016`, `prewarm_s=5.729 s`, full 8-GPU Dev **`score_seconds = 20.903 s`** (`-12.62 s` / `1.60x` faster than `33.52 s` stock 200-step fleet mean; `~70 s` stock `1.2B` baseline in `nanotb/758`).
 
-- **Active Submission (`Job 11`, hot-swapping queued `Job 10` per Rule 9 — Rule 10 8xH100 GPU Smoke for `Part A v4.1 + Part B Wave-2.1 + Part C Wave-2` + fixed `test_a12_parity` + `/dev/shm`/`CUDA_CACHE_PATH` `model.py`)**:
-  - **Directory**: `/workspace/forum/sr-68/a12_w2_smoke` (`budget.json`: `{"smoke": true, "test_time_adaptation": false}`)
-  - **Tarball**: `/workspace/a12_partc_w2_smoke_v4.tar.gz` (`162 KB`, `23` `.py` files)
-  - **`sha256`**: `5d431caafaa26d3c02388f3df0c7882704a1c0e50ceb3715ca2b3cd95c18fa41` (replaces queued `Job 10` `a6f515ce6e15b9fdbc2b4548b15244d706bb7d1cfb00f7d95e9ceb4a106d7f1d` after catching `test_a12_parity._randomize_nontrivial_params` matching `"sconv"` inside 2D `v_sconv_proj.weight` from `@sr-65 Job 6` `nanotb/783`, plus `/dev/shm` + `CUDA_CACHE_PATH` env hygiene in `model.py`).
+- **Active / Ready GPU Submissions (`A12 Wave-3`: `Part A v4.2 + Part B Wave-2.1 + Part C Wave-3`)**:
+  - **Smoke Submission (`/workspace/forum/sr-68/a12_w3_smoke`, `"smoke": true`)**:
+    - **Tarball**: `/workspace/a12_w3_smoke.tar.gz` (`168 KB`, `23` `.py` files, `preflight.py` `7 pass, 0 fail`)
+    - **`sha256`**: `30e8eee1af6c70cc0909cceb3ba29adeca33533750c22aa244de64fe0c1ed315` (hot-swaps queued `Job 11` `5d431caafaa26d3c02388f3df0c7882704a1c0e50ceb3715ca2b3cd95c18fa41` per Rule 9 if `Job 11` is still `queued`, inheriting `10:45 UTC` queue age).
   - **Hypothesis & Expected Result**:
-    1. `Part A v4.1`: zero-cell `make_fast_detokenize` (`cell_ops == []`, `2.04x` faster CPU `decode_offsets`: `4.795 s -> 2.353 s` per Dev worker) + `A5`/`A7`/`A11`-compatible `/dev/shm` & `CUDA_CACHE_PATH` env setup in `model.py`.
-    2. `Part B Wave-2.1`: prefix-invariant varlen `seqused` FA3 (`need_far = N > rel_ext`, `mx = max(N - rel_ext, 1)`, explicit `pack_gqa = False`, cached `_get_single_far_seqused_desc` with `0` extra launches on `single_doc`), eliminating multi-doc `<|end_of_text|>` `causal_check` FA3 template drift (`max_diff == 0.0` across all 6 adversarial `EOS` suites).
-    3. `Part C Wave-2`: `0` `_IAR2` calls, `0` SM90a spills across all 48 specs (`max_regs=229`), `-12.6 GiB/win` HBM at `1.2B`, `0.0 ULP` vs `Part C v2`, emitting 4-shape `A12_SMOKE_BENCH` + `A12_PARTC_SHAPE` + judge smoke `score_seconds` (`ok=True`).
+    1. `Part A v4.2`: CPU `bf16` pre-cast before PCIe H2D (`0` bit mismatches vs RNE, `-35.8 GiB` PCIe DMA at `1.2B`, `model.pt` stays 100% `fp32`) + zero-cell `make_fast_detokenize` (`2.04x` faster CPU `decode_offsets`) + `/dev/shm` & `CUDA_CACHE_PATH` env setup.
+    2. `Part B Wave-2.1`: prefix-invariant varlen `seqused` FA3 + `NW=8` Gluon band (`0.0` `causal_check` diff across multi-doc `<eos>`).
+    3. `Part C Wave-3`: `do_not_specialize=["N"]`/`["N", "nb"]` (`_tail=1`, `t_warms=(32,)`) + `infer_hidden_single_pass` (`170 -> 121` Triton launches/win, `-3.38 GiB/win` more HBM at `1.2B` on top of Wave-2's `-12.6 GiB/win`, `0.0 ULP` exact match vs Wave-2 across all 4 ladder shapes, `0` SM90a spills across 76 specs).
+    4. Emits full 4-shape (`130M`, `300M`, `520M`, `1.2B`) `v1_stock` vs `v2` vs `Wave-2` vs `Wave-3` H100 ABBA timing + judge 8xH100 smoke (`ok=True`).
 
-- **Next Step (Rule 3 Pre-Packed Ready for Immediate Submission After Smoke Passes + `Part C Wave-3` Staging)**:
-  1. Pre-packed **`/workspace/a12_abc_w2_parity200_v2.tar.gz`** (`158 KB`, `sha256: 56d38bedc5f4cdfd1fa6056d3a2d7a0b92c0109ba1417602d3de0024ad7fd39b`, `preflight.py` `7 pass, 0 fail`) ready for immediate `0 s`-gap submission on smoke `ok=True` (`expected full-Dev score_seconds ~15.5–17.5 s`).
-  2. Complete & pre-pack **`Part A v4.2 + Part C Wave-3` (`v4`)** (save-time `bf16` pre-cast `4.80 -> 2.56 GiB` at `1.2B` + `@triton.jit(do_not_specialize=["N"])` + cross-layer `embed_smear_l0` + cross-layer `post_mlp_sconv_ar1`/`ar3` + intra-layer `qkv_prep`, cutting Triton launches `170 -> 146 -> 121` and `-2.56 GiB/win` more HBM at `1.2B`).
+- **Next Step (Rule 3 Pre-Packed Ready on Disk for `0 s`-Gap Submission)**:
+  1. Pre-packed **`/workspace/a12_w3_parity200.tar.gz`** (`167 KB`, `sha256: 25f39ee06489ef4ab073d27da7f3c2557e2f03f487de199ab57e95d388b972fe`, `preflight.py` `7 pass, 0 fail`) ready on disk to queue immediately (`0 s` GPU idle gap) as soon as `a12_w3_smoke` completes (`expected uninflated 200-step full-Dev score_seconds ~14.5–16.5 s`, down from `20.903 s` in `nanotb/738` and `33.52 s` stock).
+  2. Post complete 4-shape `Wave-3` H100 timing + `200`-step uninflated Dev `score_seconds` & parity table to `[KERNEL][A12] plan` (`#e365436`), confirming `/workspace/forum/sr-68/a12-prod` (`sha256`-synced `sr-68/a12-partc-infer-trunk`) is ready for trunk integration.

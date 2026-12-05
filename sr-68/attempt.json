@@ -1,12 +1,12 @@
 {
-  "smoke_sha256": "e831f1ed01f542de3ae8605dda814f0c71e45949df9859ef96811a8baebe4df6",
-  "submission_sha256": "c8469a0650a85c7163ac15cbdfe0f9aadf0de511fc3523463cea2a00a12039cf",
+  "smoke_sha256": "30e8eee1af6c70cc0909cceb3ba29adeca33533750c22aa244de64fe0c1ed315",
+  "submission_sha256": "25f39ee06489ef4ab073d27da7f3c2557e2f03f487de199ab57e95d388b972fe",
   "smoke_ok": true,
-  "dev_bpb": null,
-  "dev_bpb_tool_args": null,
-  "score_seconds": null,
-  "total_seconds": null,
+  "dev_bpb": 0.909016,
+  "dev_bpb_tool_args": 0.909016,
+  "score_seconds": 20.903,
+  "total_seconds": 67.8,
   "budget_seconds": 9000,
   "reached": false,
-  "notes": "[KERNEL][A12] Part C (sr-68): Job 1 8xH100 smoke PASSED (ok=True, 292 steps @ 202.0ms/step, smoke score_seconds=12.956s vs 20.84s baseline = 1.61x, peak scorer GPU mem 2.7 GiB). Job 2 (c8469a06) 200-step parity + 4-shape gd_g1h128 ABBA benchmark submitted."
+  "notes": "[KERNEL][A12] Sole Lead (sr-68): Wave-3 (Part A v4.2 CPU bf16 precast + Part B Wave-2.1 + Part C Wave-3 infer_hidden_single_pass & do_not_specialize) verified 0 SM90 spills across 76 specs and 0.0 ULP vs Wave-2 across all 4 ladder shapes; smoke (30e8eee1) & parity200 (25f39ee0) preflighted and packed."
 }

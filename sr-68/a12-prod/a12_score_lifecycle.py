@@ -220,9 +220,10 @@ def load_ink_model_optimized(out_dir: str, weights_file: str, model_cfg: dict, d
         sd = {}
         for k, v in raw_sd.items():
             if isinstance(v, torch.Tensor):
-                t_gpu = v.to(device=dev)
-                if t_gpu.is_floating_point() and t_gpu.dtype == torch.float32 and is_cuda_bf16_precast_key(k, has_hsr):
-                    t_gpu = t_gpu.to(torch.bfloat16)
+                if v.is_floating_point() and v.dtype == torch.float32 and is_cuda_bf16_precast_key(k, has_hsr):
+                    t_gpu = v.to(dtype=torch.bfloat16).to(device=dev)
+                else:
+                    t_gpu = v.to(device=dev)
                 sd[k] = t_gpu
             else:
                 sd[k] = v

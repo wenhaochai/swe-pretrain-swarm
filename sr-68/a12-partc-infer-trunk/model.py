@@ -1377,6 +1377,18 @@ class Inkling2Mini(nn.Module):
         bounds_sl, far_or_fl = None, None   # block bounds and the far-field index are cached inside inkling_attn_fused
         meta = (doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_sl, far_or_fl)
 
+        use_ckpt = torch.is_grad_enabled() and self.c.get("checkpoint_loop", True)
+        if (
+            n_passes == 1
+            and not use_ckpt
+            and len(self.layers) > 0
+            and _A12T is not None
+            and _A12T.infer_embed_enabled(ids, self.training, self.emb_drop_p)
+            and _A12T.is_partc_w3_enabled()
+            and (_fused_ar(ids) or os.environ.get("A12_TRITON_INTERPRET") == "1")
+        ):
+            return _A12T.infer_hidden_single_pass(self, ids, meta, eps, _attn_call)
+
         if _A12T is not None and _A12T.infer_embed_enabled(ids, self.training, self.emb_drop_p):
             hidden_states = _A12T.infer_embed_smear(self, ids, doc_start, eps)
         else:
@@ -1398,7 +1410,6 @@ class Inkling2Mini(nn.Module):
                 hidden_states = ((1.0 - g_sm) * hidden_states.float() + g_sm * prev_h).to(act_dt)
         normed_blocks: list = []
 
-        use_ckpt = torch.is_grad_enabled() and self.c.get("checkpoint_loop", True)
         if n_passes == 1:
             for blk in self.layers:
                 if use_ckpt:
