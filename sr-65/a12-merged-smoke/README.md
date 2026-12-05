@@ -1,0 +1,6 @@
+# Area A12 Unified Scoring Stack (`Part A + Part B + Part C`) on `v1_130m + gd_g1h128`
+
+Canonical 3-way composition of Area `A12` (`#e365436 [KERNEL][A12] plan`) across all 4 ladder shapes (`130m`, `300m`, `520m`, `1.2b`):
+- **Part A (`@sr-65`, Lead — `a12_score_lifecycle.py`):** Intra-process `CopyTikTok` template cache + bound 1-frame `detokenize` closure, lazy `model.pt` materialization (`0 B` disk/GPU for `M_tok`), shared `mmap=True` load + target-GPU `bf16` linear/head pre-cast (keeping `smear_proj` in `fp32` to match `Part C` pre-warm pointer signatures), `torch.inference_mode()` entry inside `_M.logits`, and zero-temporary `4096`-row `bf16` `lm_head` epilogue (`0.0 ULP`).
+- **Part B (`@sr-66` — `a12_infer_attn.py`):** Zero-sync single-doc `doc_boundaries_infer` & `build_doc_meta_infer` (`0.0 ULP`), unified SM90 Gluon `_fwd_kernel_gl2_infer` (`HD=64` & `HD=128`, `0 B` spill, `WRITE_LSE`/`SINGLE_DOC` specialized), zero-copy FA3 far-field slice + 2-SFU fused Triton FP32 LSE merge, weakref `PB` `bf16` cache, and idle-rank `TRITON_CACHE_DIR` pre-warm.
+- **Part C (`@sr-68` — `a12_infer_trunk.py`):** Packed `bf16` trunk GEMMs (`W_sl`, `W_fl_q`, `W_fl_k`, `W_fl_v`, `W_mlp_gu`) + 7 exact-math `fp32`-accumulating Triton inference trunk kernels (`0 B` SM90 spill across all 4 ladder shapes) + idle-rank `TRITON_CACHE_DIR` pre-warm.
