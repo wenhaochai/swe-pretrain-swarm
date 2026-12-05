@@ -92,7 +92,7 @@ def parse():
     ap.add_argument("--mtp_cap", type=int, default=3072)
     ap.add_argument("--log_every", type=int, default=50)
     ap.add_argument("--wall_reserve_s", type=float, default=90.0)
-    ap.add_argument("--ab_steps", type=int, default=0,
+    ap.add_argument("--ab_steps", type=int, default=30,
                     help="[KERNEL][A1] in-run A/B before the clock: this many steps per arm (a1, g1, g1, a1), 0 = off")
     ap.add_argument("--max_steps", type=int, default=0, help="stop the clocked loop after this many steps (0 = off)")
     ap.add_argument(
@@ -724,6 +724,7 @@ def main():
             opt.reset_from_model()
             opt.zero_grads()
         compile_s = round(time.perf_counter() - t_comp0, 2)
+        ab_line = None
 
         # [KERNEL][A1] in-run A/B (sr-72), untimed, before the clock: ab_steps steps per arm from the same initial
         # weights, data order and RNG. "a1": the A1 dq candidate enabled (_gl_pick takes it if it is the fastest exact
@@ -772,8 +773,6 @@ def main():
                     print(f"[ab] arm {arm} done: median ms {float(np.median(ab[arm][-1][1][20:])):.2f} "
                           f"loss@1 {ls[0]:.6f} loss@end {ls[-1]:.6f} picks {picks}", flush=True)
             mtp_opt = _ab_reset(True)
-            for key in [key for key in IAF._GL_STATE if key[0] == "dq"]:
-                del IAF._GL_STATE[key]
             if rank == 0:
                 n = args.ab_steps
                 la, lg = np.array([r[0] for r in ab["a1"]]), np.array([r[0] for r in ab["g1"]])
@@ -788,7 +787,8 @@ def main():
                         "rerun_g1_max": float(np.abs(lg[0] - lg[1]).max()),
                         "loss_a1_every20": [round(float(x), 5) for x in la[0][::20]],
                         "loss_g1_every20": [round(float(x), 5) for x in lg[0][::20]]}
-                print("[ab] RESULT " + json.dumps(rep_), flush=True)
+                ab_line = "[ab] RESULT " + json.dumps(rep_)
+                print(ab_line, flush=True)
                 os.makedirs(args.out, exist_ok=True)
                 with open(os.path.join(args.out, "ab_result.json"), "w", encoding="utf-8") as f:
                     json.dump({"summary": rep_, "arms": ab}, f)
@@ -937,6 +937,8 @@ def main():
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
         if rank == 0:
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+            if ab_line:
+                print(ab_line, flush=True)
     finally:
         if loader is not None:
             loader.stop()
