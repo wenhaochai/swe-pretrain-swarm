@@ -410,7 +410,34 @@ def verify_end_to_end_4shapes(
                     if rank == 0:
                         assert set(rsd_ref["adam_state"]["state"].keys()) == set(rsd_tst["adam_state"]["state"].keys())
 
-                    shared_list = [copy.deepcopy(rsd_tst) if rank == 0 else None]
+                    def _to_cpu_tree(obj):
+                        if torch.is_tensor(obj):
+                            return obj.detach().cpu().clone()
+                        if isinstance(obj, dict):
+                            return {k: _to_cpu_tree(v) for k, v in obj.items()}
+                        if isinstance(obj, list):
+                            return [_to_cpu_tree(v) for v in obj]
+                        if isinstance(obj, tuple):
+                            return tuple(_to_cpu_tree(v) for v in obj)
+                        return copy.deepcopy(obj)
+
+                    rsd_tst_cpu = _to_cpu_tree(rsd_tst)
+                    shared_list = [
+                        {
+                            k: rsd_tst_cpu[k]
+                            for k in (
+                                "w_act_tot",
+                                "head_act_pad",
+                                "adam_state",
+                                "swa_adam",
+                                "swa_late_adam",
+                                "ema_fast_adam",
+                                "ema_slow_adam",
+                            )
+                        }
+                        if rank == 0
+                        else None
+                    ]
                     if world > 1:
                         dist.broadcast_object_list(shared_list, src=0)
                     shared_sd = shared_list[0]
@@ -423,7 +450,7 @@ def verify_end_to_end_4shapes(
                         m_res, rank=rank, world=world, horizon_b2=True,
                         emb_wd=0.04, muon_wd=wd, head_wd=wd, head_row_eq=0.15,
                     )
-                    opt_res.load_rank_state_dict(copy.deepcopy(rsd_tst), shared_sd)
+                    opt_res.load_rank_state_dict(rsd_tst_cpu, shared_sd)
                     m_tst, opt_tst = m_res, opt_res
 
             max_p_diff = 0.0
