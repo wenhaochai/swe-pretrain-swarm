@@ -41,6 +41,7 @@ import shutil
 import sys
 import threading
 import time
+import traceback
 import warnings
 
 import numpy as np
@@ -383,6 +384,7 @@ def main():
     stream = None
     loader = None
     logf = None
+    ok = False  # collectives in finally only on a clean exit (01:48 UTC notice)
     try:
         ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
             data_dir=args.data,
@@ -954,6 +956,7 @@ def main():
                 print(line, flush=True)
             if ab_line:
                 print(ab_line, flush=True)
+        ok = True
     finally:
         if loader is not None:
             loader.stop()
@@ -963,12 +966,16 @@ def main():
             stream.toks.clear()
             stream.cats.clear()
             stream = None
-        if use_ddp and dist.is_initialized():
+        if not ok:  # print before destroy_process_group, which can block when peers sit in a collective
+            traceback.print_exc()
+            sys.stderr.flush()
+        if ok and use_ddp and dist.is_initialized():
             dist.barrier()
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
         if use_ddp and dist.is_initialized():
-            dist.barrier()
+            if ok:
+                dist.barrier()
             dist.destroy_process_group()
 
 
