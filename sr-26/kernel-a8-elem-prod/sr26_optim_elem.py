@@ -865,6 +865,20 @@ if _HAS_TRITON:
 # ==============================================================================
 
 
+def _bump_param_versions(params: Sequence[torch.Tensor]) -> None:
+    """Increment `TensorImpl::version_counter_` in one C++ call (`0` GPU kernels, pointer-invariant)
+    after raw-pointer Triton stores so version-keyed caches (`Area A6/A7/A12`) never read stale weights.
+    """
+    if params and not params[0].is_inference():
+        torch._C._increment_version(params)
+
+
+def _mark_opt_model_dirty(opt) -> None:
+    mdl = getattr(opt, "model", None)
+    if mdl is not None:
+        mdl._ws_dirty = True
+
+
 def _build_fast_runs(
     fast_flags: Sequence[bool],
     tile_offs: Sequence[int],
@@ -1135,7 +1149,7 @@ class MuonPackUnpackPlan:
                 num_warps=8,
             )
 
-    def unpack_params(self, param_range: tuple[int, int] | None = None) -> None:
+    def unpack_params(self, param_range: tuple[int, int] | None = None, *, _bump_version: bool = True) -> None:
         n_all = len(self.muon_params)
         if n_all == 0:
             return
@@ -1159,6 +1173,8 @@ class MuonPackUnpackPlan:
                 BLOCK_N=self.BLOCK_N,
                 num_warps=8,
             )
+            if _bump_version:
+                _bump_param_versions(self.muon_params if param_range is None else self.muon_params[p_lo:p_hi])
             return
         for r_lo, r_hi, r_tiles, r_fast in _build_fast_runs(self._unpack_fast_ok, self._unpack_tile_offs_cpu, p_lo, p_hi):
             kern = _sr26_unpack_params_kernel if r_fast else _sr26_unpack_params_generic_kernel
@@ -1172,13 +1188,15 @@ class MuonPackUnpackPlan:
                 BLOCK_N=self.BLOCK_N,
                 num_warps=8,
             )
+        if _bump_version:
+            _bump_param_versions(self.muon_params if param_range is None else self.muon_params[p_lo:p_hi])
 
     def warmup(self) -> None:
         if not self.use_triton or self.n_slots == 0:
             return
         saved = [p.detach().clone() for p in self.muon_params]
         self.pack_grads()
-        self.unpack_params()
+        self.unpack_params(_bump_version=False)
         for p, s in zip(self.muon_params, saved):
             p.data.copy_(s)
         for g_buf in self.g_tot_buf.values():
@@ -1734,6 +1752,7 @@ class FusedFlatAdamEngine:
             BLOCK=self.BLOCK,
             num_warps=4,
         )
+        _bump_param_versions(self.params)
         return gnorms
 
     def warmup(self) -> None:
@@ -1796,6 +1815,7 @@ def install_into_optim_zero1(oz_module) -> None:
     orig_warmup = cls.warmup_compiled_helpers
     orig_reset = cls.reset_from_model
     orig_step = cls.step
+    orig_load_rank_sd = getattr(cls, "load_rank_state_dict", None)
 
     orig_set_a9_mode = getattr(cls, "set_a9_mode", None)
     orig_close = getattr(cls, "close", None)
@@ -1950,6 +1970,7 @@ def install_into_optim_zero1(oz_module) -> None:
         orig_reset(self)
         if getattr(self, "_sr26_adam_engine", None) is not None:
             self._sr26_adam_engine.rebind_optimizer(self.adam)
+        _mark_opt_model_dirty(self)
 
     @torch.no_grad()
     def patched_warmup(self):
@@ -2145,7 +2166,7 @@ def install_into_optim_zero1(oz_module) -> None:
                     float(max(1e-8, 1.0 - cb2_next)),
                 )
             try:
-                return orig_step(
+                res = orig_step(
                     self,
                     lr,
                     adam_lr,
@@ -2157,6 +2178,9 @@ def install_into_optim_zero1(oz_module) -> None:
                     *extra_args,
                     **extra_kwargs,
                 )
+                _bump_param_versions(self.adam_params)
+                _mark_opt_model_dirty(self)
+                return res
             finally:
                 _a9_ctx[0] = None
 
@@ -2164,7 +2188,7 @@ def install_into_optim_zero1(oz_module) -> None:
             eng = getattr(self, "_sr26_adam_engine", None)
             if eng is not None:
                 eng.mark_external_step()
-            return orig_step(
+            res = orig_step(
                 self,
                 lr,
                 adam_lr,
@@ -2176,6 +2200,8 @@ def install_into_optim_zero1(oz_module) -> None:
                 *extra_args,
                 **extra_kwargs,
             )
+            _mark_opt_model_dirty(self)
+            return res
 
         self.t += 1
         self._final_adam_backup = None
@@ -2392,7 +2418,19 @@ def install_into_optim_zero1(oz_module) -> None:
             self.head.copy_(self.head_act[: self.head_vocab])
         elif self.world == 1:
             self.head.copy_(self.head_sh[: self.head_vocab])
+        _mark_opt_model_dirty(self)
         return stats
+
+    if orig_load_rank_sd is not None:
+        @torch.no_grad()
+        def patched_load_rank_sd(self, *l_args, **l_kwargs):
+            res = orig_load_rank_sd(self, *l_args, **l_kwargs)
+            _bump_param_versions(self.muon_params)
+            _bump_param_versions(self.adam_params)
+            _mark_opt_model_dirty(self)
+            return res
+
+        cls.load_rank_state_dict = patched_load_rank_sd
 
     if orig_set_a9_mode is not None:
         @torch.no_grad()
@@ -2501,6 +2539,7 @@ class A8OverlapMuonPlan:
 
         # 2. Bucket-ordered unpack metadata pointing directly from `opt.w_act_tot[key]` to `p`
         self.bucket_bounds: dict[tuple[int, int], tuple[int, int, int]] = {}
+        self._bucket_params: dict[tuple[int, int], list[torch.nn.Parameter]] = {}
         self._unpack_order: list[tuple[torch.nn.Parameter, torch.Tensor, int, int, int, bool]] = []
         unpack_tile_offs: list[int] = [0]
         cur_p = 0
@@ -2510,14 +2549,17 @@ class A8OverlapMuonPlan:
             n_n = (d_in + self.BLOCK_N - 1) // self.BLOCK_N
             w_tot = self.opt.w_act_tot[key]
             lo = cur_p
+            b_params: list[torch.nn.Parameter] = []
             for pos, oi in enumerate(self.opt.groups[key]):
                 p = self.opt.muon_params[oi]
                 is_tr = bool(self.opt.is_transposed[oi])
+                b_params.append(p)
                 self._unpack_order.append((p, w_tot[pos], d_out, d_in, n_n, is_tr))
                 unpack_tile_offs.append(unpack_tile_offs[-1] + n_m * n_n)
                 cur_p += 1
             hi = cur_p
             self.bucket_bounds[key] = (lo, hi, unpack_tile_offs[hi] - unpack_tile_offs[lo])
+            self._bucket_params[key] = b_params
 
         self._unpack_tile_offs_cpu = unpack_tile_offs
         self.unpack_tile_offs_gpu = torch.tensor(unpack_tile_offs, dtype=torch.int32, device=self.dev)
@@ -2650,7 +2692,7 @@ class A8OverlapMuonPlan:
             )
         return grads_to_free
 
-    def unpack_bucket(self, key: tuple[int, int]) -> None:
+    def unpack_bucket(self, key: tuple[int, int], *, _bump_version: bool = True) -> None:
         self._refresh_unpack_meta()
         lo, hi, n_tiles_k = self.bucket_bounds[key]
         n_p = hi - lo
@@ -2668,6 +2710,8 @@ class A8OverlapMuonPlan:
                 BLOCK_N=self.BLOCK_N,
                 num_warps=8,
             )
+            if _bump_version:
+                _bump_param_versions(self._bucket_params[key])
             return
         for r_lo, r_hi, r_tiles, r_fast in self._bucket_runs.get(key, ((lo, hi, n_tiles_k, False),)):
             kern = _sr26_unpack_params_kernel if r_fast else _sr26_unpack_params_generic_kernel
@@ -2681,6 +2725,8 @@ class A8OverlapMuonPlan:
                 BLOCK_N=self.BLOCK_N,
                 num_warps=8,
             )
+        if _bump_version:
+            _bump_param_versions(self._bucket_params[key])
 
     def warmup(self) -> None:
         if not self.use_triton or self.total_slots == 0:
@@ -2701,7 +2747,7 @@ class A8OverlapMuonPlan:
             self.eng.flat_g_tot.zero_()
         first_key = self.eng.sorted_keys_desc[0]
         saved = [p.detach().clone() for p in self.opt.muon_params]
-        self.unpack_bucket(first_key)
+        self.unpack_bucket(first_key, _bump_version=False)
         for p, s in zip(self.opt.muon_params, saved):
             p.data.copy_(s)
 
@@ -3171,6 +3217,7 @@ def install_into_a8_overlap(a8_module) -> None:
 
         if opt.head_surface_rows is None:
             opt.head.copy_(opt.head_act[: opt.head_vocab])
+        _mark_opt_model_dirty(opt)
 
         self._live_tensors.clear()
         return self._step_stats
