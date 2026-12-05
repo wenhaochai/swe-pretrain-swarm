@@ -20,44 +20,53 @@ reading ONLY sandbox mounts (`--data/train`, `--data/train/extra/*`, `--data/tok
 from __future__ import annotations
 
 import atexit
+import json
+import multiprocessing as _mp
 import os
 import shutil
 import tempfile
 
+_is_root_proc = _mp.parent_process() is None
 _orig_judge_tmp = os.environ.get("TMPDIR") or ""
 _local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
 _run_tag_env = os.environ.get("NANOTB_RUN_TAG", f"local_{os.getppid()}")
 _shared_tmp = f"/tmp/nanotb_tmp_{os.getuid()}_{_run_tag_env}"
 _jit_root = f"/tmp/nanotb_jit_{os.getuid()}_p{os.getpid()}_r{_local_rank_env}"
 os.makedirs(_shared_tmp, mode=0o755, exist_ok=True)
-for _jit_sub in ("triton", "inductor", "torch_ext"):
-    os.makedirs(f"{_jit_root}/{_jit_sub}", mode=0o755, exist_ok=True)
-# Unconditionally override judge noexec FUSE TMPDIR/TORCHINDUCTOR_CACHE_DIR onto /tmp (exec-enabled GPFS)
-# before importing torch/triton so PyTorch 2.10 Inductor header_CxxBuild never hits EPERM on 1.2B.
-os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
-os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
-os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
+if _is_root_proc:
+    for _jit_sub in ("triton", "inductor", "torch_ext"):
+        os.makedirs(f"{_jit_root}/{_jit_sub}", mode=0o755, exist_ok=True)
+    # Unconditionally override judge noexec FUSE TMPDIR/TORCHINDUCTOR_CACHE_DIR onto /tmp (exec-enabled GPFS)
+    # before importing torch/triton so PyTorch 2.10 Inductor header_CxxBuild never hits EPERM on 1.2B.
+    os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
+    os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
+    os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
+    atexit.register(shutil.rmtree, _jit_root, True)
 os.environ["TMPDIR"] = _shared_tmp
 os.environ["TEMP"] = _shared_tmp
 os.environ["TMP"] = _shared_tmp
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 tempfile.tempdir = _shared_tmp
-atexit.register(shutil.rmtree, _jit_root, True)
-if _local_rank_env == "0":
-    atexit.register(shutil.rmtree, _shared_tmp, True)
 
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
 # Default `FRAC = 0.1` (~11,994 steps, ~6.29B CopyTikTok tokens, ~1.4 h on 8xH100).
 FRAC = float(os.environ.get("V2_FRAC", "0.1"))
-_is_smoke_env = os.environ.get("NANOTB_SMOKE") == "1"
-MAX_STEPS = int(os.environ.get("NANOTB_MAX_STEPS", "25" if _is_smoke_env else "200"))
+_budget_smoke = False
+try:
+    _bpath = os.path.join(os.path.dirname(os.path.abspath(__file__)), "budget.json")
+    if os.path.isfile(_bpath):
+        with open(_bpath, encoding="utf-8") as _bf:
+            _budget_smoke = bool(json.load(_bf).get("smoke"))
+except Exception:
+    _budget_smoke = False
+_is_smoke_env = (os.environ.get("NANOTB_SMOKE") == "1") or _budget_smoke
+MAX_STEPS = int(os.environ.get("NANOTB_MAX_STEPS", "15" if _is_smoke_env else "200"))
 A8_AB_STEPS = int(os.environ.get("NANOTB_A8_AB_STEPS", "0" if _is_smoke_env else "200"))
 A8_BENCH_LADDER = int(os.environ.get("NANOTB_A8_BENCH_LADDER", "0" if _is_smoke_env else "1"))
 
 import argparse
 import datetime
 import gc
-import json
 import math
 import queue
 import sys
@@ -436,6 +445,7 @@ def main():
                 is_cpu_only=(device.type == "cpu"),
             )
         finally:
+            os.makedirs(_shared_tmp, mode=0o755, exist_ok=True)
             tempfile.tempdir = _shared_tmp
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
@@ -487,7 +497,7 @@ def main():
                             _m_meta = M.Inkling2Mini(build_model_config(args, ctok))
                         _ns_shapes = list(SR52.bucket_shapes_for_model(_m_meta, world))
                         del _m_meta
-                        if os.environ.get("NANOTB_SMOKE") == "1":
+                        if _is_smoke_env:
                             import a8_ladder_bench as _A8LB_SMK
                             for _sk_s, _sp_s in _A8LB_SMK.LADDER_SPECS.items():
                                 _ns_s = argparse.Namespace(
@@ -501,7 +511,7 @@ def main():
                                     if _tp not in _ns_shapes:
                                         _ns_shapes.append(_tp)
                                 del _m_s
-                        _ns_iters = 5 if os.environ.get("NANOTB_SMOKE") == "1" else 20
+                        _ns_iters = 5 if _is_smoke_env else 20
                         ch_ns, ln_ns = SR52.select_ns_impl(device, _ns_shapes, iters=_ns_iters)
                         obj_ns = [ch_ns, ln_ns, None]
                     except BaseException as exc:
@@ -523,7 +533,7 @@ def main():
                 torch.cuda.reset_peak_memory_stats(device)
 
         if (
-            (os.environ.get("NANOTB_SMOKE") == "1" or int(args.a8_ab_steps) > 0 or int(args.a8_bench_ladder) > 0)
+            (_is_smoke_env or int(args.a8_ab_steps) > 0 or int(args.a8_bench_ladder) > 0)
             and device.type == "cuda"
         ):
             A8O.run_smoke_verification_8gpu(device, args.out)
@@ -1091,7 +1101,7 @@ def main():
         clock.init(args.out)
         raw_budget_s = float(clock.budget_seconds())
         declared_budget = os.environ.get("NANOTB_BUDGET_DECLARED") == "1"
-        is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
+        is_smoke_lane = _is_smoke_env or (raw_budget_s <= 180.0)
         if is_smoke_lane:
             hard_wall_s = 460.0
         elif declared_budget:
@@ -1392,9 +1402,12 @@ def main():
             stream = None
         if use_ddp and dist.is_initialized():
             dist.barrier()
-        if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
-            shutil.rmtree(tmp_store_dir, ignore_errors=True)
-            tmp_store_dir = None
+        if rank == 0:
+            if tmp_store_dir and os.path.isdir(tmp_store_dir):
+                shutil.rmtree(tmp_store_dir, ignore_errors=True)
+                tmp_store_dir = None
+            if _shared_tmp and os.path.isdir(_shared_tmp):
+                shutil.rmtree(_shared_tmp, ignore_errors=True)
         if use_ddp and dist.is_initialized():
             dist.barrier()
             dist.destroy_process_group()
@@ -1412,8 +1425,11 @@ def main():
             stream.toks.clear()
             stream.cats.clear()
             stream = None
-        if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir) and not use_ddp:
-            shutil.rmtree(tmp_store_dir, ignore_errors=True)
+        if rank == 0 and not use_ddp:
+            if tmp_store_dir and os.path.isdir(tmp_store_dir):
+                shutil.rmtree(tmp_store_dir, ignore_errors=True)
+            if _shared_tmp and os.path.isdir(_shared_tmp):
+                shutil.rmtree(_shared_tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":
