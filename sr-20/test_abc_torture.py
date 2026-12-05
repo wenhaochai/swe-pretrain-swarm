@@ -158,11 +158,13 @@ F._band_fwd, F._band_bwd = _dense_band_fwd, _dense_band_bwd
 
 REL = 16
 ARMS = (
-    ("g1_base", False, False, False),
-    ("part_a", True, False, False),
-    ("part_ab", True, True, False),
-    ("part_ac", True, False, True),
-    ("part_abc", True, True, True),
+    ("g1_base", False, False, False, False, False),
+    ("part_a", True, False, False, False, False),
+    ("part_ab", True, True, False, False, False),
+    ("part_ac", True, False, True, False, False),
+    ("part_abc", True, True, True, False, False),
+    ("part_abc_static", True, True, True, True, False),
+    ("part_abc_fp32add", True, True, True, False, True),
 )
 
 checked = 0
@@ -184,7 +186,7 @@ for HD in (64, 128):
                 go = torch.randn(N, H, HD).to(dtype)
 
                 res = {}
-                for tag, ip, pb, pc in ARMS:
+                for tag, ip, pb, pc, st_p, fp32_add in ARMS:
                     F._BOUNDS_CACHE.clear()
                     F._BOUNDS_OWNER = (None, None, -1, -1)
                     SR20._BWD_PLAN_CACHE.clear()
@@ -193,7 +195,11 @@ for HD in (64, 128):
                     F.InklingAttnFused.FAR_INPLACE = ip
                     F.InklingAttnFused.A3_PARTB_FUSED = pb
                     F.InklingAttnFused.A3_BWD_EMPTY = pb
+                    F.InklingAttnFused.A3_PARTC_BWD = pc
+                    F.InklingAttnFused.FAR_ADD_FP32 = fp32_add
                     SR20.ENABLE_SR20_A3 = pc
+                    SR20.STATIC_HOPPER_PLAN = st_p
+                    SR20._FORCE_EXEC_FOR_TEST = True
                     F._far_backend = (lambda qf: None) if not ip else (lambda qf: TortureMockFA)
 
                     with torch.inference_mode():
@@ -213,7 +219,7 @@ for HD in (64, 128):
                     checked += 1
 
                 tol = 1e-5 if dtype == torch.float32 else 6e-2
-                for cand in ("part_a", "part_ab", "part_ac", "part_abc"):
+                for cand in ("part_a", "part_ab", "part_ac", "part_abc", "part_abc_static", "part_abc_fp32add"):
                     diffs = [float((a.float() - b.float()).abs().max()) for a, b in zip(res["g1_base"], res[cand])]
                     inf_d = float((res["g1_base_inf"].float() - res[cand + "_inf"].float()).abs().max())
                     nan = any(torch.isnan(t).any().item() for t in res[cand]) or torch.isnan(res[cand + "_inf"]).any().item()

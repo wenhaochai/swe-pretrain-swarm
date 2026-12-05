@@ -22,11 +22,12 @@ def _extract_git_file(repo: str, spec: str, dst: str) -> None:
 
 
 def main() -> None:
+    sub_dir = sys.argv[1] if len(sys.argv) > 1 else "/workspace/a3_v3_prod"
     repo = "/dev/shm/sr20_forum_git"
     tmp = tempfile.mkdtemp(prefix="sr20_xarea_", dir="/dev/shm")
     try:
-        for fn in os.listdir("/workspace/a3_v2_prod"):
-            src = os.path.join("/workspace/a3_v2_prod", fn)
+        for fn in os.listdir(sub_dir):
+            src = os.path.join(sub_dir, fn)
             if os.path.isfile(src):
                 shutil.copy2(src, os.path.join(tmp, fn))
 
@@ -391,10 +392,23 @@ def main() -> None:
 
         eng.capture(ids_t, sample_cu=torch.from_numpy(cu_np), warmup_iters=1, _dryrun_cpu_capture=True)
         opt_gr.zero_grads()
+        for k in IAF.CACHE_STATS:
+            IAF.CACHE_STATS[k] = 0
         cu_ps_cap = torch.from_numpy(cu_np)
         A11.attach_preseed_from_cu_np(cu_np, cu_ps_cap, 192, window=64, rel_ext=64)
         h_cap = eng.run_hidden(ids_t, cu_ps_cap)
         (h_cap * g11).sum().backward()
+        # Verify `_block_bounds` hits preseeded cache with 0 misses on the active `(ds_view, de_view)` owner!
+        ds_act, de_act = IAF._BOUNDS_OWNER[0], IAF._BOUNDS_OWNER[1]
+        _ = IAF._block_bounds(ds_act, de_act, 192, True, 64, 64, 64)
+        _ = IAF._block_bounds(ds_act, de_act, 192, True, 64, 32, 64)
+        _ = IAF._block_bounds(ds_act, de_act, 192, False, 64, 32, 64)
+        assert (
+            IAF.CACHE_STATS["bounds_misses"] == 0
+            and IAF.CACHE_STATS["far_misses"] == 0
+            and IAF.CACHE_STATS["bounds_hits"] == 3
+            and IAF.CACHE_STATS["far_hits"] >= 1
+        ), f"Expected 0 misses and >0 hits under A11 preseed, got {IAF.CACHE_STATS}"
         f_exact = (h_cap.float() - h_a3_eager.float()).abs().max().item()
         b_exact = max(
             (p1.grad.float() - p2.grad.float()).abs().max().item()
