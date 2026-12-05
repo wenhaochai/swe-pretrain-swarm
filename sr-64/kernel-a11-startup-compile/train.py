@@ -35,6 +35,7 @@ _jit_root = SC.setup_jit_env()
 FRAC = float(os.environ.get("V2_FRAC", "0.1"))
 DEFAULT_MAX_STEPS = int(os.environ.get("NANOTB_MAX_STEPS", "0"))
 PARITY200_BENCH = os.environ.get("NANOTB_PARITY200_BENCH", "0") == "1"
+ALL4_BENCH = os.environ.get("NANOTB_ALL4_BENCH", "0") == "1"
 
 import argparse
 import datetime
@@ -44,6 +45,8 @@ import queue
 import shutil
 import threading
 import time
+import traceback
+import types
 import warnings
 
 import numpy as np
@@ -401,6 +404,40 @@ def main():
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
 
+        all4_records: list[dict] = []
+        all4_bench_s = 0.0
+        if ALL4_BENCH and device.type == "cuda" and os.environ.get("NANOTB_SMOKE") != "1":
+            import sr64_a11_bench as BENCH
+
+            CK.verify_dense_bf16_ce(ctok.vocab_size, 512, device)
+            t_b4 = time.perf_counter()
+            bench_helpers = types.SimpleNamespace(
+                build_model_config=build_model_config,
+                ToolCallMTPAdapter=ToolCallMTPAdapter,
+                step_wsd_schedule=step_wsd_schedule,
+                compute_aux_schedules=compute_aux_schedules,
+                InklingLoader=InklingLoader,
+            )
+            all4_records = BENCH.run_all4_shapes_bench(
+                train_mod=bench_helpers,
+                base_args=args,
+                ctok=ctok,
+                stream=stream,
+                phi_arr=phi_arr,
+                canon_lut=canon_lut,
+                device=device,
+                rank=rank,
+                local_rank=local,
+                world=world,
+                orig_jit_root=_jit_root,
+                t_proc0=t_proc0,
+            )
+            all4_bench_s = time.perf_counter() - t_b4
+            if rank == 0:
+                os.makedirs(args.out, exist_ok=True)
+                with open(os.path.join(args.out, "a11_partc_all4.json"), "w", encoding="utf-8") as bf:
+                    json.dump(all4_records, bf, indent=2)
+
         size_key = (args.shape or "130m").lower().replace(".", "_")
         kernel_set = M.configure_kernel_set(args.kernel_set, size=size_key)
         OZ.ShardedInklingMuonH.TAIL_ONLY_ZERO = (kernel_set == "gd_joint_opt")
@@ -411,12 +448,18 @@ def main():
         if device.type == "cuda":
             if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
                 cs_list = sorted({int(args.hidden), int(args.kv_heads) * int(args.head_dim)})
-                obj = [None, []]
+                obj = [None, [], None]
                 if rank == 0:
-                    ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
-                    obj = [ch, ln]
+                    try:
+                        ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
+                        obj = [ch, ln, None]
+                    except BaseException as exc:  # noqa: BLE001
+                        traceback.print_exc()
+                        obj = [{}, [], f"select_bwd_impl error on rank 0: {exc!r}"]
                 if world > 1:
                     dist.broadcast_object_list(obj, src=0)
+                if obj[2]:
+                    raise RuntimeError(obj[2])
                 sconv_bwd_choice, sconv_bwd_lines = obj[0], obj[1]
                 inkling_static_sconv.BWD_IMPL.clear()
                 inkling_static_sconv.BWD_IMPL.update(sconv_bwd_choice)
@@ -745,7 +788,7 @@ def main():
         else:
             compile_s = round(time.perf_counter() - t_comp0, 2)
 
-        start_to_clock_s = round(time.perf_counter() - t_proc0, 2)
+        start_to_clock_s = round((time.perf_counter() - t_proc0) - all4_bench_s, 2)
         startup_non_prep_s = round(start_to_clock_s - float(prep_info.get("prep_total_s", 0.0)), 2)
 
         run_steps = min(total_steps, int(args.max_steps)) if int(args.max_steps) > 0 else total_steps
@@ -800,6 +843,7 @@ def main():
                 "compile_stats": compile_stats,
                 "startup_non_prep_s": startup_non_prep_s,
                 "start_to_clock_s": start_to_clock_s,
+                "all4_bench_s": round(all4_bench_s, 2),
                 "params": {
                     "total": pc["total_params"],
                     "non_embedding": pc["non_embed_params"],
@@ -898,6 +942,7 @@ def main():
 
         loader.stop()
         loader = None
+        step_timing_short = None
         step_timing = step_guard.summarize_max_rank(device, world, warmup_steps=20)
         if rank == 0 and step_timing.get("n_timed_steps", 0) > 0:
             timing_report = dict(step_timing)
@@ -928,7 +973,27 @@ def main():
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
         if rank == 0:
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+            # Re-emit compact startup + 4-shape + step-timing summaries at stdout tail for `log_tail` visibility
+            print(
+                "A11_PARTC_PREP",
+                json.dumps({
+                    "prep": {k: v for k, v in prep_info.items() if k != "tmp_dir"},
+                    "compile_s": compile_s,
+                    "compile_stats": compile_stats,
+                    "startup_non_prep_s": startup_non_prep_s,
+                    "start_to_clock_s": start_to_clock_s,
+                }),
+                flush=True,
+            )
+            for rec_sh in all4_records:
+                print("A11_PARTC_SHAPE_END", json.dumps(rec_sh), flush=True)
+            if step_timing_short is not None:
+                print("A11_PARTC_MAIN_STEP", json.dumps(step_timing_short), flush=True)
     finally:
+        exc_active = sys.exc_info()[0] is not None
+        if exc_active:
+            print(f"[train.py rank={rank}] unwinding with exception:", file=sys.stderr, flush=True)
+            traceback.print_exc()
         if loader is not None:
             loader.stop()
         if logf is not None:
@@ -937,11 +1002,11 @@ def main():
             stream.toks.clear()
             stream.cats.clear()
             stream = None
-        if use_ddp and dist.is_initialized():
+        if not exc_active and use_ddp and dist.is_initialized():
             dist.barrier()
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
-        if use_ddp and dist.is_initialized():
+        if not exc_active and use_ddp and dist.is_initialized():
             dist.barrier()
             dist.destroy_process_group()
 

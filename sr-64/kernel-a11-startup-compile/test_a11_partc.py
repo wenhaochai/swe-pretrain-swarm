@@ -242,15 +242,57 @@ def test_shapes_and_hardlink_and_gl_broadcast():
         os.makedirs(os.path.join(r0, "sub"), exist_ok=True)
         p_ok = os.path.join(r0, "sub", "kern.cubin")
         p_lck = os.path.join(r0, "sub", "kern.lock")
+        p_triton_lock = os.path.join(r0, "sub", "lock")
+        p_bc = os.path.join(r0, "sub", "abc123.best_config")
+        p_py = os.path.join(r0, "sub", "abc123.py")
         with open(p_ok, "wb") as f:
             f.write(b"CUBIN_BYTES_1234")
         with open(p_lck, "wb") as f:
             f.write(b"LOCK")
+        with open(p_triton_lock, "wb") as f:
+            f.write(b"TRITON36_LOCK")
+        with open(p_bc, "wb") as f:
+            f.write(b"BEST_CFG")
+        with open(p_py, "wb") as f:
+            f.write(b"FX_PY_WRAPPER")
         nf, nb = SC._hardlink_seed_tree(r0, r1)
-        assert nf == 1 and nb == 16
+        assert nf == 3 and nb == (16 + 8 + 13)
         assert os.path.isfile(os.path.join(r1, "sub", "kern.cubin"))
         assert not os.path.exists(os.path.join(r1, "sub", "kern.lock"))
+        assert not os.path.exists(os.path.join(r1, "sub", "lock"))
         assert os.stat(p_ok).st_ino == os.stat(os.path.join(r1, "sub", "kern.cubin")).st_ino
+
+        r2 = os.path.join(td, "r2")
+        nf_bc, nb_bc = SC._hardlink_seed_tree(r0, r2, allowed_exts=(".best_config",))
+        assert nf_bc == 1 and nb_bc == 8
+        assert os.path.isfile(os.path.join(r2, "sub", "abc123.best_config"))
+        assert not os.path.exists(os.path.join(r2, "sub", "abc123.py"))
+        assert os.stat(p_bc).st_ino == os.stat(os.path.join(r2, "sub", "abc123.best_config")).st_ino
+
+        saved_env = {k: os.environ.get(k) for k in ("WORLD_SIZE", "LOCAL_RANK", "TORCHINDUCTOR_COMPILE_THREADS")}
+        try:
+            os.environ["WORLD_SIZE"] = "8"
+            os.environ["LOCAL_RANK"] = "3"
+            os.environ.pop("TORCHINDUCTOR_COMPILE_THREADS", None)
+            SC.setup_jit_env()
+            assert os.environ["TORCHINDUCTOR_COMPILE_THREADS"] == "1"
+            os.environ["LOCAL_RANK"] = "0"
+            os.environ.pop("TORCHINDUCTOR_COMPILE_THREADS", None)
+            SC.setup_jit_env()
+            assert int(os.environ["TORCHINDUCTOR_COMPILE_THREADS"]) >= 4
+        finally:
+            for k, v in saved_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+        import sr64_a11_bench as BENCH
+
+        jit_test = os.path.join(td, "cold_jit")
+        BENCH._reset_cold_jit_state(jit_test, compile_threads=2, world=1)
+        assert os.path.isdir(os.path.join(jit_test, "triton"))
+        assert os.path.isdir(os.path.join(jit_test, "inductor"))
     finally:
         shutil.rmtree(td, ignore_errors=True)
 

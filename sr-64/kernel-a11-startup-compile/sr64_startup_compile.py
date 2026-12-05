@@ -67,9 +67,17 @@ SHAPE_PRESETS: dict[str, dict[str, int | float]] = {
 }
 
 
+def _avail_cpu_count() -> int:
+    try:
+        return max(1, len(os.sched_getaffinity(0)))
+    except Exception:
+        return max(1, os.cpu_count() or 8)
+
+
 def setup_jit_env() -> str:
     """Configure isolated per-rank `0o755` JIT cache dirs + Inductor persistent caches BEFORE `import torch`."""
     local_rank = os.environ.get("LOCAL_RANK", "0")
+    world_size = int(os.environ.get("WORLD_SIZE", "1") or "1")
     jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{local_rank}"
     triton_dir = f"{jit_root}/triton"
     inductor_dir = f"{jit_root}/inductor"
@@ -85,6 +93,14 @@ def setup_jit_env() -> str:
     os.environ.setdefault("TORCH_EXTENSIONS_DIR", ext_dir)
     os.environ.setdefault("TORCHINDUCTOR_FX_GRAPH_CACHE", "1")
     os.environ.setdefault("TORCHINDUCTOR_AUTOGRAD_CACHE", "1")
+    # Prevent `M.compile_blocks()` -> `AsyncCompile.warm_pool()` from spawning `7 * 32 = 224`
+    # redundant `SubprocPool` worker processes on follower ranks `1..7` before warmup even begins.
+    if world_size > 1:
+        if local_rank == "0":
+            r0_threads = min(16, max(4, _avail_cpu_count() // 2))
+            os.environ.setdefault("TORCHINDUCTOR_COMPILE_THREADS", str(r0_threads))
+        else:
+            os.environ.setdefault("TORCHINDUCTOR_COMPILE_THREADS", "1")
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     return jit_root
 
@@ -108,20 +124,18 @@ def apply_shape_preset(args, raw_argv: list[str] | None = None) -> None:
             setattr(args, field, val)
 
 
-def _avail_cpu_count() -> int:
-    try:
-        return max(1, len(os.sched_getaffinity(0)))
-    except Exception:
-        return max(1, os.cpu_count() or 8)
-
-
-def _hardlink_seed_tree(src_dir: str, dst_dir: str) -> tuple[int, int]:
+def _hardlink_seed_tree(
+    src_dir: str,
+    dst_dir: str,
+    allowed_exts: tuple[str, ...] | None = None,
+) -> tuple[int, int]:
     """Atomically seed completed artifacts from `src_dir` into `dst_dir` via hardlinks (copy fallback).
 
-    Targets only device-agnostic artifact directories (`triton/`, `inductor/autotune/`, `inductor/triton/`)
-    into each follower rank's private `/tmp/nanotb_jit_{uid}_r{rank}` directory, guaranteeing:
+    Targets only device-agnostic artifact files (`triton/` cubins & metadata, plus TorchInductor
+    `<2-char-bucket>/*.best_config` autotune winners) into each follower rank's private
+    `/tmp/nanotb_jit_{uid}_r{rank}` directory, guaranteeing:
       - Zero cross-rank write contention during or after seeding (`KERNELS.md` guard #3)
-      - Zero cross-device `_DeviceGuard(0)` FX graph collisions
+      - Zero cross-device `_DeviceGuard(0)` FX wrapper collisions
       - Zero extra RAM / tmpfs capacity when `os.link` succeeds
     """
     if not src_dir or not os.path.isdir(src_dir):
@@ -133,13 +147,33 @@ def _hardlink_seed_tree(src_dir: str, dst_dir: str) -> tuple[int, int]:
     linked_bytes = 0
     pid = os.getpid()
     for root, dirs, files in os.walk(src_dir):
-        dirs[:] = [d for d in dirs if not d.startswith(".") and "lock" not in d]
+        dirs[:] = [
+            d for d in dirs
+            if not d.startswith(".") and "lock" not in d and d not in ("fxgraph", "autograd", "aotautograd")
+        ]
+        if allowed_exts is not None:
+            cand_files = [
+                fn for fn in files
+                if not fn.startswith(".")
+                and fn != "lock"
+                and not fn.endswith(".lock")
+                and ".tmp" not in fn
+                and fn.endswith(allowed_exts)
+            ]
+            if not cand_files:
+                continue
+        else:
+            cand_files = [
+                fn for fn in files
+                if not fn.startswith(".")
+                and fn != "lock"
+                and not fn.endswith(".lock")
+                and ".tmp" not in fn
+            ]
         rel = os.path.relpath(root, src_dir)
         target_root = dst_dir if rel == "." else os.path.join(dst_dir, rel)
         os.makedirs(target_root, mode=0o755, exist_ok=True)
-        for fn in files:
-            if fn.startswith(".") or fn.endswith(".lock") or ".tmp" in fn:
-                continue
+        for fn in cand_files:
             dp = os.path.join(target_root, fn)
             if os.path.exists(dp):
                 continue
@@ -315,6 +349,7 @@ def run_two_phase_compile_warmup(
     phase1_s = 0.0
     seed_link_ms = 0.0
     seeded_files = 0
+    seeded_best_configs = 0
     seeded_bytes = 0
     gl_bcast_keys = 0
 
@@ -323,26 +358,39 @@ def run_two_phase_compile_warmup(
             avail = _avail_cpu_count()
             t_p1 = time.perf_counter()
             if rank == 0:
-                if inductor_cfg is not None and orig_threads is not None:
-                    inductor_cfg.compile_threads = min(16, max(4, avail // 2))
-                opt.warmup_compiled_helpers()
-                mb_ids = b_ids[:micro].contiguous()
-                cu_w, mx_w = model_mod.doc_boundaries(mb_ids, eos_id=int(mcfg["eos_id"]))
-                h_w = model.hidden(mb_ids.view(-1), cu_w, mx_w)
-                (h_w.float().sum() * 0.0 + h_w[0, 0].float() * 0.0).backward()
-                torch.cuda.synchronize()
-                del mb_ids, cu_w, mx_w, h_w
-                opt.zero_grads()
-                if model.lm_head.weight.grad is not None:
-                    model.lm_head.weight.grad = None
-                gl_names = export_gl_state_names(ia_mod) if ia_mod is not None else {}
-                payload = [gl_names, os.environ.get("TRITON_CACHE_DIR", ""), os.environ.get("TORCHINDUCTOR_CACHE_DIR", "")]
+                try:
+                    if inductor_cfg is not None and orig_threads is not None:
+                        inductor_cfg.compile_threads = min(16, max(4, avail // 2))
+                    opt.warmup_compiled_helpers()
+                    mb_ids = b_ids[:micro].contiguous()
+                    cu_w, mx_w = model_mod.doc_boundaries(mb_ids, eos_id=int(mcfg["eos_id"]))
+                    h_w = model.hidden(mb_ids.view(-1), cu_w, mx_w)
+                    (h_w.float().sum() * 0.0 + h_w[0, 0].float() * 0.0).backward()
+                    torch.cuda.synchronize()
+                    del mb_ids, cu_w, mx_w, h_w
+                    opt.zero_grads()
+                    if model.lm_head.weight.grad is not None:
+                        model.lm_head.weight.grad = None
+                    gl_names = export_gl_state_names(ia_mod) if ia_mod is not None else {}
+                    payload = [
+                        gl_names,
+                        os.environ.get("TRITON_CACHE_DIR", ""),
+                        os.environ.get("TORCHINDUCTOR_CACHE_DIR", ""),
+                        None,
+                    ]
+                except BaseException as exc:  # noqa: BLE001
+                    import traceback
+
+                    traceback.print_exc()
+                    payload = [{}, "", "", f"Phase-1 rank-0 warmup error: {exc!r}"]
             else:
-                payload = [None, "", ""]
+                payload = [None, "", "", None]
 
             dist.broadcast_object_list(payload, src=0)
             phase1_s = time.perf_counter() - t_p1
-            gl_names_rx, r0_triton_dir, r0_inductor_dir = payload
+            gl_names_rx, r0_triton_dir, r0_inductor_dir, r0_err = payload
+            if r0_err:
+                raise RuntimeError(r0_err)
             gl_bcast_keys = len(gl_names_rx) if isinstance(gl_names_rx, dict) else 0
 
             if rank != 0:
@@ -354,6 +402,13 @@ def run_two_phase_compile_warmup(
                 nf, nb = _hardlink_seed_tree(r0_triton_dir, my_triton_dir)
                 seeded_files += nf
                 seeded_bytes += nb
+                # Seed Torch 2.10 `AutotuneCache` `<2-char-bucket>/*.best_config` winners directly
+                nf_bc, nb_bc = _hardlink_seed_tree(
+                    r0_inductor_dir, my_inductor_dir, allowed_exts=(".best_config",)
+                )
+                seeded_best_configs += nf_bc
+                seeded_files += nf_bc
+                seeded_bytes += nb_bc
                 for sub in ("autotune", "triton"):
                     s_sub = os.path.join(r0_inductor_dir, sub)
                     if os.path.isdir(s_sub):
@@ -365,7 +420,7 @@ def run_two_phase_compile_warmup(
                     inductor_cfg.compile_threads = 1
                 opt.warmup_compiled_helpers()
             seed_stat = torch.tensor(
-                [float(seed_link_ms), float(seeded_files), float(seeded_bytes)],
+                [float(seed_link_ms), float(seeded_files), float(seeded_bytes), float(seeded_best_configs)],
                 dtype=torch.float64,
                 device=device,
             )
@@ -373,6 +428,7 @@ def run_two_phase_compile_warmup(
             seed_link_ms = float(seed_stat[0].item())
             seeded_files = int(round(float(seed_stat[1].item())))
             seeded_bytes = int(round(float(seed_stat[2].item())))
+            seeded_best_configs = int(round(float(seed_stat[3].item())))
         else:
             opt.warmup_compiled_helpers()
 
@@ -403,6 +459,7 @@ def run_two_phase_compile_warmup(
         "phase2_coll_s": round(phase2_s, 2),
         "seed_link_ms": round(seed_link_ms, 2),
         "seeded_files": int(seeded_files),
+        "seeded_best_configs": int(seeded_best_configs),
         "seeded_mb": round(seeded_bytes / (1024.0 * 1024.0), 2),
         "gl_broadcast_keys": int(gl_bcast_keys),
         "snapshot_on_gpu": bool(snap_on_gpu),
