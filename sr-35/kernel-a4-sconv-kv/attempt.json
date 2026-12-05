@@ -1,6 +1,6 @@
 {
-  "submission_sha256": "6711347dd126682586cd2fbe876babb0deef1523a491660aced5ee9a79c0cd75",
-  "staged_bench200_sha256": "aac5298bfafed7e5d3b295073deabcf6b08356eb520511a3643ef7e3e9f60781",
+  "submission_sha256": "aac5298bfafed7e5d3b295073deabcf6b08356eb520511a3643ef7e3e9f60781",
+  "prev_smoke_v4_sha256": "6711347dd126682586cd2fbe876babb0deef1523a491660aced5ee9a79c0cd75",
   "dev_bpb": null,
-  "notes": "[KERNEL][A4] Part C (sr-35, #dbc99fe): H100 job 3 verified 47.8us fwd (0-ULP) + 66.4us bwd (2.11x vs 2x acc2d, 5.90x vs 2x sr54); smoke v4 (job 4, IEEE FP32 allow_tf32=False fix + fast smoke prep) + staged 4-shape ABBA x 200-step benchmark (job 5)"
+  "notes": "[KERNEL][A4] Part C (sr-35, #dbc99fe): job 4 smoke v4 PASSED ok=True (299 steps, 198.8-201.3ms/step, 0-ULP fwd & 0-ULP bwd dkv vs stock on H100, causal/roundtrip/stateless/offsets=True); active job 5 = 4-shape ABBA x 200-step DDP benchmark + parity + official Dev score"
 }
