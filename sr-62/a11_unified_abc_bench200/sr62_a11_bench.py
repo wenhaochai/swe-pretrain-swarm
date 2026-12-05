@@ -447,9 +447,13 @@ def run_shape_pair(
 
         cg_capture_s = 0.0
         cg_segments = 0
-        if use_a11 and bool(getattr(args, "cuda_graphs", 1)):
+        use_cg = bool(
+            getattr(args, "cuda_graphs", 1)
+            and (getattr(args, "cuda_graphs_ckpt", 1) or not mcfg.get("checkpoint_loop", False))
+        )
+        if use_a11 and use_cg:
             t_cg = time.perf_counter()
-            s_cu, _ = A11.build_preseed_cu_gpu(
+            s_cu_mx = A11.build_preseed_cu_gpu(
                 sample_ids_2d_warm,
                 eos_id=eos_id,
                 window=int(mcfg["sliding_window_size"]),
@@ -462,7 +466,7 @@ def run_shape_pair(
                 N_micro=N_micro,
                 eos_id=eos_id,
                 sample_ids_1d=sample_ids_2d_warm.reshape(-1),
-                sample_cu=s_cu,
+                sample_cu=s_cu_mx,
             )
             cg_segments = len(cg_eng.segments)
             opt.zero_grads()
@@ -601,6 +605,21 @@ def run_shape_pair(
     finally:
         A11.ENABLED = True
 
+    if rank == 0:
+        arms_preview = {
+            "shape": shape_name,
+            "protocol": "4arm_ABBA" if (cand_res2 is not None and stock_res2 is not None) else "2arm_AB",
+            "stock_arm_medians_ms": [round(stock_res["median_ms"], 2)]
+            + ([round(stock_res2["median_ms"], 2)] if stock_res2 is not None else []),
+            "cand_arm_medians_ms": [round(cand_res["median_ms"], 2)]
+            + ([round(cand_res2["median_ms"], 2)] if cand_res2 is not None else []),
+            "stock_peak_mem_gb": round(stock_res["peak_mem_gb"], 2),
+            "cand_peak_mem_gb": round(cand_res["peak_mem_gb"], 2),
+            "cg_capture_s": cand_res["cg_capture_s"],
+            "cg_segments": cand_res["cg_segments"],
+        }
+        print("A11_BENCH_ARMS " + json.dumps(arms_preview), flush=True)
+
     def _verify_live_resume_switch() -> float:
         nonlocal mtp_opt
 
@@ -615,28 +634,43 @@ def run_shape_pair(
                 return tuple(_to_cpu_tree(v) for v in obj)
             return obj
 
+        use_cg = bool(
+            getattr(args, "cuda_graphs", 1)
+            and (getattr(args, "cuda_graphs_ckpt", 1) or not mcfg.get("checkpoint_loop", False))
+        )
         CG.uninstall_graphed_trunk(model, opt)
         A11.ENABLED = True
         _restore()
-        s_cu, _ = M.doc_boundaries(sample_ids_2d_warm, eos_id=eos_id)
-        if bool(getattr(args, "cuda_graphs", 1)):
+        s_cu_mx = A11.build_preseed_cu_gpu(
+            sample_ids_2d_warm,
+            eos_id=eos_id,
+            window=int(mcfg["sliding_window_size"]),
+            rel_ext=int(mcfg["rel_extent"]),
+        )
+        if use_cg:
             CG.install_graphed_trunk(
                 M, model, opt, N_micro=N_micro, eos_id=eos_id,
-                sample_ids_1d=sample_ids_2d_warm.reshape(-1), sample_cu=s_cu,
+                sample_ids_1d=sample_ids_2d_warm.reshape(-1), sample_cu=s_cu_mx,
             )
             opt.zero_grads()
         _seed_all(args.seed, rank, device)
-        ld_r = train_mod.InklingLoader(stream, B, rank, world, 42 + int(args.seed), start_step=19, pin=True)
+        ld_r = A11.FastInklingLoader(
+            stream, B, rank, world, 42 + int(args.seed), start_step=19, pin=True,
+            micro=micro, eos_id=eos_id, window=mcfg["sliding_window_size"], rel_ext=mcfg["rel_extent"], device=device,
+        )
         try:
             ids_20, cats_20 = ld_r.next(device)
-            ids_21, cats_21 = ld_r.next(device)
-            ids_21 = ids_21.detach().clone()
-            cats_21 = cats_21.detach().clone()
+            run_step(ids_20, cats_20, step_1idx=20, zero_lr=False)
+            torch.cuda.synchronize()
+            del ids_20, cats_20
+            ids_21_raw, cats_21_raw = ld_r.next(device)
+            ids_21_cpu = ids_21_raw.detach().cpu().clone()
+            cats_21_cpu = cats_21_raw.detach().cpu().clone()
+            del ids_21_raw, cats_21_raw
         finally:
             ld_r.stop()
-        run_step(ids_20, cats_20, step_1idx=20, zero_lr=False)
-        torch.cuda.synchronize()
 
+        CG.uninstall_graphed_trunk(model, opt)
         saved_model_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
         saved_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
         saved_mtp_opt_sd = _to_cpu_tree(mtp_opt.state_dict())
@@ -645,10 +679,23 @@ def run_shape_pair(
             "w_act_tot", "head_act_pad", "adam_state",
             "swa_adam", "swa_late_adam", "ema_fast_adam", "ema_slow_adam",
         )
-        shared_obj = [{k: saved_rank_sd.get(k) for k in shared_keys} if rank == 0 else None]
         if world > 1:
-            dist.broadcast_object_list(shared_obj, src=0)
-        saved_shared_sd = shared_obj[0]
+            tmp_sh_path = os.path.join(base_args.out, f"_a11_resume_shared_{shape_name}.pt")
+            if rank == 0:
+                os.makedirs(base_args.out, exist_ok=True)
+                sh_payload = {k: saved_rank_sd.get(k) for k in shared_keys}
+                torch.save(sh_payload, tmp_sh_path + ".tmp")
+                os.replace(tmp_sh_path + ".tmp", tmp_sh_path)
+            dist.barrier()
+            saved_shared_sd = torch.load(tmp_sh_path, map_location="cpu", weights_only=False)
+            dist.barrier()
+            if rank == 0:
+                try:
+                    os.unlink(tmp_sh_path)
+                except OSError:
+                    pass
+        else:
+            saved_shared_sd = {k: saved_rank_sd.get(k) for k in shared_keys}
 
         losses_21 = []
         for resume_a11 in (False, True):
@@ -665,22 +712,35 @@ def run_shape_pair(
             opt.load_rank_state_dict(copy.deepcopy(saved_rank_sd), copy.deepcopy(saved_shared_sd))
             opt.zero_grads()
             model.train()
-            if resume_a11 and bool(getattr(args, "cuda_graphs", 1)):
+            if resume_a11 and use_cg:
                 CG.install_graphed_trunk(
                     M, model, opt, N_micro=N_micro, eos_id=eos_id,
-                    sample_ids_1d=sample_ids_2d_warm.reshape(-1), sample_cu=s_cu,
+                    sample_ids_1d=sample_ids_2d_warm.reshape(-1), sample_cu=s_cu_mx,
                 )
                 opt.zero_grads()
+            ids_21 = ids_21_cpu.to(device, non_blocking=False)
+            cats_21 = cats_21_cpu.to(device, non_blocking=False)
+            if resume_a11:
+                ids_21._a11_micro_cu_mx = [
+                    A11.build_preseed_cu_gpu(
+                        ids_21[m_i * micro : (m_i + 1) * micro],
+                        eos_id=eos_id,
+                        window=int(mcfg["sliding_window_size"]),
+                        rel_ext=int(mcfg["rel_extent"]),
+                    )
+                    for m_i in range(n_micro)
+                ]
             _seed_all(int(args.seed) + 21, rank, device)
             l21, _, _ = run_step(ids_21, cats_21, step_1idx=21, zero_lr=False)
             l21_avg = l21.detach().float().clone()
             if world > 1:
                 dist.all_reduce(l21_avg, op=dist.ReduceOp.AVG)
             losses_21.append(float(l21_avg.item()))
+            del ids_21, cats_21
             CG.uninstall_graphed_trunk(model, opt)
         A11.ENABLED = True
-        del saved_model_sd, saved_mtp_sd, saved_mtp_opt_sd, saved_rank_sd, saved_shared_sd, shared_obj
-        del ids_20, cats_20, ids_21, cats_21
+        del saved_model_sd, saved_mtp_sd, saved_mtp_opt_sd, saved_rank_sd, saved_shared_sd
+        del ids_21_cpu, cats_21_cpu
         gc.collect()
         torch.cuda.empty_cache()
         return abs(losses_21[0] - losses_21[1])

@@ -1335,7 +1335,7 @@ class Inkling2Mini(nn.Module):
             and self.training
             and torch.is_grad_enabled()
             and (not torch.is_inference_mode_enabled())
-            and ids.is_cuda
+            and ids.device == cg_engine.device
             and ids.ndim == 1
             and ids.numel() == cg_engine.captured_N
         ):

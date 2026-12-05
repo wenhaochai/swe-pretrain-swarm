@@ -1,12 +1,13 @@
 {
-  "submission_sha256": "f1a0f4b7e619ae69276e8127c6ad9fac8fe435c87e848ad481296eae9c983c5a",
+  "submission_sha256": "a855c5ef0629dbc4c4045cbf9fcc152da0ae5e5caf0e428fce47fd6d0dec97bb",
+  "prev_unified_smoke_v6_sha256": "f1a0f4b7e619ae69276e8127c6ad9fac8fe435c87e848ad481296eae9c983c5a",
   "prev_part_a_bench200_sha256": "8d5c45746e0722a20b930b91ec6ac8e7b026b604ae96f050cab7097a007fb",
-  "staged_unified_abc_bench200_sha256": "6b0df09abd003f7a1255593172a2ad5aeae5a5161bf741b646aa28ca30aef065",
-  "staged_unified_abc_merge_sha256": "79413f85fb0a36c73c885355fee5a6acc02beedb9bca214e3f22cb8d4560b439",
+  "staged_unified_abc_merge_v7_sha256": "f042ba27f8248b232db5da6147be0284b3c8f4a8eb340454188badb3bdaf3802",
+  "staged_unified_abc_smoke_v7_sha256": "2403d7ce4a868df63b1b3768652123ca34ff69e468572b65c928c5a44a49c2f4",
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@5e97c0e45",
-    "sr-63/kernel-a11-cudagraphs@069f389bf",
-    "sr-64/kernel-a11-startup-compile@712084ed1"
+    "sr-63/kernel-a11-cudagraphs@efb706432",
+    "sr-64/kernel-a11-startup-compile@cfdcee236"
   ],
-  "notes": "[KERNEL][A11] Part A 4-shape ABBA bench200 PASS (Job 5, ok=True, 1.0109x@130M, 1.0051x@300M, 1.0035x@520M, 1.0009x@1.2B, 0 cache misses) + Unified A+B+C v6 (0.0-ULP SM90 PTX log_scale, 6-tile 9-slice slab, full A1-A12 cross-area composability)"
+  "notes": "[KERNEL][A11] Unified A+B+C Smoke PASS (Job 7, ok=True, prep=85.32s, compile=32.95s, cg_capture=4.38s, 300 steps @ 199.16ms, 0.0-ULP log_scale & fwd/infer diff) -> Queued Unified A+B+C v7 4-shape ABBA bench200"
 }

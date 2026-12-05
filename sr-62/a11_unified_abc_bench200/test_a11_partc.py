@@ -426,6 +426,21 @@ def test_gpu_snapshot_fp32_fwd_bwd_and_inference_mode():
     )
     assert len(dry_gl) >= 1 and mock_ia._BOUNDS_CACHE == {} and mock_ia._BOUNDS_DOC is None, f"dryrun failed: {dry_gl}"
 
+    seen_13arg: list[tuple[int, int]] = []
+
+    def _mock_attn_fused_13(q, k, v, r, p_w, sinks, doc_start, doc_end, b_sl, b_win, r_ext, cu_seqlens=None, max_seqlen=0):
+        assert cu_seqlens is not None and int(max_seqlen) > 0
+        seen_13arg.append((int(cu_seqlens.numel()), int(max_seqlen)))
+        mock_ia._GL_STATE[("fwd", bool(b_sl), int(b_win), int(r_ext), (q.shape[1], q.shape[2]))] = _mock_win
+        return M.inkling_attn_ref(q, k, v, r, p_w, sinks, cu_seqlens, b_sl, b_win, r_ext)
+
+    mock_ia._GL_STATE.clear()
+    mock_ia.inkling_attn_fused = _mock_attn_fused_13
+    dry_gl_13 = SC.preselect_gl_state_rank0(
+        mock_ia, model, M, torch.zeros((2, 32), dtype=torch.long), cfg, torch.device("cpu"), _force_cpu_dryrun=True
+    )
+    assert len(dry_gl_13) >= 1 and len(seen_13arg) >= 1, f"13-arg dryrun failed: {dry_gl_13} / {seen_13arg}"
+
     model.eval()
     sub_ids = ids[:1, :32].contiguous()
     with torch.no_grad():
@@ -495,15 +510,37 @@ def test_cross_area_composability():
         assert os.environ["TMPDIR"] == f"{jit_root}/tmp"
         assert os.path.isfile(os.path.join(expected_tc, "import_time.cubin"))
 
-        # Simulate A12 idle-rank prewarm dir with both `.cubin` and `.so` (never copy `.so` onto noexec judge dir)
-        with open(os.path.join(a12_pw, "a12_score.cubin"), "wb") as f:
+        # Simulate A12 idle-rank prewarm dir with `.cubin`, `__grp__kern.json` (`child_paths`), `.source`, and `.so`
+        sub_h = os.path.join(a12_pw, "HASH123")
+        os.makedirs(sub_h, exist_ok=True)
+        with open(os.path.join(sub_h, "a12_score.cubin"), "wb") as f:
             f.write(b"A12_SCORE_CUBIN")
+        with open(os.path.join(sub_h, "a12_score.source"), "wb") as f:
+            f.write(b"TRITON_SRC")
+        with open(os.path.join(sub_h, "__grp__a12_score.json"), "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "child_paths": {
+                        "a12_score.cubin": os.path.join(sub_h, "a12_score.cubin"),
+                        "a12_score.source": os.path.join(sub_h, "a12_score.source"),
+                    }
+                },
+                f,
+            )
         with open(os.path.join(a12_pw, "launcher.so"), "wb") as f:
             f.write(b"ELF_SO")
         nf, _ = SC.seed_back_to_harness_cache(extra_src_dirs=[a12_pw])
-        assert nf >= 2
+        assert nf >= 4
         assert os.path.isfile(os.path.join(judge_tc, "import_time.cubin"))
-        assert os.path.isfile(os.path.join(judge_tc, "a12_score.cubin"))
+        assert os.path.isfile(os.path.join(judge_tc, "HASH123", "a12_score.cubin"))
+        assert os.path.isfile(os.path.join(judge_tc, "HASH123", "a12_score.source"))
+        grp_out = os.path.join(judge_tc, "HASH123", "__grp__a12_score.json")
+        assert os.path.isfile(grp_out)
+        with open(grp_out, "r", encoding="utf-8") as fg:
+            grp_loaded = json.load(fg)
+        assert grp_loaded["child_paths"]["a12_score.cubin"] == os.path.abspath(
+            os.path.join(judge_tc, "HASH123", "a12_score.cubin")
+        )
         assert not os.path.exists(os.path.join(judge_tc, "launcher.so"))
         assert (os.stat(judge_tc).st_mode & 0o777) == 0o755
 

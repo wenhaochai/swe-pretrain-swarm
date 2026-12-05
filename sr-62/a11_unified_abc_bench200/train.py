@@ -71,11 +71,12 @@ import sr63_cuda_graphs as CG
 import test_a11_fp32
 import test_sr63_cuda_graphs
 
-# Unified Area A11 (Part A + Part B + Part C v6) 4-shape 4-arm ABBA 200-step benchmark + live resume check.
+# Unified Area A11 (Part A + Part B + Part C v7) 4-shape 4-arm ABBA 200-step benchmark + live resume check.
 A11_BENCH_SHAPES_DEFAULT = os.environ.get("NANOTB_A11_BENCH_SHAPES", "130m,300m,520m,1_2b")
 A11_BENCH_STEPS_DEFAULT = int(os.environ.get("NANOTB_A11_BENCH_STEPS", "200"))
 A11_MAX_STEPS_DEFAULT = int(os.environ.get("NANOTB_MAX_STEPS", "450"))
 A11_RUN_VERIFY_DEFAULT = int(os.environ.get("NANOTB_A11_VERIFY", "1"))
+A11_CUDA_GRAPHS_CKPT_DEFAULT = int(os.environ.get("NANOTB_CUDA_GRAPHS_CKPT", "1"))
 
 LADDER_SHAPES = {
     "130m": dict(layers=12, hidden=512, inter=576, heads=8, kv_heads=2, head_dim=64, batch=16, micro=2, act_ckpt=0, qk_l2_clip=16.0),
@@ -108,6 +109,8 @@ def parse():
     ap.add_argument("--act_ckpt", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--cuda_graphs", type=int, default=1)
+    ap.add_argument("--cuda_graphs_ckpt", type=int, default=A11_CUDA_GRAPHS_CKPT_DEFAULT)
+    ap.add_argument("--a11_verify", type=int, default=A11_RUN_VERIFY_DEFAULT)
     ap.add_argument("--ce_chunk", type=int, default=16384)
     ap.add_argument("--mtp_cap", type=int, default=3072)
     ap.add_argument("--log_every", type=int, default=50)
@@ -485,7 +488,7 @@ def main():
         inkling_static_sconv.patch(M)
         inkling_ckpt.patch(M)
 
-        if device.type == "cuda" and A11_RUN_VERIFY_DEFAULT:
+        if device.type == "cuda" and int(args.a11_verify):
             def _do_verify():
                 t_ver0 = time.perf_counter()
                 test_a11_fp32.verify_gpu_quick(device)
@@ -512,10 +515,14 @@ def main():
                 compute_aux_schedules=compute_aux_schedules,
             )
             for sh_name in bench_list:
-                go_sh = [rank == 0 and (time.perf_counter() - t_proc0) < (wall_stop_s - 180.0)]
+                go_sh = torch.tensor(
+                    [1 if (rank == 0 and (time.perf_counter() - t_proc0) < (wall_stop_s - 180.0)) else 0],
+                    dtype=torch.int32,
+                    device=device,
+                )
                 if world > 1:
-                    dist.broadcast_object_list(go_sh, src=0)
-                if not go_sh[0]:
+                    dist.broadcast(go_sh, src=0)
+                if int(go_sh.item()) == 0:
                     break
                 rec_b = sr62_a11_bench.run_shape_pair(
                     t_hooks,
@@ -550,6 +557,8 @@ def main():
             M.inkling_attn_fused._GL_STATE.clear()
         M.inkling_attn_fused._BOUNDS_CACHE.clear()
         M.inkling_attn_fused._BOUNDS_OWNER = (None, None, -1, -1)
+        if hasattr(M.inkling_attn_fused, "_BOUNDS_DOC"):
+            M.inkling_attn_fused._BOUNDS_DOC = None
         OZ.ShardedInklingMuonH.TAIL_ONLY_ZERO = (kernel_set == "gd_joint_opt")
         sconv_bwd_choice = {}
         if device.type == "cuda":
@@ -917,7 +926,8 @@ def main():
 
         cg_capture_s = 0.0
         cg_segments = 0
-        if args.cuda_graphs and device.type == "cuda":
+        use_cg = bool(args.cuda_graphs and (args.cuda_graphs_ckpt or not mcfg.get("checkpoint_loop", False)))
+        if use_cg and device.type == "cuda":
             t_cg0 = time.perf_counter()
             if sample_ids_2d is None:
                 tmp_ld = _make_loader(start_step=0, pin=True)
@@ -928,14 +938,14 @@ def main():
                 finally:
                     tmp_ld.stop()
             if A11.ENABLED:
-                sample_cu, _ = A11.build_preseed_cu_gpu(
+                sample_cu_mx = A11.build_preseed_cu_gpu(
                     sample_ids_2d,
                     eos_id=eos_id,
                     window=int(mcfg["sliding_window_size"]),
                     rel_ext=int(mcfg["rel_extent"]),
                 )
             else:
-                sample_cu, _ = M.doc_boundaries(sample_ids_2d, eos_id=eos_id)
+                sample_cu_mx = M.doc_boundaries(sample_ids_2d, eos_id=eos_id)
             cg_eng = CG.install_graphed_trunk(
                 M,
                 model,
@@ -943,7 +953,7 @@ def main():
                 N_micro=N_micro,
                 eos_id=eos_id,
                 sample_ids_1d=sample_ids_2d.reshape(-1),
-                sample_cu=sample_cu,
+                sample_cu=sample_cu_mx,
             )
             cg_segments = len(cg_eng.segments)
             opt.zero_grads()

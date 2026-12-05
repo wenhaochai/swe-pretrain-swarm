@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import atexit
 import gc
+import inspect
+import json
 import math
 import os
 import shutil
@@ -226,7 +228,7 @@ def seed_back_to_harness_cache(extra_src_dirs: list[str] | tuple[str, ...] | Non
             nf, nb = _hardlink_seed_tree(
                 sd,
                 _ORIG_TRITON_CACHE_DIR,
-                allowed_exts=(".cubin", ".json", ".ptx", ".ttgir", ".ttir", ".llir"),
+                allowed_exts=(".cubin", ".hsaco", ".json", ".ptx", ".ttgir", ".ttir", ".llir", ".source"),
             )
             total_f += nf
             total_b += nb
@@ -319,8 +321,16 @@ def _hardlink_seed_tree(
             ]
         rel = os.path.relpath(root, src_dir)
         target_root = dst_dir if rel == "." else os.path.join(dst_dir, rel)
-        _makedirs_chmod(target_root, 0o755)
-        for fn in cand_files:
+        abs_target_root = _makedirs_chmod(target_root, 0o755)
+        payload_files = [
+            fn for fn in cand_files
+            if not (fn.startswith("__grp__") and fn.endswith(".json"))
+        ]
+        grp_files = [
+            fn for fn in cand_files
+            if fn.startswith("__grp__") and fn.endswith(".json")
+        ]
+        for fn in payload_files:
             dp = os.path.join(target_root, fn)
             if os.path.exists(dp):
                 continue
@@ -341,6 +351,35 @@ def _hardlink_seed_tree(
                 linked_files += 1
                 linked_bytes += st_sz
             except OSError:
+                try:
+                    if os.path.exists(tmp_dp):
+                        os.unlink(tmp_dp)
+                except OSError:
+                    pass
+        for fn in grp_files:
+            dp = os.path.join(target_root, fn)
+            if os.path.exists(dp):
+                continue
+            sp = os.path.join(root, fn)
+            tmp_dp = f"{dp}.seed_{pid}"
+            try:
+                with open(sp, "r", encoding="utf-8") as fg:
+                    grp_data = json.load(fg)
+                cp_map = grp_data.get("child_paths")
+                if isinstance(cp_map, dict):
+                    grp_data["child_paths"] = {
+                        k: os.path.join(abs_target_root, os.path.basename(v))
+                        for k, v in cp_map.items()
+                    }
+                raw_json = json.dumps(grp_data).encode("utf-8")
+                if os.path.exists(tmp_dp):
+                    os.unlink(tmp_dp)
+                with open(tmp_dp, "wb") as fo:
+                    fo.write(raw_json)
+                os.replace(tmp_dp, dp)
+                linked_files += 1
+                linked_bytes += len(raw_json)
+            except Exception:
                 try:
                     if os.path.exists(tmp_dp):
                         os.unlink(tmp_dp)
@@ -523,7 +562,7 @@ def preselect_gl_state_rank0(
     N = int(mb_ids.numel())
     eos_id = int(mcfg["eos_id"])
     ids_2d = mb_ids if mb_ids.ndim == 2 else mb_ids.view(1, N)
-    cu_w, _ = model_mod.doc_boundaries(ids_2d, eos_id=eos_id)
+    cu_w, mx_w = model_mod.doc_boundaries(ids_2d, eos_id=eos_id)
     doc_meta_fn = getattr(model_mod, "_build_doc_meta_ref", model_mod.build_doc_meta)
     meta_w = doc_meta_fn(
         cu_w,
@@ -559,10 +598,20 @@ def preselect_gl_state_rank0(
     sinks = torch.zeros((N, H), device=device, dtype=torch.float32, requires_grad=True)
     do = torch.randn((N, H, HD), generator=gen, device=device, dtype=dt)
 
+    try:
+        accepts_cu_mx = len(inspect.signature(ia_mod.inkling_attn_fused).parameters) >= 13
+    except Exception:
+        accepts_cu_mx = False
+
     for b_sl, b_win, r_ext, bi in seen_cfgs:
         blk = blocks[bi]
         p_w = blk.rel_proj.weight.detach().clone().requires_grad_(True)
-        out = ia_mod.inkling_attn_fused(q, k, v, r, p_w, sinks, doc_start, doc_end, b_sl, b_win, r_ext)
+        if accepts_cu_mx:
+            out = ia_mod.inkling_attn_fused(
+                q, k, v, r, p_w, sinks, doc_start, doc_end, b_sl, b_win, r_ext, cu_w, int(mx_w)
+            )
+        else:
+            out = ia_mod.inkling_attn_fused(q, k, v, r, p_w, sinks, doc_start, doc_end, b_sl, b_win, r_ext)
         out.backward(do)
         q.grad = None
         k.grad = None

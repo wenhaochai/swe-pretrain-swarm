@@ -333,6 +333,7 @@ def test_compiled_donated_buffers_cpu() -> None:
                 eos_id=cfg["eos_id"],
                 sample_ids_1d=sample_ids,
                 sample_cu=sample_cu,
+                warmup_iters=1,
                 _dryrun_cpu_capture=True,
             )
 
@@ -353,9 +354,10 @@ def test_compiled_donated_buffers_cpu() -> None:
             max_g_diff = 0.0
             for (n1, p1), (_, p2) in zip(m_ref.named_parameters(), m_cg.named_parameters()):
                 if p1.grad is not None and p2.grad is not None:
-                    max_g_diff = max(max_g_diff, float((p1.grad - p2.grad).abs().max().item()))
+                    denom = max(1.0, float(p1.grad.abs().max().item()))
+                    max_g_diff = max(max_g_diff, float((p1.grad - p2.grad).abs().max().item()) / denom)
             assert max_h_diff <= 1e-5, f"CPU full capture {layers}L hidden diff {max_h_diff}"
-            assert max_g_diff <= 5e-5, f"CPU full capture {layers}L grad diff {max_g_diff}"
+            assert max_g_diff <= 5e-6, f"CPU full capture {layers}L rel grad diff {max_g_diff}"
             CG.uninstall_graphed_trunk(m_cg, opt_cg)
     finally:
         (
@@ -701,6 +703,169 @@ def test_a5_a6_and_tuple_cu_compat_cpu() -> None:
             delattr(M, "G8_ACCUM")
 
 
+def test_v7_zerocopy_a3_a9_a10_sac_cpu() -> None:
+    """Verify v7 zero-copy static_inputs, Area A3 (`FAR_INPLACE` + `max_seqlen`), Area A9 (`zero1_adam` + `wait_muon_ready`/`finish_all`), and Area A10 Wave 3 (`sac_full_attn_pre`/`sac_full_attn_post` + `USE_CUDA_GRAPHS`)."""
+    import types
+
+    inkling_sconv.patch(M)
+    inkling_static_sconv.patch(M)
+    inkling_ckpt.patch(M)
+    device = torch.device("cpu")
+    cfg = _make_test_cfg(layers=12, hidden=64, inter=96, heads=4, kv_heads=2, head_dim=64, act_ckpt=True, seq_len=128)
+    N_micro = 2 * 128
+
+    m_ref = M.Inkling2Mini(cfg).to(device=device, dtype=torch.float32)
+    m_ref.init_weights(seed=123)
+    _attach_test_surface_rows(m_ref, device)
+
+    m_cg = M.Inkling2Mini(cfg).to(device=device, dtype=torch.float32)
+    m_cg.load_state_dict({k: v.clone() for k, v in m_ref.state_dict().items()})
+    m_cg.surface_rows = m_ref.surface_rows.clone()
+    m_cg.head_surface_rows = m_ref.head_surface_rows.clone()
+    for li, blk in enumerate(m_cg.layers):
+        blk.layer_idx = li
+
+    opt_ref = OZ.ShardedInklingMuonH(m_ref, rank=0, world=1, horizon_b2=True, mom_warm_steps=10)
+    opt_cg = OZ.ShardedInklingMuonH(m_cg, rank=0, world=1, horizon_b2=True, mom_warm_steps=10)
+
+    # Mock A9 ZeRO-1 Adam + AsyncMuonAllGather (`Head-Last` overlap contract)
+    events: list[str] = []
+    z1_buf = opt_cg.adam_flat_buf
+    z1_views = opt_cg._adam_flat_views
+
+    class _MockZ1:
+        emb_g_view = z1_views[0]
+        _non2d_grad_views = z1_views[1:]
+
+        @staticmethod
+        def wait_all_gather():
+            events.append("z1_wait")
+
+        @staticmethod
+        def zero_grads():
+            events.append("z1_zero")
+            z1_buf.zero_()
+            opt_cg.emb.grad = z1_views[0]
+            for p, fv in zip(opt_cg.non_2d, z1_views[1:]):
+                p.grad = fv
+
+    class _MockAgEng:
+        _defer_mlp_ag = True
+
+        @staticmethod
+        def wait_muon_ready():
+            events.append("ag_wait_muon")
+
+        @staticmethod
+        def has_pending():
+            return True
+
+        @staticmethod
+        def finish_all():
+            events.append("ag_finish_all")
+
+    opt_cg.use_zero1_adam = True
+    opt_cg.zero1_adam = _MockZ1()
+    opt_cg._ag_engine = _MockAgEng()
+
+    # Mock A10 Wave 3 `sr43_sac_ckpt` (`sac_mm` mode on full-attention layers)
+    sac_calls = [0, 0]
+    mock_sac = types.ModuleType("sr43_sac_ckpt")
+    mock_sac._SAC_PLAN_CACHE = {"dummy": 1}
+
+    def _sac_pre(M_mod, blk, h, nbs, msg, meta, mode="sac_mm"):
+        assert mode == "sac_mm"
+        assert getattr(M_mod, "USE_CUDA_GRAPHS", False) is True
+        sac_calls[0] += 1
+        return inkling_ckpt._pre(M_mod, blk, h, nbs, msg, meta)
+
+    def _sac_post(M_mod, blk, attn_out, q_in, h, nbs, msg, meta, mode="sac_mm"):
+        assert mode == "sac_mm"
+        sac_calls[1] += 1
+        return inkling_ckpt._post(M_mod, blk, attn_out, q_in, h, nbs, msg, meta)
+
+    mock_sac.sac_full_attn_pre = _sac_pre
+    mock_sac.sac_full_attn_post = _sac_post
+
+    old_sac = CG._SR43_SAC
+    old_far_ip = getattr(CG._IAF.InklingAttnFused, "FAR_INPLACE", False)
+    CG._SR43_SAC = mock_sac
+    CG._IAF.InklingAttnFused.FAR_INPLACE = True
+    inkling_ckpt._resolve_plan = lambda _M, _b, _h, _m: tuple("sac_mm" for _ in range(12))
+
+    seen_mx: list = []
+    orig_attn_call = M._attn_call
+
+    def _spy_attn_call(blk, q, k, v, rel_s, sinks, meta):
+        if not blk.is_sliding:
+            seen_mx.append(meta[8])
+        return orig_attn_call(blk, q, k, v, rel_s, sinks, meta)
+
+    M._attn_call = _spy_attn_call
+    try:
+        s_ids, s_cu, s_mx = _sample_varlen_batch(2, 128, cfg["vocab"], cfg["eos_id"], seed=701, device=device)
+        eng = CG.install_graphed_trunk(
+            M, m_cg, opt_cg, N_micro=N_micro, eos_id=cfg["eos_id"],
+            sample_ids_1d=s_ids, sample_cu=(s_cu, s_mx), warmup_iters=1, _dryrun_cpu_capture=True,
+        )
+        assert M.USE_CUDA_GRAPHS is True
+        assert opt_cg._ag_engine._defer_mlp_ag is False
+        assert mock_sac._SAC_PLAN_CACHE == {}
+        assert sac_calls[0] > 0 and sac_calls[1] > 0
+
+        # Verify zero-copy inter-segment static_inputs (`q_in`, `h`, `*all_nbs` share `static_outputs` storage!)
+        assert len(eng.segments) == 3  # K = 2 -> 3 segments
+        assert eng.segments[1].static_inputs[1].data_ptr() == eng.segments[0].static_outputs[5].data_ptr()
+        assert eng.segments[1].static_inputs[2].data_ptr() == eng.segments[0].static_outputs[6].data_ptr()
+        assert eng.segments[2].static_inputs[1].data_ptr() == eng.segments[1].static_outputs[5].data_ptr()
+        assert eng.segments[2].static_inputs[2].data_ptr() == eng.segments[1].static_outputs[6].data_ptr()
+        for nb_idx, nb_out in enumerate(eng.segments[0].static_outputs[7:]):
+            assert eng.segments[1].static_inputs[3 + nb_idx].data_ptr() == nb_out.data_ptr()
+            assert eng.segments[2].static_inputs[3 + nb_idx].data_ptr() == nb_out.data_ptr()
+
+        events.clear()
+        seen_mx.clear()
+        opt_ref.zero_grads()
+        opt_cg.zero_grads()
+        assert "z1_zero" in events
+
+        ids_1d, cu, mx = _sample_varlen_batch(2, 128, cfg["vocab"], cfg["eos_id"], seed=702, device=device)
+        # Also verify `A11` preseed path respects `FAR_INPLACE=True` (skips `("far", rel_ext)`) and passes `max_seqlen`
+        import sr62_a11_pipeline as A11P
+        cu_pre, mx_pre = A11P.build_preseed_cu_gpu(
+            ids_1d.view(2, 128), eos_id=cfg["eos_id"], window=cfg["sliding_window_size"], rel_ext=cfg["rel_extent"]
+        )
+        meta_chk = eng.meta_engine.refresh(cu_pre, max_seqlen=mx_pre)
+        assert ("far", cfg["rel_extent"]) not in CG._IAF._BOUNDS_CACHE
+        assert meta_chk[8] == int(mx_pre)
+
+        h_ref = m_ref.hidden(ids_1d, cu, mx)
+        events.clear()
+        seen_mx.clear()
+        h_cg = m_cg.hidden(ids_1d, cu_pre, mx_pre)
+        assert events[:2] == ["z1_wait", "ag_wait_muon"] and events[-1] == "ag_finish_all"
+        assert all(v == int(mx_pre) for v in seen_mx) and len(seen_mx) == 2
+        assert float((h_ref - h_cg).abs().max().item()) <= 1e-5
+
+        up = torch.randn((N_micro, cfg["hidden"]), dtype=torch.float32) * 0.05
+        (h_ref * up).sum().backward()
+        (h_cg * up).sum().backward()
+        for (nm, p1), (_, p2) in zip(m_ref.named_parameters(), m_cg.named_parameters()):
+            if p1.grad is not None and p2.grad is not None:
+                denom = max(1.0, float(p1.grad.abs().max().item()))
+                assert float((p1.grad - p2.grad).abs().max().item()) / denom <= 5e-5, f"v7 SAC/Z1 grad diff on {nm}"
+
+        CG.uninstall_graphed_trunk(m_cg, opt_cg)
+        assert M.USE_CUDA_GRAPHS is False
+        assert opt_cg._ag_engine._defer_mlp_ag is True
+    finally:
+        CG._SR43_SAC = old_sac
+        CG._IAF.InklingAttnFused.FAR_INPLACE = old_far_ip
+        M._attn_call = orig_attn_call
+        if hasattr(inkling_ckpt, "_resolve_plan"):
+            delattr(inkling_ckpt, "_resolve_plan")
+
+
 if __name__ == "__main__":
     test_static_trunk_meta_bit_exact(torch.device("cpu"))
     print("[PASS] test_static_trunk_meta_bit_exact (CPU, 0.0 ULP + 9-slice preseed)")
@@ -712,6 +877,8 @@ if __name__ == "__main__":
     print("[PASS] test_post_accumulate_hooks_and_a10_dispatch_cpu (Area A8/A9 post_accumulate_grad_hooks + Area A10 dispatch_block)")
     test_a5_a6_and_tuple_cu_compat_cpu()
     print("[PASS] test_a5_a6_and_tuple_cu_compat_cpu (Area A5 _SR37/_G8_LIVE + Area A6 _A6_MLP cache refresh + tuple sample_cu)")
+    test_v7_zerocopy_a3_a9_a10_sac_cpu()
+    print("[PASS] test_v7_zerocopy_a3_a9_a10_sac_cpu (v7 zero-copy static_inputs + A3 FAR_INPLACE/max_seqlen + A9 ZeRO-1/Head-Last + A10 SAC)")
     if torch.cuda.is_available():
         res = verify_gpu_quick(torch.device("cuda", 0))
         print("[PASS] verify_gpu_quick:", res)

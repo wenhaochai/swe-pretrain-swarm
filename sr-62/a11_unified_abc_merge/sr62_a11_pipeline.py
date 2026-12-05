@@ -525,15 +525,16 @@ def maybe_preseed_attn_bounds(
     if pre is None or int(pre.get("N", -1)) != int(n_tokens):
         return False
     entries = dict(pre["bounds"])
-    rel_ext = int(pre["rel_ext"])
-    far_val = build_far_index_from_meta(
-        pre["cu_u"],
-        pre["cu_f"],
-        pre["tot"],
-        pre["far_mx"],
-        rel_ext=rel_ext,
-    )
-    entries[("far", rel_ext)] = far_val
+    if not getattr(getattr(_IAF, "InklingAttnFused", None), "FAR_INPLACE", False):
+        rel_ext = int(pre["rel_ext"])
+        far_val = build_far_index_from_meta(
+            pre["cu_u"],
+            pre["cu_f"],
+            pre["tot"],
+            pre["far_mx"],
+            rel_ext=rel_ext,
+        )
+        entries[("far", rel_ext)] = far_val
     _IAF.preseed_bounds_cache(doc_start, doc_end, entries)
     return True
 
