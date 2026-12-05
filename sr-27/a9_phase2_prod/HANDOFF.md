@@ -2,9 +2,9 @@
 
 ## Summary (`2026-12-05 UTC`)
 - **Area & Ownership (`Rule 13`, `#07bb46e`)**:
-  - `sr54_comm_rs.py`: verbatim from `sr-54/kernel-a9-abc-unified@ff6ec7bfa` (`Part A v4`).
+  - `sr54_comm_rs.py`: verbatim from `sr-54/kernel-a9-abc-unified@022161605` (`Part A v4`).
   - `sr27_comm_ag.py`: owned by `sr-27` (**`Part B v7.3`**).
-  - `sr36_zero1_adam.py`: verbatim from `sr-36/kernel-a9-zero1-adam@18922bd0f` (`Part C v3.1`).
+  - `sr36_zero1_adam.py`: verbatim from `sr-36/kernel-a9-zero1-adam@7449b7a9e` (`Part C v3.1`, `is_inference()`-safe `_bump_adam_param_versions`).
   - `optim_zero1.py`: Unified Area A9 `v9.2` (`Part A v4 + Part B v7.3 + Part C v3.1`).
 
 ## Key Additions in `Part B v7.3` (`sr27_comm_ag.py`) & `Unified A9 v9.2` (`optim_zero1.py`)
