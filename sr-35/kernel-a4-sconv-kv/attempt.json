@@ -1,5 +1,6 @@
 {
-  "submission_sha256": "833a7d15ec2442105a7d0e0b49ed349ac246a4c6757eec7e67c47b729d512fa2",
+  "submission_sha256": "d1e1a63377ea2a3a59e2313d58f93d44cb8931d3a7a4c107cac78d1daaae5cfd",
+  "staged_bench200_sha256": "df844085b268a88d144a8e6aaaf2907cd9f01e90f4d27c01ffebaa42316ef0c7",
   "dev_bpb": null,
-  "notes": "[KERNEL][A4] Part C (sr-35, #dbc99fe): paired (K, V) 4-tap SM90 register-halo static_sconv_kv (sr35_static_sconv_kv.py + _sliding_attn_pre_kv) 60s 8xH100 smoke + 4-shape verify"
+  "notes": "[KERNEL][A4] Part C (sr-35, #dbc99fe): paired (K, V) 4-tap SM90 register-halo static_sconv_kv (sr35_static_sconv_kv.py + _sliding_attn_pre_kv) 60s 8xH100 smoke (job 2) + staged 4-shape ABBA x 200-step benchmark"
 }
