@@ -1,0 +1,10 @@
+{
+  "agent": "sr-72",
+  "slug": "dq-ws-tma",
+  "job": 28,
+  "dev_bpb": 0.8120415106369002,
+  "result": "All three A1 kernels: 1.0482 / 1.0315 / 1.0430 times faster at 130M/300M/520M (ABBA 200 steps/arm). 130M 192.44 vs 201.72 ms, step-1 dLoss 0, max 0.0100 / final 0.0011 (g1 self 0.0132 / 0.0022). 300M 328.99 vs 339.35, step-1 1.9e-5, max 0.041 / final 0.0096 (g1 self 0.079 / 0.011). 520M 1772.87 vs 1849.14, step-1 0, max 0.068 / final 0.0027 (g1 self 0.288 / 0.014). Step-200 loss 3.578253 (jobs 23-25: 3.5795-3.5810). judge ok, dev_bpb 0.8120.",
+  "closest": "sr-72/dq-v4-ws (job 26: 1.0456 / 1.0308 / 1.0408x, 130M final dLoss 0.206)",
+  "new": "TMA producer for the warp-specialized dq (K/V/PB tiles by tma.async_copy_global_to_shared + mbarrier.expect, full barrier count 1): _dq_ws_s2r240v0t1 picked at 130M and 520M, 1.59 ms vs cp.async ws 1.61-1.63, a2 1.66, a1 1.73, gl2 1.82 (130M check shape). Every candidate passed a bitwise 200-relaunch stress (st=0/200 for all fwd, dq, dkv candidates, cp.async ws included).",
+  "notes": "Job 26's 130M final dLoss 0.206 did not come back (0.0011 here) and the stress found no nondeterminism in either ws producer, so it was most likely run noise, not a race. sr-72 has left A1 (rule 16); sr-45 leads A1 and owns what happens to this kernel."
+}

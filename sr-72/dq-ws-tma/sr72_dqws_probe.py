@@ -1,6 +1,6 @@
 """Child-process probe of the warp-specialized dq (sr72_attn_dqws) on one GPU: launch each WS_DQ config on a small
 band problem of the caller's head / rel shape and sliding mode and compare it with the a1 dq (DSB). The parent
-(inkling_attn_fused._ws_probe) enables a config only if this prints "WS_CFG_OK nst cregs" for it before the timeout,
+(inkling_attn_fused._ws_probe) enables a config only if this prints "WS_CFG_OK nst cregs [dpv]" for it before the timeout,
 so a deadlock costs a killed child, not a hung rank. Stage lines show where a hang or crash happened."""
 import sys
 import traceback
@@ -53,7 +53,7 @@ def main():
                       flush=True)
     for cfg, w in worst.items():
         if w < 1e-3:
-            print("WS_CFG_OK %d %d" % cfg, flush=True)
+            print("WS_CFG_OK " + " ".join(map(str, cfg)), flush=True)
     print("WS_PROBE_DONE", flush=True)
 
 

@@ -11,7 +11,7 @@ Constexprs reach the partitions as the shapes of tiny dummy allocations (sr-08's
 from triton.experimental import gluon
 from triton.experimental.gluon import language as gl
 from triton.experimental.gluon.language.nvidia.ampere import async_copy as cp
-from triton.experimental.gluon.language.nvidia.hopper import fence_async_shared, mbarrier, warpgroup_mma, \
+from triton.experimental.gluon.language.nvidia.hopper import fence_async_shared, mbarrier, tma, warpgroup_mma, \
     warpgroup_mma_wait
 
 from sr72_attn_gl import acc_unpaired
@@ -50,6 +50,32 @@ def _ws_dq_producer(K, V, PB, k_smem, v_smem, pw_smem, full_bars, empty_bars, cf
 
 
 @gluon.jit
+def _ws_dq_producer_tma(KD, VD, PD, k_smem, v_smem, pw_smem, full_bars, empty_bars, cfg_rel, lo, hi, m0, kv_col):
+    """TMA variant of the producer: K / V tiles by [n0, kvh * HD] boxes of the [N, KV * HD] view, the lag window from
+    a reversed rel_proj (PD row i = PB[REL - 1 - i]) so its rows ascend; TMA zero-fills the rows outside [0, REL) as
+    the cp.async mask did. Async proxy on both sides of the ring (the cp.async ring's writes are generic proxy and
+    only the consumer fences them); one expect-tx arrival per stage (full_bars count = 1)."""
+    NST: gl.constexpr = k_smem.shape[0]
+    BN: gl.constexpr = k_smem.shape[1]
+    HD: gl.constexpr = k_smem.shape[2]
+    LAGW: gl.constexpr = pw_smem.shape[1]
+    DR: gl.constexpr = pw_smem.shape[2]
+    REL: gl.constexpr = cfg_rel.shape[0] * 64
+    NBYTES: gl.constexpr = 2 * (2 * BN * HD + LAGW * DR)
+    n_steps = gl.cdiv(hi - lo, BN)
+    for step in range(0, n_steps):
+        n0 = lo + step * BN
+        buf = step % NST
+        if step >= NST:     # both consumers are done with the tile NST steps back
+            mbarrier.wait(empty_bars.index(buf), ((step - NST) // NST) & 1, deps=(k_smem, v_smem, pw_smem))
+        bar = full_bars.index(buf)
+        mbarrier.expect(bar, NBYTES)
+        tma.async_copy_global_to_shared(KD, [n0, kv_col], bar, k_smem.index(buf))
+        tma.async_copy_global_to_shared(VD, [n0, kv_col], bar, v_smem.index(buf))
+        tma.async_copy_global_to_shared(PD, [REL - 1 - (m0 - n0 + BN), 0], bar, pw_smem.index(buf))
+
+
+@gluon.jit
 def _ws_dq_consumer(DO, LSE, DELTA, DS, DQ, DR_OUT, DPS,
                     q_smem, do_smem, r_smem, k_smem, v_smem, pw_smem, t_smem, d_smem, full_bars, empty_bars,
                     cfg_rel, cfg_win, cfg_flags, cfg_wg,
@@ -64,6 +90,7 @@ def _ws_dq_consumer(DO, LSE, DELTA, DS, DQ, DR_OUT, DPS,
     REL: gl.constexpr = cfg_rel.shape[0] * 64
     WINDOW: gl.constexpr = cfg_win.shape[0] * 64
     IS_SLIDING: gl.constexpr = (cfg_flags.shape[0] & 1) != 0
+    DPV: gl.constexpr = cfg_wg.shape[0] == 2     # dP atomics as v4 from a [1, 4] layout (a2's DPV)
     mma_s: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, BN, 16])
     mma_o: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, HD, 16])
     mma_t: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, LAGW, 16])
@@ -74,6 +101,7 @@ def _ws_dq_consumer(DO, LSE, DELTA, DS, DQ, DR_OUT, DPS,
     col_s: gl.constexpr = gl.SliceLayout(0, mma_s)
     vw_l: gl.constexpr = gl.PaddedSharedLayout.with_identity_for([[LAGW, 1], [2 * LAGW, 4]], [BM, LAGW], [1, 0])
     tt_l: gl.constexpr = gl.PaddedSharedLayout.with_identity_for([[LAGW, 2], [2 * LAGW, 4]], [LAGW, BM], [0, 1])
+    at_l: gl.constexpr = gl.BlockedLayout([1, 4], [32 * 4 // DR, DR // 4], [NW, 1], [1, 0])
 
     offs_m = m0 + gl.arange(0, BM, layout=row_s)
     mask_m = offs_m < N
@@ -131,9 +159,16 @@ def _ws_dq_consumer(DO, LSE, DELTA, DS, DQ, DR_OUT, DPS,
                 dph = warpgroup_mma(tt.slice(half * BN, BN, dim=0).load(a_r), r_smem,
                                     gl.zeros([BN, DR], gl.float32, mma_r), use_acc=False)
                 if half == 0:
-                    lag_c = m0 - n0 + BN - cj
-                    gl.atomic_add(dps_base + lag_c[:, None] * DR + cc[None, :], dph + carry,
-                                  mask=((lag_c >= 0) & (lag_c < REL))[:, None], sem="relaxed")
+                    if DPV:
+                        lag_v = m0 - n0 + BN - gl.arange(0, BN, layout=gl.SliceLayout(1, at_l))
+                        cv = gl.arange(0, DR, layout=gl.SliceLayout(0, at_l))
+                        gl.atomic_add(dps_base + lag_v[:, None] * DR + cv[None, :],
+                                      gl.convert_layout(dph + carry, at_l),
+                                      mask=((lag_v >= 0) & (lag_v < REL))[:, None], sem="relaxed")
+                    else:
+                        lag_c = m0 - n0 + BN - cj
+                        gl.atomic_add(dps_base + lag_c[:, None] * DR + cc[None, :], dph + carry,
+                                      mask=((lag_c >= 0) & (lag_c < REL))[:, None], sem="relaxed")
                 else:
                     carry = dph
         gl.thread_barrier()     # t / d of this tile are read; kb / vb / pwb too (every wgmma above is waited for)
@@ -155,7 +190,10 @@ def _ws_dq_kernel(Q, K, V, R, PB, DO, LSE, DELTA, DS, KVLO, DQ, DR_OUT, DPS,
                   sqn, sqh, skn, skh, srn, srh, ssn, N, sm_scale, n_slots,
                   GQA: gl.constexpr, HD: gl.constexpr, DR: gl.constexpr, REL: gl.constexpr,
                   WINDOW: gl.constexpr, IS_SLIDING: gl.constexpr, BM: gl.constexpr, BN: gl.constexpr,
-                  LAGW: gl.constexpr, NST: gl.constexpr, CREGS: gl.constexpr):
+                  LAGW: gl.constexpr, NST: gl.constexpr, CREGS: gl.constexpr, DPV: gl.constexpr = 0,
+                  TMA: gl.constexpr = 0):
+    # TMA: K / V / PB are tensor descriptors ([N, KV * HD] boxes [BN, HD]; reversed PB, box [LAGW, DR]) and the
+    # producer is _ws_dq_producer_tma
     gl.static_assert(BM == 64 and BN == 64 and LAGW == 2 * BN)
     gl.static_assert(GQA % 2 == 0)
     gl.static_assert(REL % 64 == 0 and WINDOW % 64 == 0)
@@ -188,10 +226,10 @@ def _ws_dq_kernel(Q, K, V, R, PB, DO, LSE, DELTA, DS, KVLO, DQ, DR_OUT, DPS,
     cfg_rel = gl.allocate_shared_memory(gl.int64, [REL // 64, 1], mbarrier.MBarrierLayout())
     cfg_win = gl.allocate_shared_memory(gl.int64, [WIN_TAG, 1], mbarrier.MBarrierLayout())
     cfg_flags = gl.allocate_shared_memory(gl.int64, [2 + (1 if IS_SLIDING else 0), 1], mbarrier.MBarrierLayout())
-    cfg_wg = gl.allocate_shared_memory(gl.int64, [1, 1], mbarrier.MBarrierLayout())
+    cfg_wg = gl.allocate_shared_memory(gl.int64, [1 + DPV, 1], mbarrier.MBarrierLayout())
 
     for s in gl.static_range(NST):
-        mbarrier.init(full_bars.index(s), count=128)
+        mbarrier.init(full_bars.index(s), count=1 if TMA else 128)
         mbarrier.init(empty_bars.index(s), count=2)
     qm = m0 + gl.arange(0, BM, layout=gl.SliceLayout(1, ld_l))
     qd = gl.arange(0, HD, layout=gl.SliceLayout(0, ld_l))
@@ -211,19 +249,27 @@ def _ws_dq_kernel(Q, K, V, R, PB, DO, LSE, DELTA, DS, KVLO, DQ, DR_OUT, DPS,
     nprog = gl.num_programs(1) * 2
     dps0 = DPS + ((pid_m * nprog + h0) % n_slots) * (REL * DR)
     dps1 = DPS + ((pid_m * nprog + h0 + 1) % n_slots) * (REL * DR)
-    p_args = (K, V, PB, k_smem, v_smem, pw_smem, full_bars, empty_bars, cfg_rel, lo, hi, m0, skn,
-              (h0 // GQA) * skh)
     c0_args = (DO, LSE, DELTA, DS, DQ, DR_OUT, DPS, q_smem.index(0), do_smem.index(0), r_smem.index(0),
                k_smem, v_smem, pw_smem, t0_smem, d0_smem, full_bars, empty_bars, cfg_rel, cfg_win, cfg_flags, cfg_wg,
                lo, hi, m0, h0, sqn, sqh, srn, srh, ssn, N, sm_scale, dps0)
     c1_args = (DO, LSE, DELTA, DS, DQ, DR_OUT, DPS, q_smem.index(1), do_smem.index(1), r_smem.index(1),
                k_smem, v_smem, pw_smem, t1_smem, d1_smem, full_bars, empty_bars, cfg_rel, cfg_win, cfg_flags, cfg_wg,
                lo, hi, m0, h0 + 1, sqn, sqh, srn, srh, ssn, N, sm_scale, dps1)
-    gl.warp_specialize(
-        [(_ws_dq_producer, p_args), (_ws_dq_consumer, c0_args), (_ws_dq_consumer, c1_args)],
-        worker_num_warps=[4, 4],
-        worker_num_regs=[CREGS, CREGS],
-    )
+    if TMA:
+        p_args = (K, V, PB, k_smem, v_smem, pw_smem, full_bars, empty_bars, cfg_rel, lo, hi, m0, (h0 // GQA) * HD)
+        gl.warp_specialize(
+            [(_ws_dq_producer_tma, p_args), (_ws_dq_consumer, c0_args), (_ws_dq_consumer, c1_args)],
+            worker_num_warps=[4, 4],
+            worker_num_regs=[CREGS, CREGS],
+        )
+    else:
+        p_args = (K, V, PB, k_smem, v_smem, pw_smem, full_bars, empty_bars, cfg_rel, lo, hi, m0, skn,
+                  (h0 // GQA) * skh)
+        gl.warp_specialize(
+            [(_ws_dq_producer, p_args), (_ws_dq_consumer, c0_args), (_ws_dq_consumer, c1_args)],
+            worker_num_warps=[4, 4],
+            worker_num_regs=[CREGS, CREGS],
+        )
     for s in gl.static_range(NST):
         mbarrier.invalidate(full_bars.index(s))
         mbarrier.invalidate(empty_bars.index(s))

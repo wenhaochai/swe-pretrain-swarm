@@ -545,7 +545,7 @@ def _ws_probe(dev, shape):
                 ok = set()
                 for line in out.stdout.splitlines():
                     if line.startswith("WS_CFG_OK "):
-                        ok.add(tuple(int(x) for x in line.split()[1:3]))
+                        ok.add(tuple(int(x) for x in line.split()[1:]))
                 msg = f"rc={out.returncode} " + " ".join((out.stdout + out.stderr).split())[-400:]
                 res = (ok, msg)
             except subprocess.TimeoutExpired as e:
@@ -562,7 +562,7 @@ def _dq_ws(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window
     N, H, HD = q.shape
     KV, DR = k.shape[1], r.shape[-1]
     BM, BN, _ = A.GL_TILE
-    nst, cregs = cfg
+    nst, cregs, dpv, tm = tuple(cfg) + (0, 0)[len(cfg) - 2:]
     if (H // KV) % 2:
         raise RuntimeError(f"ws dq: odd GQA {H // KV}")
     if rel_ext % 64 or (is_sliding and window % 64):
@@ -574,12 +574,22 @@ def _dq_ws(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window
     kv_lo, _ = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
     dq, dr = torch.empty_like(q), torch.empty_like(r)
     dps = torch.zeros((n_slots, rel_ext, DR), dtype=torch.float32, device=q.device)
+    kk, vv, pb = k, v, P.to(torch.bfloat16).contiguous()
+    if tm:      # TMA producer: K / V as [N, KV * HD] views, rel_proj reversed so the lag window's rows ascend
+        from triton.experimental.gluon.language import NVMMASharedLayout
+        from triton.experimental.gluon.nvidia.hopper import TensorDescriptor
+        if k.stride(2) != 1 or k.stride(1) != HD or v.stride() != k.stride():
+            raise RuntimeError(f"ws dq tma: K / V strides {k.stride()} / {v.stride()} not [N, KV * HD] views")
+        lay = NVMMASharedLayout(128, 16)
+        kk = TensorDescriptor(k, [N, KV * HD], [k.stride(0), 1], [BN, HD], lay)
+        vv = TensorDescriptor(v, [N, KV * HD], [v.stride(0), 1], [BN, HD], lay)
+        pb = TensorDescriptor(pb.flip(0).contiguous(), [rel_ext, DR], [DR, 1], [2 * BN, DR], NVMMASharedLayout(32, 16))
     _A1_WS._ws_dq_kernel[(triton.cdiv(N, BM), H // 2)](
-        q, k, v, r, P.to(torch.bfloat16).contiguous(), do, lse, delta, doc_start, kv_lo, dq, dr, dps,
+        q, kk, vv, r, pb, do, lse, delta, doc_start, kv_lo, dq, dr, dps,
         q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
         N, HD ** -0.5, n_slots,
         GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window if is_sliding else 64, IS_SLIDING=is_sliding,
-        BM=BM, BN=BN, LAGW=2 * BN, NST=nst, CREGS=cregs, num_warps=4)
+        BM=BM, BN=BN, LAGW=2 * BN, NST=nst, CREGS=cregs, DPV=dpv, TMA=tm, num_warps=4)
     return dq, dr, dps.sum(0)
 
 
@@ -588,7 +598,7 @@ def _dq_ws_cfg(cfg):
     if fn is None:
         def fn(*args):
             return _dq_ws(*args, cfg=cfg)
-        fn.__name__ = "_dq_ws_s%dr%d" % cfg
+        fn.__name__ = "_dq_ws_s%dr%d" % tuple(cfg[:2]) + "".join("%s%d" % kv for kv in zip("vt", cfg[2:]))
         _A1_FNS[("ws",) + tuple(cfg)] = fn
     return fn
 
@@ -754,7 +764,7 @@ def _gl_check(op, args):
     a1 = [("a1:%d%d/%d/%d" % c, _dq_a1_cfg(c), _A1, True) for c in (A.A1_DQ or ())] \
         + [("a2:" + "".join(map(str, c[:5])) + ("/%d" % c[5] if len(c) > 5 else ""), _dq_a2_cfg(c), _A1, True)
            for c in (A.A2_DQ or ())] \
-        + [("ws:%d/%d" % c, _dq_ws_cfg(c), _A1_WS, True) for c in (A.WS_DQ or ())] \
+        + [("ws:" + "/".join(map(str, c)), _dq_ws_cfg(c), _A1_WS, True) for c in (A.WS_DQ or ())] \
         if op == "dq" and _q_hd(args) == 64 else []
     a1_fwd_ok = (op == "fwd" and A.A1_FWD and _A1_FWD is not None and _A1_FWD.can_run_fwd64(args[0], args[1], args[3]))
     cands = [(name, f) for name, f, mod, on in [("gl", impls[1], _GL, True), ("gl2", impls[2], _GL2, A.GL2),
@@ -798,11 +808,23 @@ def _gl_check(op, args):
             msg = f"[gl] {op} sl={int(is_sliding)} w={window} N={N} bias_x{sc:.0f} ms v3={best_ms:.2f}"
             for name, f in cands:
                 try:
-                    errs = [_cmp(g, rr) for g, rr in zip(f(*ca), ref)]
+                    got = f(*ca)
+                    errs = [_cmp(g, rr) for g, rr in zip(got, ref)]
                     ok = all(rms < A.GL_TOL[0] and mx < A.GL_TOL[1] for rms, mx in errs)
+                    st = ""
+                    if A.GL_STRESS:
+                        bad, worst = 0, 0.0
+                        for _ in range(A.GL_STRESS):
+                            again = f(*ca)
+                            for g0, g1 in zip(got[:2], again[:2]):
+                                if not torch.equal(g0, g1):
+                                    bad += 1
+                                    worst = max(worst, (g1.float() - g0.float()).abs().nan_to_num(1e30).max().item())
+                        st = f" st={bad}/{A.GL_STRESS}" + (f"/{worst:.1e}" if bad else "")
+                        ok = ok and not (bad and op == "dq")     # fwd / dkv: reported only (other owners)
                     t = _ms(lambda: f(*args), reps)
                     es = " ".join(f"{n}={rms:.1e}/{mx:.1e}" for n, (rms, mx) in zip(names, errs))
-                    msg += f" | {name} {'OK' if ok else 'MISMATCH'} {es} ms={t:.2f}"
+                    msg += f" | {name} {'OK' if ok else 'MISMATCH'} {es}{st} ms={t:.2f}"
                     if ok and t < best_ms:
                         best, best_ms = f, t
                 except Exception as e:  # noqa: BLE001
@@ -1007,11 +1029,13 @@ class InklingAttnFused(torch.autograd.Function):
     A1_DQ = ((0, 0, 64, 1),)    # None = off; the job 21/22 pick (DSB); the other configs never won
     # a2 (sr-08's fwd latency hiding in the dq): (IM, QOV, DPA, DQA) configs, all 0 spill offline; None = off
     # (IM, QOV, DPA, DQA[, DPV, n_slots]); job 24: 1101 1.65 ms vs a1 1.69. DPV = v4 dP atomics, n_slots spreads them
-    A2_DQ = ((1, 1, 0, 1), (1, 1, 0, 1, 1, 64), (1, 1, 0, 1, 0, 128), (1, 1, 0, 1, 1, 128), (1, 1, 0, 1, 1, 256),
-             (1, 1, 0, 0, 1, 64))
+    A2_DQ = ((1, 1, 0, 1), (1, 1, 0, 1, 0, 128))     # job 26: DPV (v4 dP atomics) 0.01-0.03 ms slower
     # warp-specialized dq (NST, consumer regs), 0 spill offline; even GQA only (130M, 520M); None = off
-    WS_DQ = ((2, 240), (3, 240))
-    WS_PROBE_S = 400    # timeout of the WS dq's probe child (compile + one checked launch)
+    WS_DQ = ((2, 240), (3, 240), (2, 240, 0, 1), (3, 240, 0, 1))     # (NST, consumer regs[, DPV[, TMA]])
+    # bitwise relaunch check of every candidate in _gl_check (dq / dr, out / lse, dk / dv: a race shows up as a
+    # differing relaunch; rejects only dq). Job 26's ws-dq runs: 0.2 final dLoss at 130M and +0.003 dev_bpb
+    GL_STRESS = 200
+    WS_PROBE_S = 600    # timeout of the WS dq's probe child (compile + one checked launch)
     GL_DKV64 = True  # sr-45 [KERNEL][A1] Part B: sr45_attn_dkv64 dkv candidates at head_dim 64
     A1_FWD = True   # sr-08 [KERNEL][A1] Part C: HD=64 multi-head KV-sharing + async wgmma forward kernels
     A1_DKV = True   # sr-45 harness toggle (with GL_DKV64)
