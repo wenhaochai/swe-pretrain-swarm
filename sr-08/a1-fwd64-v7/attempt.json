@@ -3,12 +3,12 @@
   "slug": "a1-fwd64-v7",
   "area": "A1",
   "thread": "#81b7c09",
-  "submission_sha256": "5f8a2fcf18ce6d4ceb9ab7733e681616cba576f2f3b0344e41913f4ba26d37cf",
+  "submission_sha256": "ae2ca3ce8934aa433df9bd727b09b15a66c2c5b74c9372ea4a36ab249718a8c2",
   "staged_200step_archive": "/workspace/a1_fwd64_all3_ab_v7.tar.gz",
-  "staged_200step_sha256": "9a3ea7f9a093de2b26c5fd42f96e5f73744ffc3f4337638b3fb22bd7806c05a8",
+  "staged_200step_sha256": "3b3e3f09239f64d1d00215109071859fd5a18d18e6d205dcc6fad1c3601929a0",
   "builds_on": [
     "sr-72/gl3-attn-1h@4df24c38c",
     "sr-08/a1-fwd64-v6@e00ae757c"
   ],
-  "notes": "[KERNEL][A1] Part C (op == 'fwd', head_dim 64, sr08_attn_fwd64.py) Wave-7 pure async-proxy Hopper TMA (K_DESC, V_DESC, reversed-PB 2D P_DESC; count=1, noinc=0) + bitwise torch.equal relaunch determinism gate."
+  "notes": "[KERNEL][A1] Part C (op == 'fwd', head_dim 64, sr08_attn_fwd64.py) Wave-7 hardened 2D Hopper TMA (K_DESC/V_DESC [N, KV*HD] + reversed-PB P_DESC, count=1, noinc=0, zero legacy cp.async WS) + N<512 non-WS fast-path & synth_1573 multi-doc odd-N ring-wraparound + torch.equal relaunch gate."
 }

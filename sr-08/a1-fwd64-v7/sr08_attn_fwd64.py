@@ -4299,25 +4299,25 @@ def launch_2cta_gqa3_ovlp(
 
 
 # ==============================================================================
-# v7: 100% Pure Async-Proxy Hopper TMA on natural [N, KV, 64] K/V + reversed PB
+# v7: 100% Pure Async-Proxy 2D Hopper TMA on [N, KV * 64] K/V + reversed PB
 # ==============================================================================
-_TMA_KV_LAYOUT = gl.NVMMASharedLayout.get_default_for([64, 1, 64], gl.bfloat16)
-_TMA_PW128_LAYOUT = gl.NVMMASharedLayout(32, 16)
-_TMA_PW256_LAYOUT = gl.NVMMASharedLayout(32, 16)
+_TMA_KV2D_LAYOUT = gl.NVMMASharedLayout(128, 16)
+_TMA_PW_LAYOUT = gl.NVMMASharedLayout(32, 16)
+_SR08_SYNTH_OK = {}
 
 
 def can_use_tma_kv(
     k: torch.Tensor, v: torch.Tensor, rel_ext: int = 1024, min_rel: int = 128, dr: int = 16
 ) -> bool:
-    """Verify CUDA driver cuTensorMapEncodeTiled alignment & monotonic-stride invariants on [N, KV, 64] + [REL, 16]."""
+    """Verify CUDA driver 2D cuTensorMapEncodeTiled alignment & stride invariants on [N, KV, 64] + [REL, 16]."""
     if os.environ.get("SR08_TMA", "1") != "1":
         return False
-    if dr != 16 or rel_ext < min_rel or rel_ext >= (1 << 31):
+    if dr != 16 or rel_ext < min_rel or (rel_ext % 64) != 0 or rel_ext >= (1 << 30):
         return False
     if k.ndim != 3 or v.ndim != 3 or k.shape != v.shape:
         return False
     n_tok, kv_h, hd = k.shape
-    if n_tok <= 0 or kv_h <= 0 or hd != 64 or n_tok >= (1 << 31) or kv_h >= (1 << 31):
+    if n_tok < 64 or kv_h <= 0 or hd != 64 or (n_tok * kv_h * hd) >= (1 << 30):
         return False
     if k.dtype != torch.bfloat16 or v.dtype != torch.bfloat16:
         return False
@@ -4325,34 +4325,33 @@ def can_use_tma_kv(
         return False
     ks0, ks1, ks2 = k.stride()
     vs0, vs1, vs2 = v.stride()
-    if ks2 != 1 or vs2 != 1:
+    if ks2 != 1 or vs2 != 1 or ks1 != hd or vs1 != hd:
         return False
-    if ks1 < hd or (ks1 % 8) != 0 or vs1 < hd or (vs1 % 8) != 0:
-        return False
-    if ks0 < ks1 * kv_h or (ks0 % 8) != 0 or vs0 < vs1 * kv_h or (vs0 % 8) != 0:
+    if ks0 < kv_h * hd or (ks0 % 8) != 0 or vs0 < kv_h * hd or (vs0 % 8) != 0:
         return False
     return True
 
 
 def _make_kvp_tma_descs(k: torch.Tensor, v: torch.Tensor, pb: torch.Tensor, pw_rows: int = 128):
+    n_tok, kv_h, hd = k.shape
+    rel_ext, dr = pb.shape
     pb_rev = pb.flip(0).contiguous()
-    pw_layout = _TMA_PW128_LAYOUT if pw_rows == 128 else _TMA_PW256_LAYOUT
     return (
-        TensorDescriptor.from_tensor(k, [64, 1, 64], _TMA_KV_LAYOUT),
-        TensorDescriptor.from_tensor(v, [64, 1, 64], _TMA_KV_LAYOUT),
-        TensorDescriptor.from_tensor(pb_rev, [pw_rows, 16], pw_layout),
+        TensorDescriptor(k, [n_tok, kv_h * hd], [k.stride(0), 1], [64, 64], _TMA_KV2D_LAYOUT),
+        TensorDescriptor(v, [n_tok, kv_h * hd], [v.stride(0), 1], [64, 64], _TMA_KV2D_LAYOUT),
+        TensorDescriptor(pb_rev, [rel_ext, dr], [dr, 1], [pw_rows, 16], _TMA_PW_LAYOUT),
     )
 
 
 @gluon.jit
 def _ws_producer_kv_tma(
     K_DESC, V_DESC, P_DESC, k_smem, v_smem, pw_smem, full_bars, empty_bars,
-    cfg_rel, lo, hi, m0, pid_kv,
+    cfg_rel, lo, hi, m0, kv_col,
 ):
     NST: gl.constexpr = k_smem.shape[0]
     BN: gl.constexpr = k_smem.shape[1]
-    HD: gl.constexpr = k_smem.shape[3]
-    gl.static_assert(k_smem.shape[2] == 1 and BN == 64 and HD == 64)
+    HD: gl.constexpr = k_smem.shape[2]
+    gl.static_assert(BN == 64 and HD == 64)
     LAGW: gl.constexpr = pw_smem.shape[1]
     DR: gl.constexpr = pw_smem.shape[2]
     REL: gl.constexpr = cfg_rel.shape[0] * 64
@@ -4366,8 +4365,8 @@ def _ws_producer_kv_tma(
             mbarrier.wait(empty_bars.index(buf), ((step - NST) // NST) & 1, deps=(k_smem, v_smem, pw_smem))
         bar = full_bars.index(buf)
         mbarrier.expect(bar, KVP_BYTES)
-        tma.async_copy_global_to_shared(K_DESC, [n0, pid_kv, 0], bar, k_smem.index(buf))
-        tma.async_copy_global_to_shared(V_DESC, [n0, pid_kv, 0], bar, v_smem.index(buf))
+        tma.async_copy_global_to_shared(K_DESC, [n0, kv_col], bar, k_smem.index(buf))
+        tma.async_copy_global_to_shared(V_DESC, [n0, kv_col], bar, v_smem.index(buf))
         tma.async_copy_global_to_shared(P_DESC, [REL - 1 - (m0 - n0 + BN), 0], bar, pw_smem.index(buf))
 
 
@@ -4382,8 +4381,8 @@ def _ws_consumer_gqa4_tma_xpipe(
     BM: gl.constexpr = q_wg.shape[1]
     NST: gl.constexpr = k_smem.shape[0]
     BN: gl.constexpr = k_smem.shape[1]
-    HD: gl.constexpr = k_smem.shape[3]
-    gl.static_assert(k_smem.shape[2] == 1 and BN == 64 and HD == 64)
+    HD: gl.constexpr = k_smem.shape[2]
+    gl.static_assert(BN == 64 and HD == 64)
     LAGW: gl.constexpr = pw_smem.shape[1]
     H: gl.constexpr = cfg_h.shape[0]
     GQA: gl.constexpr = 4
@@ -4438,8 +4437,8 @@ def _ws_consumer_gqa4_tma_xpipe(
     for step in range(0, n_steps):
         n0 = lo + step * BN
         buf = step % NST
-        kb = k_smem.index(buf).reshape([BN, HD])
-        vb = v_smem.index(buf).reshape([BN, HD])
+        kb = k_smem.index(buf)
+        vb = v_smem.index(buf)
         pwb = pw_smem.index(buf)
         if ALL_BAND:
             v0 = t_wg._reinterpret(gl.float32, [BM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
@@ -4571,8 +4570,8 @@ def _ws_fwd_gqa4_tma_xpipe(
     q1_smem = gl.allocate_shared_memory(gl.bfloat16, [2, BM, HD], gl.NVMMASharedLayout(128, 16))
     r0_smem = gl.allocate_shared_memory(gl.bfloat16, [2, BM, DR], gl.NVMMASharedLayout(32, 16))
     r1_smem = gl.allocate_shared_memory(gl.bfloat16, [2, BM, DR], gl.NVMMASharedLayout(32, 16))
-    k_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, BN, 1, HD], K_DESC.layout)
-    v_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, BN, 1, HD], V_DESC.layout)
+    k_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, BN, HD], K_DESC.layout)
+    v_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, BN, HD], V_DESC.layout)
     pw_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, LAGW, DR], P_DESC.layout)
     t0_smem = gl.allocate_shared_memory(gl.float32, [BM, LAGW], st_l)
     t1_smem = gl.allocate_shared_memory(gl.float32, [BM, LAGW], st_l)
@@ -4598,7 +4597,7 @@ def _ws_fwd_gqa4_tma_xpipe(
     fence_async_shared()
     gl.thread_barrier()
 
-    p_args = (K_DESC, V_DESC, P_DESC, k_smem, v_smem, pw_smem, full_bars, empty_bars, cfg_rel, lo, hi, m0, pid_kv)
+    p_args = (K_DESC, V_DESC, P_DESC, k_smem, v_smem, pw_smem, full_bars, empty_bars, cfg_rel, lo, hi, m0, pid_kv * HD)
     c0_args = (SINK, DS, OUT, LSE, q0_smem, r0_smem, k_smem, v_smem, pw_smem, t0_smem, full_bars, empty_bars,
                cfg_h, cfg_flags, cfg_rel, cfg_win, cfg_wg0, lo, hi, sqn, sqh, ssn, N, sm_scale)
     c1_args = (SINK, DS, OUT, LSE, q1_smem, r1_smem, k_smem, v_smem, pw_smem, t1_smem, full_bars, empty_bars,
@@ -4626,8 +4625,8 @@ def _ws_consumer_gqa3_1h_tma_xpipe(
     BM: gl.constexpr = q_wg.shape[0]
     NST: gl.constexpr = k_smem.shape[0]
     BN: gl.constexpr = k_smem.shape[1]
-    HD: gl.constexpr = k_smem.shape[3]
-    gl.static_assert(k_smem.shape[2] == 1 and BN == 64 and HD == 64)
+    HD: gl.constexpr = k_smem.shape[2]
+    gl.static_assert(BN == 64 and HD == 64)
     LAGW: gl.constexpr = pw_smem.shape[1]
     H: gl.constexpr = cfg_h.shape[0]
     GQA: gl.constexpr = 3
@@ -4677,8 +4676,8 @@ def _ws_consumer_gqa3_1h_tma_xpipe(
     for step in range(0, n_steps):
         n0 = lo + step * BN
         buf = step % NST
-        kb = k_smem.index(buf).reshape([BN, HD])
-        vb = v_smem.index(buf).reshape([BN, HD])
+        kb = k_smem.index(buf)
+        vb = v_smem.index(buf)
         pwb = pw_smem.index(buf)
         if ALL_BAND:
             vw = t_wg._reinterpret(gl.float32, [BM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
@@ -4776,8 +4775,8 @@ def _ws_fwd_gqa3_3wg_tma_xpipe(
     r0_smem = gl.allocate_shared_memory(gl.bfloat16, [BM, DR], gl.NVMMASharedLayout(32, 16))
     r1_smem = gl.allocate_shared_memory(gl.bfloat16, [BM, DR], gl.NVMMASharedLayout(32, 16))
     r2_smem = gl.allocate_shared_memory(gl.bfloat16, [BM, DR], gl.NVMMASharedLayout(32, 16))
-    k_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, BN, 1, HD], K_DESC.layout)
-    v_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, BN, 1, HD], V_DESC.layout)
+    k_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, BN, HD], K_DESC.layout)
+    v_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, BN, HD], V_DESC.layout)
     pw_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, LAGW, DR], P_DESC.layout)
     t0_smem = gl.allocate_shared_memory(gl.float32, [BM, LAGW], st_l)
     t1_smem = gl.allocate_shared_memory(gl.float32, [BM, LAGW], st_l)
@@ -4806,7 +4805,7 @@ def _ws_fwd_gqa3_3wg_tma_xpipe(
     fence_async_shared()
     gl.thread_barrier()
 
-    p_args = (K_DESC, V_DESC, P_DESC, k_smem, v_smem, pw_smem, full_bars, empty_bars, cfg_rel, lo, hi, m0, pid_kv)
+    p_args = (K_DESC, V_DESC, P_DESC, k_smem, v_smem, pw_smem, full_bars, empty_bars, cfg_rel, lo, hi, m0, pid_kv * HD)
     c0_args = (SINK, DS, OUT, LSE, q0_smem, r0_smem, k_smem, v_smem, pw_smem, t0_smem, full_bars, empty_bars,
                cfg_h, cfg_flags, cfg_rel, cfg_win, cfg_wg0, lo, hi, sqn, sqh, ssn, N, sm_scale)
     c1_args = (SINK, DS, OUT, LSE, q1_smem, r1_smem, k_smem, v_smem, pw_smem, t1_smem, full_bars, empty_bars,
@@ -4829,13 +4828,13 @@ def _ws_fwd_gqa3_3wg_tma_xpipe(
 @gluon.jit
 def _ws_producer_pair_s256_tma(
     K_DESC, V_DESC, P_DESC, k_smem, v_smem, pw_smem, full_bars, empty_bars,
-    cfg_rel, lo_all, hi_all, m0, pid_kv,
+    cfg_rel, lo_all, hi_all, m0, kv_col,
 ):
     NST: gl.constexpr = k_smem.shape[0]
     BN: gl.constexpr = k_smem.shape[1]
-    HD: gl.constexpr = k_smem.shape[3]
+    HD: gl.constexpr = k_smem.shape[2]
     PW_ROWS: gl.constexpr = pw_smem.shape[1]
-    gl.static_assert(k_smem.shape[2] == 1 and BN == 64 and HD == 64 and PW_ROWS == 256)
+    gl.static_assert(BN == 64 and HD == 64 and PW_ROWS == 256)
     DR: gl.constexpr = pw_smem.shape[2]
     REL: gl.constexpr = cfg_rel.shape[0] * 64
     KVP_BYTES: gl.constexpr = 2 * (2 * BN * HD + PW_ROWS * DR)
@@ -4848,8 +4847,8 @@ def _ws_producer_pair_s256_tma(
             mbarrier.wait(empty_bars.index(buf), ((step - NST) // NST) & 1, deps=(k_smem, v_smem, pw_smem))
         bar = full_bars.index(buf)
         mbarrier.expect(bar, KVP_BYTES)
-        tma.async_copy_global_to_shared(K_DESC, [n0, pid_kv, 0], bar, k_smem.index(buf))
-        tma.async_copy_global_to_shared(V_DESC, [n0, pid_kv, 0], bar, v_smem.index(buf))
+        tma.async_copy_global_to_shared(K_DESC, [n0, kv_col], bar, k_smem.index(buf))
+        tma.async_copy_global_to_shared(V_DESC, [n0, kv_col], bar, v_smem.index(buf))
         tma.async_copy_global_to_shared(P_DESC, [REL - 1 - (m0 - n0 + 2 * BN), 0], bar, pw_smem.index(buf))
 
 
@@ -4864,8 +4863,8 @@ def _ws_consumer_pair_s256_tma(
     BM: gl.constexpr = q_wg.shape[1]
     NST: gl.constexpr = k_smem.shape[0]
     BN: gl.constexpr = k_smem.shape[1]
-    HD: gl.constexpr = k_smem.shape[3]
-    gl.static_assert(k_smem.shape[2] == 1 and BN == 64 and HD == 64)
+    HD: gl.constexpr = k_smem.shape[2]
+    gl.static_assert(BN == 64 and HD == 64)
     LAGW: gl.constexpr = 128
     H: gl.constexpr = cfg_h.shape[0]
     GQA: gl.constexpr = 3
@@ -4919,8 +4918,8 @@ def _ws_consumer_pair_s256_tma(
         fence_async_shared()
         if (n0 >= lo_wg) & (n0 < hi_wg):
             m0_cur = (2 * gl.program_id(0) + WG_ID) * BM
-            kb = k_smem.index(buf).reshape([BN, HD])
-            vb = v_smem.index(buf).reshape([BN, HD])
+            kb = k_smem.index(buf)
+            vb = v_smem.index(buf)
             pwb = pw_smem.index(buf)
             has_bias = n0 + BN > m0_cur - REL + 1
             need_mask = (n0 < lo_max) | (n0 > hi_lim)
@@ -4997,8 +4996,8 @@ def _ws_fwd_gqa3_pair_tma_s192(
     q1_smem = gl.allocate_shared_memory(gl.bfloat16, [3, BM, HD], gl.NVMMASharedLayout(128, 16))
     r0_smem = gl.allocate_shared_memory(gl.bfloat16, [3, BM, DR], gl.NVMMASharedLayout(32, 16))
     r1_smem = gl.allocate_shared_memory(gl.bfloat16, [3, BM, DR], gl.NVMMASharedLayout(32, 16))
-    k_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, BN, 1, HD], K_DESC.layout)
-    v_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, BN, 1, HD], V_DESC.layout)
+    k_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, BN, HD], K_DESC.layout)
+    v_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, BN, HD], V_DESC.layout)
     pw_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, 256, DR], P_DESC.layout)
     t0_smem = gl.allocate_shared_memory(gl.float32, [BM, LAGW], st_l)
     t1_smem = gl.allocate_shared_memory(gl.float32, [BM, LAGW], st_l)
@@ -5024,7 +5023,7 @@ def _ws_fwd_gqa3_pair_tma_s192(
     fence_async_shared()
     gl.thread_barrier()
 
-    p_args = (K_DESC, V_DESC, P_DESC, k_smem, v_smem, pw_smem, full_bars, empty_bars, cfg_rel, lo_all, hi_all, m0, pid_kv)
+    p_args = (K_DESC, V_DESC, P_DESC, k_smem, v_smem, pw_smem, full_bars, empty_bars, cfg_rel, lo_all, hi_all, m0, pid_kv * HD)
     c0_args = (SINK, DS, OUT, LSE, q0_smem, r0_smem, k_smem, v_smem, pw_smem, t0_smem, full_bars, empty_bars,
                cfg_h, cfg_flags, cfg_rel, cfg_win, cfg_wg0, lo_all, hi_all, lo0, sqn, sqh, ssn, N)
     c1_args = (SINK, DS, OUT, LSE, q1_smem, r1_smem, k_smem, v_smem, pw_smem, t1_smem, full_bars, empty_bars,
@@ -5043,13 +5042,13 @@ def _ws_fwd_gqa3_pair_tma_s192(
 
 @gluon.jit
 def _issue_kv_pw_tma_nkh(
-    K_DESC, V_DESC, P_DESC, k_slot, v_slot, pw_slot, bar, pid_kv, m0, n_pos,
+    K_DESC, V_DESC, P_DESC, k_slot, v_slot, pw_slot, bar, kv_col, m0, n_pos,
     REL: gl.constexpr, BN: gl.constexpr, LAGW: gl.constexpr, HD: gl.constexpr, DR: gl.constexpr,
 ):
     KVP_BYTES: gl.constexpr = 2 * (2 * BN * HD + LAGW * DR)
     mbarrier.expect(bar, KVP_BYTES)
-    tma.async_copy_global_to_shared(K_DESC, [n_pos, pid_kv, 0], bar, k_slot)
-    tma.async_copy_global_to_shared(V_DESC, [n_pos, pid_kv, 0], bar, v_slot)
+    tma.async_copy_global_to_shared(K_DESC, [n_pos, kv_col], bar, k_slot)
+    tma.async_copy_global_to_shared(V_DESC, [n_pos, kv_col], bar, v_slot)
     tma.async_copy_global_to_shared(P_DESC, [REL - 1 - (m0 - n_pos + BN), 0], bar, pw_slot)
 
 
@@ -5125,8 +5124,8 @@ def _fwd_2cta_hp2_tma_xpipe(
 
     q_smem = gl.allocate_shared_memory(gl.bfloat16, [2, BM, HD], gl.NVMMASharedLayout(128, 16))
     r_smem = gl.allocate_shared_memory(gl.bfloat16, [2, BM, DR], gl.NVMMASharedLayout(32, 16))
-    k_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, BN, 1, HD], K_DESC.layout)
-    v_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, BN, 1, HD], V_DESC.layout)
+    k_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, BN, HD], K_DESC.layout)
+    v_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, BN, HD], V_DESC.layout)
     pw_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, LAGW, DR], P_DESC.layout)
     t_smem = gl.allocate_shared_memory(gl.float32, [BM, LAGW], st_l)
     bars = gl.allocate_shared_memory(gl.int64, [NST, 1], mbarrier.MBarrierLayout())
@@ -5138,6 +5137,7 @@ def _fwd_2cta_hp2_tma_xpipe(
         _load_2d_smem(R, r_smem.index(h_i), m0, h0 + h_i, srn, srh, N, BM, DR, NW)
     cp.commit_group()
     cp.wait_group(0)
+    fence_async_shared()
     gl.thread_barrier()
     _scale_q_smem_slot(q_smem.index(0), 0.125, BM, HD, NW)
     _scale_q_smem_slot(q_smem.index(1), 0.125, BM, HD, NW)
@@ -5158,9 +5158,10 @@ def _fwd_2cta_hp2_tma_xpipe(
     acc1 = gl.zeros([BM, HD], gl.float32, mma_o)
 
     n_steps = gl.cdiv(hi - lo, BN)
+    kv_col = pid_kv * HD
     for s in gl.static_range(NST):
         if s < n_steps:
-            _issue_kv_pw_tma_nkh(K_DESC, V_DESC, P_DESC, k_smem.index(s), v_smem.index(s), pw_smem.index(s), bars.index(s), pid_kv, m0, lo + s * BN, REL, BN, LAGW, HD, DR)
+            _issue_kv_pw_tma_nkh(K_DESC, V_DESC, P_DESC, k_smem.index(s), v_smem.index(s), pw_smem.index(s), bars.index(s), kv_col, m0, lo + s * BN, REL, BN, LAGW, HD, DR)
 
     if ALL_BAND and n_steps > 0:
         mbarrier.wait(bars.index(0), 0, deps=(k_smem, v_smem, pw_smem))
@@ -5175,8 +5176,8 @@ def _fwd_2cta_hp2_tma_xpipe(
     for step in range(0, n_steps):
         n0 = lo + step * BN
         buf = step % NST
-        kb = k_smem.index(buf).reshape([BN, HD])
-        vb = v_smem.index(buf).reshape([BN, HD])
+        kb = k_smem.index(buf)
+        vb = v_smem.index(buf)
         pwb = pw_smem.index(buf)
         if ALL_BAND:
             v0 = t_smem._reinterpret(gl.float32, [BM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
@@ -5240,7 +5241,7 @@ def _fwd_2cta_hp2_tma_xpipe(
         gl.thread_barrier()
         next_pf = step + NST
         if next_pf < n_steps:
-            _issue_kv_pw_tma_nkh(K_DESC, V_DESC, P_DESC, k_smem.index(buf), v_smem.index(buf), pw_smem.index(buf), bars.index(buf), pid_kv, m0, lo + next_pf * BN, REL, BN, LAGW, HD, DR)
+            _issue_kv_pw_tma_nkh(K_DESC, V_DESC, P_DESC, k_smem.index(buf), v_smem.index(buf), pw_smem.index(buf), bars.index(buf), kv_col, m0, lo + next_pf * BN, REL, BN, LAGW, HD, DR)
 
     for s in gl.static_range(NST):
         mbarrier.invalidate(bars.index(s))
@@ -5271,7 +5272,7 @@ def launch_ws_gqa4_tma_xpipe(
         or rel_ext % 64 != 0
         or (is_sliding and (window < 64 or window % 64 != 0))
     ):
-        return launch_ws_gqa4_xpipe(q, k, v, r, pb, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, need_lse=need_lse, use_exp2=use_exp2, nst=nst)
+        return launch_2cta_hp2_xpipe(q, k, v, r, pb, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, need_lse=need_lse, use_exp2=use_exp2)
     BM, BN, NST = 64, 64, nst
     k_desc, v_desc, p_desc = _make_kvp_tma_descs(k, v, pb, pw_rows=128)
     out = torch.empty_like(q)
@@ -5300,7 +5301,7 @@ def launch_ws_gqa3_3wg_tma_xpipe(
         or rel_ext % 64 != 0
         or (is_sliding and (window < 64 or window % 64 != 0))
     ):
-        return launch_ws_gqa3_3wg_xpipe(q, k, v, r, pb, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, need_lse=need_lse, use_exp2=use_exp2, nst=nst)
+        return launch_2cta_gqa3_ovlp(q, k, v, r, pb, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, need_lse=need_lse, use_exp2=use_exp2)
     BM, BN, NST = 64, 64, nst
     k_desc, v_desc, p_desc = _make_kvp_tma_descs(k, v, pb, pw_rows=128)
     out = torch.empty_like(q)
@@ -5329,7 +5330,7 @@ def launch_ws_gqa3_pair_tma_s192(
         or rel_ext % 64 != 0
         or (is_sliding and (window < 64 or window % 64 != 0))
     ):
-        return launch_ws_gqa3_pair_s192(q, k, v, r, pb, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, need_lse=need_lse, use_exp2=use_exp2)
+        return launch_2cta_gqa3_ovlp(q, k, v, r, pb, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, need_lse=need_lse, use_exp2=use_exp2)
     BM, BN, NST = 64, 64, nst
     k_desc, v_desc, p_desc = _make_kvp_tma_descs(k, v, pb, pw_rows=256)
     out = torch.empty_like(q)
@@ -5387,7 +5388,7 @@ def get_variant_runners(
     include_tma: bool | None = None,
     bench_all: bool = False,
 ):
-    """Return ordered `(name, runner)` list valid for `gqa = H // KV`."""
+    """Return ordered `(name, runner)` list valid for `gqa = H // KV` (pure Async-Proxy 2D TMA WS + non-WS only)."""
     if include_ws is None:
         include_ws = os.environ.get("SR08_WS", "1") == "1"
     if include_exp2 is None:
@@ -5397,21 +5398,9 @@ def get_variant_runners(
 
     cands = []
     if gqa == 4:
-        if include_ws and include_exp2:
-            if include_tma:
-                cands.append(("sr08_ws_gqa4_tma_xpipe", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                              launch_ws_gqa4_tma_xpipe(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True, nst=5)))
-            if bench_all or not include_tma:
-                cands.append(("sr08_ws_gqa4_xpipe", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                              launch_ws_gqa4_xpipe(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True, nst=5)))
-                cands.append(("sr08_ws_gqa4_qs_pv1", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                              launch_ws_gqa4_pipe(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True, pv0_early=True, nst=5)))
-            if bench_all:
-                cands.append(("sr08_ws_gqa4_qs_pv0", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                              launch_ws_gqa4_pipe(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True, pv0_early=False, nst=5)))
-        if include_ws and (bench_all or not include_exp2):
-            cands.append(("sr08_ws_gqa4", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                          launch_ws_gqa4(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=False)))
+        if include_ws and include_exp2 and include_tma:
+            cands.append(("sr08_ws_gqa4_tma_xpipe", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
+                          launch_ws_gqa4_tma_xpipe(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True, nst=5)))
         if include_exp2:
             if include_tma:
                 cands.append(("sr08_2cta_hp2_tma_xpipe", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
@@ -5421,14 +5410,9 @@ def get_variant_runners(
             if bench_all:
                 cands.append(("sr08_2cta_hp2_qs_pv1", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
                               launch_2cta_hp2_qscale(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True, pv0_early=True)))
-                cands.append(("sr08_2cta_hp2_qs_pv0", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                              launch_2cta_hp2_qscale(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True, pv0_early=False)))
             cands.append(("sr08_w8_gqa4_xpipe", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
                           launch_nw8_2pass_xpipe(q, k, v, r, pb, sf, ds, kl, sl, w, re, hp=4, need_lse=nl, use_exp2=True)))
-            if bench_all:
-                cands.append(("sr08_w8_gqa4_pipe_qs", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                              launch_nw8_2pass_pipe_v3(q, k, v, r, pb, sf, ds, kl, sl, w, re, hp=4, need_lse=nl, use_exp2=True)))
-        if not include_exp2:
+        else:
             cands.append(("sr08_w8_gqa4", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
                           launch_nw8_2pass(q, k, v, r, pb, sf, ds, kl, sl, w, re, hp=4, need_lse=nl, use_exp2=False)))
     elif gqa % 2 == 0:
@@ -5438,34 +5422,18 @@ def get_variant_runners(
                               launch_2cta_hp2_tma_xpipe(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True, nst=2)))
             cands.append(("sr08_2cta_hp2_xpipe", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
                           launch_2cta_hp2_xpipe(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True)))
-            cands.append(("sr08_2cta_hp2_qs_pv1", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                          launch_2cta_hp2_qscale(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True, pv0_early=True)))
             if bench_all:
-                cands.append(("sr08_2cta_hp2_qs_pv0", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                              launch_2cta_hp2_qscale(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True, pv0_early=False)))
-        if not include_exp2:
+                cands.append(("sr08_2cta_hp2_qs_pv1", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
+                              launch_2cta_hp2_qscale(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True, pv0_early=True)))
+        else:
             cands.append(("sr08_w4_hp2", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
                           launch_nw4_hp2(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=False)))
     if gqa == 3:
-        if include_ws and include_exp2:
-            if include_tma:
-                cands.append(("sr08_ws_gqa3_3wg_tma_xpipe", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                              launch_ws_gqa3_3wg_tma_xpipe(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True, nst=4)))
-                cands.append(("sr08_ws_gqa3p_tma_s192", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                              launch_ws_gqa3_pair_tma_s192(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True, nst=4)))
-            if bench_all or not include_tma:
-                cands.append(("sr08_ws_gqa3_3wg_xpipe", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                              launch_ws_gqa3_3wg_xpipe(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True, nst=4)))
-                cands.append(("sr08_ws_gqa3p_s192_ovlp", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                              launch_ws_gqa3_pair_s192_ovlp(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True)))
-                cands.append(("sr08_ws_gqa3p_s192_qs", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                              launch_ws_gqa3_pair_s192(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True)))
-            if bench_all:
-                cands.append(("sr08_ws_gqa3p_e2", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                              launch_ws_gqa3_pair(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True)))
-        if include_ws and (bench_all or not include_exp2):
-            cands.append(("sr08_ws_gqa3p", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                          launch_ws_gqa3_pair(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=False)))
+        if include_ws and include_exp2 and include_tma:
+            cands.append(("sr08_ws_gqa3_3wg_tma_xpipe", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
+                          launch_ws_gqa3_3wg_tma_xpipe(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True, nst=4)))
+            cands.append(("sr08_ws_gqa3p_tma_s192", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
+                          launch_ws_gqa3_pair_tma_s192(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True, nst=4)))
         if include_exp2:
             cands.append(("sr08_2cta_gqa3_ovlp", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
                           launch_2cta_gqa3_ovlp(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True)))
@@ -5474,10 +5442,7 @@ def get_variant_runners(
                               launch_2cta_gqa3_qscale(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True)))
             cands.append(("sr08_w8_gqa3_xpipe", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
                           launch_nw8_2pass_xpipe(q, k, v, r, pb, sf, ds, kl, sl, w, re, hp=3, need_lse=nl, use_exp2=True)))
-            if bench_all:
-                cands.append(("sr08_w8_gqa3_pipe_qs", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                              launch_nw8_2pass_pipe_v3(q, k, v, r, pb, sf, ds, kl, sl, w, re, hp=3, need_lse=nl, use_exp2=True)))
-        if not include_exp2:
+        else:
             cands.append(("sr08_w8_gqa3", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
                           launch_nw8_2pass(q, k, v, r, pb, sf, ds, kl, sl, w, re, hp=3, need_lse=nl, use_exp2=False)))
             cands.append(("sr08_w4_gqa3", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
@@ -5491,6 +5456,63 @@ def get_variant_runners(
     return cands
 
 
+def _verify_candidate_synth(
+    vname: str,
+    fn,
+    device: torch.device,
+    h: int,
+    kv: int,
+    hd: int,
+    dr: int,
+    is_sliding: bool,
+    window: int,
+    rel_ext: int,
+    block_bounds_fn,
+) -> bool:
+    """One-time synthetic odd-N (1573 = 25 tiles > 5*NST) multi-doc scaled-bias ring-wraparound + nolse + det check."""
+    skey = (device.index if device.index is not None else 0, h, kv, hd, dr, bool(is_sliding), int(window), int(rel_ext), vname)
+    cached = _SR08_SYNTH_OK.get(skey)
+    if cached is not None:
+        return cached
+    ok = False
+    try:
+        n_s = 1573
+        gen = torch.Generator(device=device).manual_seed(9008 + h * 17 + int(is_sliding))
+        q_s = torch.randn((n_s, h, hd), generator=gen, device=device, dtype=torch.bfloat16)
+        k_s = torch.randn((n_s, kv, hd), generator=gen, device=device, dtype=torch.bfloat16)
+        v_s = torch.randn((n_s, kv, hd), generator=gen, device=device, dtype=torch.bfloat16)
+        r_s = torch.randn((n_s, h, dr), generator=gen, device=device, dtype=torch.bfloat16)
+        pb_s = (torch.randn((rel_ext, dr), generator=gen, device=device, dtype=torch.float32) * 0.6).to(torch.bfloat16).contiguous()
+        sinks_s = torch.randn((n_s, h), generator=gen, device=device, dtype=torch.float32)
+        ds_s = torch.empty(n_s, dtype=torch.int32, device=device)
+        de_s = torch.empty(n_s, dtype=torch.int32, device=device)
+        for a, b in ((0, 317), (317, 941), (941, 1300), (1300, n_s)):
+            ds_s[a:b] = a
+            de_s[a:b] = b
+        kv_lo_s, _ = block_bounds_fn(ds_s, de_s, n_s, is_sliding, window, 64, 64)
+        o_ref, l_ref = launch_nw4_multi(
+            q_s, k_s, v_s, r_s, pb_s, sinks_s, ds_s, kv_lo_s, is_sliding, window, rel_ext,
+            hp=1, nst=3, fuse_scale=False, need_lse=True, use_exp2=False,
+        )
+        o_c, l_c = fn(q_s, k_s, v_s, r_s, pb_s, sinks_s, ds_s, kv_lo_s, is_sliding, window, rel_ext, True)
+        ro, mo = _rel_err(o_c, o_ref)
+        rl, ml = _rel_err(l_c, l_ref)
+        if ro <= 5e-3 and mo <= 3e-2 and rl <= 5e-3 and ml <= 3e-2:
+            o_nl, l_nl = fn(q_s, k_s, v_s, r_s, pb_s, sinks_s, ds_s, kv_lo_s, is_sliding, window, rel_ext, False)
+            if l_nl is None and torch.equal(o_nl, o_c):
+                det_ok = True
+                for _ in range(16):
+                    o_r, l_r = fn(q_s, k_s, v_s, r_s, pb_s, sinks_s, ds_s, kv_lo_s, is_sliding, window, rel_ext, True)
+                    if not torch.equal(o_r, o_c) or not torch.equal(l_r, l_c):
+                        det_ok = False
+                        break
+                ok = det_ok
+    except Exception:
+        ok = False
+    _SR08_SYNTH_OK[skey] = ok
+    return ok
+
+
 def band_fwd_a1(
     q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext,
     block_bounds_fn=None, need_lse: bool = True,
@@ -5500,8 +5522,23 @@ def band_fwd_a1(
     KV, DR = k.shape[1], r.shape[-1]
     kv_lo, _ = block_bounds_fn(doc_start, doc_end, N, is_sliding, window, 64, 64)
     pb = P if P.dtype == torch.bfloat16 and P.is_contiguous() else P.to(torch.bfloat16).contiguous()
+
+    # Fast-path tiny N (< 512, e.g. stateless_probe_init x_warm N <= 33) directly to single-WG non-WS
+    # without caching a 1-tile pick for medium/large N.
+    if N < 512:
+        gqa = H // KV
+        use_exp2 = os.environ.get("SR08_EXP2", "1") == "1"
+        if use_exp2 and (gqa % 2 == 0) and (rel_ext % 64 == 0) and ((not is_sliding) or (window >= 64 and window % 64 == 0)):
+            return launch_2cta_hp2_xpipe(q, k, v, r, pb, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, need_lse=need_lse, use_exp2=True)
+        if use_exp2 and (gqa == 3) and (rel_ext % 64 == 0) and ((not is_sliding) or (window >= 64 and window % 64 == 0)):
+            return launch_2cta_gqa3_ovlp(q, k, v, r, pb, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, need_lse=need_lse, use_exp2=True)
+        if use_exp2:
+            return launch_nw4_3cta(q, k, v, r, pb, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, need_lse=need_lse, use_exp2=True)
+        return launch_nw4_multi(q, k, v, r, pb, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, hp=1, nst=3, fuse_scale=False, need_lse=need_lse, use_exp2=False)
+
     tma_ok = can_use_tma_kv(k, v, rel_ext=rel_ext, min_rel=128, dr=DR)
-    key = (N >= 16384, bool(is_sliding), int(window), int(rel_ext), H, KV, HD, tma_ok)
+    n_bucket = 1 if N < 16384 else 2
+    key = (n_bucket, bool(is_sliding), int(window), int(rel_ext), H, KV, HD, tma_ok)
     runner = _SR08_PICK.get(key)
     if runner is None:
         cands = get_variant_runners(H // KV, include_tma=(None if tma_ok else False))
@@ -5515,6 +5552,10 @@ def band_fwd_a1(
                 timed = []
                 for vname, fn in cands:
                     try:
+                        if not _verify_candidate_synth(vname, fn, q.device, H, KV, HD, DR, is_sliding, window, rel_ext, block_bounds_fn):
+                            if not torch.distributed.is_initialized() or torch.distributed.get_rank() == 0:
+                                print(f"[sr08 a1_fwd] reject {vname}: synth_1573 check failed", flush=True)
+                            continue
                         o_c, l_c = fn(q, k, v, r, pb, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, True)
                         ro, mo = _rel_err(o_c, o_ref)
                         rl, ml = _rel_err(l_c, l_ref)
