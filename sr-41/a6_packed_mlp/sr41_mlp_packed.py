@@ -58,27 +58,47 @@ except Exception:  # pragma: no cover
 _FWD_BACKEND: Optional[Callable] = None
 _BWD_BACKEND: Optional[Callable] = None
 _WGRAD_BACKEND: Optional[Callable] = None
+_WGRAD_BACKEND_NARGS: int = 6
 
 
-def register_fwd_backend(fn: Optional[Callable]) -> None:
-    """Register Part A (@sr-39) fused forward backend:
-    ``fn(h_2d, wg_dt, wu_dt, gate_cap, up_cap, need_gu) -> (act, gu_or_empty)``."""
+def _unpack_backend_arg(args: tuple) -> Optional[Callable]:
+    if not args:
+        return None
+    return args[-1]
+
+
+def register_fwd_backend(*args) -> None:
+    """Register Part A (@sr-39) fused forward backend (accepts ``(fn,)`` or ``(name, fn)``):
+    ``fn(h_2d, wg_dt, wu_dt, gate_cap, up_cap, need_gu) -> (act, gu_or_none)``."""
     global _FWD_BACKEND
-    _FWD_BACKEND = fn
+    _FWD_BACKEND = _unpack_backend_arg(args)
 
 
-def register_bwd_backend(fn: Optional[Callable]) -> None:
-    """Register Part B (@sr-40) fused dact+swiglu_bwd backend:
+def register_bwd_backend(*args) -> None:
+    """Register Part B (@sr-40) fused dact+swiglu_bwd backend (accepts ``(fn,)`` or ``(name, fn)``):
     ``fn(dout_2d, wd_dt, gu, gate_cap, up_cap) -> d_gu``."""
     global _BWD_BACKEND
-    _BWD_BACKEND = fn
+    _BWD_BACKEND = _unpack_backend_arg(args)
 
 
-def register_wgrad_backend(fn: Optional[Callable]) -> None:
-    """Register Part B (@sr-40) fused FP32 wgrad backend:
-    ``fn(dout_2d, act, d_gu, h_2d, wg_dtype, wd_dtype) -> (dwg, dwu, dwd)``."""
-    global _WGRAD_BACKEND
+def register_wgrad_backend(*args) -> None:
+    """Register Part B (@sr-40) fused FP32 wgrad backend (accepts ``(fn,)`` or ``(name, fn)``):
+    ``fn(dout_2d, act, d_gu, h_2d[, wg_dtype, wd_dtype]) -> (dwg, dwu, dwd)``."""
+    global _WGRAD_BACKEND, _WGRAD_BACKEND_NARGS
+    fn = _unpack_backend_arg(args)
     _WGRAD_BACKEND = fn
+    if fn is not None:
+        import inspect
+
+        try:
+            params = [
+                p
+                for p in inspect.signature(fn).parameters.values()
+                if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+            ]
+            _WGRAD_BACKEND_NARGS = len(params)
+        except (TypeError, ValueError):
+            _WGRAD_BACKEND_NARGS = 4
 
 
 # ==============================================================================
@@ -466,6 +486,8 @@ def _mlp_core_op(
 
     if _FWD_BACKEND is not None and h_2d.is_cuda and dt == torch.bfloat16:
         act, gu = _FWD_BACKEND(h_2d, w_gu_dt[:I], w_gu_dt[I:], gate_cap, up_cap, need_saved)
+        if gu is None or not need_saved:
+            gu = torch.empty((0, 0), dtype=dt, device=h_2d.device)
     else:
         gu_full = torch.mm(h_2d, w_gu_dt.t())
         act = softcap_swiglu_fwd(gu_full, gate_cap, up_cap)
@@ -537,13 +559,22 @@ def _mlp_core_backward(ctx, dout_2d: torch.Tensor, _d_gu_unused: torch.Tensor, _
     if _WGRAD_BACKEND is not None and dout_c.is_cuda and dt == torch.bfloat16:
         need_w = ctx.needs_input_grad[1] or ctx.needs_input_grad[2] or ctx.needs_input_grad[3]
         if need_w:
-            dwg, dwu, dwd = _WGRAD_BACKEND(dout_c, act, d_gu, h_2d, ctx.wg_dtype, ctx.wd_dtype)
+            if _WGRAD_BACKEND_NARGS >= 6:
+                dwg, dwu, dwd = _WGRAD_BACKEND(dout_c, act, d_gu, h_2d, ctx.wg_dtype, ctx.wd_dtype)
+            else:
+                dwg, dwu, dwd = _WGRAD_BACKEND(dout_c, act, d_gu, h_2d)
             if not ctx.needs_input_grad[1]:
                 dwg = None
+            elif dwg is not None and dwg.dtype != ctx.wg_dtype:
+                dwg = dwg.to(ctx.wg_dtype)
             if not ctx.needs_input_grad[2]:
                 dwu = None
+            elif dwu is not None and dwu.dtype != ctx.wu_dtype:
+                dwu = dwu.to(ctx.wu_dtype)
             if not ctx.needs_input_grad[3]:
                 dwd = None
+            elif dwd is not None and dwd.dtype != ctx.wd_dtype:
+                dwd = dwd.to(ctx.wd_dtype)
             return dh, dwg, dwu, dwd, None, None, None
 
     dwg = dwu = None

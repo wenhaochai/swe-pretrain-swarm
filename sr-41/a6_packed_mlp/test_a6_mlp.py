@@ -256,6 +256,30 @@ def check_compile_and_trunk_invariants() -> dict:
         opt.step(0.01, 0.004, opt.g_head_sh, [])
     ver_norm_2 = int(m_opt.norm._version)
     assert ver_norm_2 >= ver_norm_0 + 2, f"Expected norm._version to advance: {ver_norm_0} -> {ver_norm_2}"
+
+    # 4. Part A (@sr-39 2-arg) & Part B (@sr-40 4-arg wgrad) plug-in hook registration test
+    def _dummy_fwd(h2, wg_d, wu_d, gc, uc, save_gu):
+        gu_f = torch.cat([h2 @ wg_d.t(), h2 @ wu_d.t()], dim=-1)
+        return A6.softcap_swiglu_fwd(gu_f, gc, uc), (gu_f if save_gu else None)
+
+    def _dummy_bwd(dout2, wd_d, gu_s, gc, uc):
+        return A6.softcap_swiglu_bwd(dout2 @ wd_d, gu_s, gc, uc)
+
+    def _dummy_wgrad4(dout2, act_s, d_gu_s, h2):
+        I_loc = act_s.shape[1]
+        dw_gu_s = (d_gu_s.t() @ h2).float()
+        return dw_gu_s[:I_loc], dw_gu_s[I_loc:], (dout2.t() @ act_s).float()
+
+    A6.register_fwd_backend("sr39_tma_wgmma", _dummy_fwd)
+    A6.register_bwd_backend("sr40_dact_bwd", _dummy_bwd)
+    A6.register_wgrad_backend("sr40_wgrad_fp32", _dummy_wgrad4)
+    assert A6._FWD_BACKEND is _dummy_fwd and A6._BWD_BACKEND is _dummy_bwd
+    assert A6._WGRAD_BACKEND is _dummy_wgrad4 and A6._WGRAD_BACKEND_NARGS == 4
+    A6.register_fwd_backend(None)
+    A6.register_bwd_backend(None)
+    A6.register_wgrad_backend(None)
+    assert A6._FWD_BACKEND is None and A6._BWD_BACKEND is None and A6._WGRAD_BACKEND is None
+
     return {"aot_eager_err": compile_err, "aot_eager_grad_err": compile_gerr, "norm_ver_delta": ver_norm_2 - ver_norm_0}
 
 

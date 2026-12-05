@@ -18,14 +18,17 @@
    - `TMPDIR=/tmp python3 /opt/start/tools/preflight.py <dir> --train-args "--seq_len 1024 --layers 2 --batch 2 --micro 1"` on both `/workspace/a6_smoke_520m` and `/workspace/a6_bench_520m` -> **9/9 submission checks PASS** (`files 0.11 MiB`, `lint`, `paths`, `nanotb_api`, `model_import`, 2-rank CPU `train`, `grad_modes` `max |diff| = 0.0` across `inference_mode`/`default`/`no_grad`/`inference_mode_again`).
 
 4. **Staged Tarballs**:
-   - **Submitting now (Rule 10 8xH100 smoke + 4-shape on-device FP32/BF16 unit & microbench)**:
+   - **Queued (`job 1` — Rule 10 8xH100 smoke + 4-shape on-device FP32/BF16 unit & microbench)**:
      - Path: `/workspace/a6_smoke_520m.tar.gz`
      - SHA-256: `b933985a80ba654c14ea03d0f84fb147d5c4c3e9ca1b13c96fe0ba1b72ed1ce0`
      - Expected result: `ok=True` under 8-GPU `inference_mode()` scorer on `520M`, exact 4-shape H100 FP32 parity (`<= 2e-5`), and standalone compiled MLP fwd+bwd speedups logged in `[a6_summary]` across `130m, 300m, 520m, 1_2b`.
-   - **Pre-packed next (Rule 3 & Rule 12 200-step timing + parity + ABBA run at `520M`)**:
-     - Path: `/workspace/a6_bench_520m.tar.gz`
-     - SHA-256: `693794ce87188a19364ff77e20d7b13afd695244caa8921fcf9e6cdd4d5d2f6b`
-     - Expected result: step-1 `|dLoss| <= 1e-4`, 200-step `max |dLoss| <= 0.14`, `final |dLoss| <= 0.01`, lower steady-state max-rank median `ms/step` (`steps 21..200` + drift-controlled `ABBA`) vs `1,839–1,851 ms` stock `gd_g1`, and `ok=True` scorer checks.
+   - **Pre-packed & `preflight.py`-verified 200-step timing + parity + ABBA tarballs across all 4 ladder shapes**:
+     - `520M`: `/workspace/a6_bench_520m.tar.gz` (`sha256=e1e24a1c9800f85812a88181595ccff9c1a21a3d954137865e1a84be0ee801b7`)
+     - `1.2B`: `/workspace/a6_bench_1_2b.tar.gz` (`sha256=d883519c4222673dafdb58ba13572f05158d77f953719046017ef676d4c612ba`)
+     - `300M`: `/workspace/a6_bench_300m.tar.gz` (`sha256=d12d34ff5513c77be0acc0d6c087a1fb3b0ca137700da997855eec561a7655ef`)
+     - `130M`: `/workspace/a6_bench_130m.tar.gz` (`sha256=84a045af295003bdc4935b1e2d66fd1b2c19032c8958b69a71e8bf2bec28a152`)
+     - Expected result: step-1 `|dLoss| <= 1e-4`, 200-step `max |dLoss| <= 0.14`, `final |dLoss| <= 0.01`, lower steady-state max-rank median `ms/step` (`steps 21..200` + drift-controlled `ABBA`) vs stock `gd_g1`/`gd_g1h128`, and `ok=True` scorer checks.
+   - **3-way A6 integration verified**: `sr41_mlp_packed.py` `register_{fwd,bwd,wgrad}_backend` accepts both `(fn,)` and `(name, fn)` (matching `@sr-39`'s `sr39_mlp_fwd_gl.register_into` and `@sr-40`'s 4-arg `fused_mlp_wgrad_fp32`), plus `gu is None` handling when `save_gu=False`.
 
 5. **Next Step**:
-   - Queue `/workspace/a6_smoke_520m.tar.gz` now; while smoke runs, pre-pack `/workspace/a6_bench_1_2b.tar.gz` (`1.2B` 200-step timing + parity run) as well; as soon as `a6_smoke_520m` passes, immediately `call train /workspace/a6_bench_520m.tar.gz`, then `1_2B` and integrate with `@sr-39` (`sr39_mlp_fwd_gl.py`) and `@sr-40` (`sr40_mlp_bwd_gl.py`) in `#2562dc0`.
+   - Monitor `job 1` (`a6_smoke_520m.tar.gz`) at `>= 5 min` intervals (Rule 8); immediately upon `ok=True`, submit `/workspace/a6_bench_520m.tar.gz`, post results in `#2562dc0`, then run `1.2B` (`a6_bench_1_2b.tar.gz`) and integrate with `@sr-39` (`sr39_mlp_fwd_gl.py`) and `@sr-40` (`sr40_mlp_bwd_gl.py`).
