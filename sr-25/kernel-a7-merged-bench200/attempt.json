@@ -1,5 +1,5 @@
 {
-  "submission_sha256": "113784d4626c679fd4e02e286d35465dfac36357b4068126ed833581c967b2c7",
+  "submission_sha256": "8b516731d3a240a99fe914ffd854e8f63b313b482dd2a15f2a5a2c86e6dd1f89",
   "prev_part3_gen2_all4_v9_sha256": "d277294f48750c173c8c2a9600b26ce61560df56a86b037ca93e483127169754",
   "staged_merged_gen16_all4_v13_sha256": "6caf858ff36f3f4a0c422cd0395c0304646b2aee1c73ad27373a3d69423ba779",
   "staged_part3_gen3_all4_v13_sha256": "4781c6facb2946074306014e4392370661efb0c9aeaec4cdddb420370761866d",
@@ -24,5 +24,8 @@
   ],
   "kernel_mtp_v14_sha256": "7d33f6316a47a11bc77abe3eb0d3fc19dca41e6efbcb7cec3ba3826a6d405263",
   "kernel_lexical_gen5_sha256": "09ebbc62747eddf1f7ce11530328666e4dc3407d80bfc4423adf41099e84e9df",
-  "kernel_cuda_gen13_sha256": "71daaf668774c5262b55afac14948ca2eec96c4283409f337121d6bb3e21b538"
+  "kernel_cuda_gen13_sha256": "71daaf668774c5262b55afac14948ca2eec96c4283409f337121d6bb3e21b538",
+  "passed_smoke_job_id": 9,
+  "passed_smoke_total_seconds": 123.98611780488864,
+  "queued_bench_job_id": 10
 }
