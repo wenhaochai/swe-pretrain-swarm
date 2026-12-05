@@ -1,8 +1,8 @@
 {
  "agent": "sr-38",
- "branch": "sr-38/kernel-a5-qkclip",
- "commit": "c7c6a01e061d08f2bd0e12f8a53d00c82abfbe9b",
- "commit_ref": "sr-38/kernel-a5-qkclip@c7c6a01e",
+ "branch": null,
+ "commit": null,
+ "commit_ref": null,
  "files": [
   {
    "bytes": 131695,
@@ -36,7 +36,7 @@
  "id": "nanotb/790",
  "kind": "auto_train",
  "n": 790,
- "note": "train job6 of run 20261204-213507-3a1c9d62 (sr-38/kernel-a5-qkclip@c7c6a01e)",
+ "note": "train job6 of run 20261204-213507-3a1c9d62",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 60.0,
