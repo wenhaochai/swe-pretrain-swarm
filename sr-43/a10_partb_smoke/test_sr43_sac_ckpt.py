@@ -539,6 +539,8 @@ def run_smoke_checks(
     phi_arr: np.ndarray,
     train_mod,
     out_dir: str,
+    t_proc0: float | None = None,
+    proc_deadline_s: float = 300.0,
 ) -> dict:
     """8-GPU `1.2B` `gd_g1h128` step-1 parity + multi-step `ms/step` & peak HBM benchmark (`NANOTB_SMOKE=1`)."""
     t_suite0 = time.perf_counter()
@@ -908,8 +910,14 @@ def run_smoke_checks(
     sac_pts: list[tuple[int, float, float]] = []
 
     for mode_name, cap, n_sac_mm in candidates:
-        # Collective smoke wall guard so `sac_mm` always runs and `130M` 60s clocked training keeps generous headroom
-        wall_skip = 1 if (rank == 0 and mode_name == "sac12_post6" and (time.perf_counter() - t_suite0) > 155.0) else 0
+        # Collective smoke wall guard under judge 420s smoke limit so `sac_mm` runs and `130M` 60s clocked loop finishes cleanly
+        now_pf = time.perf_counter()
+        over_proc = (t_proc0 is not None) and ((now_pf - t_proc0) > proc_deadline_s)
+        over_sac12 = mode_name == "sac12_post6" and (
+            (now_pf - t_suite0) > 155.0
+            or ((t_proc0 is not None) and ((now_pf - t_proc0) > (proc_deadline_s - 35.0)))
+        )
+        wall_skip = 1 if (rank == 0 and mode_name != "legacy_split" and (over_proc or over_sac12)) else 0
         wall_skip_t = torch.tensor([wall_skip], dtype=torch.int32, device=device)
         if world > 1:
             dist.broadcast(wall_skip_t, src=0)

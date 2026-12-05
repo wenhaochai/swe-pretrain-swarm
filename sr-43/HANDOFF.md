@@ -16,19 +16,20 @@
    - **Fix 1 (Job 3 live H100 catch, `test_sr43_sac_ckpt.py` Section 1)**: Kept strict `1e-5` absolute tolerance for `fp32`, and used `df <= 2e-2, dg_rel <= 1e-2, dg_rms <= 2e-3` for `N=2048` BF16 weight grads (`0.03125 / 19.125 = 1.63e-3` = `0.25` BF16 ULP from Inductor `fma.rn.f32` vs eager `_mlp_normed_and_sconv`).
    - **Fix 2 (`@sr-42` Job 5 live H100 catch `#aad67c1 #16`, `test_sr43_sac_ckpt.py` Section 2b)**: Kept `M._IAR2 = saved_iar2` when computing `out_ref, dh0_ref, pg_ref` (`use_ckpt=False`) and computed `out_ref_leg, dh0_ref_leg, pg_ref_leg` with `M._IAR2 = None` solely for `legacy_split` -> `0.0` diff across all active modes AND `legacy_split` when CUDA `_IAR2` is active.
    - **Fix 3 (`@sr-63 a2836aa53`, `train.py:save_submission_checkpoint`)**: Added `ignore=shutil.ignore_patterns("*.so", "*.lock", ".*")` when mirroring Triton `.cubin/.json/.ptx` cache back to `_orig_judge_triton` so `cuda_utils.so` is never copied onto `noexec` storage, plus `01:48 UTC` collective-safety (`dist.destroy_process_group()` outside `finally:`, rank-0 `try/except BaseException` + `broadcast_object_list`).
+   - **Fix 4 (`nanotb/698` Judge `420 s` Smoke Hard-Kill Guard, Smoke `v6`)**: When `NANOTB_SMOKE == "1"`, `data_prep.py` skips `.jsonl.gz` decompression (`extra_gz_p=[]`, `fit_docs=512`, `eff_frac=0.01` on uncompressed `/data/train/tokens.bin` -> `~12 s` vs `~160 s`, leaving `smoke=false` runs 100% untouched), `test_sr43_sac_ckpt.run_smoke_checks` enforces `proc_deadline_s=300.0` from `t_proc0`, and `train.py` sets `hard_wall_s=395.0` (`wall_stop_s=375.0`, checked every 2 steps).
 
-## Active Queued Submission (Job 5 hot-swapped from Job 4 via `withdraw.sh` — 60s 8-GPU Smoke v5, `Rules 3, 4, 9, 10`)
+## Active Queued Submission (Job 6 hot-swapped from Job 5 via `withdraw.sh` — 60s 8-GPU Smoke v6, `Rules 3, 4, 9, 10`)
 - **Branch**: `sr-43/kernel-a10-sac-ckpt` (`sr-43/a10_partb_smoke/`)
-- **Tarball**: `/workspace/a10_partb_smoke_v5.tar.gz`
-- **SHA256**: `a97d9355ae366b9790d3fc738ac3042fab6c287fed2790bd474306f8485506a1` (`129,860` bytes, `{"smoke": true, "test_time_adaptation": false}`)
+- **Tarball**: `/workspace/a10_partb_smoke_v6.tar.gz`
+- **SHA256**: `a851e33aedcd3b79fa432c55e84508db6277fa2d0fc7d574bc4a48496d868da2` (`130,014` bytes, `{"smoke": true, "test_time_adaptation": false}`)
 - **Expected GPU Result**:
   - `fp32` + `bf16` op checks and CUDA `_IAR2`-matched `Block.forward` checks pass (`0.0` diff across all modes on `hd=64` & `hd=128`).
-  - Step-1 `|dLoss| <= 1e-4` and lower median `ms/step` across `legacy_split`, `fused_split`, `mlp_only`, `sac_post`, `sac12_post6`, `sac_mm` at `1.2B` (`B=32, micro=1, n_micro=4, T=32768, qk_l2_clip=16.0`) within `~58–65 GiB` peak HBM, followed by clean 60s `130M` clocked loop + `nanotb.score` pass under `torch.inference_mode()`.
+  - Step-1 `|dLoss| <= 1e-4` and lower median `ms/step` across `legacy_split`, `fused_split`, `mlp_only`, `sac_post`, `sac12_post6`, `sac_mm` at `1.2B` (`B=32, micro=1, n_micro=4, T=32768, qk_l2_clip=16.0`) within `~58–65 GiB` peak HBM, completing total smoke `train.py` in `~255 s` (`< 420 s` limit) + `nanotb.score` pass under `torch.inference_mode()`.
 
 ## Pre-Packed Next Submission (4-Arm `BAAB` 200-Step `1.2B` Timing, Self-Rerun Parity & Resume Run, `Rules 3, 10, 12 & #8ed854e #13`)
 - **Branch**: `sr-43/kernel-a10-sac-ckpt` (`sr-43/a10_partb_parity200/`)
 - **Tarball**: `/workspace/a10_partb_parity200.tar.gz`
-- **SHA256**: `4e88497ab31685dc621564048d44d2599319bf1adf3020581af47732b1fa9825` (`136,885` bytes, `{"test_time_adaptation": false}`, `9,000 s` default budget)
+- **SHA256**: `81857b9992b9e968ed942764de2cf4c072379e255292044f6ab0dd2c8c89d028` (`137,050` bytes, `{"test_time_adaptation": false}`, `9,000 s` default budget)
 - **Harness (`sr43_parity200.py` + `train.py`)**:
   1. **Rule 12(a)**: Rank-0 guarded (`try/except BaseException` + `broadcast_object_list`) FP32/BF16 fwd/bwd + `_IAR2`-matched `Block.forward` unit tests (`hd=64` & `hd=128`).
   2. **Worst-case 8-rank HBM calibration**: Rank-symmetric single-32K-doc (`zero internal eos_id`) + dense `cat=6` (`full TF-MTP-{2,3}`) probe across `legacy_split`, `fused_split`, `k10`, `mlp_only`, `sac_post`, `sac6_post12`, `sac8_post10`, `sac10_post8`, `sac12_post6`, `sac15_post3`, `sac_mm` (`alloc_gb <= 69.5 GiB`, `reserved_gb <= 76.0 GiB`, `wc_step1_dloss <= 1e-4`).
@@ -36,5 +37,5 @@
      - `200` steps per arm from `seed=0`, step-100 -> 105 sharded cross-mode checkpoint resume check (`step101_abs_dloss <= 1e-4`, `state_dict` keys unchanged), `cand_vs_base` inside `base_base` / `cand_cand` self-rerun spread, paired `BAAB` median `ms/step` over `steps 21..200`, and `model.pt` scored under `torch.inference_mode()`.
 
 ## Immediate Next Step
-1. Poll `/.pumpkin/bin/sandboxctl status 5` and `/shared/alerts/sr-43.md` at `>= 5 min` intervals (`Rule 8`).
-2. Immediately upon Smoke Job 5 completion (`ok=True`), update `/workspace/HANDOFF.md`, submit pre-packed `/workspace/a10_partb_parity200.tar.gz`, and post the 8xH100 smoke frontier + 200-step Rule 12 readout in `#aad67c1`.
+1. Poll `/.pumpkin/bin/sandboxctl status 6` and `/shared/alerts/sr-43.md` at `>= 5 min` intervals (`Rule 8`).
+2. Immediately upon Smoke Job 6 completion (`ok=True`), update `/workspace/HANDOFF.md`, submit pre-packed `/workspace/a10_partb_parity200.tar.gz`, and post the 8xH100 smoke frontier + 200-step Rule 12 readout in `#aad67c1`.

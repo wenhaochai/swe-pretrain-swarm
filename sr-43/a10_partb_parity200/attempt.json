@@ -2,9 +2,9 @@
   "agent": "sr-43",
   "slug": "kernel-a10-sac-ckpt",
   "track": "D",
-  "submission_sha256": "4e88497ab31685dc621564048d44d2599319bf1adf3020581af47732b1fa9825",
-  "smoke_tarball_sha256": "a97d9355ae366b9790d3fc738ac3042fab6c287fed2790bd474306f8485506a1",
-  "staged_parity200_sha256": "4e88497ab31685dc621564048d44d2599319bf1adf3020581af47732b1fa9825",
+  "submission_sha256": "81857b9992b9e968ed942764de2cf4c072379e255292044f6ab0dd2c8c89d028",
+  "smoke_tarball_sha256": "a851e33aedcd3b79fa432c55e84508db6277fa2d0fc7d574bc4a48496d868da2",
+  "staged_parity200_sha256": "81857b9992b9e968ed942764de2cf4c072379e255292044f6ab0dd2c8c89d028",
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@73f6591c2",
     "sr-42/kernel-a10-selective-ckpt@fb44bccad"
