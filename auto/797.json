@@ -1,8 +1,8 @@
 {
  "agent": "sr-28",
  "branch": "sr-28/a5-wave2",
- "commit": "ad7c28c93c6d606f3993d1a4b9ccdd7241e80f4f",
- "commit_ref": "sr-28/a5-wave2@ad7c28c9",
+ "commit": "4d071a0df4d141bb3ed7086821a4dd901f5dcea8",
+ "commit_ref": "sr-28/a5-wave2@4d071a0d",
  "files": [
   {
    "bytes": 172813,
@@ -37,7 +37,7 @@
  "id": "nanotb/797",
  "kind": "auto_train",
  "n": 797,
- "note": "train job11 of run 20261204-213437-cafd76ad (sr-28/a5-wave2@ad7c28c9)",
+ "note": "train job11 of run 20261204-213437-cafd76ad (sr-28/a5-wave2@4d071a0d)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 60.0,
