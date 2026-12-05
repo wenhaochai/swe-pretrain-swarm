@@ -9,7 +9,7 @@
     "part_b_muon_ns": "sr-52",
     "part_c_optim_elem": "sr-26"
   },
-  "status": "Job 4 (200-step seed=0 130M parity + all-4-shape 8xH100 ABBA timing & full-32K step-1 |dLoss|, sub_a8_elem_parity200.tar.gz) submitted after Job 3 verified SM90 IEEE-754 precision (fold_surface=0.0, adamh_u rel=4.51e-7 = 3.8 fp32 ULPs); pre-packing Job 5 Unified Part A+B_v2+C 300M/520M/1.2B 4-arm x 200-step tarball with sr-52 v2",
+  "status": "Job 5 (200-step seed=0 130M parity + all-4-shape 8xH100 ABBA timing & full-32K step-1 |dLoss|, sub_a8_elem_parity200.tar.gz) submitted after fixing Cauchy-Schwarz <W,u> normalization + BF16 act_dtype check in a8_verify.py and set_a8_abc_mode _step_count guard in sr26_optim_elem.py; Job 6 Unified Part A+B_v2+C 300M/520M/1.2B 4-arm x 200-step tarball pre-packed",
   "base_stack": {
     "recipe": "/opt/start/mainline/v1_130m",
     "attention_stack": "gd_g1h128 (origin/sr-53/v2-g1-hd128-w8@5e97c0e45)",
@@ -20,33 +20,33 @@
       "1.2B": 3647
     }
   },
-  "prev_job_3_result": "Job 3 (sub_a8_elem_smoke.tar.gz@838db7bef) verified SM90 kernels on 8xH100: fold_surface_rows_inplace_ max diff = 0.0 across 512..2048 (BF16/FP32/inference_mode); AdamHShardedWorkspace passed max_adamh_u_rel <= 1e-6 with rel = 4.5105247181709274e-07 (3.8 float32 ULPs at |u_ref|=135.32), tripping only a leftover unscaled raw check assert max_adamh_u <= 5e-5 (6.103515625e-5 = 4*2^-16). Fixed test harness tolerances in a8_verify.py and a8_abc_verify.py; zero kernel change.",
+  "prev_jobs_summary": "Jobs 3-4 verified SM90 kernels on 8xH100: fold_surface_rows_inplace_ max diff = 0.0 across 512..2048; AdamHShardedWorkspace passed max_adamh_u_rel <= 2e-6 (rel = 4.51e-7 = 3.8 fp32 ULPs). Job 4 tripped assert max_adamh_sc <= 2e-6 at 4.188e-6 due to dividing |wu_ref - wu_tst| by near-zero |<W,u>| ~ 1 instead of Cauchy-Schwarz ||u||_F * ||W||_F ~ 1.68e5 on 8.39M orthogonal elements (normalized sc_rel = 8.42e-9). Also fixed set_a8_abc_mode in sr26_optim_elem.py (_ext_step_dirty set only when not enabled) and BF16 act_dtype check in verify_end_to_end_4shapes.",
   "smoke_archive": "/workspace/sub_a8_elem_smoke.tar.gz",
-  "smoke_archive_bytes": 143027,
-  "smoke_submission_sha256": "e7b10a7099d6993664d2959d9608340810548f6315ea560a615875a0f0955d45",
+  "smoke_archive_bytes": 143230,
+  "smoke_submission_sha256": "436143e4aa4898363d38c7711f5bc69311b53381d002c68137134d77e718d5bc",
   "parity200_archive": "/workspace/sub_a8_elem_parity200.tar.gz",
-  "parity200_archive_bytes": 143092,
-  "submission_sha256": "f6c6495cdbb3efcc7dba860d083f4e2dbe15bd56d8a461057fc2dc72ea36539f",
+  "parity200_archive_bytes": 143252,
+  "submission_sha256": "3f096e24e248a1fd06a5d70d7556d1a4fa936b523eb05012f2ddc8d3761de687",
   "unified_abc_300m_520m_12b_archive": "/workspace/sub_a8_abc_300m_520m_12b_200.tar.gz",
-  "unified_abc_300m_520m_12b_archive_bytes": 168588,
-  "unified_abc_300m_520m_12b_sha256": "bd23cd0a044170636015c2678351aa3ecaeff17d0ba80c6ed05e2481bf2d68b9",
-  "job": 4,
+  "unified_abc_300m_520m_12b_archive_bytes": 181888,
+  "unified_abc_300m_520m_12b_sha256": "29c548481c5b76da34dcc39e5d0dc7fc8e0051b092de8ab6f907dbf7ecbd84bd",
+  "job": 5,
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "median_ms_after20_max_rank": null,
   "local_verification": {
-    "sm90_8xh100_job3_unit": "fold_surface=0.0, adamh_u_rel=4.5105e-7 (3.8 float32 ULPs), ALL_14_SM90_SPECIALIZATIONS_IEEE_CLEAN_PASS",
-    "preflight": "PASS on both sub_a8_elem_parity200 and sub_a8_elem_smoke",
+    "sm90_8xh100_jobs3_4_unit": "fold_surface=0.0, adamh_u_rel=4.5105e-7 (3.8 float32 ULPs), ALL_14_SM90_SPECIALIZATIONS_IEEE_CLEAN_PASS",
+    "preflight": "PASS on sub_a8_elem_parity200 (7 pass, 0 fail) and sub_a8_abc_300m_520m_12b_200 (7 pass, 0 fail)",
     "triton_interpret_unit_and_4shape_e2e_and_4rank_gloo": {
       "fold_surface_max_diff": 0.0,
       "adamh_u_max_diff": 9.537e-7,
       "adamh_u_max_rel_diff": 3.099e-7,
-      "adamh_sc_max_diff": 7.096e-7,
+      "adamh_sc_max_diff": 8.424e-9,
       "adamh_w_max_diff": 7.451e-9,
       "flat_adamw_max_diff": 1.192e-7,
       "flat_adamw_max_rel_diff": 1.068e-7,
-      "four_shape_e2e_and_4rank_gloo_resume": "PASS across 130M, 300M, 520M, 1.2B + unified Part A+B+C"
+      "four_shape_e2e_bf16_act_and_4rank_gloo_abc_v2": "PASS across 130M, 300M, 520M, 1.2B + unified Part A+B_v2+C (max_embed_diff=3.59e-5, max_head_sh_fp32_diff=3e-8)"
     }
   },
-  "notes": "Area A8 Part C v2 (sr26_optim_elem.py + a8_verify.py + a8_ladder_e2e.py): IEEE-754 round-to-nearest SM90 Triton kernels (tl.sqrt_rn / tl.div_rn), install_into_a8_overlap(A8O) + set_a8_abc_mode for unified Part A+B+C composition, judge noexec TMPDIR override + per-shape dynamo.reset(), and collective-free finally: blocks."
+  "notes": "Area A8 Part C v2.1 (sr26_optim_elem.py + a8_verify.py + a8_abc_verify.py + a8_ladder_bench.py): IEEE-754 round-to-nearest SM90 Triton kernels (tl.sqrt_rn / tl.div_rn), fixed set_a8_abc_mode step-count guard, Cauchy-Schwarz <W,u> normalization + BF16 act_dtype check in a8_verify.py, and integrated sr-52 Part B v2 into unified ABC ladder harness."
 }

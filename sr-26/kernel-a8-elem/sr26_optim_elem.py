@@ -2568,10 +2568,11 @@ def set_a8_abc_mode(
     if sr52_module is not None and hasattr(sr52_module, "set_sr52_enabled"):
         sr52_module.set_sr52_enabled(oz_module, enabled)
 
-    if getattr(opt, "_sr26_adam_engine", None) is not None:
-        opt._sr26_adam_engine.mark_external_step()
-    if mtp_opt is not None and getattr(mtp_opt, "_sr26_mtp_engine", None) is not None:
-        mtp_opt._sr26_mtp_engine.mark_external_step()
+    if not enabled:
+        if getattr(opt, "_sr26_adam_engine", None) is not None:
+            opt._sr26_adam_engine._ext_step_dirty = True
+        if mtp_opt is not None and getattr(mtp_opt, "_sr26_mtp_engine", None) is not None:
+            mtp_opt._sr26_mtp_engine._ext_step_dirty = True
 
     a8_eng = getattr(opt, "_a8_overlap", None)
     if enabled:

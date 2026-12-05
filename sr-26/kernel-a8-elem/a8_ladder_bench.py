@@ -202,6 +202,31 @@ def _run_one_shape(
     except ImportError:
         SR26 = None  # type: ignore[assignment]
 
+    ns_impl_choice_shape: dict = {}
+    if device.type == "cuda" and SR52 is not None and hasattr(SR52, "select_ns_impl") and hasattr(SR52, "bucket_shapes_for_model"):
+        obj_ns = [{}, [], None]
+        if rank == 0:
+            try:
+                _ns_shapes = SR52.bucket_shapes_for_model(model, world)
+                ch_ns, ln_ns = SR52.select_ns_impl(device, _ns_shapes, iters=20)
+                obj_ns = [ch_ns, ln_ns, None]
+            except BaseException as exc:
+                traceback.print_exc()
+                obj_ns = [{}, [], repr(exc)]
+        if world > 1:
+            dist.broadcast_object_list(obj_ns, src=0)
+        if obj_ns[2] is not None:
+            raise RuntimeError(f"rank 0 select_ns_impl failed on {shape_key}: {obj_ns[2]}")
+        ns_impl_choice_shape = obj_ns[0]
+        SR52.NS_IMPL.clear()
+        SR52.NS_IMPL.update(ns_impl_choice_shape)
+        if rank == 0:
+            for line in obj_ns[1]:
+                print(line, flush=True)
+        if hasattr(SR52, "clear_workspaces"):
+            SR52.clear_workspaces()
+        torch.cuda.empty_cache()
+
     def _run_arm(disable_a8: bool) -> dict:
         model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
         mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
@@ -211,6 +236,9 @@ def _run_one_shape(
 
         if SR52 is not None and hasattr(SR52, "set_sr52_enabled"):
             SR52.set_sr52_enabled(OZ, not disable_a8)
+        if disable_a8 and SR52 is not None and hasattr(SR52, "clear_workspaces"):
+            SR52.clear_workspaces()
+            _empty_dev()
 
         prev_env = os.environ.get("NANOTB_DISABLE_A8_OVERLAP")
         prev_sr26 = os.environ.get("NANOTB_DISABLE_SR26")
@@ -548,9 +576,13 @@ def _run_one_shape(
     finally:
         if SR52 is not None and hasattr(SR52, "set_sr52_enabled"):
             SR52.set_sr52_enabled(OZ, True)
+        if SR52 is not None and hasattr(SR52, "clear_workspaces"):
+            SR52.clear_workspaces()
         del init_sd, init_mtp_sd, gW_acc, ce_ws, mtp_ws, mtp_zero_amask, mtp_mod, model
-        if hasattr(torch, "_dynamo") and hasattr(torch._dynamo, "reset"):
+        if device.type == "cuda" and hasattr(torch, "_dynamo") and hasattr(torch._dynamo, "reset"):
             torch._dynamo.reset()
+            M.compile_blocks()
+            OZ.compile_optim_helpers()
         gc.collect()
         _empty_dev()
 
@@ -663,6 +695,7 @@ def _run_one_shape(
         "ref_peak_mem_gb": round(ref_peak, 2),
         "cand_peak_mem_gb": round(cand_peak, 2),
         "delta_peak_mem_gb": round(cand_peak - ref_peak, 2),
+        "ns_impl_choice": {str(k): v for k, v in ns_impl_choice_shape.items()},
         "self_rerun_and_abba": abba_block,
     }
 
@@ -694,6 +727,12 @@ def run_ladder_benchmark(
     shapes: tuple[str, ...] = ("300m", "520m", "1_2b"),
 ) -> dict[str, dict]:
     """Runs same-node `STOCK` vs `A8` across `300M / 520M / 1.2B` before `clock.init()` and restores state."""
+    try:
+        import sr52_muon_ns as _SR52_MOD
+        saved_ns_impl = dict(_SR52_MOD.NS_IMPL)
+    except ImportError:
+        _SR52_MOD = None  # type: ignore[assignment]
+        saved_ns_impl = {}
     surf_specials = (
         *ctok.special_tokens.values(),
         *getattr(ctok, "system_bodies", {}).values(),
@@ -748,6 +787,11 @@ def run_ladder_benchmark(
     del surf_rows_all, phi_lut_gpu
     inkling_static_sconv.BWD_IMPL.clear()
     inkling_static_sconv.BWD_IMPL.update(saved_sconv_bwd_choice)
+    if _SR52_MOD is not None:
+        _SR52_MOD.NS_IMPL.clear()
+        _SR52_MOD.NS_IMPL.update(saved_ns_impl)
+        if hasattr(_SR52_MOD, "clear_workspaces"):
+            _SR52_MOD.clear_workspaces()
     gc.collect()
     if device.type == "cuda":
         torch.cuda.empty_cache()
