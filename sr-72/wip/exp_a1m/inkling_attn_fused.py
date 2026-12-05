@@ -565,6 +565,11 @@ try:        # A1 dq at head_dim 64 (sr72_attn_dq64): gl2's dq with a one-bound m
 except Exception as _e:  # noqa: BLE001
     _A1 = None
     _GL_IMPORT_ERR = (_GL_IMPORT_ERR or "") + " a1: " + repr(_e)[:200]
+try:        # sr-08 [KERNEL][A1] Part C: HD=64 multi-head KV-sharing + async wgmma forward kernels
+    import sr08_attn_fwd64 as _A1_FWD
+except Exception as _e:  # noqa: BLE001
+    _A1_FWD = None
+    _GL_IMPORT_ERR = (_GL_IMPORT_ERR or "") + " a1_fwd: " + repr(_e)[:200]
 _GL_STATE = {}
 _GL_REPORT = []
 
@@ -603,7 +608,7 @@ def _ms(fn, reps):
     return e0.elapsed_time(e1) / reps
 
 
-_GL_IMPLS = {"fwd": (_band_fwd_v3, _band_fwd_gl, _band_fwd_gl2, _band_fwd_gl2p),
+_GL_IMPLS = {"fwd": (_band_fwd_v3, _band_fwd_gl, _band_fwd_gl2, _band_fwd_gl2p, _band_fwd_a1),
              "dq": (_dq_v3, _dq_gl, _dq_gl2, _dq_gl2p), "dkv": (_dkv_v3, _dkv_gl, _dkv_gl2)}
 
 
@@ -611,7 +616,11 @@ def _gl_pick(op, args):
     """The fastest of the enabled Gluon versions that match v3 on this band config (v3 if none)."""
     q = args[1] if op != "fwd" else args[0]
     is_sliding, window, rel_ext = args[-3:]
-    key = (op, bool(is_sliding), int(window), int(rel_ext), tuple(q.shape[1:]))
+    if op == "fwd":     # sr-08: the fwd pick also depends on the KV heads and on N (small-N kernel)
+        key = (op, bool(is_sliding), int(window), int(rel_ext), tuple(q.shape[1:]), int(args[1].shape[1]),
+               q.shape[0] >= 16384)
+    else:
+        key = (op, bool(is_sliding), int(window), int(rel_ext), tuple(q.shape[1:]))
     fn = _GL_STATE.get(key)
     if fn is None:
         fn = _GL_STATE[key] = _gl_check(op, args)
@@ -631,9 +640,12 @@ def _gl_check(op, args):
         _gl_say(f"[gl] {op}: import failed {_GL_IMPORT_ERR}")
     a1 = [("a1:%d%d/%d/%d" % c, _dq_a1_cfg(c), _A1, True) for c in (A.A1_DQ or ())] \
         if op == "dq" and _q_hd(args) == 64 else []
+    a1_fwd_ok = (op == "fwd" and A.A1_FWD and _A1_FWD is not None and _A1_FWD.can_run_fwd64(args[0], args[1], args[3]))
     cands = [(name, f) for name, f, mod, on in [("gl", impls[1], _GL, True), ("gl2", impls[2], _GL2, A.GL2),
                                                 ("gl2p", impls[3] if len(impls) > 3 else None, _GL2,
-                                                 A.GL_HP > 1)] + a1
+                                                 A.GL_HP > 1),
+                                                ("a1_fwd", impls[4] if len(impls) > 4 else None, _A1_FWD,
+                                                 a1_fwd_ok)] + a1
              if mod is not None and on and f is not None]
     if not cands or not (args[0].is_cuda and torch.cuda.get_device_capability(args[0].device)[0] == 9):
         return impls[0]

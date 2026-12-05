@@ -748,7 +748,10 @@ def main():
             def _ab_reset(a1_on):
                 new_mtp_opt = _make_mtp_opt()
                 IAF.InklingAttnFused.A1_DQ = a1_cfg if a1_on else None
-                for key in [key for key in IAF._GL_STATE if key[0] == "dq"]:
+                IAF.InklingAttnFused.A1_FWD = bool(a1_on)      # sr-08 Part C fwd: on in the a1 arms too
+                if IAF._A1_FWD is not None:
+                    IAF._A1_FWD._SR08_PICK.clear()
+                for key in [key for key in IAF._GL_STATE if key[0] in ("dq", "fwd")]:
                     del IAF._GL_STATE[key]
                 model.load_state_dict(ab_sd)
                 mtp_mod.load_state_dict(ab_mtp_sd)
