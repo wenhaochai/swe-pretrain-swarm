@@ -588,7 +588,12 @@ def _band_fwd_sr19_tma_ss_pipe_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, doc_en
 
 def _band_fwd_sr19_tma_ss_pipe_thalf_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext):
     kv_lo, _ = _block_bounds(doc_start, doc_end, q.shape[0], is_sliding, window, 64, 64)
-    return _GL128_FWD.launch_tma_ss_pipe_thalf_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext)
+    return _GL128_FWD.launch_tma_ss_pipe_thalf_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, False)
+
+
+def _band_fwd_sr19_tma_ss_pipe_thalf_ov_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext):
+    kv_lo, _ = _block_bounds(doc_start, doc_end, q.shape[0], is_sliding, window, 64, 64)
+    return _GL128_FWD.launch_tma_ss_pipe_thalf_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, True)
 
 
 def _band_fwd_sr19_tma_ss_pipe_lag80_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext):
@@ -731,7 +736,8 @@ def _ms(fn, reps):
 
 _GL_IMPLS = {"fwd": (_band_fwd_v3, _band_fwd_gl, _band_fwd_gl2, _band_fwd_gl2p, _band_fwd_gl2h,
                      _band_fwd_gl2h_tf, _band_fwd_gl2p_tf,
-                     _band_fwd_sr19_tma_ss_pipe_thalf_w4, _band_fwd_sr19_tma_ss_pipe_lag80_gqa4_w4,
+                     _band_fwd_sr19_tma_ss_pipe_thalf_w4, _band_fwd_sr19_tma_ss_pipe_thalf_ov_w4,
+                     _band_fwd_sr19_tma_ss_pipe_lag80_gqa4_w4,
                      _band_fwd_sr19_tma_ss_pipe_ov_lag80_gqa4_w4,
                      _band_fwd_sr19_tma_ss_pipe4_lag80_gqa4_w4,
                      _band_fwd_sr19_tma_ss_pipe4_ov_lag80_gqa4_w4),
@@ -789,10 +795,11 @@ def _gl_check(op, args):
                     ("gl2h_tf", impls[5], _GL128, is128 and A.GL128 and DR == 16),
                     ("gl2p_tf", impls[6], _GL128, is128 and A.GL128 and DR == 16 and gqa_even),
                     ("sr19_tma_ss_pipe_thalf_w4", impls[7], _GL128_FWD, is128 and A.GL128 and DR == 16),
-                    ("sr19_tma_ss_pipe_lag80_gqa4_w4", impls[8], _GL128_FWD, is128 and A.GL128 and DR == 16 and gqa_lag80_ok),
-                    ("sr19_tma_ss_pipe_ov_lag80_gqa4_w4", impls[9], _GL128_FWD, is128 and A.GL128 and DR == 16 and gqa_lag80_ok),
-                    ("sr19_tma_ss_pipe4_lag80_gqa4_w4", impls[10], _GL128_FWD, is128 and A.GL128 and DR == 16 and gqa_lag80_ok),
-                    ("sr19_tma_ss_pipe4_ov_lag80_gqa4_w4", impls[11], _GL128_FWD, is128 and A.GL128 and DR == 16 and gqa_lag80_ok),
+                    ("sr19_tma_ss_pipe_thalf_ov_w4", impls[8], _GL128_FWD, is128 and A.GL128 and DR == 16),
+                    ("sr19_tma_ss_pipe_lag80_gqa4_w4", impls[9], _GL128_FWD, is128 and A.GL128 and DR == 16 and gqa_pack_ok),
+                    ("sr19_tma_ss_pipe_ov_lag80_gqa4_w4", impls[10], _GL128_FWD, is128 and A.GL128 and DR == 16 and gqa_pack_ok),
+                    ("sr19_tma_ss_pipe4_lag80_gqa4_w4", impls[11], _GL128_FWD, is128 and A.GL128 and DR == 16 and gqa_lag80_ok),
+                    ("sr19_tma_ss_pipe4_ov_lag80_gqa4_w4", impls[12], _GL128_FWD, is128 and A.GL128 and DR == 16 and gqa_lag80_ok),
                 ]
             elif op == "dq":
                 cand_specs += [
