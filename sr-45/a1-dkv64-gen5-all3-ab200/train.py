@@ -1898,6 +1898,13 @@ def main():
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
         if rank == 0:
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+        if loader is not None:
+            loader.stop()
+            loader = None
+        if stream is not None:
+            stream.toks.clear()
+            stream.cats.clear()
+            stream = None
         if use_ddp and dist.is_initialized():
             dist.barrier()
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):

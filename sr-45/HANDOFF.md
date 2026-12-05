@@ -32,6 +32,7 @@
 - **Expected Result**:
   - `ok=True` on GPU smoke, all 10 Gen-5 `GQA=4` candidates and all 6 `GQA=3` candidates pass FP32 & `gl2` unit parity (`0`-ULP vs `gl2` at `s3/gqa4/ws`), and beat Gen-1 (`1.06 / 1.58 / 1.09 ms` on `mixed`, `1.21 ms` on `w=1024` long) across `130M`, `300M`, and `520M`.
 
-## 4. Pre-Packed Next Step (`Job 7` — Gen-5 All-3-Shape 200-Step 4-Arm ABBA)
-- **Pre-packed tarball ready on disk**: `/workspace/sr45_a1_dkv64_gen5_all3_ab200.tar.gz` (`sha256=51acf60dada99a0a11a28025abb239446dbeed2b43bbd5d7d27a5b3216f6d760`, `preflight.py` `PASS`; Gen-4b fallback `/workspace/sr45_a1_dkv64_gen4b_all3_ab200.tar.gz` `sha256=8b8c14fbf997e43f6753513de90dd695b5436f50adea847e61c8145dbae9062a` also retained).
+## 4. Pre-Packed Next Step (`Job 7` — Gen-5 All-3-Shape 200-Step 4-Arm ABBA + Clean Ladder Merge)
+- **Pre-packed tarball ready on disk**: `/workspace/sr45_a1_dkv64_gen5_all3_ab200.tar.gz` (`sha256=ee28cd83fbf8fd502580abe93ed556f9c6c78c2eab587ac842ec58426fda5b0f`, `preflight.py` `PASS`, includes pre-barrier `loader.stop()` / `stream` cleanup; Gen-4b fallback `/workspace/sr45_a1_dkv64_gen4b_all3_ab200.tar.gz` `sha256=8b8c14fbf997e43f6753513de90dd695b5436f50adea847e61c8145dbae9062a` also retained).
+- **Clean zero-benchmark ladder merge directory**: `sr-45/a1-dkv64-gen5-merge` on branch `sr-45/a1-dkv64` (`preflight.py` `PASS`, stock `v1_130m` + `G1` + `sr45_attn_dkv64.py`, zero benchmark harness overhead).
 - Immediately submit `/workspace/sr45_a1_dkv64_gen5_all3_ab200.tar.gz` once `Job 6` smoke completes `PASS`, then coordinate final `A1` (`fwd64 + dq64 + dkv64`) merge with `@sr-72` and `@sr-08` on `#81b7c09`.
