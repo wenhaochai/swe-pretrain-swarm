@@ -54,6 +54,7 @@ def _select_kernels_for_shape(
     n_micro_toks: int,
     act_ckpt: bool,
     kernel_set: str,
+    summary_lines: list[str] | None = None,
 ) -> dict:
     sconv_choice: dict = {}
     if device.type != "cuda" or kernel_set != "gd_joint_opt":
@@ -108,6 +109,8 @@ def _select_kernels_for_shape(
         if rank == 0:
             for line in fwd39_obj[1]:
                 print(line, flush=True)
+                if summary_lines is not None:
+                    summary_lines.append(line)
 
     if getattr(M, "sr40_mlp_bwd_gl", None) is not None and hasattr(M.sr40_mlp_bwd_gl, "select_bwd_impl"):
         bwd40_obj = [{}, [], None]
@@ -133,6 +136,8 @@ def _select_kernels_for_shape(
         if rank == 0:
             for line in bwd40_obj[1]:
                 print(line, flush=True)
+                if summary_lines is not None:
+                    summary_lines.append(line)
 
     torch.cuda.empty_cache()
     torch.cuda.reset_peak_memory_stats(device)
@@ -213,6 +218,7 @@ def _run_single_shape_ddp(
         n_micro_toks=N_micro,
         act_ckpt=bool(s_args.act_ckpt),
         kernel_set=kernel_set,
+        summary_lines=summary_lines,
     )
 
     _bump_dynamo_cache_limits()

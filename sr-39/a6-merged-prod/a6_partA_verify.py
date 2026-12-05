@@ -144,6 +144,81 @@ def verify_sm90a_ptxas() -> list[dict]:
                     "ptxas": reg_line[0] if reg_line else "ok",
                 }
             )
+
+    if getattr(K, "_HAS_GLUON", False):
+        from triton.experimental.gluon._runtime import GluonASTSource
+
+        gl_target = GPUTarget("cuda", 90, 32)
+        for save_gu in (True, False):
+            for cname, bm, bn_half, bk, nw, stg, sub, gm in K._GL_CANDIDATES:
+                a_sl = K._get_gl_nvmma_bf16_layout(bm, bk)
+                wh_sl = K._get_gl_nvmma_bf16_layout(bn_half, bk)
+                out_sl = K._get_gl_nvmma_bf16_layout(bm, bn_half)
+                gl_src = GluonASTSource(
+                    fn=K._gl_dual_tma_fwd_kernel,
+                    signature={
+                        "h_desc": f"tensordesc<bf16[{bm}, {bk}], {a_sl!r}>",
+                        "wg_desc": f"tensordesc<bf16[{bn_half}, {bk}], {wh_sl!r}>",
+                        "wu_desc": f"tensordesc<bf16[{bn_half}, {bk}], {wh_sl!r}>",
+                        "act_desc": f"tensordesc<bf16[{bm}, {bn_half}], {out_sl!r}>",
+                        "g_out_desc": f"tensordesc<bf16[{bm}, {bn_half}], {out_sl!r}>",
+                        "u_out_desc": f"tensordesc<bf16[{bm}, {bn_half}], {out_sl!r}>",
+                        "N": "i32",
+                        "gate_cap": "fp32",
+                        "inv_gate_cap": "fp32",
+                        "up_cap": "fp32",
+                        "inv_up_cap": "fp32",
+                    },
+                    constexprs={
+                        "D": 2048,
+                        "I": 5696,
+                        "BM": bm,
+                        "BN_HALF": bn_half,
+                        "BK": bk,
+                        "STAGES": stg,
+                        "SUB": sub,
+                        "NW": nw,
+                        "GROUP_M": gm,
+                        "SAVE_GU": save_gu,
+                    },
+                    attrs={},
+                )
+                cc = triton.compile(gl_src, target=gl_target, options={"num_warps": nw})
+                assert getattr(cc.metadata, "global_scratch_size", 0) == 0
+                ptx = cc.asm["ptx"]
+                exp_n = 2 * bn_half
+                assert f"wgmma.mma_async.sync.aligned.m64n{exp_n}k16.f32.bf16.bf16" in ptx, (
+                    f"Expected m64n{exp_n}k16 wgmma in {cname}"
+                )
+                assert "cp.async.bulk.tensor.2d.global.shared::cta.bulk_group" in ptx
+                with tempfile.NamedTemporaryFile(suffix=".ptx", mode="w", delete=False) as tf:
+                    tf.write(ptx)
+                    ptx_path = tf.name
+                try:
+                    proc = subprocess.run(
+                        [ptxas, "--gpu-name", "sm_90a", "-v", ptx_path, "-o", "/dev/null"],
+                        capture_output=True,
+                        text=True,
+                        check=True,
+                    )
+                finally:
+                    os.unlink(ptx_path)
+                stderr = proc.stderr
+                assert "0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads" in stderr, (
+                    f"Spill detected in {cname} save_gu={save_gu}:\n{stderr}"
+                )
+                assert "Potential Performance Loss" not in stderr, (
+                    f"ptxas warning in {cname} save_gu={save_gu}:\n{stderr}"
+                )
+                reg_line = [ln.strip() for ln in stderr.splitlines() if "Used " in ln and "registers" in ln]
+                results.append(
+                    {
+                        "kernel": cname,
+                        "save_gu": save_gu,
+                        "smem_kib": round(cc.metadata.shared / 1024.0, 1),
+                        "ptxas": reg_line[0] if reg_line else "ok",
+                    }
+                )
     return results
 
 
@@ -216,9 +291,11 @@ def run_cpu_unit_tests() -> None:
     # Verify live 3-way integration (`sr39 + sr40 + sr41`: `register_into` + `mlp_core` + `aot_eager` zero-FakeTensor-warning + grad modes)
     K.register_into(P41)
     K40.register_into(P41)
+    if os.environ.get("SR40_ALLOW_ATOMIC_FP32_WGRAD") != "1":
+        P41.register_wgrad_backend(None)
     assert P41._FWD_BACKEND is K._packed_fwd_backend
     assert P41._BWD_BACKEND is K40.fused_dact_swiglu_bwd
-    assert P41._WGRAD_BACKEND is K40.fused_mlp_wgrad_fp32
+    assert P41._WGRAD_BACKEND is (K40.fused_mlp_wgrad_fp32 if os.environ.get("SR40_ALLOW_ATOMIC_FP32_WGRAD") == "1" else None)
     wd0 = (torch.randn((D, I), generator=g) * 0.04).requires_grad_(True)
     dout_d = torch.randn((N, D), generator=g)
     out_r41 = F.linear(K.ref_mlp_gate_up_act(h0, wg0, wu0, 4.0, 25.0), wd0)
@@ -406,6 +483,26 @@ def run_smoke_checks(device: torch.device, out_dir: str, *, quick_unit_only: boo
                     )
                     assert clip_rms < 1e-2, f"BN=128 TMA boundary overflow at 1.2B I=5696: {clip_rms}"
                     shape_entry["bn128_clip_rms"] = round(clip_rms, 6)
+                    for gl_force in ("gl_128x128_s4_w8", "gl_128x64_s3_w8"):
+                        K.FORCE_BACKEND = gl_force
+                        K._FWD_STATE.clear()
+                        act_gl, gu_gl = K.fused_gate_up_swiglu_fwd(
+                            h_f.to(torch.bfloat16),
+                            wg_f.to(torch.bfloat16),
+                            wu_f.to(torch.bfloat16),
+                            4.0,
+                            25.0,
+                            save_gu=True,
+                        )
+                        K.FORCE_BACKEND = ""
+                        K._FWD_STATE.clear()
+                        gl_rms = max(
+                            _rel_rms(act_gl, act_ref_b),
+                            _rel_rms(gu_gl[:, :I], g_ref_b),
+                            _rel_rms(gu_gl[:, I:], u_ref_b),
+                        )
+                        assert gl_rms < 1e-2, f"Gluon {gl_force} boundary mismatch at 1.2B I=5696: {gl_rms}"
+                        shape_entry[f"{gl_force}_rms"] = round(gl_rms, 6)
 
             # `torch.inference_mode()` check on fresh inference tensors (including short T=17 window)
             with torch.inference_mode():

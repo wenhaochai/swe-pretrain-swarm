@@ -608,6 +608,7 @@ def main():
                     if rank == 0:
                         for line in fwd39_obj[1]:
                             print(line, flush=True)
+                            a6_summary_lines.append(line)
                 if getattr(M, "sr40_mlp_bwd_gl", None) is not None:
                     bwd40_obj = [{}, [], None]
                     if rank == 0:
@@ -633,6 +634,7 @@ def main():
                     if rank == 0:
                         for line in bwd40_obj[1]:
                             print(line, flush=True)
+                            a6_summary_lines.append(line)
                 torch.cuda.empty_cache()
                 torch.cuda.reset_peak_memory_stats(device)
             else:
@@ -964,11 +966,13 @@ def main():
             return float(vl.item()), float(vm.item())
 
         is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
-        run_a6_bench = bool(args.a6_bench) and (device.type == "cuda") and (not is_smoke_lane)
+        force_cpu_suite = bool(int(args.a6_force_cpu_suite))
+        run_a6_bench = bool(args.a6_bench) and ((device.type == "cuda") or force_cpu_suite) and (not is_smoke_lane)
         cand_mode = int(args.a6_cand_mode)
         ref_losses: list[float] = []
         ref_max_ms: list[float] = []
         ref_folded_keys: list[tuple[str, tuple[int, ...], str]] | None = None
+        has_ref_folded = False
         cand_losses: list[float] = []
         cand_max_ms: list[float] = []
         bench_ids_cpu = None
@@ -976,8 +980,8 @@ def main():
 
         # Untimed Triton/Inductor compile warmup (`lr=0`), restoring exact initial weights in-place (zero extra RAM/HBM)
         t_comp0 = time.perf_counter()
-        if args.compile and device.type == "cuda":
-            warm_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
+        if (args.compile and device.type == "cuda") or (run_a6_bench and force_cpu_suite):
+            warm_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=(device.type == "cuda"))
             b_ids, b_cats = warm_loader.next(device)
             warm_loader.stop()
             bench_ids_cpu = b_ids.detach().cpu().clone()
@@ -1000,26 +1004,35 @@ def main():
                 M.set_a6_mode(wm)
                 model.mark_weights_dirty()
                 run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
-            torch.cuda.synchronize()
+            if device.type == "cuda":
+                torch.cuda.synchronize()
             _restore_initial()
 
             if run_a6_bench:
                 # Phase 0: Drift-cancelled ABCD-DCBA full 8-GPU DDP step timing at `shape_key`
                 model.train()
                 abba_ms: dict[int, list[float]] = {0: [], 1: [], 2: [], 3: []}
+                abba_reps = 3 if device.type == "cuda" else 1
                 for m_slot in (0, 1, 2, 3, 3, 2, 1, 0):
                     M.set_a6_mode(m_slot)
                     model.mark_weights_dirty()
                     run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
-                    torch.cuda.synchronize(device)
-                    for _ in range(3):
-                        e0 = torch.cuda.Event(enable_timing=True)
-                        e1 = torch.cuda.Event(enable_timing=True)
-                        e0.record()
-                        ls_tmp, _, _, _ = run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
-                        e1.record()
-                        e1.synchronize()
-                        _, step_max_ms = _global_loss_and_ms(ls_tmp, e0.elapsed_time(e1))
+                    if device.type == "cuda":
+                        torch.cuda.synchronize(device)
+                    for _ in range(abba_reps):
+                        if device.type == "cuda":
+                            e0 = torch.cuda.Event(enable_timing=True)
+                            e1 = torch.cuda.Event(enable_timing=True)
+                            e0.record()
+                            ls_tmp, _, _, _ = run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
+                            e1.record()
+                            e1.synchronize()
+                            el_ms = e0.elapsed_time(e1)
+                        else:
+                            t0_ab = time.perf_counter()
+                            ls_tmp, _, _, _ = run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
+                            el_ms = (time.perf_counter() - t0_ab) * 1000.0
+                        _, step_max_ms = _global_loss_and_ms(ls_tmp, el_ms)
                         abba_ms[m_slot].append(step_max_ms)
                 if rank == 0:
                     m0 = round(statistics.median(abba_ms[0]), 2)
@@ -1047,17 +1060,23 @@ def main():
                 model.train()
                 n_ref_target = min(int(args.a6_bench_steps), total_steps)
                 env_wall_s = max(120.0, float(os.environ.get("NANOTB_BUDGET_SECONDS") or 9000.0) - float(args.wall_reserve_s))
-                ref_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
+                ref_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=(device.type == "cuda"))
                 try:
                     for s_ref in range(1, n_ref_target + 1):
                         r_ids, r_cats = ref_loader.next(device)
-                        e0 = torch.cuda.Event(enable_timing=True)
-                        e1 = torch.cuda.Event(enable_timing=True)
-                        e0.record()
-                        ls_r, _, _, _ = run_step(r_ids, r_cats, step_1idx=s_ref, zero_lr=False)
-                        e1.record()
-                        e1.synchronize()
-                        g_ls_r, g_ms_r = _global_loss_and_ms(ls_r, e0.elapsed_time(e1))
+                        if device.type == "cuda":
+                            e0 = torch.cuda.Event(enable_timing=True)
+                            e1 = torch.cuda.Event(enable_timing=True)
+                            e0.record()
+                            ls_r, _, _, _ = run_step(r_ids, r_cats, step_1idx=s_ref, zero_lr=False)
+                            e1.record()
+                            e1.synchronize()
+                            el_ms_r = e0.elapsed_time(e1)
+                        else:
+                            t0_r = time.perf_counter()
+                            ls_r, _, _, _ = run_step(r_ids, r_cats, step_1idx=s_ref, zero_lr=False)
+                            el_ms_r = (time.perf_counter() - t0_r) * 1000.0
+                        g_ls_r, g_ms_r = _global_loss_and_ms(ls_r, el_ms_r)
                         ref_losses.append(g_ls_r)
                         ref_max_ms.append(g_ms_r)
                         if rank == 0 and (s_ref <= 3 or s_ref % 50 == 0 or s_ref == n_ref_target):
@@ -1074,7 +1093,8 @@ def main():
                                 break
                 finally:
                     ref_loader.stop()
-                ref_sd_tmp = opt.export_folded_eval_state_dict()
+                ref_sd_tmp = opt.export_folded_eval_state_dict(use_ema_slow=False)
+                has_ref_folded = True
                 if rank == 0 and ref_sd_tmp is not None:
                     ref_folded_keys = sorted((k, tuple(v.shape), str(v.dtype)) for k, v in ref_sd_tmp.items())
                 del ref_sd_tmp
@@ -1155,15 +1175,23 @@ def main():
         while step < loop_target_steps:
             ids_bl, cats_bl = loader.next(device)
             if run_a6_bench:
-                e0_c = torch.cuda.Event(enable_timing=True)
-                e1_c = torch.cuda.Event(enable_timing=True)
-                clock.start()
-                e0_c.record()
-                loss, args_nll, lr_fac, st = run_step(ids_bl, cats_bl, step_1idx=step + 1, zero_lr=False)
-                e1_c.record()
-                e1_c.synchronize()
-                go = clock.stop()
-                g_ls_c, g_ms_c = _global_loss_and_ms(loss, e0_c.elapsed_time(e1_c))
+                if device.type == "cuda":
+                    e0_c = torch.cuda.Event(enable_timing=True)
+                    e1_c = torch.cuda.Event(enable_timing=True)
+                    clock.start()
+                    e0_c.record()
+                    loss, args_nll, lr_fac, st = run_step(ids_bl, cats_bl, step_1idx=step + 1, zero_lr=False)
+                    e1_c.record()
+                    e1_c.synchronize()
+                    go = clock.stop()
+                    el_ms_c = e0_c.elapsed_time(e1_c)
+                else:
+                    clock.start()
+                    t0_c = time.perf_counter()
+                    loss, args_nll, lr_fac, st = run_step(ids_bl, cats_bl, step_1idx=step + 1, zero_lr=False)
+                    el_ms_c = (time.perf_counter() - t0_c) * 1000.0
+                    go = clock.stop()
+                g_ls_c, g_ms_c = _global_loss_and_ms(loss, el_ms_c)
                 cand_losses.append(g_ls_c)
                 cand_max_ms.append(g_ms_c)
             else:
@@ -1222,9 +1250,9 @@ def main():
         loader = None
 
         gate_e_300m_ok = None
-        if run_a6_bench and ref_folded_keys is not None:
-            cand_sd_tmp = opt.export_folded_eval_state_dict()
-            if rank == 0 and cand_sd_tmp is not None:
+        if run_a6_bench and has_ref_folded:
+            cand_sd_tmp = opt.export_folded_eval_state_dict(use_ema_slow=False)
+            if rank == 0 and cand_sd_tmp is not None and ref_folded_keys is not None:
                 cand_folded_keys = sorted((k, tuple(v.shape), str(v.dtype)) for k, v in cand_sd_tmp.items())
                 gate_e_300m_ok = bool(cand_folded_keys == ref_folded_keys)
             del cand_sd_tmp

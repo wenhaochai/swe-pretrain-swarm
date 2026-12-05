@@ -856,8 +856,9 @@ def _mlp_core_bwd_op(
                 return dh, dw_gu_out, dwd_out
             return dh, wg.new_empty((0, 0)), wd.new_empty((0, 0))
 
+        allow_atomic_fp32_wgrad = os.environ.get("SR40_ALLOW_ATOMIC_FP32_WGRAD") == "1"
         if need_dw_gu:
-            if dout_c.is_cuda and dt == torch.bfloat16 and wg.dtype == torch.float32:
+            if allow_atomic_fp32_wgrad and dout_c.is_cuda and dt == torch.bfloat16 and wg.dtype == torch.float32:
                 dw_gu_out = torch.ops.aten.mm.dtype(d_gu.t(), h_2d, torch.float32)
             else:
                 dw_gu_raw = torch.mm(d_gu.t(), h_2d)
@@ -866,7 +867,7 @@ def _mlp_core_bwd_op(
             dw_gu_out = wg.new_empty((0, 0))
 
         if need_dwd:
-            if dout_c.is_cuda and dt == torch.bfloat16 and wd.dtype == torch.float32:
+            if allow_atomic_fp32_wgrad and dout_c.is_cuda and dt == torch.bfloat16 and wd.dtype == torch.float32:
                 dwd_out = torch.ops.aten.mm.dtype(dout_c.t(), act, torch.float32)
             else:
                 dwd_raw = torch.mm(dout_c.t(), act)

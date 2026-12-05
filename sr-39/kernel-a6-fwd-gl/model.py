@@ -103,6 +103,8 @@ if sr39_mlp_fwd_gl is not None and _A6_MLP is not None:
     sr39_mlp_fwd_gl.register_into(_A6_MLP)
 if sr40_mlp_bwd_gl is not None and _A6_MLP is not None:
     sr40_mlp_bwd_gl.register_into(_A6_MLP)
+    if os.environ.get("SR40_ALLOW_ATOMIC_FP32_WGRAD") != "1":
+        _A6_MLP.register_wgrad_backend(None)
 
 # A6_MODE:
 #   0 = stock v1_130m
@@ -1149,6 +1151,8 @@ def set_a6_mode(mode: int) -> None:
                 sr39_mlp_fwd_gl.register_into(_A6_MLP)
             if A6_MODE >= 3 and sr40_mlp_bwd_gl is not None:
                 sr40_mlp_bwd_gl.register_into(_A6_MLP)
+                if os.environ.get("SR40_ALLOW_ATOMIC_FP32_WGRAD") != "1":
+                    _A6_MLP.register_wgrad_backend(None)
             else:
                 _A6_MLP.register_bwd_backend(None)
                 _A6_MLP.register_wgrad_backend(None)
