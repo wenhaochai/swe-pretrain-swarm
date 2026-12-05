@@ -646,8 +646,9 @@ def main():
             if hasattr(inkling_ckpt, "set_mode"):
                 inkling_ckpt.set_mode("sac_full")
         if rank == 0 and device.type == "cuda":
+            _iaf_m = getattr(M, "inkling_attn_fused", None)
             _stk_rec = {
-                "attn_kernel_set": getattr(getattr(M, "inkling_attn_fused", None), "ACTIVE_KERNEL_SET", None),
+                "attn_kernel_set": getattr(_iaf_m, "KERNEL_SET", getattr(_iaf_m, "ACTIVE_KERNEL_SET", None)),
                 "ckpt_mode": getattr(inkling_ckpt, "MODE", None),
                 "a4_g2_epilogue": bool(getattr(M, "G2_EPILOGUE", False)),
                 "a4_g2_kernel": bool(getattr(M, "G2_KERNEL", False)),

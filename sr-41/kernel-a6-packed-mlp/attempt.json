@@ -3,9 +3,11 @@
   "slug": "kernel-a6-packed-mlp",
   "area": "A6",
   "active_job_id": 10,
-  "submission_sha256": "a0877f5e96eed0224a89ddbb22ea106fef8928d70a96ba01cbacd1b9e414c09a",
-  "a6_on_a2_sac_full_a4_1_2b_baab_v3_5_sha256": "e213ec80e7455a38717eb315c18e0dffe62375d2e5572f6be4cbfac0993070ca",
-  "prod_drop_in_v3_5_sha256": "3387858ea928896ec5ac742e08e08f9059208b0b6d7e1a61469860dcaca223cf",
+  "submission_sha256": "b576ccd5d624a6751fbfe939311df56a07211fb008a8309d362d93b8a7cbbae5",
+  "a6_on_a2_sac_full_a4_1_2b_baab_v3_6_sha256": "273ce26dd214ec2e3ac83ec9f604ac0a8abac480410163716a90a8d38a0be14c",
+  "prod_drop_in_v3_6_sha256": "5cea21fb51a7120f317c2f4f93232d4faa8c39a10a84888f6755619a273b15eb",
+  "prior_v3_5_smoke_sha256": "a0877f5e96eed0224a89ddbb22ea106fef8928d70a96ba01cbacd1b9e414c09a",
+  "prior_v3_5_baab_sha256": "e213ec80e7455a38717eb315c18e0dffe62375d2e5572f6be4cbfac0993070ca",
   "withdrawn_job9_pre_a4_smoke_sha256": "d91ca64606659b715cff2566c3ed8e366086a0e6b90c53f75f1f0ee8c8f353bb",
   "withdrawn_job8_v3_2_sha256": "2f212d53ea321906afa7ee0517cadebcb5cf6b3cfe448ce8b4cfb8132e3aa464",
   "completed_job7_all4_v3_sha256": "6f265999786e22b8494df0eba932740fee5a32cf5ca4be56ff06c841e9384ea9",
@@ -16,7 +18,7 @@
     "sr-42/kernel-a10-selective-ckpt@69c28cb81",
     "sr-24/a4-joint-v2@ea0ce6adb",
     "sr-39/kernel-a6-fwd-gl@7cb7cae10",
-    "sr-40/kernel-a6-bwd-gl@4f96d81fe"
+    "sr-40/kernel-a6-bwd-gl@829a362bb"
   ],
-  "notes": "[KERNEL][A6] Unified 3-Way A+B+C v3.5 on Exact Live step-35983 Stack (gd_a2 + sac_full + A4 scan_r32_u1_w1) for 70% Switch (sr-41, #2562dc0): folds sr39 v5d@7cb7cae10 (AUTOTUNE_ON_MISS=False + persistent 3x/2x Gluon) + _WGRAD_BACKEND=None (-7.94 ms/step 1.2B win) + A4 _MLP_POST_RES/_MLP_POST_RES_K composition + Rule-6 patch(globals()) + 0 import-time env/Dynamo changes (#aad67c1 #38) + Host 40-step 4-arm warmed ABBA [a6_host_abba40] (#dbc99fe #25)."
+  "notes": "[KERNEL][A6] Unified 3-Way A+B+C v3.6 on Exact Live step-35983 Stack (gd_a2 + sac_full + A4 scan_r32_u1_w1) for 70% Switch (sr-41, #2562dc0): folds sr40 v4.3@829a362bb (2 CTAs/SM RECOMPUTE_ACT=True in _bwd_tma_gl 98.3 KB SMEM / 107 regs, -11.5 ms/step extra 1.2B sac_full win, 37/37 0-spill sm_90a) + sr39 v5d@7cb7cae10 + _WGRAD_BACKEND=None (-7.94 ms/step) + A4 composition + 0 import-time env/Dynamo mutations (#aad67c1 #38) + Host 40-step 4-arm warmed ABBA [a6_host_abba40]."
 }
