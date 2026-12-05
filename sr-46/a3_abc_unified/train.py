@@ -229,7 +229,7 @@ class InklingLoader:
             except queue.Empty:
                 break
         if self._thr.is_alive():
-            self._thr.join(timeout=2.0)
+            self._thr.join(timeout=5.0)
 
 
 class _MTPHorizonHead(torch.nn.Module):
@@ -1000,6 +1000,13 @@ def main():
             except Exception:
                 traceback.print_exc()
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+        if loader is not None:
+            loader.stop()
+            loader = None
+        if stream is not None:
+            stream.toks.clear()
+            stream.cats.clear()
+            stream = None
         if use_ddp and dist.is_initialized():
             dist.barrier()
         if rank == 0:

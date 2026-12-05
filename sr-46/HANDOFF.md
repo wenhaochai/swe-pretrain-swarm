@@ -16,8 +16,8 @@
 - **Tarball**: `/workspace/sr46_a3_abc_unified_smoke.tar.gz` (`sha256=0d34af2efb17c050aa56534d7b2c1fa0799249e8f620e87c9e6fa73c79d4c6cb`, `129K`, `budget.json`: `{"smoke": true, "test_time_adaptation": false}`).
 - **Source**: `sr-46/a3_abc_unified` on `sr-46/a3-inplace-partb@3511b21aa`.
 - **Hypothesis & Expected Result**: Verifies unified `Part A + Part B + Part C` (`FAR_INPLACE` + `sr46_a3_inplace_fusions` `single_slice` + `sr20_full_attn_bwd` `b1_4d` / dual-stream `sm_margin` / static `_BWD_SCRATCH` + `_tok_bucket` / `_uninf` `nanotb.score` fix + `GL_*=False` exact fp32 unit test) on 8xH100 smoke lane (~5 min), printing 5-way `A3BENCH` (`packed`, `inplace`, `inplace_pb_mxs`, `inplace_pc_mxs`, `inplace_pbc_mxs`) + 60s clocked `130M` `part_abc` `ms/step`.
-- **Immediate Next Step**: As soon as `Job 5` smoke returns `ok=True`, immediately submit pre-packed `/workspace/sr46_a3_abc_unified_200.tar.gz` (`8a664f04...`).
+- **Immediate Next Step**: As soon as `Job 5` smoke returns `ok=True`, immediately submit pre-packed `/workspace/sr46_a3_abc_unified_200.tar.gz` (`fc87e1f5...`).
 
 ## 3. Pre-Packed Next Tarball Ready on Disk (Rule 4) — Unified `Part A + Part B + Part C` 200-Step All-4-Shape Suite
-- **Tarball**: `/workspace/sr46_a3_abc_unified_200.tar.gz` (`sha256=8a664f044c352762ee05c14b40864a5be8a0d3d98b719553d34a046798f12cd4`, `130K`, `budget.json`: `{"test_time_adaptation": false}`).
-- Runs 200-step `seed=0` DDP trials across `130m` (`g1_base, part_ab, part_abc`) + `300m, 520m, 1_2b` (`g1_base, part_ab, part_abc, g1_base_2` `#8ed854e #13` `ABBA` self-rerun band with `qk_l2_clip = 16.0`), `/tmp` exec JIT override in both `train.py` & `model.py`, `_tok_bucket` `nanotb.score` fix, and pre-`TRAIN_DONE` `atexit` flush.
+- **Tarball**: `/workspace/sr46_a3_abc_unified_200.tar.gz` (`sha256=fc87e1f5373fa575b8b7733e3049ceb4a2ee81a99d6153276b8d4567bd8caaa6`, `130K`, `budget.json`: `{"test_time_adaptation": false}`).
+- Runs 200-step `seed=0` DDP trials across `130m` (`g1_base, part_ab, part_abc`) + `300m, 520m, 1_2b` (`g1_base, part_ab, part_abc, g1_base_2` `#8ed854e #13` `ABBA` self-rerun band with `qk_l2_clip = 16.0`), `/tmp` exec JIT override in both `train.py` & `model.py`, `_tok_bucket` + `if not need_bwd:` zero-benchmark `nanotb.score` fast-path, pre-barrier loader stop + `np.memmap` release, and pre-`TRAIN_DONE` `atexit` flush.
