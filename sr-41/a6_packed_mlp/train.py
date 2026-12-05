@@ -24,6 +24,7 @@ import os
 import shutil
 import tempfile
 
+_orig_judge_tmp = os.environ.get("TMPDIR") or ""
 _local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
 _jit_root = f"/tmp/nanotb_jit_{os.getuid()}_{os.getpid()}_r{_local_rank_env}"
 _jit_tmp = f"{_jit_root}/tmp"
@@ -47,6 +48,7 @@ FRAC = float(os.environ.get("V2_FRAC", "0.1"))
 LADDER_SHAPE = os.environ.get("A6_LADDER_SHAPE", "520m")
 A6_BENCH = int(os.environ.get("A6_BENCH", "0"))
 A6_BENCH_STEPS = int(os.environ.get("A6_BENCH_STEPS", "200"))
+A6_BENCH_4ARM = int(os.environ.get("A6_BENCH_4ARM", "1"))
 A6_SWEEP_OTHERS = int(os.environ.get("A6_SWEEP_OTHERS", "0"))
 A6_SWEEP_STEPS = int(os.environ.get("A6_SWEEP_STEPS", "45"))
 
@@ -114,6 +116,7 @@ def parse():
     ap.add_argument("--ladder_shape", default=LADDER_SHAPE, choices=list(LADDER_PRESETS.keys()))
     ap.add_argument("--a6_bench", type=int, default=A6_BENCH)
     ap.add_argument("--a6_bench_steps", type=int, default=A6_BENCH_STEPS)
+    ap.add_argument("--a6_bench_4arm", type=int, default=A6_BENCH_4ARM)
     ap.add_argument("--a6_sweep_others", type=int, default=A6_SWEEP_OTHERS)
     ap.add_argument("--a6_sweep_steps", type=int, default=A6_SWEEP_STEPS)
     ap.add_argument("--lr_mult", type=float, default=0.90)
@@ -434,18 +437,27 @@ def main():
         return tuple(x.copy() if isinstance(x, np.ndarray) else x for x in st_tuple)
 
     try:
-        ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
-            data_dir=args.data,
-            out_dir=args.out,
-            seed=args.seed,
-            frac=float(args.frac),
-            T=T,
-            B=B,
-            rank=rank,
-            world=world,
-            use_ddp=use_ddp,
-            is_cpu_only=(device.type == "cpu"),
+        _store_tmp = (
+            _orig_judge_tmp
+            if (_orig_judge_tmp and os.path.isdir(_orig_judge_tmp) and os.access(_orig_judge_tmp, os.W_OK))
+            else _jit_tmp
         )
+        tempfile.tempdir = _store_tmp
+        try:
+            ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
+                data_dir=args.data,
+                out_dir=args.out,
+                seed=args.seed,
+                frac=float(args.frac),
+                T=T,
+                B=B,
+                rank=rank,
+                world=world,
+                use_ddp=use_ddp,
+                is_cpu_only=(device.type == "cpu"),
+            )
+        finally:
+            tempfile.tempdir = _jit_tmp
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
 
@@ -964,92 +976,116 @@ def main():
                 print(ln_ab, flush=True)
                 a6_summary_lines.append(ln_ab)
 
-            _reset_exact_from_init()
+            def _run_bench_arm(
+                arm_name: str,
+                use_a6: bool,
+                record_clock: bool,
+                capture_resume: bool,
+                free_init: bool = False,
+            ) -> tuple[list[float], list[float], list[float]]:
+                nonlocal init_sd, init_mtp_sd, loader, resume_snap, step
+                _reset_exact_from_init()
+                if free_init:
+                    del init_sd, init_mtp_sd
+                    init_sd = init_mtp_sd = None
+                    if device.type == "cuda":
+                        torch.cuda.empty_cache()
+                        torch.cuda.reset_peak_memory_stats(device)
+                M.set_a6_mlp_enabled(use_a6)
+                model.mark_weights_dirty()
+                loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=(device.type == "cuda"))
+                arm_max_ms: list[float] = []
+                arm_gloss: list[float] = []
+                arm_r0loss: list[float] = []
+                for s_i in range(1, bench_steps + 1):
+                    ids_bl, cats_bl = loader.next(device)
+                    s_ms, g_ls, r0_ls, args_nll, lr_fac, st, _ = _timed_bench_step(
+                        ids_bl, cats_bl, s_i, record_clock=record_clock
+                    )
+                    arm_max_ms.append(s_ms)
+                    arm_gloss.append(g_ls)
+                    arm_r0loss.append(r0_ls)
+                    if capture_resume and resume_s > 0 and s_i == resume_s:
+                        rsd_c = _deep_cpu_clone(opt.rank_state_dict())
+                        shared_pt = os.path.join(tmp_store_dir or args.out, f"_a6_resume_shared_s{resume_s}.pt")
+                        if world > 1 and rank == 0:
+                            sh_keys = (
+                                "w_act_tot", "head_act_pad", "adam_state",
+                                "swa_adam", "swa_late_adam", "ema_fast_adam", "ema_slow_adam",
+                            )
+                            torch.save({k: rsd_c.get(k) for k in sh_keys}, shared_pt)
+                        if world > 1:
+                            dist.barrier()
+                        resume_snap = {
+                            "step": resume_s,
+                            "model_sd": _deep_cpu_clone(model.state_dict()),
+                            "mtp_sd": _deep_cpu_clone(mtp_mod.state_dict()),
+                            "mtp_opt_sd": _deep_cpu_clone(mtp_opt.state_dict()),
+                            "opt_rsd": rsd_c,
+                            "shared_pt": shared_pt,
+                            "cpu_rng": torch.get_rng_state().clone(),
+                            "cuda_rng": torch.cuda.get_rng_state(device).clone() if device.type == "cuda" else None,
+                            "np_rng": copy_np_rng(np.random.get_state()),
+                        }
+                    if record_clock:
+                        step = s_i
+                        if rank == 0 and (s_i <= 3 or s_i % 25 == 0 or s_i == bench_steps):
+                            mem_gb = (torch.cuda.max_memory_allocated(device) / (2 ** 30)) if device.type == "cuda" else 0.0
+                            rec = {
+                                "step": step,
+                                "total_steps": total_steps,
+                                "tokens": step * tok_step,
+                                "loss": round(r0_ls, 6),
+                                "loss_global": round(g_ls, 6),
+                                "args_nll": round(args_nll, 6),
+                                "lr_factor": round(lr_fac, 6),
+                                "step_ms": round(s_ms, 2),
+                                "tok_s": round(tok_step / max(1e-6, s_ms / 1000.0), 1),
+                                "clock_s": round(float(clock.total()), 2),
+                                "wall_s": round(time.perf_counter() - t_proc0, 2),
+                                "mem_gb": round(mem_gb, 2),
+                                **{k: round(float(v.item()), 4) for k, v in st.items()},
+                            }
+                            print(json.dumps(rec), flush=True)
+                            if logf is not None:
+                                logf.write(json.dumps(rec) + "\n")
+                    else:
+                        if rank == 0 and (s_i <= 3 or s_i % 25 == 0 or s_i == bench_steps):
+                            print(
+                                json.dumps({
+                                    "phase": arm_name,
+                                    "step": s_i,
+                                    "loss_global": round(g_ls, 6),
+                                    "loss_r0": round(r0_ls, 6),
+                                    "max_rank_ms": round(s_ms, 2),
+                                }),
+                                flush=True,
+                            )
+                    if not math.isfinite(g_ls):
+                        raise SystemExit(f"non-finite loss at step {s_i} in arm {arm_name}")
+                loader.stop()
+                loader = None
+                return arm_max_ms, arm_gloss, arm_r0loss
 
-            # Phase 1: Stock reference (`a6=0`), exact `bench_steps` from seed 0
-            M.set_a6_mlp_enabled(False)
-            loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=(device.type == "cuda"))
-            ref_max_ms: list[float] = []
-            ref_gloss: list[float] = []
-            ref_r0loss: list[float] = []
-            for s_i in range(1, bench_steps + 1):
-                ids_bl, cats_bl = loader.next(device)
-                s_ms, g_ls, r0_ls, _, _, _, _ = _timed_bench_step(ids_bl, cats_bl, s_i, record_clock=False)
-                ref_max_ms.append(s_ms)
-                ref_gloss.append(g_ls)
-                ref_r0loss.append(r0_ls)
-                if resume_s > 0 and s_i == resume_s:
-                    rsd_c = _deep_cpu_clone(opt.rank_state_dict())
-                    shared_pt = os.path.join(tmp_store_dir or args.out, f"_a6_resume_shared_s{resume_s}.pt")
-                    if world > 1 and rank == 0:
-                        sh_keys = (
-                            "w_act_tot", "head_act_pad", "adam_state",
-                            "swa_adam", "swa_late_adam", "ema_fast_adam", "ema_slow_adam",
-                        )
-                        torch.save({k: rsd_c.get(k) for k in sh_keys}, shared_pt)
-                    if world > 1:
-                        dist.barrier()
-                    resume_snap = {
-                        "step": resume_s,
-                        "model_sd": _deep_cpu_clone(model.state_dict()),
-                        "mtp_sd": _deep_cpu_clone(mtp_mod.state_dict()),
-                        "mtp_opt_sd": _deep_cpu_clone(mtp_opt.state_dict()),
-                        "opt_rsd": rsd_c,
-                        "shared_pt": shared_pt,
-                        "cpu_rng": torch.get_rng_state().clone(),
-                        "cuda_rng": torch.cuda.get_rng_state(device).clone() if device.type == "cuda" else None,
-                        "np_rng": copy_np_rng(np.random.get_state()),
-                    }
-                if rank == 0 and (s_i <= 3 or s_i % 25 == 0 or s_i == bench_steps):
-                    print(json.dumps({"phase": "stock_ref", "step": s_i, "loss_global": round(g_ls, 6), "loss_r0": round(r0_ls, 6), "max_rank_ms": round(s_ms, 2)}), flush=True)
-            loader.stop()
-            loader = None
-
-            _reset_exact_from_init()
-            del init_sd, init_mtp_sd
-            init_sd = init_mtp_sd = None
-            if device.type == "cuda":
-                torch.cuda.empty_cache()
-                torch.cuda.reset_peak_memory_stats(device)
-
-            # Phase 2: Candidate (`a6=1`), exact `bench_steps` from seed 0 (saves checkpoint for scorer)
-            M.set_a6_mlp_enabled(True)
-            model.mark_weights_dirty()
-            loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=(device.type == "cuda"))
-            cnd_max_ms: list[float] = []
-            cnd_gloss: list[float] = []
-            cnd_r0loss: list[float] = []
-            for s_i in range(1, bench_steps + 1):
-                ids_bl, cats_bl = loader.next(device)
-                s_ms, g_ls, r0_ls, args_nll, lr_fac, st, _ = _timed_bench_step(ids_bl, cats_bl, s_i, record_clock=True)
-                step = s_i
-                cnd_max_ms.append(s_ms)
-                cnd_gloss.append(g_ls)
-                cnd_r0loss.append(r0_ls)
-                if rank == 0 and (s_i <= 3 or s_i % 25 == 0 or s_i == bench_steps):
-                    mem_gb = (torch.cuda.max_memory_allocated(device) / (2 ** 30)) if device.type == "cuda" else 0.0
-                    rec = {
-                        "step": step,
-                        "total_steps": total_steps,
-                        "tokens": step * tok_step,
-                        "loss": round(r0_ls, 6),
-                        "loss_global": round(g_ls, 6),
-                        "args_nll": round(args_nll, 6),
-                        "lr_factor": round(lr_fac, 6),
-                        "step_ms": round(s_ms, 2),
-                        "tok_s": round(tok_step / max(1e-6, s_ms / 1000.0), 1),
-                        "clock_s": round(float(clock.total()), 2),
-                        "wall_s": round(time.perf_counter() - t_proc0, 2),
-                        "mem_gb": round(mem_gb, 2),
-                        **{k: round(float(v.item()), 4) for k, v in st.items()},
-                    }
-                    print(json.dumps(rec), flush=True)
-                    if logf is not None:
-                        logf.write(json.dumps(rec) + "\n")
-                if not math.isfinite(g_ls):
-                    raise SystemExit(f"non-finite loss at step {step}")
-            loader.stop()
-            loader = None
+            use_4arm = bool(args.a6_bench_4arm) and bench_steps >= 4 and (
+                device.type == "cuda" or bool(int(os.environ.get("A6_FORCE_CPU_4ARM", "0")))
+            )
+            if use_4arm:
+                # Host #8ed854e #13 symmetric BAAB 4-arm self-rerun + drift-cancelled timing protocol:
+                # (a6_1, stock_1, stock_2, a6_2) — ends on a6_2 with candidate weights saved to model.pt
+                c1_ms, c1_gl, c1_r0 = _run_bench_arm("a6_1", use_a6=True, record_clock=False, capture_resume=False)
+                ref_max_ms, ref_gloss, ref_r0loss = _run_bench_arm("stock_1", use_a6=False, record_clock=False, capture_resume=True)
+                ref2_max_ms, ref2_gloss, ref2_r0loss = _run_bench_arm("stock_2", use_a6=False, record_clock=False, capture_resume=False)
+                cnd_max_ms, cnd_gloss, cnd_r0loss = _run_bench_arm(
+                    "a6_2", use_a6=True, record_clock=True, capture_resume=False, free_init=True
+                )
+            else:
+                ref_max_ms, ref_gloss, ref_r0loss = _run_bench_arm(
+                    "stock_ref", use_a6=False, record_clock=False, capture_resume=True
+                )
+                cnd_max_ms, cnd_gloss, cnd_r0loss = _run_bench_arm(
+                    "a6_cand", use_a6=True, record_clock=True, capture_resume=False, free_init=True
+                )
             stop_reason = f"a6_bench_{bench_steps}"
 
             if rank == 0:
@@ -1058,6 +1094,7 @@ def main():
                 par_rec = {
                     "shape": args.ladder_shape,
                     "steps": bench_steps,
+                    "protocol": "BAAB_4arm" if use_4arm else "AB_2arm",
                     "step1_dloss_global": round(dg[0], 8),
                     "max_dloss_global": round(max(dg), 6),
                     "final_dloss_global": round(dg[-1], 6),
@@ -1073,18 +1110,61 @@ def main():
                     "pass_final_le_0p01": bool(dg[-1] <= 0.01),
                 }
                 w_skip = 20 if bench_steps > 20 else max(0, bench_steps // 2)
-                ref_tail = ref_max_ms[w_skip:]
-                cnd_tail = cnd_max_ms[w_skip:]
+                if use_4arm:
+                    dg_bb = [abs(b - a) for a, b in zip(ref_gloss, ref2_gloss)]
+                    dg_cc = [abs(b - a) for a, b in zip(c1_gl, cnd_gloss)]
+                    pair_dgs = [
+                        [abs(c - r) for c, r in zip(c1_gl, ref_gloss)],
+                        [abs(c - r) for c, r in zip(cnd_gloss, ref2_gloss)],
+                        [abs(c - r) for c, r in zip(c1_gl, ref2_gloss)],
+                        [abs(c - r) for c, r in zip(cnd_gloss, ref_gloss)],
+                    ]
+                    cb_step1_max = max(p[0] for p in pair_dgs)
+                    cb_max_list = [round(max(p), 6) for p in pair_dgs]
+                    cb_fin_list = [round(p[-1], 6) for p in pair_dgs]
+                    bb_max, cc_max = max(dg_bb), max(dg_cc)
+                    bb_fin, cc_fin = dg_bb[-1], dg_cc[-1]
+                    par_rec.update({
+                        "step1_dloss_worst_pair": round(cb_step1_max, 8),
+                        "base_base_step1_dloss": round(dg_bb[0], 8),
+                        "base_base_max_dloss": round(bb_max, 6),
+                        "base_base_final_dloss": round(bb_fin, 6),
+                        "cand_cand_step1_dloss": round(dg_cc[0], 8),
+                        "cand_cand_max_dloss": round(cc_max, 6),
+                        "cand_cand_final_dloss": round(cc_fin, 6),
+                        "cand_base_pair_max_dloss": cb_max_list,
+                        "cand_base_pair_final_dloss": cb_fin_list,
+                        "pass_step1_le_1e4": bool(cb_step1_max <= 1e-4),
+                        "pass_self_rerun_band": bool(
+                            cb_step1_max <= 1e-4
+                            and statistics.median([max(p) for p in pair_dgs]) <= max(0.14, bb_max, cc_max)
+                            and statistics.median([p[-1] for p in pair_dgs]) <= max(0.01, bb_fin, cc_fin)
+                        ),
+                    })
+                    ref_tail = ref_max_ms[w_skip:] + ref2_max_ms[w_skip:]
+                    cnd_tail = c1_ms[w_skip:] + cnd_max_ms[w_skip:]
+                    s1_med = statistics.median(ref_max_ms[w_skip:])
+                    s2_med = statistics.median(ref2_max_ms[w_skip:])
+                    c1_med = statistics.median(c1_ms[w_skip:])
+                    c2_med = statistics.median(cnd_max_ms[w_skip:])
+                else:
+                    ref_tail = ref_max_ms[w_skip:]
+                    cnd_tail = cnd_max_ms[w_skip:]
+                    s1_med = s2_med = statistics.median(ref_tail)
+                    c1_med = c2_med = statistics.median(cnd_tail)
                 s_med = statistics.median(ref_tail)
                 c_med = statistics.median(cnd_tail)
                 mem_steady_gb = (torch.cuda.max_memory_allocated(device) / (2 ** 30)) if device.type == "cuda" else 0.0
                 tim_rec = {
                     "shape": args.ladder_shape,
+                    "protocol": "BAAB_4arm" if use_4arm else "AB_2arm",
                     "steady_window": f"{w_skip + 1}..{bench_steps}",
                     "stock_med_maxrank_ms": round(s_med, 3),
                     "a6_med_maxrank_ms": round(c_med, 3),
                     "delta_ms": round(c_med - s_med, 3),
                     "speedup": round(s_med / max(1e-6, c_med), 4),
+                    "stock_arm_meds_ms": [round(s1_med, 3), round(s2_med, 3)],
+                    "a6_arm_meds_ms": [round(c1_med, 3), round(c2_med, 3)],
                     "stock_p10_ms": round(sorted(ref_tail)[max(0, len(ref_tail) // 10)], 3),
                     "a6_p10_ms": round(sorted(cnd_tail)[max(0, len(cnd_tail) // 10)], 3),
                     "mem_gb": round(mem_steady_gb, 2),

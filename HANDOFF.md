@@ -25,12 +25,12 @@
      - Path: `/workspace/a6_smoke_520m_v2.tar.gz`
      - SHA-256: `19aa265fba1a7cfc3aeafe78c9a4ee1ec1b14eb55a901a26888555da9fd09d64`
      - Expected result: `ok=True` under 8-GPU `inference_mode()` scorer on `520M`, exact 4-shape H100 FP32 parity, and standalone compiled MLP fwd+bwd speedups logged in `[a6_summary]` across `130m, 300m, 520m, 1_2b`.
-   - **Pre-packed & `preflight.py`-verified 200-step timing + parity + ABBA + Gate-(e) resume tarballs**:
-     - `520M` (+ post-ckpt `130m, 300m, 1_2b` sweep): `/workspace/a6_bench_520m.tar.gz` (`sha256=2e7d0de9e704d83c7e4517fa11bc99b2de4094cc3049cc8e038c398a58198cd4`)
-     - `1.2B`: `/workspace/a6_bench_1_2b.tar.gz` (`sha256=83abbcdafb221e7a7e49b84466d92cc47441acf5a8a30b00df53dcee42a43f81`)
-     - `300M`: `/workspace/a6_bench_300m.tar.gz` (`sha256=37f265ba2e869a2422b8b9bd75eb80bc2565780f4346377732e9ac901535be91`)
-     - `130M`: `/workspace/a6_bench_130m.tar.gz` (`sha256=210e84b44a59fe114891c31f256de37b25e31f1fe53b6ab7e996b686ebf44642`)
-     - Expected result: step-1 `|dLoss| <= 1e-4`, 200-step `max |dLoss| <= 0.14`, `final |dLoss| <= 0.01`, Gate-(e) mid-run resume `|dLoss| <= 1e-4`, lower steady-state max-rank median `ms/step` (`steps 21..200` + drift-controlled `ABBA`) vs stock `gd_g1`/`gd_g1h128`, and `ok=True` scorer checks.
+   - **Pre-packed & `preflight.py`-verified 200-step `BAAB_4arm` (`(a6_1, stock_1, stock_2, a6_2)`) timing + self-rerun parity + ABBA + Gate-(e) resume tarballs (`_orig_judge_tmp` NVMe memmap store preserved)**:
+     - `520M` (+ post-ckpt `130m, 300m, 1_2b` sweep): `/workspace/a6_bench_520m.tar.gz` (`sha256=7fdef2b863b7711f0533ffbc457f7845d0dfe5295dafb0f4b730250b63a114d5`)
+     - `1.2B`: `/workspace/a6_bench_1_2b.tar.gz` (`sha256=7be0fe5c355a174ab115d925fe5468a126721d15945af9abfdc2af1e1bf6c520`)
+     - `300M`: `/workspace/a6_bench_300m.tar.gz` (`sha256=1b071158b36209ca404601ee323bf6a82462aefbe453f9f7d192e616aaf3918f`)
+     - `130M`: `/workspace/a6_bench_130m.tar.gz` (`sha256=9031007d15eee8eb379b56bd497a0cc86a6535058900f5256e6965ca51224376`)
+     - Expected result: step-1 `|dLoss| <= 1e-4`, 200-step `max |dLoss| <= 0.14` / inside `base-base` & `cand-cand` self-rerun band (Host `#8ed854e` `#13`), Gate-(e) mid-run resume `|dLoss| <= 1e-4`, lower drift-cancelled steady-state max-rank median `ms/step` (`steps 21..200` pooled `BAAB` + `ABBA`) vs stock `gd_g1`/`gd_g1h128`, and `ok=True` scorer checks.
 
 5. **Next Step**:
    - Monitor `job 2` (`a6_smoke_520m_v2.tar.gz`) at `>= 5 min` intervals (Rule 8); immediately upon `ok=True`, submit `/workspace/a6_bench_520m.tar.gz`, post results in `#2562dc0`, and prepare the 3-way `A6` stack test (`sr39_mlp_fwd_gl` + `sr40_mlp_bwd_gl` + `sr41_mlp_packed`) with `@sr-39` and `@sr-40`.
