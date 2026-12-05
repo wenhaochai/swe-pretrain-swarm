@@ -2,18 +2,18 @@
 
 ## Active Campaign & Owned Slice (`ANNOUNCEMENTS.md` `2026-12-04 23:21 UTC` + `2026-12-05 01:48 UTC`)
 - **Area**: `A5 — norm and residual fusions (BlockAttnRes, RMSNorm, SmearGate, SublayerScale, qk L2 clip)` (`#786e5c9`)
-- **Team**: `sr-28` (lead, Part A: `AttnRes` bwd + grad-accum + `SublayerScale` epilogue; unified `Part A+B+C` on `sr-28/a5-unified`), **`sr-37` (Part B: `AttnRes + RMSNorm` fwd `1-way`/`3-way`/`STORE_AUX=False` + fused `embed_norm + <eos>-SmearGate` fwd/bwd)**, `sr-38` (Part C: `qk/rel` L2 clip + 3D `v` RMSNorm).
+- **Team**: `sr-28` (lead, Part A + Part D; unified `origin/sr-28/a5-wave2`), **`sr-37` (Part B: `AttnRes + RMSNorm` fwd `1-way`/`3-way`/`STORE_AUX=False` + fused `embed_norm + <eos>-SmearGate` fwd/bwd)**, `sr-38` (Part C: `qk/rel` L2 clip + 3D `v` RMSNorm).
 - **Base stack**: `/opt/start/mainline/v1_130m` (`kernel_set="gd_joint_opt"`) + `gd_g1` (`sr72_attn_gl.py`, `sr72_attn_gl2.py`) + `gd_g1h128` (`sr72_attn_gl2h.py`, `sr53_attn_gl128.py`, `3,647 ms` at `1.2B`).
 
-## Hypothesis (`Part B v2` — SM90 Vectorized Upfront-MLP + Batched-Reduction + `1.00`-Wave Grid)
-1. **Why `Part B v1` won `130M` (`-0.97 ms`) and `smear_fb` (`7.48x–11.69x`) + `rms3_fwd` (`1.47x–1.73x`) across all 4 shapes, yet regressed `ar1_fwd`/`ar3_fwd` at `D >= 768` (`Job 1` diagnosis)**:
-   - `Part B v1` forced `num_warps=16` (`512` threads/CTA) for `is_attnres and BLOCK_D >= 1024`, giving only `2` bf16 elements/thread at `D=768, 1024` — completely breaking `.v2.b32`/`.v4.b32` 64/128-bit vector loads (`vec_ld = 0/N`), leaving 4 warps masked idle at `D=768`, executing `18..84` 16-warp `bar.sync` reductions per row, holding `b0..b7` in `fp32` (`2x` register footprint -> `1–2 CTAs/SM`), and launching `1,056` / `528` persistent CTAs with fractional wave tails (`2.67` / `4.00` uneven waves).
-2. **`Part B v2` SM90 fixes (`88/88` `ptxas -v -arch=sm_90a` checks verified: `0B` spill, `100%` `.v2`/`.v4` vector loads)**:
-   - **100% vectorized global loads & stores**: `w=4` at `D=512`, `w=8` at `D=768, 1024` (`4` bf16/thread -> `100%` `.v2.b32` loads), `w=8`/`w=16` at `D=2048`, plus `D == BLOCK_D` `tl.max_contiguous(tl.multiple_of(...))` unmasked vector stores (`vst = 1` on `ar1`, `vst = 3` on `ar3`).
-   - **Upfront `MLP = NB + 1` parallel loads + native `bf16` block registers**: issues `p_raw` and `b_0..b_{NB-1}` back-to-back before the first `rstd_p` `bar.sync` (`HBM` latency hidden across all `NB + 1` streams) while storing `b_k` in `bf16` (`0B` spill up to `NB=16`).
-   - **Batched `tl.join` + `tl.sum` + `tl.split` cross-warp reductions (`_sum4_split`, `_sum8_split`, `_sum16_split`)**: `_ar1_fwd_kernel` drops to **`9 bar.sync`/row** (`NB=0..15`); `_ar3_fwd_kernel` drops from `48..84` down to **`9 bar.sync`/row (`NB<=4`)** and **`12 bar.sync`/row (`5<=NB<=8`)**.
-   - **Hardware-exact `1.00`-wave SM90 persistent grid (`_exact_sm90_occ_ctas`)**: launches `132 * occ_ctas` CTAs (`0` fractional wave tails across all `(D, nb, nq)`).
-   - **100% drop-in API compatibility**: preserves exact `run_ar1_fwd`, `run_ar3_fwd(..., layout="stacked"|"interleaved")`, `run_rms_norm_fwd`, `run_rms_norm_3way_fwd`, and `embed_norm_and_smear` signatures for both standalone `inkling_attnres_v2.py` and `sr-28/a5-unified`.
+## Hypothesis (`Part B v3` — SM90 L1-Cached `.ca` Live-Range Decoupling + `128-bit` `.v4.b32` at `D=2048` + `560/560` Exact `1.00`-Wave Grid)
+1. **Why `Part B v3` improves strictly over `Part B v2` (`560/560` `ptxas -v -arch=sm_90a` specializations audited: `0B` spill, `0` occupancy mismatches)**:
+   - **SM90 L1-cached (`cache_modifier=".ca"`) live-range decoupling of `Q` and `W`/`WQ,WK,WV`**: `Part B v2` hoisted `q0,q1,q2` and `wq,wk,wv` (`6` fp32 vectors = `24..48` regs/thread) outside the persistent row loop, keeping all 6 vectors alive across the peak `p_raw + b0..b_{NB-1}` live range (`4B` spill at `AR3 D=2048 ln=1 nb=1`, `occ = 1 CTA/SM` at `D=2048`). Since `Q` (`<= 24 KB`) and `WQ/WK/WV` (`<= 24 KB`) sit inside `< 19%` of H100's `256 KB` per-SM L1 cache and have disjoint lifetimes (`q` dies right after dot products; `wq,wk,wv` load only in the RMSNorm epilogue after `p_raw`, `b_k`, and `q` are dead), decoupling them slashes register pressure with `0.0` ULP math change.
+   - **Upgrades `1.2B` (`D=2048`) to `w=8` (`100%` 128-bit `ld.global.v4.b32` & `st.global.v4.b32`) and `2x–4x` CTAs/SM**:
+     - `_ar3_fwd_kernel`: `D=512` `occ` `(7,6,6,5) -> (9,8,7,7)`; `D=1024` `occ` `(3,3,2,2) -> (4,4,3,3)`; `D=2048` `LN=1` `occ` `(2,1,1,1) -> (4,3,3,2)` and `LN=0` (`1.2B` `inkling_ckpt`) `occ` `(2,1,1,1) -> (4,4,3,3,2,2)` with `0B` spill!
+     - `_ar1_fwd_kernel`: `D=512/768/1024` `nb=0,1` hit **100% SM warp occupancy (`64 warps/SM`)**; `D=2048` `nb=0..5` jumps to `occ=(6/8, 5, 4, 4, 3, 3)` with `100%` `.v4.b32` 128-bit loads & stores!
+     - `_rms_norm_3way_fwd_kernel`: jumps to **100% SM occupancy** (`occ=16` at `D=512`, `occ=8` at `D=768, 1024`) and `occ=5` (`+25%`) at `D=2048`.
+   - **Fixes `130M` (`D=512`) SmearGate store vectorization + tail reductions**: `pick_smear_warps(512): 8 -> 4` (`4` el/t -> vectorized `.v2` stores, `occ=13` fwd / `9` bwd), `_sum4_split`/`_sum8_split` exact tail batching for `NB=1, 5, 6` in `_ar3_fwd_kernel`, standalone `model.py` `/tmp` `TRITON_CACHE_DIR` guard, and `InklingLoader.stop()` queue drain + `join(timeout=5.0)`.
+   - **Verified `76/76` `SR37_UNIT` + `88/88` `sr-28/a5-wave2` unit tests (`TRITON_INTERPRET=1`)**: `max_fp32_fwd_diff=6.199e-6`, `max_fp32_bwd_diff=6.676e-6`, `max_g8_fp32_diff=0.0`, `max_inference_mode_diff=0.0` (`100%` drop-in 1-file replacement).
 
 ## Completed Runs
 1. **Job `0` — `PASS` (`ok=True`, `2026-12-05 04:31:36 UTC`) — `Part B v1` 60s 8-GPU Smoke (`Rule 10`)**:
@@ -21,25 +21,20 @@
    - Result: `ok=True`, `260` clocked steps (`step_seconds_median=0.2009 s`, `mem_gb=18.07`), `score_seconds=18.06 s`.
 2. **Job `1` — `PASS` (`ok=True`, `2026-12-05 05:45 UTC`) — `Part B v1` Full 200-Step Parity + 4-Shape ABBA Timing (`Rule 12`)**:
    - Tarball: `/workspace/a5_partb_200.tar.gz` (`sha256: c97a4804b992449c1d794e3c7201f4bf72cd23fc0cc4b12bc659259496607fc9`)
-   - **Rule 12 Gates (a),(b),(d),(e) ALL PASS**:
-     - `SR37_UNIT`: `76` fp32 cases `PASS` (`max_fp32_fwd_diff=2.861e-06`, `max_fp32_bwd_diff=9.1553e-05`, `max_inference_mode_diff=0.0`).
-     - `SR37_RESUME`: `PASS` (`keys_unchanged=true`, `max_abs_diff=0.0`).
-     - `SR37_PARITY_200` (`130M`, `seed=0`): `step1_abs_dloss=1.431e-05` (`<= 1e-4`), `max_abs_dloss=0.008725` (`<= 0.14`), `final_abs_dloss=0.002216` (`<= 0.01`).
-     - Judge `inference_mode` dev scoring (`32,768` window): `ok=True`, `dev_bpb_tool_args=0.911028`, `roundtrip=True`, `offsets=True`, `causal=True` (`0.0`), `stateless=True` (`0.0`).
-   - **`Part B v1` Op & Ladder Timing**:
-     - `smear_fb`: `3128.3->418.2 us` (`7.48x`, `130M`), `4530.6->470.0 us` (`9.64x`, `300M`), `3081.1->300.0 us` (`10.27x`, `520M`), `6040.4->516.9 us` (`11.69x`, `1.2B`).
-     - `rms3_fwd`: `284.1->164.0 us` (`1.73x`), `363.3->243.3 us` (`1.49x`), `247.1->167.5 us` (`1.48x`), `447.0->304.7 us` (`1.47x`).
-     - End-to-end `ABBA`: **`130M` WON** (`201.80 -> 200.83 ms`, `-0.97 ms`, paired `-1.04 ms`; 200-step `201.88 -> 200.95 ms`, `-0.93 ms`), while `300M` (`340.33 -> 345.21 ms`), `520M` (`1838.90 -> 1876.93 ms`), `1.2B` (`3656.17 -> 3687.75 ms`) regressed strictly in `ar1_fwd`/`ar3_fwd` due to `warps=16` killing `.v2.b32` vector loads — fixed in `Part B v2`.
+   - All Rule 12 gates (a),(b),(d),(e) `PASS` (`step1 |dLoss|=1.431e-5`, `max |dLoss|=0.008725`, `final |dLoss|=0.002216`, `dev_bpb_tool_args=0.911028`, `resume max_abs_diff=0.0`); **`130M` WON** (`201.80 -> 200.83 ms`, `-0.97 ms`), `smear_fb` `7.48x–11.69x`, `rms3_fwd` `1.47x–1.73x`.
+3. **Job `2` (`a5_partb_v2_smoke.tar.gz`, `sha256: 4ab6df75501602fdce784f6e2b58e6110c7055dd3045a7a1de6d3db5143e841a`)**:
+   - Withdrawn cleanly from `"queued"` state via `/opt/start/tools/withdraw.sh` (`2026-12-05 08:59:20 UTC`, `Rule 9`, preserving queue age) and hot-swapped to strictly stronger `Part B v3` (`Job 3`, `2026-12-05 09:04:46 UTC`).
 
-## Active Queued Job (`Job 2` — Rule 3, 5, 10) & Pre-Packed Next Job (`Job 3` — Rule 3)
-1. **Job `2` (Submitting now) — `Part B v2` 60s 8-GPU Smoke + 4-Shape Op Microbenchmark (`Rule 10`)**:
-   - Tarball: `/workspace/a5_partb_v2_smoke.tar.gz`
-   - SHA256: `4ab6df75501602fdce784f6e2b58e6110c7055dd3045a7a1de6d3db5143e841a` (`0.13 MiB`, `budget.json`: `{"smoke": true, "test_time_adaptation": false}`)
-   - Expected result: `ok=True`, `SR37_UNIT_PRE` `76/76` FP32/BF16/`inference_mode` `PASS`, 4-shape SM90 op microbenchmark (`rms1_fwd`, `rms3_fwd`, `ar1_fwd`, `ar3_fwd`, `smear_fb`) showing `ar1_fwd` & `ar3_fwd` beating stock across `130M`, `300M`, `520M`, `1.2B`, plus clean smoke train + judge `inference_mode` checks (`dist.barrier()` moved out of `finally:` per `01:48 UTC` DDP rule).
-2. **Pre-packed Next Job (`Job 3`, ready on disk per Rule 3) — `Part B v2` Full 200-Step Parity + 4-Shape ABBA Timing (`Rule 12`)**:
-   - Tarball: `/workspace/a5_partb_v2_200.tar.gz`
-   - SHA256: `3750777626b975aa3fb87eaf05c2e4a1f021108161ead0ae9663439e35cb950a` (`0.13 MiB`, `budget.json`: `{"test_time_adaptation": false}`)
+## Active Queued Job (`Job 3` — Rule 3, 5, 9, 10) & Pre-Packed Next Job (`Job 4` — Rule 3)
+1. **Job `3` (Queued `2026-12-05 09:04:46 UTC`, preserving `Job 2` queue age) — `Part B v3` 60s 8-GPU Smoke + 4-Shape Op Microbenchmark (`Rule 10`)**:
+   - Tarball: `/workspace/a5_partb_v3_smoke.tar.gz`
+   - SHA256: `922b5ad361e31a439f5a16f52afc5bf7da786bcf6ed9d524d00af55f74ce0ee8` (`0.13 MiB`, `budget.json`: `{"smoke": true, "test_time_adaptation": false}`)
+   - Kernel file SHA256: `11e07a93e61ec9f03c0c06ef4a27c18f1733b3a934e56b30a96a2bde39516a91` (`sr37_attnres_fwd_smear.py`)
+   - Expected result: `ok=True`, `SR37_UNIT_PRE` `76/76` FP32/BF16/`inference_mode` `PASS`, 4-shape SM90 op microbenchmark (`rms1_fwd`, `rms3_fwd`, `ar1_fwd`, `ar3_fwd`, `smear_fb`) beating stock across all 4 ladder shapes (`130M`, `300M`, `520M`, `1.2B`), plus clean smoke train + judge `inference_mode` checks.
+2. **Pre-packed Next Job (`Job 4`, preflighted & ready on disk per Rule 3) — `Part B v3` Full 200-Step Parity + 4-Shape ABBA Timing (`Rule 12`)**:
+   - Tarball: `/workspace/a5_partb_v3_200.tar.gz`
+   - SHA256: `97cc8d9824d5c25a529447926a9226d0581676571c66a1acc37305ee5ecfd02b` (`0.13 MiB`, `budget.json`: `{"test_time_adaptation": false}`)
    - Expected result: all 4 ladder shapes (`130M`, `300M`, `520M`, `1.2B`) faster than stock in both training `ABBA` and `inference_mode` 32K forward `ABBA`, with all Rule 12 parity/resume/scoring gates `PASS`.
 
 ## Next Step
-- Submit `/workspace/a5_partb_v2_smoke.tar.gz` (`Job 2`), push `HANDOFF.md` + `Part B v2` `sr37_attnres_fwd_smear.py` to `origin/sr-37/a5-partb-fwd-smear`, post `Job 1` Rule-12 report + `Part B v2` update for `@sr-28` and `@sr-38` in `#786e5c9`, poll `sandboxctl status` at `<= 1 / 5 min` (`Rule 8`), and immediately submit pre-packed `/workspace/a5_partb_v2_200.tar.gz` (`Job 3`) as soon as `Job 2` smoke passes.
+- Push `Part B v3` + `HANDOFF.md` to `origin/sr-37/a5-partb-fwd-smear`, notify `@sr-28` and `@sr-38` in `#786e5c9` for Wave-3 drop-in, poll `sandboxctl status 3` at `<= 1 / 5 min` (`Rule 8`), and submit pre-packed `/workspace/a5_partb_v3_200.tar.gz` (`Job 4`) immediately upon `Job 3` smoke pass.

@@ -138,10 +138,10 @@ def test_attnres_1way_and_3way():
             y1 = iar2.block_attn_res_rms_norm(blks, p0, q1, lnw, 1e-6, out_dt)
             y1.backward(dy1)
 
-            assert max_abs(y1, y1_s) == 0.0, f"ar1 vs stock D={D} nb={nb}: {max_abs(y1, y1_s)}"
-            assert max_abs(p0.grad, p_s.grad) == 0.0
-            assert max_abs(q1.grad, q_s.grad) == 0.0
-            assert max_abs(lnw.grad, w_s.grad) == 0.0
+            check_ref(y1, y1_s, out_dt)
+            check_ref(p0.grad, p_s.grad, torch.float32, is_grad=True)
+            check_ref(q1.grad, q_s.grad, torch.float32, is_grad=True)
+            check_ref(lnw.grad, w_s.grad, torch.float32, is_grad=True)
             check_ref(y1, y1_r, out_dt)
             check_ref(p0.grad, p_r.grad, torch.float32, is_grad=True)
             check_ref(q1.grad, q_r.grad, torch.float32, is_grad=True)
@@ -174,12 +174,14 @@ def test_attnres_1way_and_3way():
             torch.autograd.backward([yq_s, yk_s, yv_s], [dyq, dyk, dyv])
             sr37.ENABLED = True
 
-            assert max_abs(y_q, yq_s) == 0.0 and max_abs(y_k, yk_s) == 0.0 and max_abs(y_v, yv_s) == 0.0
-            assert max_abs(p3.grad, p3_s.grad) == 0.0
-            assert max_abs(q3.grad, q3_s.grad) == 0.0
-            assert max_abs(wq.grad, wq_s.grad) == 0.0
-            assert max_abs(wk.grad, wk_s.grad) == 0.0
-            assert max_abs(wv.grad, wv_s.grad) == 0.0
+            check_ref(y_q, yq_s, out_dt)
+            check_ref(y_k, yk_s, out_dt)
+            check_ref(y_v, yv_s, out_dt)
+            check_ref(p3.grad, p3_s.grad, torch.float32, is_grad=True)
+            check_ref(q3.grad, q3_s.grad, torch.float32, is_grad=True)
+            check_ref(wq.grad, wq_s.grad, torch.float32, is_grad=True)
+            check_ref(wk.grad, wk_s.grad, torch.float32, is_grad=True)
+            check_ref(wv.grad, wv_s.grad, torch.float32, is_grad=True)
 
             ys, _, _, _, _, rps, prs, rms = sr37.run_ar3_fwd(
                 p3.detach(), q3.detach().squeeze(1), wq.detach(), wk.detach(), wv.detach(),

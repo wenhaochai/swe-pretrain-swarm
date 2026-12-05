@@ -26,6 +26,12 @@ _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _THIS_DIR not in sys.path:
     sys.path.insert(0, _THIS_DIR)
 
+if "TRITON_CACHE_DIR" not in os.environ:
+    _rk = os.environ.get("LOCAL_RANK", os.environ.get("RANK", str(os.getpid())))
+    _tcd = f"/tmp/triton_cache_sr37_{_rk}"
+    os.makedirs(_tcd, exist_ok=True)
+    os.environ["TRITON_CACHE_DIR"] = _tcd
+
 import lexical as LEX
 import inkling_attn_fused
 
