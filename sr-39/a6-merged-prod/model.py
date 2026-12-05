@@ -919,32 +919,6 @@ def _attn_out_and_sconv(
 
 
 # --- Kernel Area A6: Unified MLP Block (sr-39 Part A + sr-40 Part B + sr-41 Part C) ---
-import atexit as _a6_atexit  # noqa: E402
-import shutil as _a6_shutil  # noqa: E402
-import tempfile as _a6_tempfile  # noqa: E402
-import torch._inductor.config as _mdl_inductor_cfg  # noqa: E402
-
-if os.path.isdir("/tmp") and not os.environ.get("TMPDIR", "").startswith(("/tmp", "/dev/shm")):
-    _orig_mdl_tmp = os.environ.get("TMPDIR", "")
-    if _orig_mdl_tmp and os.path.isdir(_orig_mdl_tmp):
-        os.environ.setdefault("NANOTB_DATA_TMPDIR", _orig_mdl_tmp)
-    _mdl_jit = f"/tmp/nanotb_mdl_{os.getuid()}_{os.getpid()}_r{os.environ.get('LOCAL_RANK', '0')}"
-    os.makedirs(f"{_mdl_jit}/tmp", mode=0o755, exist_ok=True)
-    os.makedirs(f"{_mdl_jit}/triton", mode=0o755, exist_ok=True)
-    os.makedirs(f"{_mdl_jit}/inductor", mode=0o755, exist_ok=True)
-    _a6_atexit.register(_a6_shutil.rmtree, _mdl_jit, True)
-    os.environ["TMPDIR"] = f"{_mdl_jit}/tmp"
-    os.environ["TEMP"] = f"{_mdl_jit}/tmp"
-    os.environ["TMP"] = f"{_mdl_jit}/tmp"
-    _a6_tempfile.tempdir = f"{_mdl_jit}/tmp"
-    if not os.environ.get("TRITON_CACHE_DIR", "").startswith(("/tmp", "/dev/shm")):
-        os.environ["TRITON_CACHE_DIR"] = f"{_mdl_jit}/triton"
-    if not os.environ.get("TORCHINDUCTOR_CACHE_DIR", "").startswith(("/tmp", "/dev/shm")):
-        os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_mdl_jit}/inductor"
-
-if hasattr(_mdl_inductor_cfg, "cpp_cache_precompile_headers"):
-    _mdl_inductor_cfg.cpp_cache_precompile_headers = False
-
 try:
     import sr39_mlp_fwd_gl
 except ImportError:
@@ -964,7 +938,7 @@ if sr39_mlp_fwd_gl is not None and _A6_MLP is not None:
     sr39_mlp_fwd_gl.register_into(_A6_MLP)
 if sr40_mlp_bwd_gl is not None and _A6_MLP is not None:
     sr40_mlp_bwd_gl.register_into(_A6_MLP)
-    if (not hasattr(sr40_mlp_bwd_gl, "_wgrad_fp32_tma_op")) and os.environ.get("SR40_ALLOW_ATOMIC_FP32_WGRAD") != "1":
+    if os.environ.get("SR40_ENABLE_WGRAD_GL") != "1":
         _A6_MLP.register_wgrad_backend(None)
 
 # A6_MODE: 0=stock, 1=sr39 fwd, 2=sr39+sr41, 3=sr39+sr40+sr41 (Full A+B+C, default)
@@ -1089,7 +1063,11 @@ def _mlp_and_sconv_a6ac(
     eps: float,
     pm_scale: torch.Tensor = None,
 ):
-    if _A6_MLP is None or ACTIVE_KERNEL_SET == "v2_base":
+    if ACTIVE_KERNEL_SET == "v2_base":
+        return _mlp_and_sconv_stock(
+            mlp_in_f32, ln_w, wg, wu, wd, pm_sconv_w, same1, same2, same3, gate_cap, up_cap, eps, pm_scale
+        )
+    if _A6_MLP is None:
         return _mlp_and_sconv(
             mlp_in_f32, ln_w, wg, wu, wd, pm_sconv_w, same1, same2, same3, gate_cap, up_cap, eps, pm_scale
         )
@@ -1113,7 +1091,11 @@ def _mlp_normed_and_sconv_a6ac(
     up_cap: float,
     pm_scale: torch.Tensor = None,
 ):
-    if _A6_MLP is None or ACTIVE_KERNEL_SET == "v2_base":
+    if ACTIVE_KERNEL_SET == "v2_base":
+        return _mlp_normed_and_sconv_stock(
+            h, wg, wu, wd, pm_sconv_w, same1, same2, same3, gate_cap, up_cap, pm_scale
+        )
+    if _A6_MLP is None:
         return _mlp_normed_and_sconv(
             h, wg, wu, wd, pm_sconv_w, same1, same2, same3, gate_cap, up_cap, pm_scale
         )
@@ -1151,7 +1133,7 @@ def set_a6_mode(mode: int) -> None:
                 sr39_mlp_fwd_gl.register_into(_A6_MLP)
             if A6_MODE >= 3 and sr40_mlp_bwd_gl is not None:
                 sr40_mlp_bwd_gl.register_into(_A6_MLP)
-                if (not hasattr(sr40_mlp_bwd_gl, "_wgrad_fp32_tma_op")) and os.environ.get("SR40_ALLOW_ATOMIC_FP32_WGRAD") != "1":
+                if os.environ.get("SR40_ENABLE_WGRAD_GL") != "1":
                     _A6_MLP.register_wgrad_backend(None)
             else:
                 _A6_MLP.register_bwd_backend(None)
@@ -1396,6 +1378,7 @@ class Inkling2Mini(nn.Module):
         self.register_buffer("head_surface_rows", None, persistent=False)
         self.emb_drop_p = float(self.c.get("emb_drop", 0.0))
         self._ws_dirty = True
+        self.register_load_state_dict_post_hook(lambda mod, _ik: mod.mark_weights_dirty())
 
     def set_dropout(self, emb_p: float = 0.0):
         self.emb_drop_p = max(0.0, float(emb_p))

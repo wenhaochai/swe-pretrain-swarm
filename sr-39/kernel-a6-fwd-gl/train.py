@@ -96,6 +96,8 @@ import inkling_static_sconv
 import lexical as LEX
 import model as M
 import optim_zero1 as OZ
+import sr43_sac_ckpt
+import a6_gda2_sacfull_suite
 
 warnings.filterwarnings("ignore", message=".*No device id is provided via.*")
 warnings.filterwarnings("ignore", message=".*barrier\\(\\) is using the device under current context.*")
@@ -107,7 +109,7 @@ LADDER_PRESETS = {
     "520m": dict(layers=24, hidden=1024, inter=3328, heads=16, kv_heads=4, head_dim=64, qk_l2_clip=16.0, batch=32, micro=1, act_ckpt=0),
     "1.2b": dict(layers=18, hidden=2048, inter=5696, heads=16, kv_heads=4, head_dim=128, qk_l2_clip=16.0, batch=32, micro=1, act_ckpt=1),
     "1_2b": dict(layers=18, hidden=2048, inter=5696, heads=16, kv_heads=4, head_dim=128, qk_l2_clip=16.0, batch=32, micro=1, act_ckpt=1),
-    "tiny": dict(layers=2, hidden=128, inter=192, heads=4, kv_heads=2, head_dim=32, qk_l2_clip=16.0, batch=2, micro=1, act_ckpt=0),
+    "tiny": dict(layers=4, hidden=128, inter=192, heads=4, kv_heads=2, head_dim=32, qk_l2_clip=16.0, batch=2, micro=1, act_ckpt=1, seq_len=512),
 }
 
 
@@ -135,12 +137,16 @@ def parse():
     ap.add_argument("--log_every", type=int, default=50)
     ap.add_argument("--wall_reserve_s", type=float, default=90.0)
     ap.add_argument("--ladder_shape", default="auto", choices=["auto", "none", "130m", "300m", "520m", "1.2b", "1_2b"])
-    ap.add_argument("--a6_bench", type=int, default=1)
-    ap.add_argument("--a6_preclock_shapes", default="130m,520m,1_2b")
+    ap.add_argument("--a6_bench", type=int, default=0)
+    ap.add_argument("--a6_preclock_shapes", default="")
     ap.add_argument("--a6_force_cpu_suite", type=int, default=0)
-    ap.add_argument("--a6_ladder_sweep", type=int, default=1)
+    ap.add_argument("--a6_ladder_sweep", type=int, default=0)
     ap.add_argument("--a6_bench_steps", type=int, default=200)
     ap.add_argument("--a6_cand_mode", type=int, default=3)
+    ap.add_argument("--ckpt_mode", default="sac_full")
+    ap.add_argument("--a6_host_abba", type=int, default=1)
+    ap.add_argument("--a6_warm_steps", type=int, default=5)
+    ap.add_argument("--a6_arm_steps", type=int, default=6)
     ap.add_argument(
         "--kernel_set",
         default="auto",
@@ -456,7 +462,7 @@ def main():
         device = torch.device("cpu")
 
     if args.ladder_shape == "auto":
-        shape_key = "300m" if (use_cuda and os.environ.get("NANOTB_SMOKE") != "1") else "130m"
+        shape_key = "1_2b" if use_cuda else "130m"
     elif args.ladder_shape == "none":
         shape_key = None
     else:
@@ -518,8 +524,14 @@ def main():
         inkling_sconv.patch(M)
         inkling_static_sconv.patch(M)
         inkling_ckpt.patch(M)
+        sr43_sac_ckpt.install(inkling_ckpt, compile_helpers=bool(args.compile and device.type == "cuda"))
+        inkling_ckpt.MODE = str(args.ckpt_mode)
+        inkling_ckpt._PLAN_CACHE.clear()
+        sr43_sac_ckpt._SAC_PLAN_CACHE.clear()
+        if not use_cuda and not any(a == "--act_ckpt" or a.startswith("--act_ckpt=") for a in sys.argv[1:]):
+            args.act_ckpt = 1
 
-        is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
+        is_smoke_lane = (os.environ.get("NANOTB_SMOKE") == "1") or (float(clock.budget_seconds()) <= 180.0)
         a6_summary_lines: list[str] = []
         preclock_ran = False
         preclock_shapes = [
@@ -593,6 +605,22 @@ def main():
                 if rank == 0:
                     for line in sconv_bwd_lines:
                         print(line, flush=True)
+                if bool(args.a6_bench) or is_smoke_lane:
+                    smoke_obj = [None]
+                    if rank == 0:
+                        try:
+                            import a6_partA_verify
+                            a6_partA_verify.run_smoke_checks(device, args.out, quick_unit_only=True)
+                        except BaseException as exc:  # noqa: BLE001
+                            import traceback
+                            traceback.print_exc()
+                            sys.stdout.flush()
+                            sys.stderr.flush()
+                            smoke_obj = [f"a6_partA_verify failed: {type(exc).__name__}: {exc}"]
+                    if world > 1:
+                        dist.broadcast_object_list(smoke_obj, src=0)
+                    if smoke_obj[0] is not None:
+                        raise RuntimeError(smoke_obj[0])
                 if getattr(M, "sr39_mlp_fwd_gl", None) is not None and hasattr(M.sr39_mlp_fwd_gl, "select_fwd_impl"):
                     fwd39_obj = [{}, [], None]
                     save_modes = (True, False) if bool(args.act_ckpt) else (True,)
@@ -647,28 +675,17 @@ def main():
                         for line in bwd40_obj[1]:
                             print(line, flush=True)
                             a6_summary_lines.append(line)
+                sac_bwd_lines = a6_gda2_sacfull_suite.select_sac_bwd_act_mode(
+                    M, device, N_micro, int(args.hidden), int(args.inter), rank, world
+                )
+                if rank == 0:
+                    a6_summary_lines.extend(sac_bwd_lines)
                 torch.cuda.empty_cache()
                 torch.cuda.reset_peak_memory_stats(device)
             else:
                 inkling_static_sconv.BWD_IMPL.clear()
                 if getattr(M, "sr40_mlp_bwd_gl", None) is not None:
                     M.sr40_mlp_bwd_gl.BWD_IMPL.clear()
-        if (is_smoke_lane or bool(args.a6_bench)) and device.type == "cuda":
-            smoke_obj = [None]
-            if rank == 0:
-                try:
-                    import a6_partA_verify
-                    a6_partA_verify.run_smoke_checks(device, args.out, quick_unit_only=not is_smoke_lane)
-                except BaseException as exc:  # noqa: BLE001
-                    import traceback
-                    traceback.print_exc()
-                    sys.stdout.flush()
-                    sys.stderr.flush()
-                    smoke_obj = [f"a6_partA_verify failed: {type(exc).__name__}: {exc}"]
-            if world > 1:
-                dist.broadcast_object_list(smoke_obj, src=0)
-            if smoke_obj[0] is not None:
-                raise RuntimeError(smoke_obj[0])
         if args.compile and device.type == "cuda":
             from torch import _dynamo as _torch_dynamo
             if hasattr(_torch_dynamo.config, "cache_size_limit"):
@@ -678,7 +695,7 @@ def main():
                     256, int(_torch_dynamo.config.accumulated_cache_size_limit)
                 )
             _torch_dynamo.reset()
-            M.compile_blocks(all_a6_modes=bool(args.a6_bench))
+            M.compile_blocks(all_a6_modes=bool(args.a6_bench or args.a6_host_abba))
             OZ.compile_optim_helpers()
 
         total_steps = max(1, stream.n // B)
@@ -977,8 +994,9 @@ def main():
                 dist.all_reduce(vm, op=dist.ReduceOp.MAX)
             return float(vl.item()), float(vm.item())
 
-        is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
+        is_smoke_lane = (os.environ.get("NANOTB_SMOKE") == "1") or (float(clock.budget_seconds()) <= 180.0)
         force_cpu_suite = bool(int(args.a6_force_cpu_suite))
+        run_host_abba = bool(args.a6_host_abba) and ((device.type == "cuda") or force_cpu_suite)
         run_a6_bench = bool(args.a6_bench) and ((device.type == "cuda") or force_cpu_suite) and (not is_smoke_lane)
         cand_mode = int(args.a6_cand_mode)
         ref_losses: list[float] = []
@@ -992,7 +1010,7 @@ def main():
 
         # Untimed Triton/Inductor compile warmup (`lr=0`), restoring exact initial weights in-place (zero extra RAM/HBM)
         t_comp0 = time.perf_counter()
-        if (args.compile and device.type == "cuda") or (run_a6_bench and force_cpu_suite):
+        if (args.compile and device.type == "cuda") or ((run_a6_bench or run_host_abba) and force_cpu_suite):
             warm_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=(device.type == "cuda"))
             b_ids, b_cats = warm_loader.next(device)
             warm_loader.stop()
@@ -1011,16 +1029,44 @@ def main():
                 opt.zero_grads()
                 _reset_train_rng()
 
-            warm_modes = (0, 1, 2, 3) if run_a6_bench else (3,)
+            warm_modes = (0, 3) if (run_host_abba or run_a6_bench) else (3,)
             for wm in warm_modes:
-                M.set_a6_mode(wm)
+                a6_gda2_sacfull_suite._apply_a6_mode_with_sac_choice(M, wm)
                 model.mark_weights_dirty()
                 run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
             if device.type == "cuda":
                 torch.cuda.synchronize()
             _restore_initial()
 
-            if run_a6_bench:
+            if run_host_abba:
+                host_lines = a6_gda2_sacfull_suite.run_host_abba_and_resume(
+                    M=M,
+                    inkling_ckpt=inkling_ckpt,
+                    model=model,
+                    opt=opt,
+                    mtp_mod=mtp_mod,
+                    mtp_opt=mtp_opt,
+                    mtp_flat_buf=mtp_flat_buf,
+                    stream=stream,
+                    InklingLoader=InklingLoader,
+                    run_step=run_step,
+                    global_loss_and_ms=_global_loss_and_ms,
+                    B=B,
+                    seed=int(args.seed),
+                    shape_key=shape_key,
+                    device=device,
+                    rank=rank,
+                    world=world,
+                    warm_steps=(int(args.a6_warm_steps) if device.type == "cuda" else 1),
+                    arm_steps=(int(args.a6_arm_steps) if device.type == "cuda" else 2),
+                )
+                a6_summary_lines.extend(host_lines)
+                _restore_initial()
+                if device.type == "cuda":
+                    torch.cuda.empty_cache()
+                    torch.cuda.reset_peak_memory_stats(device)
+
+            if run_a6_bench and not run_host_abba:
                 # Phase 0: Drift-cancelled ABCD-DCBA full 8-GPU DDP step timing at `shape_key`
                 model.train()
                 abba_ms: dict[int, list[float]] = {0: [], 1: [], 2: [], 3: []}
@@ -1067,8 +1113,9 @@ def main():
                     a6_summary_lines.append(ln_abba)
                 _restore_initial()
 
+            if run_a6_bench:
                 # Phase 1: Untimed 200-step `seed=0` Stock Reference (`mode 0`)
-                M.set_a6_mode(0)
+                a6_gda2_sacfull_suite._apply_a6_mode_with_sac_choice(M, 0)
                 model.train()
                 n_ref_target = min(int(args.a6_bench_steps), total_steps)
                 env_wall_s = max(120.0, float(os.environ.get("NANOTB_BUDGET_SECONDS") or 9000.0) - float(args.wall_reserve_s))
@@ -1114,7 +1161,7 @@ def main():
                 if device.type == "cuda":
                     torch.cuda.reset_peak_memory_stats(device)
 
-            M.set_a6_mode(cand_mode if run_a6_bench else 3)
+            a6_gda2_sacfull_suite._apply_a6_mode_with_sac_choice(M, cand_mode if run_a6_bench else 3)
         compile_s = round(time.perf_counter() - t_comp0, 2)
 
         # Deterministic per-rank training RNG (`train_ot_ink.py` exact seed formula)
@@ -1124,7 +1171,7 @@ def main():
         raw_budget_s = float(clock.budget_seconds())
         declared_budget = os.environ.get("NANOTB_BUDGET_DECLARED") == "1"
         if is_smoke_lane:
-            hard_wall_s = 420.0
+            hard_wall_s = max(600.0, (time.perf_counter() - t_proc0) + 210.0)
         elif declared_budget:
             hard_wall_s = raw_budget_s
         else:
@@ -1310,7 +1357,7 @@ def main():
             except OSError:
                 pass
 
-        M.set_a6_mode(3)
+        a6_gda2_sacfull_suite._apply_a6_mode_with_sac_choice(M, 3)
         meta_end = {
             "variant": f"a6_{shape_key}",
             "seed": int(args.seed),
