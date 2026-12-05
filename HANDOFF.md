@@ -16,17 +16,16 @@
         - `520m`: `median: 1847.65 -> 1846.94 ms`, `p90: 1868.85 -> 1865.59 ms` (`-3.26 ms`), `dL_step1 = 0.0`, `dL_max = 0.06269`, `dL_final = 0.01157`.
         - `1_2b`: `median: 3652.62 -> 3651.28 ms`, `p90: 3689.27 -> 3682.86 ms` (`-6.41 ms`), `dL_step1 = 0.0`, `dL_max = 0.07994`, `dL_final = 0.00854` (`parity_pass = True`).
 
-3. **`job 4` Postmortem (`nanotb/714`, exit at `110.88 s`) & `Part C v4` Fixes**:
-   - `job 4` (`77b3eaf78...`) completed `/dev/shm` `data_prep.py` in ~`88 s`, then raised `AttributeError: 'Inkling2Mini' object has no attribute 'build_doc_meta'` inside `preselect_gl_state_rank0` (`sr64_startup_compile.py`).
-   - **Fixed in `Part C v4` (`sr64_startup_compile.py` + `test_a11_partc.py` `_force_cpu_dryrun=True` test)**:
-     1. `model_mod._build_doc_meta_ref(cu_w, N, int(mcfg["log_scaling_n_floor"]), float(mcfg["log_scaling_alpha"]))` (instead of `model.build_doc_meta`).
-     2. `model.layers` (instead of `model.blocks`) at both block-inspection loops, plus `_BOUNDS_CACHE` cleanup.
-     3. `TMPDIR`/`TEMP`/`TMP`/`tempfile.tempdir` redirected to `f"{jit_root}/tmp"` on `/dev/shm` + `.so`-filtered `seed_back_to_harness_cache()`.
+3. **`job 4` Postmortem (`nanotb/714`) & Pre-Launch Smoke Guard Catch (`job 5 -> job 6` Rule-9 Upgrade)**:
+   - `Part C v4` fixed `preselect_gl_state_rank0` (`model_mod._build_doc_meta_ref` + `model.layers`), `/dev/shm` `TMPDIR` redirect, `.so`-filtered `seed_back_to_harness_cache()`, `_GL_STATE` tiny-`N` save/restore, `_BOUNDS_DOC = None` cleanup, and pre-barrier `/dev/shm` memmap release.
+   - **Critical pre-launch catch while `job 5` (`ec50becdf...`) was queued**: `nanotb/judge.py:child_env` strips `NANOTB_*` env vars (`NANOTB_SMOKE`), so `is_smoke_lane` MUST also read `budget.json` (`"smoke": true`) with a `395s/365s` smoke wall guard (`420s` smoke cap), and `a11_partc/train.py` needed `ALL4_BENCH = True` + `DEFAULT_MAX_STEPS = 200` + collective-free `finally:`. Hot-swapping `job 5 -> job 6` via `withdraw.sh` (`Rule 9`) keeps our exact `08:42 UTC` queue age.
 
-4. **Active GPU Job (`job 5` — Unified 3-Way `Area A11: Part A + Part B + Part C v4` Smoke, Rule 10)**:
-   - **Tarball**: `/workspace/a11_unified_abc_smoke.tar.gz` (`177 KiB`, `sha256 = ec50becdfdf40ca5ca9d9a909229c787d090ab2127fbee7f239e9ab53e7a8437`, `{"seconds": 9000, "test_time_adaptation": false, "smoke": true}`).
-   - Validates `Part A (@sr-62)` + `Part B (@sr-63)` + `Part C v4 (@sr-64)` end-to-end on `8xH100` in the ~5-min GPU smoke lane (including `verify_gpu_quick` with `_GL_STATE` save/restore so tiny-`N` tests never pollute `32K` `_GL_STATE` picks, `preselect_gl_state_rank0` + `/dev/shm` cubin hardlink, `GraphedTrunkEngine.capture` with `retain_graph=False`, `FastInklingLoader`, `StaticTrunkMeta`, `StepTimingAndGcGuard`, and `nanotb.score` `inference_mode` check).
+4. **Active GPU Job (`job 6`, Rule-9 Hot-Swap of `job 5` — Unified 3-Way `Area A11: Part A + Part B + Part C v4` Smoke)**:
+   - **Hypothesis**: Combining `Part A (@sr-62)` zero-sync `FastInklingLoader` + preseeded bounds/far-index + SM90 `_build_doc_meta_kernel`, `Part B (@sr-63)` Super-Segment `GraphedTrunkEngine` (`retain_graph=False` `donated_buffer`-safe capture + in-graph FP32 grad accum), and `Part C v4 (@sr-64)` `88.35 s` `/dev/shm` `data_prep.py` + overlapped Stage-1 `preselect_gl_state_rank0` + `/dev/shm` cubin hardlink + `StepTimingAndGcGuard` passes all SM90 checks (`verify_gpu_quick`, `load()`, `torch.inference_mode()` causal/stateless scoring) in ~`190 s` wall (`< 420 s` smoke cap) with `130M` `median_ms_after_20_max_ranks < 199 ms`.
+   - **Tarball**: `/workspace/a11_unified_abc_smoke.tar.gz` (`178 KiB`, `sha256 = 16c8039fd0c8df40994cc6a4ef7cd17c9b8aed6bd5f8a7999f6806ac273921cc`, `{"seconds": 9000, "test_time_adaptation": false, "smoke": true}`).
+   - **Expected Result**: `ok == True`, `[a11_abc_verify] PASS`, `prep_total_s ~ 88 s`, `cg_capture_s ~ 3-6 s`, `median_ms_after_20_max_ranks ~ 168-184 ms` (`< 199 ms`), `roundtrip = True`, `offsets = True`, `causal = True`, `stateless = True`.
+   - **Next Step**: Immediately upon `job 6` smoke `ok == True`, submit pre-packed 4-shape 4-arm ABBA 200-step benchmark (`a11_unified_abc_all4.tar.gz` or `a11_partc_200s_all4_v4.tar.gz`, coordinated with `@sr-62` & `@sr-63` on `#e7825e3`).
 
-5. **Pre-Packed Next Submissions (Rule 3 — Ready Immediately When `job 5` Smoke Finishes)**:
-   1. **Unified 3-Way 4-Shape 4-Arm ABBA `bench200`**: `/workspace/a11_unified_abc_all4.tar.gz` (`177 KiB`, `sha256 = 16a286f8fdd72965c91dc2aff3ed2568763730f2912b3f6bb0d18de813f21b22`).
-   2. **Standalone `Part C v4` 4-Shape 4-Arm ABBA `bench200`**: `/workspace/a11_partc_200s_all4_v4.tar.gz` (`137 KiB`, `sha256 = 4104b0822e5da4fb0a50b79536699b591da653ebfb7aa095e9d4fc244ac1985d`).
+5. **Pre-Packed Next Submissions (Rule 3 — Ready Immediately When `job 6` Smoke Finishes)**:
+   1. **Unified 3-Way 4-Shape 4-Arm ABBA `bench200`**: `/workspace/a11_unified_abc_all4.tar.gz` (`178 KiB`, `sha256 = e4817998e69134f063273355d025d9e0782d46e68f6f44d3feedf231cac6bec4`).
+   2. **Standalone `Part C v4` 4-Shape 4-Arm ABBA `bench200`**: `/workspace/a11_partc_200s_all4_v4.tar.gz` (`139 KiB`, `sha256 = 85ea53e05b7ae8ea880965e82b3b9d3eebc6f458bf9947bd419ace01f28da861`).

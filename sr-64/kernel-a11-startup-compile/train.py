@@ -33,9 +33,9 @@ _jit_root = SC.setup_jit_env()
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
 # Default `FRAC = 0.1` (~11,994 steps, ~6.29B CopyTikTok tokens, ~1.4 h on 8xH100).
 FRAC = float(os.environ.get("V2_FRAC", "0.1"))
-DEFAULT_MAX_STEPS = int(os.environ.get("NANOTB_MAX_STEPS", "0"))
+DEFAULT_MAX_STEPS = int(os.environ.get("NANOTB_MAX_STEPS", "200"))
 PARITY200_BENCH = os.environ.get("NANOTB_PARITY200_BENCH", "0") == "1"
-ALL4_BENCH = os.environ.get("NANOTB_ALL4_BENCH", "0") == "1"
+ALL4_BENCH = os.environ.get("NANOTB_ALL4_BENCH", "1") == "1"
 
 import argparse
 import datetime
@@ -390,6 +390,16 @@ def main():
     stream = None
     loader = None
     logf = None
+    clean_exit = False
+    _budget_smoke = False
+    try:
+        _bp = os.path.join(HERE, "budget.json")
+        if os.path.isfile(_bp):
+            with open(_bp, "r", encoding="utf-8") as _bf:
+                _budget_smoke = bool(json.load(_bf).get("smoke", False))
+    except Exception:
+        _budget_smoke = False
+    is_smoke_lane = (os.environ.get("NANOTB_SMOKE") == "1") or _budget_smoke
     try:
         ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
             data_dir=args.data,
@@ -408,7 +418,7 @@ def main():
 
         all4_records: list[dict] = []
         all4_bench_s = 0.0
-        if ALL4_BENCH and device.type == "cuda" and os.environ.get("NANOTB_SMOKE") != "1":
+        if ALL4_BENCH and device.type == "cuda" and (not is_smoke_lane) and T == 32768:
             import sr64_a11_bench as BENCH
 
             CK.verify_dense_bf16_ce(ctok.vocab_size, 512, device)
@@ -822,15 +832,16 @@ def main():
         clock.init(args.out)
         raw_budget_s = float(clock.budget_seconds())
         declared_budget = os.environ.get("NANOTB_BUDGET_DECLARED") == "1"
-        is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
         if is_smoke_lane:
-            hard_wall_s = 420.0
+            hard_wall_s = 395.0
+            wall_stop_s = 365.0
         elif declared_budget:
             hard_wall_s = raw_budget_s
+            wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
         else:
             job_s = float(os.environ.get("NANOTB_JOB_SECONDS") or (10800.0 if raw_budget_s <= 9000.0 else 23400.0))
             hard_wall_s = max(raw_budget_s, job_s - 600.0)
-        wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
+            wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
 
         pc = model.param_counts()
         tok_step = B * T
@@ -991,6 +1002,22 @@ def main():
                 print("A11_PARTC_SHAPE_END", json.dumps(rec_sh), flush=True)
             if step_timing_short is not None:
                 print("A11_PARTC_MAIN_STEP", json.dumps(step_timing_short), flush=True)
+            SC.seed_back_to_harness_cache()
+        if loader is not None:
+            loader.stop()
+            loader = None
+        if stream is not None:
+            stream.toks.clear()
+            stream.cats.clear()
+            stream = None
+        if use_ddp and dist.is_initialized():
+            dist.barrier()
+        if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
+            shutil.rmtree(tmp_store_dir, ignore_errors=True)
+            tmp_store_dir = None
+        if use_ddp and dist.is_initialized():
+            dist.barrier()
+        clean_exit = True
     finally:
         exc_active = sys.exc_info()[0] is not None
         if exc_active:
@@ -1004,14 +1031,9 @@ def main():
             stream.toks.clear()
             stream.cats.clear()
             stream = None
-        if not exc_active and use_ddp and dist.is_initialized():
-            dist.barrier()
-        if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
+        if not use_ddp and rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
-        if not exc_active and rank == 0:
-            SC.seed_back_to_harness_cache()
-        if not exc_active and use_ddp and dist.is_initialized():
-            dist.barrier()
+        if clean_exit and use_ddp and dist.is_initialized():
             dist.destroy_process_group()
 
 

@@ -78,6 +78,10 @@ def _shutdown_inductor_pools() -> None:
 def _clear_triton_inmem_caches() -> None:
     if hasattr(IAF, "_GL_STATE") and isinstance(IAF._GL_STATE, dict):
         IAF._GL_STATE.clear()
+    if hasattr(IAF, "_BOUNDS_CACHE") and isinstance(IAF._BOUNDS_CACHE, dict):
+        IAF._BOUNDS_CACHE.clear()
+    if hasattr(IAF, "_BOUNDS_DOC"):
+        IAF._BOUNDS_DOC = None
     if hasattr(inkling_static_sconv, "BWD_IMPL") and isinstance(inkling_static_sconv, object):
         if isinstance(getattr(inkling_static_sconv, "BWD_IMPL", None), dict):
             inkling_static_sconv.BWD_IMPL.clear()
@@ -690,13 +694,13 @@ def _run_one_arm(
             "ckpt_check": ckpt_check,
         }
         del model, opt, mtp_mod, mtp_opt, mtp_ws, ce_ws, gW_acc, losses_r0, win_losses
+        if world > 1 and dist.is_initialized():
+            dist.barrier()
         return res
     finally:
         gc.collect()
         torch.cuda.empty_cache()
         shutil.rmtree(jit_root, ignore_errors=True)
-        if sys.exc_info()[0] is None and world > 1 and dist.is_initialized():
-            dist.barrier()
 
 
 def run_all4_shapes_bench(
@@ -886,7 +890,7 @@ def run_all4_shapes_bench(
         gc.collect()
         torch.cuda.empty_cache()
         torch.cuda.reset_peak_memory_stats(device)
-        if sys.exc_info()[0] is None and world > 1 and dist.is_initialized():
-            dist.barrier()
 
+    if world > 1 and dist.is_initialized():
+        dist.barrier()
     return records

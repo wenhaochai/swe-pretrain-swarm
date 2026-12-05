@@ -455,6 +455,32 @@ def verify_loader_bit_exact(device: torch.device):
                 fast_ld.stop()
 
 
+def verify_abc_static_meta_preseed(device: torch.device):
+    """Verifies Part A `FastInklingLoader` + Part B `StaticTrunkMeta.refresh` preseeds 0-miss bounds & far_index."""
+    import sr63_cuda_graphs as CG
+
+    st = _MockStream(n_win=12, T=256, eos_id=7, seed=101)
+    fast_ld = A11.FastInklingLoader(
+        st, B=4, rank=0, world=1, data_seed=77, start_step=0, pin=(device.type == "cuda"),
+        micro=2, eos_id=7, window=64, rel_ext=64, device=device,
+    )
+    meta_eng = CG.StaticTrunkMeta(M, N=512, n_floor=64, alpha=0.5, window=64, rel_ext=64, device=device)
+    try:
+        f_ids, _ = fast_ld.next(device)
+        for cu_m, _ in f_ids._a11_micro_cu_mx:
+            mt = meta_eng.refresh(cu_m)
+            assert ("far", 64) in IAF._BOUNDS_CACHE
+            for k in IAF.CACHE_STATS:
+                IAF.CACHE_STATS[k] = 0
+            _ = IAF._block_bounds(mt[0], mt[1], 512, True, 64, 64, 64)
+            _ = IAF._block_bounds(mt[0], mt[1], 512, False, 64, 32, 64)
+            _ = IAF._far_index(mt[0], mt[1], 64)
+            assert IAF.CACHE_STATS["bounds_misses"] == 0 and IAF.CACHE_STATS["far_misses"] == 0
+            assert IAF.CACHE_STATS["bounds_hits"] == 2 and IAF.CACHE_STATS["far_hits"] == 1
+    finally:
+        fast_ld.stop()
+
+
 def verify_gpu_quick(device: torch.device):
     """Fast (< 1.2s) on-device verification run on rank 0 before training to assert 0-diff + 0 cache misses."""
     saved_gl = dict(getattr(IAF, "_GL_STATE", {}))
@@ -463,11 +489,13 @@ def verify_gpu_quick(device: torch.device):
         verify_fp32_sublayer_fwd_bwd(device)
         verify_model_fwd_bwd_and_cache(device)
         verify_loader_bit_exact(device)
+        verify_abc_static_meta_preseed(device)
     finally:
         if hasattr(IAF, "_GL_STATE"):
             IAF._GL_STATE.clear()
             IAF._GL_STATE.update(saved_gl)
         IAF._BOUNDS_CACHE.clear()
+        IAF._BOUNDS_DOC = None
     return {"status": "ok"}
 
 
