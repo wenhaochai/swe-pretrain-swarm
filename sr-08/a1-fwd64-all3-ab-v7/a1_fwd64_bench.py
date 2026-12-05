@@ -192,14 +192,20 @@ def _bench_shape_group(shape_name: str, n_tok: int, h: int, kv: int, group: str,
             try:
                 o_c, l_c = fn(q, k, v, r, pb, sinks_f, ds, kv_lo, b_sl, b_win, rel_ext, True)
                 o_inf, l_inf = fn(q, k, v, r, pb, sinks_f, ds, kv_lo, b_sl, b_win, rel_ext, False)
-                assert l_inf is None and int((o_inf != o_c).sum().item()) == 0, f"{vname} need_lse=False mismatch!"
+                assert l_inf is None and torch.equal(o_inf, o_c), f"{vname} need_lse=False mismatch!"
+                det_bad = 0
+                for _ in range(200):
+                    o_r, l_r = fn(q, k, v, r, pb, sinks_f, ds, kv_lo, b_sl, b_win, rel_ext, True)
+                    if not torch.equal(o_r, o_c) or not torch.equal(l_r, l_c):
+                        det_bad += 1
+                assert det_bad == 0, f"{vname} non-deterministic on {shape_name}/{tag}: det_bad={det_bad}/200"
                 bit_out = int((o_c != o_gl2).sum().item())
                 ro, mo = _rel_err(o_c, o_v3)
                 rl, ml = _rel_err(l_c, l_v3)
                 rg, mg = _rel_err(o_c, o_gl2)
                 assert ro < 2e-2 and mo < 1e-1 and rl < 2e-2 and ml < 1e-1, f"{vname} vs v3 mismatch: {ro}/{mo}"
                 assert rg < 5e-3 and mg < 3e-2, f"{vname} vs gl2 mismatch: {rg}/{mg}"
-                parity[vname] = {"diff_elems_vs_gl2": bit_out, "rms_vs_gl2": round(rg, 6), "rms_vs_v3": round(ro, 6)}
+                parity[vname] = {"diff_elems_vs_gl2": bit_out, "det_bad_200": det_bad, "rms_vs_gl2": round(rg, 6), "rms_vs_v3": round(ro, 6)}
                 fns.append((vname, lambda f=fn: f(q, k, v, r, pb, sinks_f, ds, kv_lo, b_sl, b_win, rel_ext, True)))
                 fns.append((vname + "_nolse", lambda f=fn: f(q, k, v, r, pb, sinks_f, ds, kv_lo, b_sl, b_win, rel_ext, False)))
             except Exception as exc:

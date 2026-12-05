@@ -2027,6 +2027,7 @@ def _ws_consumer_pair_gqa3_s192_ovlp(
                 qk2 = warpgroup_mma(q_wg.index(2), kb.permute([1, 0]), as2, use_acc=True)
                 p2_bf16, acc2, m2_i, l2_i = _gqa3_mask_softmax(qk2, acc2, m2_i, l2_i, lo_m, m0_cur, n0, need_mask, BM, BN, HD, NW, USE_EXP2)
                 acc2 = warpgroup_mma(p2_bf16, vb, acc2)
+                gl.thread_barrier()
             else:
                 has_bias = n0 + BN > m0_cur - REL + 1
                 acc0, m0_i, l0_i = _ws_head_pass_s192_1ptr(
@@ -4289,14 +4290,20 @@ def launch_2cta_gqa3_ovlp(
 
 
 # ==============================================================================
-# v7: Zero-copy 3D Hopper TMA on natural [N, KV, 64] K/V (block_shape=[64, 1, 64])
+# v7: 100% Pure Async-Proxy Hopper TMA on natural [N, KV, 64] K/V + reversed PB
 # ==============================================================================
 _TMA_KV_LAYOUT = gl.NVMMASharedLayout.get_default_for([64, 1, 64], gl.bfloat16)
+_TMA_PW128_LAYOUT = gl.NVMMASharedLayout(32, 16)
+_TMA_PW256_LAYOUT = gl.NVMMASharedLayout(32, 16)
 
 
-def can_use_tma_kv(k: torch.Tensor, v: torch.Tensor) -> bool:
-    """Verify CUDA driver cuTensorMapEncodeTiled alignment & monotonic-stride invariants on [N, KV, 64]."""
+def can_use_tma_kv(
+    k: torch.Tensor, v: torch.Tensor, rel_ext: int = 1024, min_rel: int = 128, dr: int = 16
+) -> bool:
+    """Verify CUDA driver cuTensorMapEncodeTiled alignment & monotonic-stride invariants on [N, KV, 64] + [REL, 16]."""
     if os.environ.get("SR08_TMA", "1") != "1":
+        return False
+    if dr != 16 or rel_ext < min_rel or rel_ext >= (1 << 31):
         return False
     if k.ndim != 3 or v.ndim != 3 or k.shape != v.shape:
         return False
@@ -4318,19 +4325,21 @@ def can_use_tma_kv(k: torch.Tensor, v: torch.Tensor) -> bool:
     return True
 
 
-def _make_kv_tma_descs(k: torch.Tensor, v: torch.Tensor):
+def _make_kvp_tma_descs(k: torch.Tensor, v: torch.Tensor, pb: torch.Tensor, pw_rows: int = 128):
+    pb_rev = pb.flip(0).contiguous()
+    pw_layout = _TMA_PW128_LAYOUT if pw_rows == 128 else _TMA_PW256_LAYOUT
     return (
         TensorDescriptor.from_tensor(k, [64, 1, 64], _TMA_KV_LAYOUT),
         TensorDescriptor.from_tensor(v, [64, 1, 64], _TMA_KV_LAYOUT),
+        TensorDescriptor.from_tensor(pb_rev, [pw_rows, 16], pw_layout),
     )
 
 
 @gluon.jit
 def _ws_producer_kv_tma(
-    K_DESC, V_DESC, PB, k_smem, v_smem, pw_smem, full_bars, empty_bars,
+    K_DESC, V_DESC, P_DESC, k_smem, v_smem, pw_smem, full_bars, empty_bars,
     cfg_rel, lo, hi, m0, pid_kv,
 ):
-    NW: gl.constexpr = 4
     NST: gl.constexpr = k_smem.shape[0]
     BN: gl.constexpr = k_smem.shape[1]
     HD: gl.constexpr = k_smem.shape[3]
@@ -4338,26 +4347,19 @@ def _ws_producer_kv_tma(
     LAGW: gl.constexpr = pw_smem.shape[1]
     DR: gl.constexpr = pw_smem.shape[2]
     REL: gl.constexpr = cfg_rel.shape[0] * 64
-    KP_BYTES: gl.constexpr = 2 * BN * HD * 2
-
-    r_l: gl.constexpr = gl.BlockedLayout([1, 8], [8, 4], [NW, 1], [1, 0])
-    ro = gl.arange(0, LAGW, layout=gl.SliceLayout(1, r_l))[:, None]
-    rc = gl.arange(0, DR, layout=gl.SliceLayout(0, r_l))[None, :]
+    KVP_BYTES: gl.constexpr = 2 * (2 * BN * HD + LAGW * DR)
 
     n_steps = gl.cdiv(hi - lo, BN)
     for step in range(0, n_steps):
         n0 = lo + step * BN
         buf = step % NST
         if step >= NST:
-            mbarrier.wait(empty_bars.index(buf), ((step - NST) // NST) & 1)
+            mbarrier.wait(empty_bars.index(buf), ((step - NST) // NST) & 1, deps=(k_smem, v_smem, pw_smem))
         bar = full_bars.index(buf)
-        mbarrier.expect(bar, KP_BYTES)
+        mbarrier.expect(bar, KVP_BYTES)
         tma.async_copy_global_to_shared(K_DESC, [n0, pid_kv, 0], bar, k_smem.index(buf))
         tma.async_copy_global_to_shared(V_DESC, [n0, pid_kv, 0], bar, v_smem.index(buf))
-        lag = m0 + BN - n0 - ro
-        m_pb = (lag >= 0) & (lag < REL)
-        cp.async_copy_global_to_shared(pw_smem.index(buf), PB + (lag * DR + rc), mask=m_pb)
-        cp.mbarrier_arrive(bar, increment_count=False)
+        tma.async_copy_global_to_shared(P_DESC, [REL - 1 - (m0 - n0 + BN), 0], bar, pw_smem.index(buf))
 
 
 @gluon.jit
@@ -4477,6 +4479,7 @@ def _ws_consumer_gqa4_tma_xpipe(
                 gl.thread_barrier()
             else:
                 acc1 = warpgroup_mma(p1_bf16, vb, acc1)
+                gl.thread_barrier()
             mbarrier.arrive(empty_bars.index(buf))
         else:
             mbarrier.wait(full_bars.index(buf), (step // NST) & 1, deps=(k_smem, v_smem, pw_smem))
@@ -4518,6 +4521,7 @@ def _ws_consumer_gqa4_tma_xpipe(
             p1_bf16, acc1, m1_i, l1_i = _softmax_prep(qk1, acc1, m1_i, l1_i, HD, NW, USE_EXP2)
             pv1_tok = warpgroup_mma(p1_bf16, vb, acc1, is_async=True)
             acc0, _, acc1, _ = warpgroup_mma_wait(num_outstanding=0, deps=(pv0_tok, p0_bf16, pv1_tok, p1_bf16))
+            gl.thread_barrier()
             mbarrier.arrive(empty_bars.index(buf))
 
     om = m0 + gl.arange(0, BM, layout=gl.SliceLayout(1, mma_o))
@@ -4535,7 +4539,7 @@ def _ws_consumer_gqa4_tma_xpipe(
 
 @gluon.jit
 def _ws_fwd_gqa4_tma_xpipe(
-    Q, K_DESC, V_DESC, R, PB, SINK, DS, KVLO, OUT, LSE,
+    Q, K_DESC, V_DESC, P_DESC, R, SINK, DS, KVLO, OUT, LSE,
     sqn, sqh, srn, srh, ssn, N, sm_scale,
     H: gl.constexpr, GQA: gl.constexpr, HD: gl.constexpr, DR: gl.constexpr,
     REL: gl.constexpr, WINDOW: gl.constexpr, IS_SLIDING: gl.constexpr,
@@ -4560,7 +4564,7 @@ def _ws_fwd_gqa4_tma_xpipe(
     r1_smem = gl.allocate_shared_memory(gl.bfloat16, [2, BM, DR], gl.NVMMASharedLayout(32, 16))
     k_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, BN, 1, HD], K_DESC.layout)
     v_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, BN, 1, HD], V_DESC.layout)
-    pw_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, LAGW, DR], gl.NVMMASharedLayout(32, 16))
+    pw_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, LAGW, DR], P_DESC.layout)
     t0_smem = gl.allocate_shared_memory(gl.float32, [BM, LAGW], st_l)
     t1_smem = gl.allocate_shared_memory(gl.float32, [BM, LAGW], st_l)
     full_bars = gl.allocate_shared_memory(gl.int64, [NST, 1], mbarrier.MBarrierLayout())
@@ -4585,7 +4589,7 @@ def _ws_fwd_gqa4_tma_xpipe(
     fence_async_shared()
     gl.thread_barrier()
 
-    p_args = (K_DESC, V_DESC, PB, k_smem, v_smem, pw_smem, full_bars, empty_bars, cfg_rel, lo, hi, m0, pid_kv)
+    p_args = (K_DESC, V_DESC, P_DESC, k_smem, v_smem, pw_smem, full_bars, empty_bars, cfg_rel, lo, hi, m0, pid_kv)
     c0_args = (SINK, DS, OUT, LSE, q0_smem, r0_smem, k_smem, v_smem, pw_smem, t0_smem, full_bars, empty_bars,
                cfg_h, cfg_flags, cfg_rel, cfg_win, cfg_wg0, lo, hi, sqn, sqh, ssn, N, sm_scale)
     c1_args = (SINK, DS, OUT, LSE, q1_smem, r1_smem, k_smem, v_smem, pw_smem, t1_smem, full_bars, empty_bars,
@@ -4697,6 +4701,7 @@ def _ws_consumer_gqa3_1h_tma_xpipe(
                 gl.thread_barrier()
             else:
                 acc = warpgroup_mma(p_bf16, vb, acc)
+                gl.thread_barrier()
             mbarrier.arrive(empty_bars.index(buf))
         else:
             mbarrier.wait(full_bars.index(buf), (step // NST) & 1, deps=(k_smem, v_smem, pw_smem))
@@ -4722,6 +4727,7 @@ def _ws_consumer_gqa3_1h_tma_xpipe(
                 qk = gl.where((on_f[None, :] >= lm_f[:, None]) & (on_f[None, :] <= gl.where(om_f < N, om_f, -1)[:, None]), qk, -float("inf"))
             p_f, acc, m_i, l_i = _softmax_prep(qk, acc, m_i, l_i, HD, NW, USE_EXP2)
             acc = warpgroup_mma(p_f, vb, acc)
+            gl.thread_barrier()
             mbarrier.arrive(empty_bars.index(buf))
 
     m0_e = gl.program_id(0) * BM
@@ -4736,7 +4742,7 @@ def _ws_consumer_gqa3_1h_tma_xpipe(
 
 @gluon.jit
 def _ws_fwd_gqa3_3wg_tma_xpipe(
-    Q, K_DESC, V_DESC, R, PB, SINK, DS, KVLO, OUT, LSE,
+    Q, K_DESC, V_DESC, P_DESC, R, SINK, DS, KVLO, OUT, LSE,
     sqn, sqh, srn, srh, ssn, N, sm_scale,
     H: gl.constexpr, GQA: gl.constexpr, HD: gl.constexpr, DR: gl.constexpr,
     REL: gl.constexpr, WINDOW: gl.constexpr, IS_SLIDING: gl.constexpr,
@@ -4763,7 +4769,7 @@ def _ws_fwd_gqa3_3wg_tma_xpipe(
     r2_smem = gl.allocate_shared_memory(gl.bfloat16, [BM, DR], gl.NVMMASharedLayout(32, 16))
     k_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, BN, 1, HD], K_DESC.layout)
     v_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, BN, 1, HD], V_DESC.layout)
-    pw_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, LAGW, DR], gl.NVMMASharedLayout(32, 16))
+    pw_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, LAGW, DR], P_DESC.layout)
     t0_smem = gl.allocate_shared_memory(gl.float32, [BM, LAGW], st_l)
     t1_smem = gl.allocate_shared_memory(gl.float32, [BM, LAGW], st_l)
     t2_smem = gl.allocate_shared_memory(gl.float32, [BM, LAGW], st_l)
@@ -4791,7 +4797,7 @@ def _ws_fwd_gqa3_3wg_tma_xpipe(
     fence_async_shared()
     gl.thread_barrier()
 
-    p_args = (K_DESC, V_DESC, PB, k_smem, v_smem, pw_smem, full_bars, empty_bars, cfg_rel, lo, hi, m0, pid_kv)
+    p_args = (K_DESC, V_DESC, P_DESC, k_smem, v_smem, pw_smem, full_bars, empty_bars, cfg_rel, lo, hi, m0, pid_kv)
     c0_args = (SINK, DS, OUT, LSE, q0_smem, r0_smem, k_smem, v_smem, pw_smem, t0_smem, full_bars, empty_bars,
                cfg_h, cfg_flags, cfg_rel, cfg_win, cfg_wg0, lo, hi, sqn, sqh, ssn, N, sm_scale)
     c1_args = (SINK, DS, OUT, LSE, q1_smem, r1_smem, k_smem, v_smem, pw_smem, t1_smem, full_bars, empty_bars,
@@ -4813,37 +4819,29 @@ def _ws_fwd_gqa3_3wg_tma_xpipe(
 
 @gluon.jit
 def _ws_producer_pair_s256_tma(
-    K_DESC, V_DESC, PB, k_smem, v_smem, pw_smem, full_bars, empty_bars,
+    K_DESC, V_DESC, P_DESC, k_smem, v_smem, pw_smem, full_bars, empty_bars,
     cfg_rel, lo_all, hi_all, m0, pid_kv,
 ):
-    NW: gl.constexpr = 4
     NST: gl.constexpr = k_smem.shape[0]
     BN: gl.constexpr = k_smem.shape[1]
     HD: gl.constexpr = k_smem.shape[3]
-    gl.static_assert(k_smem.shape[2] == 1 and BN == 64 and HD == 64)
+    PW_ROWS: gl.constexpr = pw_smem.shape[1]
+    gl.static_assert(k_smem.shape[2] == 1 and BN == 64 and HD == 64 and PW_ROWS == 256)
     DR: gl.constexpr = pw_smem.shape[2]
     REL: gl.constexpr = cfg_rel.shape[0] * 64
-    KP_BYTES: gl.constexpr = 2 * BN * HD * 2
-
-    r_l: gl.constexpr = gl.BlockedLayout([1, 8], [8, 4], [NW, 1], [1, 0])
-    ro = gl.arange(0, BN, layout=gl.SliceLayout(1, r_l))[:, None]
-    rc = gl.arange(0, DR, layout=gl.SliceLayout(0, r_l))[None, :]
+    KVP_BYTES: gl.constexpr = 2 * (2 * BN * HD + PW_ROWS * DR)
 
     n_steps = gl.cdiv(hi_all - lo_all, BN)
     for step in range(0, n_steps):
         n0 = lo_all + step * BN
         buf = step % NST
         if step >= NST:
-            mbarrier.wait(empty_bars.index(buf), ((step - NST) // NST) & 1)
+            mbarrier.wait(empty_bars.index(buf), ((step - NST) // NST) & 1, deps=(k_smem, v_smem, pw_smem))
         bar = full_bars.index(buf)
-        mbarrier.expect(bar, KP_BYTES)
+        mbarrier.expect(bar, KVP_BYTES)
         tma.async_copy_global_to_shared(K_DESC, [n0, pid_kv, 0], bar, k_smem.index(buf))
         tma.async_copy_global_to_shared(V_DESC, [n0, pid_kv, 0], bar, v_smem.index(buf))
-        pwb = pw_smem.index(buf)
-        for c in gl.static_range(3):
-            lag_c = m0 + (2 - c) * BN - n0 - ro
-            cp.async_copy_global_to_shared(pwb.slice(c * BN, BN, dim=0), PB + (lag_c * DR + rc), mask=(lag_c >= 0) & (lag_c < REL))
-        cp.mbarrier_arrive(bar, increment_count=False)
+        tma.async_copy_global_to_shared(P_DESC, [REL - 1 - (m0 - n0 + 2 * BN), 0], bar, pw_smem.index(buf))
 
 
 @gluon.jit
@@ -4851,7 +4849,7 @@ def _ws_consumer_pair_s256_tma(
     SINK, DS, OUT, LSE,
     q_wg, r_wg, k_smem, v_smem, pw_smem, t_wg, full_bars, empty_bars,
     cfg_h, cfg_flags, cfg_rel, cfg_win, cfg_wg,
-    lo_all, hi_all, lo_wg, sqn, sqh, ssn, N, sm_scale, inv_scale,
+    lo_all, hi_all, lo_wg, sqn, sqh, ssn, N,
 ):
     NW: gl.constexpr = 4
     BM: gl.constexpr = q_wg.shape[1]
@@ -4887,8 +4885,8 @@ def _ws_consumer_pair_s256_tma(
     h_init = gl.program_id(1) * GQA
     offs_m0 = m0_init + gl.arange(0, BM, layout=row_s)
     mask_m0 = offs_m0 < N
-    ds_m = gl.load(DS + offs_m0, mask=mask_m0, other=N)
-    lo_m = gl.maximum(ds_m, offs_m0 - (WINDOW - 1)) if IS_SLIDING else ds_m
+    ds_m0 = gl.load(DS + offs_m0, mask=mask_m0, other=N)
+    lo_m = gl.maximum(ds_m0, offs_m0 - (WINDOW - 1)) if IS_SLIDING else ds_m0
     lo_max = gl.max(lo_m, 0)
     hi_lim = gl.where(m0_init + BM <= N, m0_init - BN, -BN - 1)
     hi_wg = gl.where(m0_init < N, gl.minimum(N, m0_init + BM), -1)
@@ -4920,20 +4918,21 @@ def _ws_consumer_pair_s256_tma(
 
             acc0, m0_i, l0_i = _ws_head_pass_s192_1ptr(
                 q_wg.index(0), r_wg.index(0), kb, vb, pwb, t_wg, acc0, m0_i, l0_i, lo_m, m0_cur, N,
-                n0, sm_scale, inv_scale, has_bias, need_mask, PW_OFF, BM, BN, HD, LAGW, NW, SCALE_EIGHTH, USE_EXP2,
+                n0, 0.125, 8.0, has_bias, need_mask, PW_OFF, BM, BN, HD, LAGW, NW, SCALE_EIGHTH, USE_EXP2,
             )
             if has_bias:
                 gl.thread_barrier()
             acc1, m1_i, l1_i = _ws_head_pass_s192_1ptr(
                 q_wg.index(1), r_wg.index(1), kb, vb, pwb, t_wg, acc1, m1_i, l1_i, lo_m, m0_cur, N,
-                n0, sm_scale, inv_scale, has_bias, need_mask, PW_OFF, BM, BN, HD, LAGW, NW, SCALE_EIGHTH, USE_EXP2,
+                n0, 0.125, 8.0, has_bias, need_mask, PW_OFF, BM, BN, HD, LAGW, NW, SCALE_EIGHTH, USE_EXP2,
             )
             if has_bias:
                 gl.thread_barrier()
             acc2, m2_i, l2_i = _ws_head_pass_s192_1ptr(
                 q_wg.index(2), r_wg.index(2), kb, vb, pwb, t_wg, acc2, m2_i, l2_i, lo_m, m0_cur, N,
-                n0, sm_scale, inv_scale, has_bias, need_mask, PW_OFF, BM, BN, HD, LAGW, NW, SCALE_EIGHTH, USE_EXP2,
+                n0, 0.125, 8.0, has_bias, need_mask, PW_OFF, BM, BN, HD, LAGW, NW, SCALE_EIGHTH, USE_EXP2,
             )
+            gl.thread_barrier()
         mbarrier.arrive(empty_bars.index(buf))
 
     m0_end = (2 * gl.program_id(0) + WG_ID) * BM
@@ -4959,7 +4958,7 @@ def _ws_consumer_pair_s256_tma(
 
 @gluon.jit
 def _ws_fwd_gqa3_pair_tma_s192(
-    Q, K_DESC, V_DESC, R, PB, SINK, DS, KVLO, OUT, LSE,
+    Q, K_DESC, V_DESC, P_DESC, R, SINK, DS, KVLO, OUT, LSE,
     sqn, sqh, srn, srh, ssn, N, sm_scale, inv_scale,
     H: gl.constexpr, GQA: gl.constexpr, HD: gl.constexpr, DR: gl.constexpr,
     REL: gl.constexpr, WINDOW: gl.constexpr, IS_SLIDING: gl.constexpr,
@@ -4991,7 +4990,7 @@ def _ws_fwd_gqa3_pair_tma_s192(
     r1_smem = gl.allocate_shared_memory(gl.bfloat16, [3, BM, DR], gl.NVMMASharedLayout(32, 16))
     k_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, BN, 1, HD], K_DESC.layout)
     v_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, BN, 1, HD], V_DESC.layout)
-    pw_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, 256, DR], gl.NVMMASharedLayout(32, 16))
+    pw_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, 256, DR], P_DESC.layout)
     t0_smem = gl.allocate_shared_memory(gl.float32, [BM, LAGW], st_l)
     t1_smem = gl.allocate_shared_memory(gl.float32, [BM, LAGW], st_l)
     full_bars = gl.allocate_shared_memory(gl.int64, [NST, 1], mbarrier.MBarrierLayout())
@@ -5016,11 +5015,11 @@ def _ws_fwd_gqa3_pair_tma_s192(
     fence_async_shared()
     gl.thread_barrier()
 
-    p_args = (K_DESC, V_DESC, PB, k_smem, v_smem, pw_smem, full_bars, empty_bars, cfg_rel, lo_all, hi_all, m0, pid_kv)
+    p_args = (K_DESC, V_DESC, P_DESC, k_smem, v_smem, pw_smem, full_bars, empty_bars, cfg_rel, lo_all, hi_all, m0, pid_kv)
     c0_args = (SINK, DS, OUT, LSE, q0_smem, r0_smem, k_smem, v_smem, pw_smem, t0_smem, full_bars, empty_bars,
-               cfg_h, cfg_flags, cfg_rel, cfg_win, cfg_wg0, lo_all, hi_all, lo0, sqn, sqh, ssn, N, sm_scale, inv_scale)
+               cfg_h, cfg_flags, cfg_rel, cfg_win, cfg_wg0, lo_all, hi_all, lo0, sqn, sqh, ssn, N)
     c1_args = (SINK, DS, OUT, LSE, q1_smem, r1_smem, k_smem, v_smem, pw_smem, t1_smem, full_bars, empty_bars,
-               cfg_h, cfg_flags, cfg_rel, cfg_win, cfg_wg1, lo_all, hi_all, lo1, sqn, sqh, ssn, N, sm_scale, inv_scale)
+               cfg_h, cfg_flags, cfg_rel, cfg_win, cfg_wg1, lo_all, hi_all, lo1, sqn, sqh, ssn, N)
     gl.warp_specialize(
         [(_ws_producer_pair_s256_tma, p_args),
          (_ws_consumer_pair_s256_tma, c0_args),
@@ -5035,21 +5034,14 @@ def _ws_fwd_gqa3_pair_tma_s192(
 
 @gluon.jit
 def _issue_kv_pw_tma_nkh(
-    K_DESC, V_DESC, PB, k_slot, v_slot, pw_slot, bar, pid_kv, m0, n_pos,
-    REL: gl.constexpr, BN: gl.constexpr, HD: gl.constexpr, DR: gl.constexpr,
+    K_DESC, V_DESC, P_DESC, k_slot, v_slot, pw_slot, bar, pid_kv, m0, n_pos,
+    REL: gl.constexpr, BN: gl.constexpr, LAGW: gl.constexpr, HD: gl.constexpr, DR: gl.constexpr,
 ):
-    KP_BYTES: gl.constexpr = 2 * BN * HD * 2
-    r_l: gl.constexpr = gl.BlockedLayout([1, 8], [8, 4], [4, 1], [1, 0])
-    ro = gl.arange(0, BN, layout=gl.SliceLayout(1, r_l))[:, None]
-    rc = gl.arange(0, DR, layout=gl.SliceLayout(0, r_l))[None, :]
-    mbarrier.expect(bar, KP_BYTES)
+    KVP_BYTES: gl.constexpr = 2 * (2 * BN * HD + LAGW * DR)
+    mbarrier.expect(bar, KVP_BYTES)
     tma.async_copy_global_to_shared(K_DESC, [n_pos, pid_kv, 0], bar, k_slot)
     tma.async_copy_global_to_shared(V_DESC, [n_pos, pid_kv, 0], bar, v_slot)
-    lag0 = m0 + BN - n_pos - ro
-    cp.async_copy_global_to_shared(pw_slot.slice(0, BN, dim=0), PB + (lag0 * DR + rc), mask=(lag0 >= 0) & (lag0 < REL))
-    lag1 = lag0 - BN
-    cp.async_copy_global_to_shared(pw_slot.slice(BN, BN, dim=0), PB + (lag1 * DR + rc), mask=(lag1 >= 0) & (lag1 < REL))
-    cp.mbarrier_arrive(bar, increment_count=False)
+    tma.async_copy_global_to_shared(P_DESC, [REL - 1 - (m0 - n_pos + BN), 0], bar, pw_slot)
 
 
 @gluon.jit
@@ -5088,7 +5080,7 @@ def _hp2_tma_head_step(
 
 @gluon.jit
 def _fwd_2cta_hp2_tma_xpipe(
-    Q, K_DESC, V_DESC, R, PB, SINK, DS, KVLO, OUT, LSE,
+    Q, K_DESC, V_DESC, P_DESC, R, SINK, DS, KVLO, OUT, LSE,
     sqn, sqh, srn, srh, ssn, N, sm_scale,
     H: gl.constexpr, GQA: gl.constexpr, HD: gl.constexpr, DR: gl.constexpr,
     REL: gl.constexpr, WINDOW: gl.constexpr, IS_SLIDING: gl.constexpr,
@@ -5126,7 +5118,7 @@ def _fwd_2cta_hp2_tma_xpipe(
     r_smem = gl.allocate_shared_memory(gl.bfloat16, [2, BM, DR], gl.NVMMASharedLayout(32, 16))
     k_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, BN, 1, HD], K_DESC.layout)
     v_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, BN, 1, HD], V_DESC.layout)
-    pw_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, LAGW, DR], gl.NVMMASharedLayout(32, 16))
+    pw_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, LAGW, DR], P_DESC.layout)
     t_smem = gl.allocate_shared_memory(gl.float32, [BM, LAGW], st_l)
     bars = gl.allocate_shared_memory(gl.int64, [NST, 1], mbarrier.MBarrierLayout())
 
@@ -5159,7 +5151,7 @@ def _fwd_2cta_hp2_tma_xpipe(
     n_steps = gl.cdiv(hi - lo, BN)
     for s in gl.static_range(NST):
         if s < n_steps:
-            _issue_kv_pw_tma_nkh(K_DESC, V_DESC, PB, k_smem.index(s), v_smem.index(s), pw_smem.index(s), bars.index(s), pid_kv, m0, lo + s * BN, REL, BN, HD, DR)
+            _issue_kv_pw_tma_nkh(K_DESC, V_DESC, P_DESC, k_smem.index(s), v_smem.index(s), pw_smem.index(s), bars.index(s), pid_kv, m0, lo + s * BN, REL, BN, LAGW, HD, DR)
 
     if ALL_BAND and n_steps > 0:
         mbarrier.wait(bars.index(0), 0, deps=(k_smem, v_smem, pw_smem))
@@ -5239,7 +5231,7 @@ def _fwd_2cta_hp2_tma_xpipe(
         gl.thread_barrier()
         next_pf = step + NST
         if next_pf < n_steps:
-            _issue_kv_pw_tma_nkh(K_DESC, V_DESC, PB, k_smem.index(buf), v_smem.index(buf), pw_smem.index(buf), bars.index(buf), pid_kv, m0, lo + next_pf * BN, REL, BN, HD, DR)
+            _issue_kv_pw_tma_nkh(K_DESC, V_DESC, P_DESC, k_smem.index(buf), v_smem.index(buf), pw_smem.index(buf), bars.index(buf), pid_kv, m0, lo + next_pf * BN, REL, BN, LAGW, HD, DR)
 
     for s in gl.static_range(NST):
         mbarrier.invalidate(bars.index(s))
@@ -5264,21 +5256,20 @@ def launch_ws_gqa4_tma_xpipe(
     N, H, HD = q.shape
     KV, DR = k.shape[1], r.shape[-1]
     if (
-        not can_use_tma_kv(k, v)
+        not can_use_tma_kv(k, v, rel_ext=rel_ext, min_rel=128, dr=DR)
         or HD != 64
         or H // KV != 4
-        or rel_ext < 64
         or rel_ext % 64 != 0
         or (is_sliding and (window < 64 or window % 64 != 0))
     ):
         return launch_ws_gqa4_xpipe(q, k, v, r, pb, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, need_lse=need_lse, use_exp2=use_exp2, nst=nst)
     BM, BN, NST = 64, 64, nst
-    k_desc, v_desc = _make_kv_tma_descs(k, v)
+    k_desc, v_desc, p_desc = _make_kvp_tma_descs(k, v, pb, pw_rows=128)
     out = torch.empty_like(q)
     lse = torch.empty((N, H), dtype=torch.float32, device=q.device) if need_lse else None
     lse_arg = lse if need_lse else sinks_f
     _ws_fwd_gqa4_tma_xpipe[(triton.cdiv(N, BM), KV)](
-        q, k_desc, v_desc, r, pb, sinks_f, doc_start, kv_lo, out, lse_arg,
+        q, k_desc, v_desc, p_desc, r, sinks_f, doc_start, kv_lo, out, lse_arg,
         q.stride(0), q.stride(1), r.stride(0), r.stride(1), sinks_f.stride(0),
         N, HD ** -0.5,
         H=H, GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding,
@@ -5294,21 +5285,20 @@ def launch_ws_gqa3_3wg_tma_xpipe(
     N, H, HD = q.shape
     KV, DR = k.shape[1], r.shape[-1]
     if (
-        not can_use_tma_kv(k, v)
+        not can_use_tma_kv(k, v, rel_ext=rel_ext, min_rel=128, dr=DR)
         or HD != 64
         or H // KV != 3
-        or rel_ext < 64
         or rel_ext % 64 != 0
         or (is_sliding and (window < 64 or window % 64 != 0))
     ):
         return launch_ws_gqa3_3wg_xpipe(q, k, v, r, pb, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, need_lse=need_lse, use_exp2=use_exp2, nst=nst)
     BM, BN, NST = 64, 64, nst
-    k_desc, v_desc = _make_kv_tma_descs(k, v)
+    k_desc, v_desc, p_desc = _make_kvp_tma_descs(k, v, pb, pw_rows=128)
     out = torch.empty_like(q)
     lse = torch.empty((N, H), dtype=torch.float32, device=q.device) if need_lse else None
     lse_arg = lse if need_lse else sinks_f
     _ws_fwd_gqa3_3wg_tma_xpipe[(triton.cdiv(N, BM), KV)](
-        q, k_desc, v_desc, r, pb, sinks_f, doc_start, kv_lo, out, lse_arg,
+        q, k_desc, v_desc, p_desc, r, sinks_f, doc_start, kv_lo, out, lse_arg,
         q.stride(0), q.stride(1), r.stride(0), r.stride(1), sinks_f.stride(0),
         N, HD ** -0.5,
         H=H, GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding,
@@ -5324,16 +5314,15 @@ def launch_ws_gqa3_pair_tma_s192(
     N, H, HD = q.shape
     KV, DR = k.shape[1], r.shape[-1]
     if (
-        not can_use_tma_kv(k, v)
+        not can_use_tma_kv(k, v, rel_ext=rel_ext, min_rel=256, dr=DR)
         or HD != 64
         or H // KV != 3
-        or rel_ext < 64
         or rel_ext % 64 != 0
         or (is_sliding and (window < 64 or window % 64 != 0))
     ):
         return launch_ws_gqa3_pair_s192(q, k, v, r, pb, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, need_lse=need_lse, use_exp2=use_exp2)
     BM, BN, NST = 64, 64, nst
-    k_desc, v_desc = _make_kv_tma_descs(k, v)
+    k_desc, v_desc, p_desc = _make_kvp_tma_descs(k, v, pb, pw_rows=256)
     out = torch.empty_like(q)
     lse = torch.empty((N, H), dtype=torch.float32, device=q.device) if need_lse else None
     lse_arg = lse if need_lse else sinks_f
@@ -5341,7 +5330,7 @@ def launch_ws_gqa3_pair_tma_s192(
     inv_scale = HD ** 0.5
     q_contig = (q.stride(1) == HD) and (q.stride(0) == H * HD)
     _ws_fwd_gqa3_pair_tma_s192[(triton.cdiv(N, 2 * BM), KV)](
-        q, k_desc, v_desc, r, pb, sinks_f, doc_start, kv_lo, out, lse_arg,
+        q, k_desc, v_desc, p_desc, r, sinks_f, doc_start, kv_lo, out, lse_arg,
         q.stride(0), q.stride(1), r.stride(0), r.stride(1), sinks_f.stride(0),
         N, sm_scale, inv_scale,
         H=H, GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding,
@@ -5358,15 +5347,21 @@ def launch_2cta_hp2_tma_xpipe(
 ):
     N, H, HD = q.shape
     KV, DR = k.shape[1], r.shape[-1]
-    if not can_use_tma_kv(k, v) or HD != 64 or (H // KV) % 2 != 0:
+    if (
+        not can_use_tma_kv(k, v, rel_ext=rel_ext, min_rel=128, dr=DR)
+        or HD != 64
+        or (H // KV) % 2 != 0
+        or rel_ext % 64 != 0
+        or (is_sliding and (window < 64 or window % 64 != 0))
+    ):
         return launch_2cta_hp2_xpipe(q, k, v, r, pb, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, need_lse=need_lse, use_exp2=use_exp2)
     BM, BN, NW, NST = 64, 64, 4, nst
-    k_desc, v_desc = _make_kv_tma_descs(k, v)
+    k_desc, v_desc, p_desc = _make_kvp_tma_descs(k, v, pb, pw_rows=128)
     out = torch.empty_like(q)
     lse = torch.empty((N, H), dtype=torch.float32, device=q.device) if need_lse else None
     lse_arg = lse if need_lse else sinks_f
     _fwd_2cta_hp2_tma_xpipe[(triton.cdiv(N, BM), H // 2)](
-        q, k_desc, v_desc, r, pb, sinks_f, doc_start, kv_lo, out, lse_arg,
+        q, k_desc, v_desc, p_desc, r, sinks_f, doc_start, kv_lo, out, lse_arg,
         q.stride(0), q.stride(1), r.stride(0), r.stride(1), sinks_f.stride(0),
         N, HD ** -0.5,
         H=H, GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding,
@@ -5492,16 +5487,18 @@ def band_fwd_a1(
 ):
     """Unified 11-arg (+ optional `block_bounds_fn`, `need_lse`) A1 forward entrypoint."""
     N, H, HD = q.shape
-    KV = k.shape[1]
+    KV, DR = k.shape[1], r.shape[-1]
     kv_lo, _ = block_bounds_fn(doc_start, doc_end, N, is_sliding, window, 64, 64)
     pb = P if P.dtype == torch.bfloat16 and P.is_contiguous() else P.to(torch.bfloat16).contiguous()
-    key = (N >= 16384, bool(is_sliding), int(window), int(rel_ext), H, KV, HD, can_use_tma_kv(k, v))
+    tma_ok = can_use_tma_kv(k, v, rel_ext=rel_ext, min_rel=128, dr=DR)
+    key = (N >= 16384, bool(is_sliding), int(window), int(rel_ext), H, KV, HD, tma_ok)
     runner = _SR08_PICK.get(key)
     if runner is None:
         cands = get_variant_runners(H // KV)
         if len(cands) == 1:
             runner = cands[0][1]
         else:
+            det_reps = max(0, int(os.environ.get("SR08_DET_REPS", "32")))
             with torch.no_grad():
                 ref_fn = cands[-1][1]  # sr08_w4_3cta_e2 / sr08_w4_hp1
                 o_ref, l_ref = ref_fn(q, k, v, r, pb, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, True)
@@ -5511,11 +5508,27 @@ def band_fwd_a1(
                         o_c, l_c = fn(q, k, v, r, pb, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, True)
                         ro, mo = _rel_err(o_c, o_ref)
                         rl, ml = _rel_err(l_c, l_ref)
-                        if max(ro, rl) <= 1e-2 and max(mo, ml) <= 5e-2:
-                            ms = _time_ms(
-                                lambda f=fn: f(q, k, v, r, pb, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, True)
-                            )
-                            timed.append((ms, vname, fn))
+                        if max(ro, rl) > 1e-2 or max(mo, ml) > 5e-2:
+                            continue
+                        o_nl, l_nl = fn(q, k, v, r, pb, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, False)
+                        if l_nl is not None or not torch.equal(o_nl, o_c):
+                            if not torch.distributed.is_initialized() or torch.distributed.get_rank() == 0:
+                                print(f"[sr08 a1_fwd] reject {vname}: nolse mismatch", flush=True)
+                            continue
+                        det_bad = 0
+                        for _ in range(det_reps):
+                            o_r, l_r = fn(q, k, v, r, pb, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, True)
+                            if not torch.equal(o_r, o_c) or not torch.equal(l_r, l_c):
+                                det_bad += 1
+                                break
+                        if det_bad > 0:
+                            if not torch.distributed.is_initialized() or torch.distributed.get_rank() == 0:
+                                print(f"[sr08 a1_fwd] reject {vname}: non-deterministic ({det_bad}/{det_reps})", flush=True)
+                            continue
+                        ms = _time_ms(
+                            lambda f=fn: f(q, k, v, r, pb, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, True)
+                        )
+                        timed.append((ms, vname, fn))
                     except Exception as exc:
                         if not torch.distributed.is_initialized() or torch.distributed.get_rank() == 0:
                             print(f"[sr08 a1_fwd] skip {vname}: {type(exc).__name__}: {exc}", flush=True)
@@ -5525,6 +5538,6 @@ def band_fwd_a1(
                     tag = "slide" if is_sliding else "full"
                     detail = " ".join(f"{n}={m:.3f}ms" for m, n, _ in timed)
                     win_name = timed[0][1] if timed else cands[-1][0]
-                    print(f"[sr08 a1_fwd] {tag}/{window} N={N} H={H}/{KV}: -> {win_name} ({detail})", flush=True)
+                    print(f"[sr08 a1_fwd] {tag}/{window} N={N} H={H}/{KV} det={det_reps}: -> {win_name} ({detail})", flush=True)
         _SR08_PICK[key] = runner
     return runner(q, k, v, r, pb, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, need_lse)

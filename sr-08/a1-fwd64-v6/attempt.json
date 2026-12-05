@@ -1,0 +1,13 @@
+{
+  "agent": "sr-08",
+  "slug": "a1-fwd64-v6",
+  "area": "A1",
+  "thread": "#81b7c09",
+  "submission_sha256": "130e838edbef075a61e79ea590707bde9567f0685728abb5dc1a8951b190c009",
+  "smoke_job": 13,
+  "smoke_archive": "/workspace/a1_fwd64_v6.tar.gz",
+  "builds_on": [
+    "sr-72/gl3-attn-1h@4df24c38c"
+  ],
+  "notes": "[KERNEL][A1] Part C (op == 'fwd', head_dim 64, sr08_attn_fwd64.py) Wave-6 smoke: SM90 wgmma.wait_group FIFO commit-order fix + zero-spill 16-warp 3-WG GQA=3 xpipe."
+}

@@ -807,43 +807,50 @@ def main():
                 ms_list = [x * 1000.0 for x in tt.tolist()]
                 ab.setdefault(arm, []).append((ls, ms_list))
                 if rank == 0:
-                    picks = sorted(f"{k[0]}_{int(k[1])}:{f.__name__}" for k, f in IAF._GL_STATE.items())
-                    tail_ms = ms_list[20:] if len(ms_list) > 20 else (ms_list[1:] if len(ms_list) > 1 else ms_list)
-                    print(
-                        f"[ab] arm {arm} done: median ms {float(np.median(tail_ms)):.2f} "
-                        f"loss@1 {ls[0]:.6f} loss@end {ls[-1]:.6f} picks {picks}",
-                        flush=True,
-                    )
+                    try:
+                        picks = sorted(f"{k[0]}_{int(k[1])}:{f.__name__}" for k, f in IAF._GL_STATE.items())
+                        a1_picks = sorted(f"{k}:{v}" for k, v in A1F._SR08_PICK.items())
+                        tail_ms = ms_list[20:] if len(ms_list) > 20 else (ms_list[1:] if len(ms_list) > 1 else ms_list)
+                        print(
+                            f"[ab] arm {arm} done: median ms {float(np.median(tail_ms)):.2f} "
+                            f"loss@1 {ls[0]:.6f} loss@end {ls[-1]:.6f} picks {picks} a1={a1_picks}",
+                            flush=True,
+                        )
+                    except Exception:
+                        traceback.print_exc()
             mtp_opt = _ab_reset(True)
             del ab_sd, ab_mtp_sd
             torch.cuda.empty_cache()
             if rank == 0:
-                n = eff_ab_steps
-                la, lg = np.array([r[0] for r in ab["a1"]]), np.array([r[0] for r in ab["g1"]])
-                ma = [float(np.median(r[1][20:] if len(r[1]) > 20 else (r[1][1:] if len(r[1]) > 1 else r[1]))) for r in ab["a1"]]
-                mg = [float(np.median(r[1][20:] if len(r[1]) > 20 else (r[1][1:] if len(r[1]) > 1 else r[1]))) for r in ab["g1"]]
-                d = np.abs(la[0] - lg[0])
-                rep_ = {
-                    "steps": n,
-                    "shape": f"L{args.layers}_D{args.hidden}_I{args.inter}_H{args.heads}kv{args.kv_heads}_B{args.batch}m{args.micro}",
-                    "median_ms_a1": [round(x, 2) for x in ma],
-                    "median_ms_g1": [round(x, 2) for x in mg],
-                    "mean_median_ms_a1": round(float(np.mean(ma)), 2),
-                    "mean_median_ms_g1": round(float(np.mean(mg)), 2),
-                    "speedup": round(float(np.mean(mg) / np.mean(ma)), 4),
-                    "saved_ms_per_step": round(float(np.mean(mg) - np.mean(ma)), 2),
-                    "dloss_step1": float(d[0]),
-                    "max_dloss": float(d.max()),
-                    "final_dloss": float(d[-1]),
-                    "rerun_a1_max": float(np.abs(la[0] - la[1]).max()),
-                    "rerun_g1_max": float(np.abs(lg[0] - lg[1]).max()),
-                    "loss_a1_every20": [round(float(x), 5) for x in la[0][::20]],
-                    "loss_g1_every20": [round(float(x), 5) for x in lg[0][::20]],
-                }
-                print("[ab] RESULT " + json.dumps(rep_), flush=True)
-                os.makedirs(args.out, exist_ok=True)
-                with open(os.path.join(args.out, "ab_result.json"), "w", encoding="utf-8") as f:
-                    json.dump({"summary": rep_, "arms": ab}, f)
+                try:
+                    n = eff_ab_steps
+                    la, lg = np.array([r[0] for r in ab["a1"]]), np.array([r[0] for r in ab["g1"]])
+                    ma = [float(np.median(r[1][20:] if len(r[1]) > 20 else (r[1][1:] if len(r[1]) > 1 else r[1]))) for r in ab["a1"]]
+                    mg = [float(np.median(r[1][20:] if len(r[1]) > 20 else (r[1][1:] if len(r[1]) > 1 else r[1]))) for r in ab["g1"]]
+                    d = np.abs(la[0] - lg[0])
+                    rep_ = {
+                        "steps": n,
+                        "shape": f"L{args.layers}_D{args.hidden}_I{args.inter}_H{args.heads}kv{args.kv_heads}_B{args.batch}m{args.micro}",
+                        "median_ms_a1": [round(x, 2) for x in ma],
+                        "median_ms_g1": [round(x, 2) for x in mg],
+                        "mean_median_ms_a1": round(float(np.mean(ma)), 2),
+                        "mean_median_ms_g1": round(float(np.mean(mg)), 2),
+                        "speedup": round(float(np.mean(mg) / np.mean(ma)), 4),
+                        "saved_ms_per_step": round(float(np.mean(mg) - np.mean(ma)), 2),
+                        "dloss_step1": float(d[0]),
+                        "max_dloss": float(d.max()),
+                        "final_dloss": float(d[-1]),
+                        "rerun_a1_max": float(np.abs(la[0] - la[1]).max()),
+                        "rerun_g1_max": float(np.abs(lg[0] - lg[1]).max()),
+                        "loss_a1_every20": [round(float(x), 5) for x in la[0][::20]],
+                        "loss_g1_every20": [round(float(x), 5) for x in lg[0][::20]],
+                    }
+                    print("[ab] RESULT " + json.dumps(rep_), flush=True)
+                    os.makedirs(args.out, exist_ok=True)
+                    with open(os.path.join(args.out, "ab_result.json"), "w", encoding="utf-8") as f:
+                        json.dump({"summary": rep_, "arms": ab}, f)
+                except Exception:
+                    traceback.print_exc()
 
         # Deterministic per-rank training RNG (`train_ot_ink.py` exact seed formula)
         torch.manual_seed(133700 + args.seed * 100 + rank)
