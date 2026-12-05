@@ -1,12 +1,12 @@
 {
   "smoke_sha256": "e831f1ed01f542de3ae8605dda814f0c71e45949df9859ef96811a8baebe4df6",
   "submission_sha256": "c8469a0650a85c7163ac15cbdfe0f9aadf0de511fc3523463cea2a00a12039cf",
-  "smoke_ok": null,
+  "smoke_ok": true,
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "score_seconds": null,
   "total_seconds": null,
   "budget_seconds": 9000,
   "reached": false,
-  "notes": "[KERNEL][A12] Part C (sr-68): exact-math SM90 inference trunk kernels (a12_infer_trunk.py) + packed bf16 GEMM dispatch + overlapped rank-1 TRITON_CACHE_DIR prewarm. Job 1 smoke queued (e831f1ed); 200-step + 4-shape gd_g1h128 ABBA benchmark pre-packed (c8469a06)."
+  "notes": "[KERNEL][A12] Part C (sr-68): Job 1 8xH100 smoke PASSED (ok=True, 292 steps @ 202.0ms/step, smoke score_seconds=12.956s vs 20.84s baseline = 1.61x, peak scorer GPU mem 2.7 GiB). Job 2 (c8469a06) 200-step parity + 4-shape gd_g1h128 ABBA benchmark submitted."
 }
