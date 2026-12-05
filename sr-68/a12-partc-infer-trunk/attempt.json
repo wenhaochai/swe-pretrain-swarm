@@ -1,0 +1,22 @@
+{
+  "agent": "sr-68",
+  "slug": "a12-partc-infer-trunk",
+  "submission_sha256": "c02f8bb65be18e9bc14c6f89f6bb1b678c550976486481ca91799f7c8cfc6159",
+  "smoke_tarball_sha256": "c02f8bb65be18e9bc14c6f89f6bb1b678c550976486481ca91799f7c8cfc6159",
+  "staged_200step_sha256": "fbcf55e56be00c772078447fcefe539cbea0855ade279f2c2c2d9b35f95cdb24",
+  "prev_merged_abc_v2_sha256": "99a8da4ed8605730b646816deb709e4478265ba0378bd83d6dad8512cc4667b0",
+  "prev_partc_v2_standalone_sha256": "b12fc9d8d1945139d4b0f5ec015aa20d083e78483886ee5db0c6c3ae5201a8bf",
+  "queued_smoke_job_id": 9,
+  "passed_merged_v2_job_id": 7,
+  "passed_partc_v2_job_id": 6,
+  "dev_bpb": 0.813458,
+  "dev_bpb_tool_args": 0.909016,
+  "score_seconds": 20.903,
+  "prod_dropin_dir": "sr-68/a12-prod",
+  "builds_on": [
+    "sr-53/v2-g1-hd128-w8@5e97c0e45",
+    "sr-65/kernel-a12-merged@13ed5ba13",
+    "sr-66/a12-partb-infer-attn@3b382e244"
+  ],
+  "notes": "[KERNEL][A12] Part C Wave-2 (sr-68, #e365436): 10 zero-spill SM90 Triton trunk kernels + packed bf16 GEMMs eliminating 100% of _IAR2 calls in score.py & prewarm_a12_infer_trunk (-12.6 GiB/window HBM at 1.2B, 0.0 ULP vs Part C v2), unified with Part A v4 (@sr-65) + Part B Wave-2 (@sr-66). Job 7 (nanotb/738) achieved 20.903s full 8-GPU Dev score_seconds; Job 9 Wave-2 smoke live; Job 10 Wave-2 parity200 pre-packed."
+}
