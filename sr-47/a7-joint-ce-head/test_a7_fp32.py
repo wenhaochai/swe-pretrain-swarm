@@ -36,52 +36,68 @@ def _make_surface_rows(vocab: int, device: torch.device) -> torch.Tensor:
 
 
 def verify_sm90_nvrtc_offline(vocab: int = 32768) -> dict:
-    """Compiles `dense_ce_joint_bf16_inplace_kernel` via NVRTC (`compute_90`) on CPU/GPU and inspects PTX."""
+    """Compiles both `smem256` and `reg1024` SM90 CE kernels via NVRTC (`sm_90`) and verifies zero spills & IEEE div."""
     inc_dirs = CK._ensure_cuda_include_dirs()
     src, smem_elems = CK.build_ce_kernel_source(vocab, major=9)
-    ptx_bytes, mangled = torch.cuda._utils._nvrtc_compile(
-        src,
-        "dense_ce_joint_bf16_inplace_kernel",
-        compute_capability="90",
-        cuda_include_dirs=inc_dirs,
-        nvcc_options=["-lineinfo", "--use_fast_math"],
-    )
-    ptx_text = ptx_bytes.decode("utf-8", errors="replace") if isinstance(ptx_bytes, (bytes, bytearray)) else str(ptx_bytes)
-    has_ieee_div = ("div.rn." in ptx_text)
-    assert has_ieee_div, "Expected IEEE-754 div.rn.* from __fdiv_rn in PTX even under --use_fast_math!"
-    assert "dense_ce_joint_bf16_inplace_kernel" in mangled
+    src_reg = CK.build_ce_reg1024_source()
 
-    # Check direct sm_90 CUBIN assembly & register count if libnvrtc supports sm_90
-    cubin_size = 0
+    for kname, ksrc in (
+        ("dense_ce_joint_bf16_inplace_kernel", src),
+        ("dense_ce_reg1024_bf16_inplace_kernel", src_reg),
+    ):
+        ptx_bytes, mangled = torch.cuda._utils._nvrtc_compile(
+            ksrc,
+            kname,
+            compute_capability="90",
+            cuda_include_dirs=inc_dirs,
+            nvcc_options=["-lineinfo", "--use_fast_math"],
+        )
+        ptx_text = ptx_bytes.decode("utf-8", errors="replace") if isinstance(ptx_bytes, (bytes, bytearray)) else str(ptx_bytes)
+        assert "div.rn." in ptx_text, f"Expected IEEE-754 div.rn.* in {kname} PTX!"
+        assert kname in mangled
+
+    cubin_smem = 0
+    cubin_reg = 0
+    reg_log = ""
     sp = os.path.dirname(os.path.dirname(torch.__file__))
     nvrtc_so = os.path.join(sp, "nvidia", "cuda_nvrtc", "lib", "libnvrtc.so.12")
     if os.path.isfile(nvrtc_so):
         lib = ctypes.CDLL(nvrtc_so)
-        prog = ctypes.c_void_p()
-        c_src = src.encode("utf-8")
-        assert lib.nvrtcCreateProgram(ctypes.byref(prog), c_src, b"ce_joint.cu", 0, None, None) == 0
-        opts = [b"--gpu-architecture=sm_90", b"--use_fast_math", b"-lineinfo"] + [
-            f"-I{d}".encode("utf-8") for d in inc_dirs
-        ]
-        c_opts = (ctypes.c_char_p * len(opts))(*opts)
-        rc = lib.nvrtcCompileProgram(prog, len(opts), c_opts)
-        log_sz = ctypes.c_size_t()
-        lib.nvrtcGetProgramLogSize(prog, ctypes.byref(log_sz))
-        if rc != 0:
-            buf = ctypes.create_string_buffer(log_sz.value)
-            lib.nvrtcGetProgramLog(prog, buf)
-            raise RuntimeError(f"NVRTC sm_90 CUBIN compile failed:\n{buf.value.decode('utf-8', 'replace')}")
-        csz = ctypes.c_size_t()
-        lib.nvrtcGetCUBINSize(prog, ctypes.byref(csz))
-        cubin_size = int(csz.value)
-        lib.nvrtcDestroyProgram(ctypes.byref(prog))
+        for tag, ksrc in (("smem", src), ("reg1024", src_reg)):
+            prog = ctypes.c_void_p()
+            c_src = ksrc.encode("utf-8")
+            assert lib.nvrtcCreateProgram(ctypes.byref(prog), c_src, f"{tag}.cu".encode(), 0, None, None) == 0
+            opts = [b"--gpu-architecture=sm_90", b"--use_fast_math", b"-lineinfo", b"--ptxas-options=-v"] + [
+                f"-I{d}".encode("utf-8") for d in inc_dirs
+            ]
+            c_opts = (ctypes.c_char_p * len(opts))(*opts)
+            rc = lib.nvrtcCompileProgram(prog, len(opts), c_opts)
+            log_sz = ctypes.c_size_t()
+            lib.nvrtcGetProgramLogSize(prog, ctypes.byref(log_sz))
+            buf = ctypes.create_string_buffer(max(1, log_sz.value))
+            if log_sz.value > 1:
+                lib.nvrtcGetProgramLog(prog, buf)
+            log_txt = buf.value.decode("utf-8", "replace")
+            if rc != 0:
+                raise RuntimeError(f"NVRTC sm_90 CUBIN compile failed ({tag}):\n{log_txt}")
+            assert "0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads" in log_txt, (
+                f"Expected zero register spills in {tag}:\n{log_txt}"
+            )
+            csz = ctypes.c_size_t()
+            lib.nvrtcGetCUBINSize(prog, ctypes.byref(csz))
+            if tag == "smem":
+                cubin_smem = int(csz.value)
+            else:
+                cubin_reg = int(csz.value)
+                reg_log = " | ".join(ln.strip() for ln in log_txt.splitlines() if "registers" in ln or "spill" in ln)
+            lib.nvrtcDestroyProgram(ctypes.byref(prog))
 
     return {
         "vocab": vocab,
-        "smem_bytes": smem_elems * 2,
-        "ptx_bytes": len(ptx_text),
-        "cubin_bytes": cubin_size,
-        "has_ieee_div_rn_f32": has_ieee_div,
+        "smem256_bytes": smem_elems * 2,
+        "cubin_smem_bytes": cubin_smem,
+        "cubin_reg1024_bytes": cubin_reg,
+        "reg1024_ptxas": reg_log,
     }
 
 

@@ -4,8 +4,8 @@
   "issue": "#90c1a4b",
   "seed": 0,
   "branch": "sr-47/a7-joint-ce-head",
-  "submission_sha256": "3eb2ca9aa4c099a6ebb8197dab554d6c1d10ddc8e76e6f530bfbb092f0999ea6",
-  "smoke_submission_sha256": "3eb2ca9aa4c099a6ebb8197dab554d6c1d10ddc8e76e6f530bfbb092f0999ea6",
+  "submission_sha256": "9a1d7cc3ef84754d685d03e2315122f9f514f892bb022492eb4d48b701ee492a",
+  "smoke_submission_sha256": "9a1d7cc3ef84754d685d03e2315122f9f514f892bb022492eb4d48b701ee492a",
   "test_time_adaptation": false,
-  "hypothesis": "Area A7 Part 1 on v1_130m + G1: zero-extra-launch SM90 dense_ce_joint_bf16_inplace_kernel (IEEE __fdiv_rn inv_n + 2-span support + [32,4] striped FP32 atomicAdd stats), single-pass ce_chunk=N_micro + direct cross-microbatch FP32 addmm into ce_ws.gW_fp32_pad (deleting gW_acc), and FusedBatchedMTPDenseBF16CE ([z2;z3] single W_det fwd+dgrad GEMM)."
+  "hypothesis": "Area A7 Part 1 Gen-12 on v1_130m + G1: auto-selected zero-spill SM90 reg1024 (64 regs, 0 spills, 268B smem, 32 warps/SM) + smem256 joint BF16 CE kernel, single-pass ce_chunk=N_micro + out_dtype=fp32 Hopper addmm cross-microbatch wgrad into ce_ws.gW_fp32_pad (gW_acc=None, gW_chunk=None: -536 MiB HBM at 1.2B), and FusedBatchedMTPDenseBF16CE."
 }
