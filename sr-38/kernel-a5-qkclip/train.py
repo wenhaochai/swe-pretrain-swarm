@@ -210,6 +210,13 @@ class InklingLoader:
 
     def stop(self):
         self._stop.set()
+        try:
+            while True:
+                self.q.get_nowait()
+        except queue.Empty:
+            pass
+        if self._thr.is_alive():
+            self._thr.join(timeout=5.0)
 
 
 class _MTPHorizonHead(torch.nn.Module):

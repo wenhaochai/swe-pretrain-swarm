@@ -16,6 +16,14 @@ import os
 import re
 import sys
 
+_mjit = f"/tmp/nanotb_mjit_{os.getuid()}_p{os.getpid()}"
+for _ms in ("triton", "inductor"):
+    os.makedirs(f"{_mjit}/{_ms}", mode=0o755, exist_ok=True)
+if not os.environ.get("TRITON_CACHE_DIR", "").startswith("/tmp/"):
+    os.environ["TRITON_CACHE_DIR"] = f"{_mjit}/triton"
+if not os.environ.get("TORCHINDUCTOR_CACHE_DIR", "").startswith("/tmp/"):
+    os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_mjit}/inductor"
+
 import numpy as np
 import torch
 import torch.nn as nn

@@ -409,8 +409,67 @@ def test_model_attn_pre_and_aot_partition() -> None:
             assert "sr38.fused_qkv_rel_clip_norm_bwd.default" in captured["bw"], captured["bw"]
             assert "aten.linalg_vector_norm.default" not in captured["fw"], captured["fw"]
             assert "aten.sum.dim_IntList" not in captured["bw"], captured["bw"]
+
+            # Also verify CUDA triton_op path decomposes directly into C++ triton_kernel_wrapper
+            # (1 heterogeneous fwd launch, 2 bwd launches, 0 Python custom_op callbacks).
+            import triton
+            from triton.backends.compiler import GPUTarget
+
+            class _MockSM90Driver:
+                def get_current_target(self):
+                    return GPUTarget("cuda", 90, 32)
+
+                def get_active_torch_device(self):
+                    return torch.device("cpu")
+
+            captured_triton = {}
+            orig_use_cuda = sr38._use_cuda_triton
+            orig_driver = getattr(triton.runtime.driver, "_active", None)
+            sr38._use_cuda_triton = lambda _x: True
+            if not torch.cuda.is_available():
+                triton.runtime.driver.set_active(_MockSM90Driver())
+            try:
+                def fw_triton(gm, _):
+                    captured_triton["fw"] = [str(n.target) for n in gm.graph.nodes if n.op == "call_function"]
+                    return make_boxed_func(gm.forward)
+
+                def bw_triton(gm, _):
+                    captured_triton["bw"] = [str(n.target) for n in gm.graph.nodes if n.op == "call_function"]
+                    return make_boxed_func(gm.forward)
+
+                with FakeTensorMode():
+                    q_t = torch.empty((N_s, H_s, HD_s), dtype=torch.bfloat16, requires_grad=True)
+                    qs_t = torch.empty((H_s * HD_s,), dtype=torch.float32, requires_grad=True)
+                    r_t = torch.empty((N_s, H_s, DR_s), dtype=torch.bfloat16, requires_grad=True)
+                    rs_t = torch.empty((H_s * DR_s,), dtype=torch.float32, requires_grad=True)
+                    k_t = torch.empty((N_s, KV_s, HD_s), dtype=torch.bfloat16, requires_grad=True)
+                    v_t = torch.empty((N_s, KV_s, HD_s), dtype=torch.bfloat16, requires_grad=True)
+                    ls_t = torch.empty((N_s,), dtype=torch.float32)
+
+                    fn_t = lambda qa, qsa, ra, rsa, ka, va, lsa: sr38.fused_qkv_rel_clip_norm(
+                        qa, qsa, ra, rsa, ka, va, 16.0, 16.0, 1e-6, lsa
+                    )
+                    aot_t = aot_function(
+                        fn_t,
+                        fw_compiler=fw_triton,
+                        bw_compiler=bw_triton,
+                        partition_fn=min_cut_rematerialization_partition,
+                    )
+                    outs_t = aot_t(q_t, qs_t, r_t, rs_t, k_t, v_t, ls_t)
+                    sum(o.float().sum() for o in outs_t).backward()
+            finally:
+                sr38._use_cuda_triton = orig_use_cuda
+                if not torch.cuda.is_available():
+                    triton.runtime.driver._active = orig_driver
+
+            fw_wraps = [t for t in captured_triton["fw"] if "triton_kernel_wrapper" in t]
+            bw_wraps = [t for t in captured_triton["bw"] if "triton_kernel_wrapper" in t]
+            assert len(fw_wraps) == 1, captured_triton["fw"]
+            assert len(bw_wraps) == 2, captured_triton["bw"]
+            assert not any("sr38.fused_qkv_rel_clip_norm" in t for t in captured_triton["fw"] + captured_triton["bw"])
             print(
                 f"[OK] AOTAutograd {sz_name}: 0 graph breaks, 0 norm/sum ops, "
+                f"triton_op=(fw={len(fw_wraps)}, bw={len(bw_wraps)}), "
                 f"saved={captured['saved_bytes']/1e6:.2f} MB"
             )
 
