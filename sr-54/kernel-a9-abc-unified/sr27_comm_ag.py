@@ -622,7 +622,9 @@ class _UnpackBucketPlan:
 
 
 def _ensure_inkling_ckpt_hooked():
-    """Idempotently hook `inkling_ckpt.split_block` so `1.2B` (`ckpt=split`) fires block-entry callbacks."""
+    """Idempotently hook `inkling_ckpt.split_block` (and `dispatch_block` when present, e.g. Area A10)
+    so `1.2B` (`ckpt=split` / `sac_mm` / `sac_post` / `mlp_only`) fires block-entry callbacks.
+    """
     try:
         import inkling_ckpt as _ickpt
     except Exception:
@@ -638,6 +640,15 @@ def _ensure_inkling_ckpt_hooked():
         return orig_split(M, blk, hidden_states, normed_blocks, messages, meta)
 
     _ickpt.split_block = _hooked_split_block
+    orig_dispatch = getattr(_ickpt, "dispatch_block", None)
+    if callable(orig_dispatch):
+        def _hooked_dispatch_block(M, blk, hidden_states, normed_blocks, messages, meta):
+            cb = getattr(blk, "_sr27_ag_cb", None)
+            if cb is not None:
+                cb()
+            return orig_dispatch(M, blk, hidden_states, normed_blocks, messages, meta)
+
+        _ickpt.dispatch_block = _hooked_dispatch_block
     _ickpt._sr27_split_hooked = True
 
 
@@ -1550,7 +1561,7 @@ def verify_sr27_cuda(device: torch.device):
             assert torch.equal(w_ref, w_quad), f"_fold_head_active_quads_kernel mismatch at D={D}, dt={dt}"
 
     unpack_cases = [
-        # (shapes, all_dst_fp32, all_aligned_64, any_trans)
+        # (shapes, all_dst_fp32, all_aligned_64, any_trans, bm)
         (
             [
                 (7, 13, True, torch.bfloat16),
@@ -1570,22 +1581,39 @@ def verify_sr27_cuda(device: torch.device):
             False,
             False,
             True,
+            BLOCK_UNPACK_M,
         ),
         (
             [(64, 64, False, torch.float32), (64, 128, False, torch.float32)],
             True,
             True,
             False,
+            BLOCK_UNPACK_M,
         ),
         (
             [(64, 128, True, torch.float32), (64, 128, False, torch.float32)],
             True,
             True,
             True,
+            BLOCK_UNPACK_M,
+        ),
+        (
+            [(16, 128, True, torch.float32), (16, 192, False, torch.float32), (32, 128, True, torch.float32)],
+            True,
+            True,
+            True,
+            16,
+        ),
+        (
+            [(12, 128, True, torch.float32), (8, 128, False, torch.float32), (16, 64, True, torch.float32)],
+            True,
+            False,
+            True,
+            16,
         ),
     ]
     tpc_list = (1, 2) if is_cpu_interpret else (1, 2, 4)
-    for unpack_shapes, all_dst_fp32, req_a64, any_tr in unpack_cases:
+    for unpack_shapes, all_dst_fp32, req_a64, any_tr, bm_case in unpack_cases:
         for src_dt in (torch.bfloat16, torch.float32):
             total_elems = sum(r * c for (r, c, _, _) in unpack_shapes)
             slab = torch.randn((total_elems,), generator=gen, device=device, dtype=src_dt)
@@ -1604,7 +1632,7 @@ def verify_sr27_cuda(device: torch.device):
             cum = [0]
             src_p, meta = [], []
             for s, (r, c, tr, ddt) in zip(srcs, unpack_shapes):
-                nt_r = (r + BLOCK_UNPACK_M - 1) // BLOCK_UNPACK_M
+                nt_r = (r + bm_case - 1) // bm_case
                 nt_c = (c + BLOCK_UNPACK_N - 1) // BLOCK_UNPACK_N
                 cum.append(cum[-1] + nt_r * nt_c)
                 src_p.append(int(s.data_ptr()))
@@ -1616,6 +1644,7 @@ def verify_sr27_cuda(device: torch.device):
                 dst_p = [int(d.data_ptr()) for d in dsts_tri]
                 eff_a64 = bool(
                     req_a64
+                    and all((r % bm_case == 0) and (c % BLOCK_UNPACK_N == 0) for (r, c, _, _) in unpack_shapes)
                     and all((sp % 16 == 0) and (dp % 16 == 0) for sp, dp in zip(src_p, dst_p))
                 )
                 num_ctas = (total_tiles + tpc - 1) // tpc
@@ -1629,14 +1658,14 @@ def verify_sr27_cuda(device: torch.device):
                     LOG2_STEPS=max(1, (len(unpack_shapes) - 1).bit_length()),
                     SRC_BF16=(src_dt == torch.bfloat16),
                     ALL_DST_FP32=all_dst_fp32,
-                    BLOCK_M=BLOCK_UNPACK_M,
+                    BLOCK_M=bm_case,
                     BLOCK_N=BLOCK_UNPACK_N,
                     TILES_PER_CTA=tpc,
                     ALL_ALIGNED_64=eff_a64,
                     ANY_TRANS=any_tr,
-                    num_warps=4 if eff_a64 else 8,
+                    num_warps=4 if (eff_a64 or bm_case <= 16) else 8,
                 )
                 for idx_m, (dr, dt_out) in enumerate(zip(dsts_ref, dsts_tri)):
                     assert torch.equal(dr, dt_out), (
-                        f"_bucket_unpack_multitile_kernel mismatch at mat {idx_m}, tpc={tpc}, a64={eff_a64}, tr={any_tr}"
+                        f"_bucket_unpack_multitile_kernel mismatch at mat {idx_m}, bm={bm_case}, tpc={tpc}, a64={eff_a64}, tr={any_tr}"
                     )

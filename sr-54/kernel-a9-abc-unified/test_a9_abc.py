@@ -594,7 +594,7 @@ def test_sm90_ptx_compile_all_kernels():
 
     target = GPUTarget("cuda", 90, 64)
 
-    # 1. Part A v3: `_bucket_pack_grads_2d_kernel`
+    # 1. Part A v3.1: `_bucket_pack_grads_2d_kernel` (including SM90 `tl.multiple_of` SSA-dominance predicate check)
     cc_pack = triton.compile(
         ASTSource(
             fn=sr54_comm_rs._bucket_pack_grads_2d_kernel,
@@ -610,29 +610,38 @@ def test_sm90_ptx_compile_all_kernels():
     )
     ptx_pack = cc_pack.asm["ptx"]
     assert ".local" not in ptx_pack, "SM90 register spill in _bucket_pack_grads_2d_kernel"
+    assert "ldmatrix" in ptx_pack, "Missing ldmatrix in _bucket_pack_grads_2d_kernel"
     assert sum(1 for ln in ptx_pack.splitlines() if "ld.global" in ln and "v4.b32" in ln) >= 64
     assert sum(1 for ln in ptx_pack.splitlines() if "st.global" in ln and "v4.b32" in ln) >= 128
     assert sum(1 for ln in ptx_pack.splitlines() if "L1::evict_first" in ln) >= 512
+    pk_st_preds = {ln.strip().split()[0] for ln in ptx_pack.splitlines() if "@%p" in ln and "st.global.b32" in ln}
+    pk_ld_preds = {ln.strip().split()[0] for ln in ptx_pack.splitlines() if "@%p" in ln and "ld.global" in ln}
+    assert len(pk_st_preds) >= 256, f"Part A v3.1 unaligned store predicate collapse detected: {len(pk_st_preds)}"
+    assert len(pk_ld_preds) >= 384, f"Part A v3.1 unaligned load predicate collapse detected: {len(pk_ld_preds)}"
 
-    # 2. Part B v6: `_bucket_unpack_multitile_kernel` (`64x64` 1D/2D + `16x64` tail sub-plan)
-    for bm_u, any_tr in ((64, False), (64, True), (16, True)):
+    # 2. Part B v6.1: `_bucket_unpack_multitile_kernel` (`64x64` 1D/2D + `16x64` aligned & predicated tail sub-plans)
+    for bm_u, any_tr, a64 in ((64, False, True), (64, True, True), (16, True, True), (16, True, False)):
         cc_unp = triton.compile(
             ASTSource(
                 fn=sr27_comm_ag._bucket_unpack_multitile_kernel,
                 signature={"SRC_PTRS": "*i64", "DST_PTRS": "*i64", "CUM_TILES": "*i32", "MAT_META": "*i32", "TOTAL_TILES": "i32"},
                 constexprs={
                     "N_MATS": 36, "LOG2_STEPS": 6, "SRC_BF16": True, "ALL_DST_FP32": True,
-                    "BLOCK_M": bm_u, "BLOCK_N": 64, "TILES_PER_CTA": 4, "ALL_ALIGNED_64": True, "ANY_TRANS": any_tr,
+                    "BLOCK_M": bm_u, "BLOCK_N": 64, "TILES_PER_CTA": 4, "ALL_ALIGNED_64": a64, "ANY_TRANS": any_tr,
                 },
             ),
             target=target,
             options={"num_warps": 4},
         )
         ptx_unp = cc_unp.asm["ptx"]
-        assert ".local" not in ptx_unp, f"SM90 spill in _bucket_unpack_multitile_kernel (bm={bm_u}, any_tr={any_tr})"
-        assert "v4.b32" in ptx_unp and "L1::evict_first" in ptx_unp
-        if bm_u == 64 and not any_tr:
-            assert "bar.sync" not in ptx_unp, "1D streaming unpack must use 0 bar.sync"
+        assert ".local" not in ptx_unp, f"SM90 spill in _bucket_unpack_multitile_kernel (bm={bm_u}, any_tr={any_tr}, a64={a64})"
+        if a64:
+            assert "v4.b32" in ptx_unp and "L1::evict_first" in ptx_unp
+            if bm_u == 64 and not any_tr:
+                assert "bar.sync" not in ptx_unp, "1D streaming unpack must use 0 bar.sync"
+        else:
+            b2t_preds = {ln.strip().split()[0] for ln in ptx_unp.splitlines() if "@%p" in ln and "st.global" in ln}
+            assert len(b2t_preds) >= 32, f"Part B v6.1 predicated tail store collapse: {len(b2t_preds)}"
 
     # 3. Part B v5: `_fold_head_active_quads_kernel` (`num_warps=1`, `D=2048`)
     cc_fold = triton.compile(
@@ -687,6 +696,32 @@ def test_sm90_ptx_compile_all_kernels():
         assert ".local" not in cc_x.asm["ptx"], f"SM90 spill in Part C v2.1 {nm}"
     assert "v4.b32" in cc_sq1.asm["ptx"], "Part C v2.1 sq1 missing v4.b32"
     assert "v4.b32" in cc_adam.asm["ptx"] and "L1::evict_first" in cc_adam.asm["ptx"], "Part C v2.1 adam missing v4.b32 / evict_first"
+    adam_preds = {ln.strip().split()[0] for ln in cc_adam.asm["ptx"].splitlines() if "@%p" in ln and "st.global" in ln}
+    assert len(adam_preds) >= 16, f"Part C v2.1 tail store predicate collapse: {len(adam_preds)}"
+
+
+def _verify_a10_dispatch_block_hook():
+    import types
+
+    orig_split = inkling_ckpt.split_block
+    orig_hooked = getattr(inkling_ckpt, "_sr27_split_hooked", False)
+    orig_dispatch = getattr(inkling_ckpt, "dispatch_block", None)
+    calls = []
+    try:
+        inkling_ckpt._sr27_split_hooked = False
+        inkling_ckpt.dispatch_block = lambda M_in, blk, h, nb, msg, meta: ("dispatched", len(calls))
+        sr27_comm_ag._ensure_inkling_ckpt_hooked()
+        blk0 = types.SimpleNamespace(_sr27_ag_cb=lambda: calls.append("ag_cb"))
+        out = inkling_ckpt.dispatch_block(None, blk0, None, None, None, None)
+        assert calls == ["ag_cb"] and out == ("dispatched", 1), (calls, out)
+    finally:
+        inkling_ckpt.split_block = orig_split
+        inkling_ckpt._sr27_split_hooked = orig_hooked
+        if orig_dispatch is None:
+            if hasattr(inkling_ckpt, "dispatch_block"):
+                delattr(inkling_ckpt, "dispatch_block")
+        else:
+            inkling_ckpt.dispatch_block = orig_dispatch
 
 
 def main():
@@ -696,7 +731,7 @@ def main():
         test_triton_kernels_interpret()
         return
 
-    print("[1/5] Verifying all 6 SM90 Triton kernels (`Part A v3` + `Part B v5` + `Part C v2`) under `TRITON_INTERPRET=1`...", flush=True)
+    print("[1/5] Verifying all 6 SM90 Triton kernels (`Part A v3.1` + `Part B v6.1` + `Part C v2.1`) under `TRITON_INTERPRET=1`...", flush=True)
     env_t = dict(os.environ, TRITON_INTERPRET="1", _A9_SUBTEST_TRITON="1", OMP_NUM_THREADS="1")
     subprocess.run([sys.executable, os.path.abspath(__file__)], env=env_t, check=True)
     print("  -> PASS (exact FP32/BF16 parity across all 6 kernels)", flush=True)
@@ -704,11 +739,12 @@ def main():
     os.environ["TORCH_COMPILE_DISABLE"] = "1"
     os.environ.pop("TRITON_INTERPRET", None)
 
-    print("[2/5] Offline compiling all 6 kernels to Hopper SM90 (`cuda:90`) PTX (`0` spills + `v4.b32` + `evict_first`)...", flush=True)
+    print("[2/5] Offline compiling all 6 kernels to Hopper SM90 (`cuda:90`) PTX (`0` spills + `v4.b32` + `evict_first` + `>=256/384` predicates)...", flush=True)
     test_sm90_ptx_compile_all_kernels()
-    print("  -> PASS (SM90 PTX verified)", flush=True)
+    print("  -> PASS (SM90 PTX + predicate-isolation verified)", flush=True)
 
-    print("[3/5] Auditing official 4-shape (`130m`, `300m`, `520m`, `1.2b`) `world=8` invariants...", flush=True)
+    print("[3/5] Auditing official 4-shape (`130m`, `300m`, `520m`, `1.2b`) `world=8` invariants + A10 `dispatch_block` hook...", flush=True)
+    _verify_a10_dispatch_block_hook()
     _audit_four_ladder_shapes()
     print("  -> PASS", flush=True)
 
@@ -723,7 +759,7 @@ def main():
             mp.spawn(_worker, args=(w, init_file), nprocs=w, join=True)
         print(f"  -> PASS (`world={w}`)", flush=True)
 
-    print("ALL UNIFIED AREA A9 (`Part A v3 + Part B v5 + Part C v2`) TESTS PASSED!", flush=True)
+    print("ALL UNIFIED AREA A9 (`Part A v3.1 + Part B v6.1 + Part C v2.1`) TESTS PASSED!", flush=True)
 
 
 if __name__ == "__main__":
