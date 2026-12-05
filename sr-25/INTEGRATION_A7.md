@@ -16,7 +16,7 @@ All four ladder shapes (`130M`, `300M`, `520M`, `1.2B`, `qk_l2_clip = 16.0`), ex
 - **`A1–A6` & `A10` & `A12`**: Zero overlapping files (`model.hidden()` / `inkling_ckpt` / `model.py` untouched). Keep `CUDA_CACHE_PATH` on node-local `/tmp` for NVRTC while sharing `TRITON_CACHE_DIR` across ranks.
 - **`A8` (`sr-50/kernel-a8-unified`)**:
   - Pass `gW_full_or_pad=ce_ws.gW_fp32_pad, head_works_list=head_works, mtp_active=False` to `opt.begin_backward_overlap(...)` (since `FusedDenseBF16CE.forward` accumulates multi-micro `gW` inside `ce_ws.gW_fp32_pad` and launches `head_works` before `tot_m.backward()`).
-  - Route MTP gradient reduction via `comm_pack=(mtp_flat_buf, mtp_works, getattr(opt, "pg_ctrl", None) or getattr(getattr(opt, "_a8_overlap", None), "adam_pg", None))` and step MTP via `mtp_opt.clip_and_step(..., zero_grad_after_step=True)`.
+  - Route MTP gradient reduction via `comm_pack=(mtp_flat_buf, mtp_works, getattr(opt, "pg_ctrl", None) or getattr(getattr(opt, "_a8_overlap", None), "adam_pg", None))` and step MTP via `fused_mtp_opt.clip_and_step(mtp_lr_cur, zero_grad_after_step=True)` (initializing `fused_mtp_opt = MK.FusedMTPAdamW(mtp_mod, mtp_params, mtp_flat_buf, mtp_opt)`).
 - **`A9` (`sr-27/kernel-a9-ag-overlap`)**:
   - `comm_pack` automatically routes async `dist.all_reduce(mtp_flat_buf, AVG)` onto `getattr(opt, "pg_ctrl", None)` during `model.hidden.backward()` (`aux_ar_buf=None`).
   - Sample `W_det = opt.head_act.detach()` after `model.hidden()` to synchronize cleanly with `Part B` `Head-Last` `all_gather`.
