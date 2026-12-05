@@ -20,17 +20,19 @@
 - **Standalone Part B Only**:
   - Directory: `sr-24/a4-dyn-sconv-kv-proj-merge/` on `origin/sr-24/a4-dyn-sconv-kv-proj`.
 
-### Files Added / Modified vs `v1_130m` + `G1`/`G1h128`
+### Touched Trunk Files & Cross-Area Merge Map
 - **New/Updated Standalone Kernel Modules** (copy directly):
   - `inkling_static_sconv.py` (Part A)
   - `inkling_sconv.py` (Part B)
   - `sr35_static_sconv_kv.py` (Part C)
-- **Touched Trunk Files** (verified `git merge-file` `rc = 0` across all `12/12` areas `A1..A12`):
-  - `model.py` (leaves lines `1–65` untouched; touches only `_sliding_attn_pre`, `_full_attn_pre`, `_attn_out_sconv_*`, `_mlp_*_sconv_*`, `Block.forward`, and `compile_blocks` helpers)
-  - `train.py` (all Area A4 selectors and runtime flags gated inside `if kernel_set == "gd_joint_opt": ... else: ...`, using rank-0 `try/except` + `dist.broadcast_object_list` before `M.compile_blocks()`)
+- **`model.py`** (leaves lines `1–65` and `inkling_ckpt.py` untouched):
+  - **Standalone Part B (`a4-dyn-sconv-kv-proj-merge/model.py`)**: `10/10` `git merge-file` `rc = 0` clean across all latest Wave-2/Wave-3 peer `prod/model.py` (`A1, A2, A3, A5, A6, A7, A9, A10, A11, A12`).
+  - **Unified 3-Way (`a4-joint-v2-merge/model.py`)**: `rc = 0` clean with `A1, A2, A3, A7, A9, A10, A12`; expected shared-helper intersections only where Wave-2 `A5` (`_sliding_attn_pre` `qk_l2_clip` + `SublayerScale`), Wave-2 `A6` (`_mlp_normed_and_sconv`), and `A11` (`compile_blocks`) intentionally edit the same sublayer helpers.
+- **`train.py`**:
+  - All Area A4 selectors and runtime flags are gated inside `if kernel_set == "gd_joint_opt": ... else: ...` using rank-0 `try/except` + `dist.broadcast_object_list` before `M.compile_blocks()`, plus the `ANNOUNCEMENTS.md` distributed hang-prevention guards (`InklingLoader.stop()`, `save_err` broadcast, collectives outside `finally:`).
 
 ### Per-Part Runtime Switches (for Instant A/B Debugging)
-- **Part A (`inkling_static_sconv`)**: `M.G2_ATTN_RES`, `M.G2_MLP_RES`, `M.G2_ATTN_SCALE`, `M.G2_MLP_SCALE` (`bool`)
+- **Part A (`inkling_static_sconv`)**: `M.G2_EPILOGUE` (`bool`), `M.G2_KERNEL` (`bool`), `M.G2_BWD2` (`0..3`), `M.G2_BOUNDARY` (`bool`)
 - **Part B (`inkling_sconv`)**: `inkling_sconv.set_mode(1)` (`0` = PyTorch ref, `1` = Triton), `inkling_sconv.USE_PAIRED_KV` (`bool`), `inkling_sconv.USE_PACKED_KV_PROJ` (`bool`)
 - **Part C (`sr35_static_sconv_kv`)**: `M.set_kv_sconv_mode(True)` (`False` = `_sliding_attn_pre_stock`, `True` = `_sliding_attn_pre_kv`)
 
