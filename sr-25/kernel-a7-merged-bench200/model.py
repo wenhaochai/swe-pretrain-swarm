@@ -23,6 +23,7 @@ for _ek, _sub in (
     ("TRITON_CACHE_DIR", "triton"),
     ("TORCHINDUCTOR_CACHE_DIR", "inductor"),
     ("TORCH_EXTENSIONS_DIR", "torch_ext"),
+    ("CUDA_CACHE_PATH", "nvrtc"),
 ):
     if not (os.environ.get(_ek) or "").startswith("/tmp/"):
         os.makedirs(f"{_score_jit_root}/{_sub}", mode=0o755, exist_ok=True)
@@ -530,6 +531,21 @@ def doc_boundaries(ids_2d: torch.Tensor, eos_id: int = EOS_ID):
     cu = torch.cat([pos, torch.tensor([N], dtype=torch.int32, device=ids_2d.device)])
     max_len = int((cu[1:] - cu[:-1]).max())
     return cu, max_len
+
+
+def doc_boundaries_no_max(ids_2d: torch.Tensor, eos_id: int = EOS_ID):
+    """Sync-free `cu_seqlens` builder for `model.hidden` (which never consumes `max_seqlen`)."""
+    B, T = ids_2d.shape
+    N = B * T
+    if N == 0:
+        return torch.zeros(1, dtype=torch.int32, device=ids_2d.device), 0
+    starts = torch.zeros(B, T, dtype=torch.bool, device=ids_2d.device)
+    starts[:, 0] = True
+    if T > 1:
+        starts[:, 1:] = ids_2d[:, :-1] == int(eos_id)
+    pos = torch.nonzero(starts.reshape(-1)).reshape(-1).to(torch.int32)
+    cu = F.pad(pos, (0, 1), value=int(N))
+    return cu, 0
 
 
 def doc_boundaries_and_pos(ids_2d: torch.Tensor, eos_id: int = EOS_ID):
