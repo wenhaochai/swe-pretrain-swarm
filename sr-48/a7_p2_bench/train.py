@@ -453,7 +453,9 @@ def main():
             else:
                 inkling_static_sconv.BWD_IMPL.clear()
         if args.compile and device.type == "cuda":
-            torch._dynamo.config.cache_size_limit = 128
+            torch._dynamo.config.cache_size_limit = 256
+            if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
+                torch._dynamo.config.accumulated_cache_size_limit = 1024
             M.compile_blocks()
             OZ.compile_optim_helpers()
 
@@ -874,13 +876,14 @@ def main():
         raw_budget_s = float(clock.budget_seconds())
         declared_budget = os.environ.get("NANOTB_BUDGET_DECLARED") == "1"
         if is_smoke_lane:
-            hard_wall_s = 420.0
+            hard_wall_s = 395.0
         elif declared_budget:
             hard_wall_s = raw_budget_s
         else:
             job_s = float(os.environ.get("NANOTB_JOB_SECONDS") or (10800.0 if raw_budget_s <= 9000.0 else 23400.0))
             hard_wall_s = max(raw_budget_s, job_s - 600.0)
-        wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
+        eff_reserve_s = min(20.0, float(args.wall_reserve_s)) if is_smoke_lane else float(args.wall_reserve_s)
+        wall_stop_s = max(30.0, hard_wall_s - eff_reserve_s)
 
         pc = model.param_counts()
         tok_step = B * T
@@ -992,7 +995,7 @@ def main():
             if step >= main_target_steps:
                 stop_reason = "completed_bench_130m" if run_a7_bench else "completed_frac"
                 break
-            if step % 10 == 0:
+            if (is_smoke_lane and step % 2 == 0) or step % 10 == 0:
                 bcast_dev = device if (device.type == "cuda" and dist.is_initialized() and dist.get_backend() == "nccl") else torch.device("cpu")
                 w_flag = torch.tensor(
                     [1 if (rank == 0 and (time.perf_counter() - t_proc0) >= wall_stop_s) else 0],
@@ -1095,7 +1098,7 @@ def main():
 
             # Interleaved ABBA (`zero_lr=True`, AFTER checkpoint export so `model.pt` is untouched; CPU-staged batches)
             abba_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=min(200, max(0, total_steps - 8)), pin=(device.type == "cuda"))
-            abba_batches = [abba_loader.next(torch.device("cpu")) for _ in range(4)]
+            abba_batches = [abba_loader.next(torch.device("cpu")) for _ in range(8)]
             abba_loader.stop()
 
             def _abba_130m(uf: bool, xb: torch.Tensor, cb: torch.Tensor, s1: int):
@@ -1113,11 +1116,19 @@ def main():
                 }
                 print("A7_P2_130M_CURVE", json.dumps(curve_pts), flush=True)
 
-            # Free ALL `130M` GPU tensors before running `300M`, `520M`, `1.2B` ladder benchmarks
+            # Free ALL `130M` GPU tensors (including `inkling_attn_fused` bounds/Gluon caches) before `300M`, `520M`, `1.2B`
             abba_batches = _abba_130m = _reset_130m_state = run_step = None
             loss = st = losses = mtp_flat_buf = mtp_flat_views = mtp_params = None
             mtp_zero_amask = args_stats_out = head_works = None
             model = opt = mtp_mod = mtp_opt = mtp_ws = ce_ws = gW_acc = None
+            _iaf = getattr(M, "inkling_attn_fused", None)
+            if _iaf is not None:
+                if hasattr(_iaf, "_GL_STATE"):
+                    _iaf._GL_STATE.clear()
+                if hasattr(_iaf, "_BOUNDS_CACHE"):
+                    _iaf._BOUNDS_CACHE.clear()
+                if hasattr(_iaf, "_BOUNDS_OWNER"):
+                    _iaf._BOUNDS_OWNER = (None, None, -1, -1)
             gc.collect()
             if device.type == "cuda":
                 torch.cuda.empty_cache()

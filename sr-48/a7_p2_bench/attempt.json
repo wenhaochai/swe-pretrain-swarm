@@ -1,0 +1,9 @@
+{
+  "submission_sha256": "d7ccee7419882f4e9e1ffe2a4658ae32dcd86734598ff484c11e1ec06aa52688",
+  "staged_prod_p2_sha256": "a799221caa6f6c4f89a0f6cd3a064e88664b41708fa22345e67587a34badeab6",
+  "staged_prod_merged_gen16_sha256": "a8d6f4080d57aab98fd86d94f52e05aeb69c70fdcb168cfd396b4dfdbfaf7e7b",
+  "staged_bench_merged_gen16_sha256": "89f36cab6de21e246910a24bbf4c56dc5d8eefc7d92085d2f3f5d4182b76d597",
+  "lexical_py_sha256": "ca2a2fccf30b5790c0d8c150eea9d7b53a809ecfe218a3f926e32f4138003885",
+  "dev_bpb": null,
+  "notes": "[KERNEL][A7] Part 2 SM90 Gen-5 r2 (sr-48, #90c1a4b): ABA-proof UntypedStorage-pinned _RowsMeta cache fix after job 10 H100 smoke (0 Hopper hang, 20/20 Gen-5 Triton + 44/44 MTP v14 kernels passed); active job 11 = Standalone Part 2 SM90 Gen-5 r2 4-shape x 200-step Rule-12 benchmark + paired-batch AB-BA + Dev score"
+}

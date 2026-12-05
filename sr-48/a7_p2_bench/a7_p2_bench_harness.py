@@ -436,48 +436,80 @@ def run_interleaved_abba(
     device: torch.device,
     world: int,
 ) -> dict:
-    """Runs `rounds` of `(Ref, Cand, Cand, Ref)` (`zero_lr=True`) to cancel any GPU clock/thermal drift."""
+    """Counterbalanced paired-batch `(Ref->Cand, Cand->Ref)` (`AB-BA`, `zero_lr=True`).
+
+    Within each pair, `Ref` and `Cand` execute on the 100% identical sequence of `(xb, cb)`
+    batches and identical per-pair RNG seed (`0.0` varlen FA3 document-length variance),
+    while alternating `(Ref, Cand)` and `(Cand, Ref)` across pairs cancels GPU thermal/clock drift
+    and within-pair cache/allocator ordering bias.
+    """
     ref_times: list[float] = []
     cand_times: list[float] = []
-    b_idx = 0
+    nb = len(fixed_batches)
+    assert nb >= 1
     non_block = (device.type == "cuda")
-    for _ in range(rounds):
-        for use_fast in (False, True, True, False):
-            set_lexical_backend(use_fast)
-            # 1 untimed transition step
-            xb0_src, cb0_src = fixed_batches[b_idx % len(fixed_batches)]
-            b_idx += 1
-            xb0 = xb0_src if xb0_src.device == device else xb0_src.to(device, non_blocking=non_block)
-            cb0 = cb0_src if cb0_src.device == device else cb0_src.to(device, non_blocking=non_block)
-            _sync_dev(device)
-            run_one_fn(use_fast, xb0, cb0, 10)
-            _sync_dev(device)
-            del xb0, cb0
-            for _ in range(slot_steps):
-                xb_src, cb_src = fixed_batches[b_idx % len(fixed_batches)]
-                b_idx += 1
-                xb = xb_src if xb_src.device == device else xb_src.to(device, non_blocking=non_block)
-                cb = cb_src if cb_src.device == device else cb_src.to(device, non_blocking=non_block)
-                _sync_dev(device)
-                t0 = time.perf_counter()
-                run_one_fn(use_fast, xb, cb, 10)
-                _sync_dev(device)
-                dt_ms = (time.perf_counter() - t0) * 1000.0
-                del xb, cb
-                if use_fast:
-                    cand_times.append(dt_ms)
-                else:
-                    ref_times.append(dt_ms)
+    rank_id = dist.get_rank() if (world > 1 and dist.is_initialized()) else 0
 
-    ref_max = sorted(reduce_max_step_ms(ref_times, device, world))
-    cand_max = sorted(reduce_max_step_ms(cand_times, device, world))
+    def _run_slot(use_fast: bool, b_start: int, pair_seed: int) -> list[float]:
+        set_lexical_backend(use_fast)
+        torch.manual_seed(pair_seed)
+        np.random.seed(pair_seed & 0x7FFFFFFF)
+        if device.type == "cuda":
+            torch.cuda.manual_seed(pair_seed)
+        # 1 untimed transition step on `fixed_batches[b_start % nb]`
+        xb0_src, cb0_src = fixed_batches[b_start % nb]
+        xb0 = xb0_src if xb0_src.device == device else xb0_src.to(device, non_blocking=non_block)
+        cb0 = cb0_src if cb0_src.device == device else cb0_src.to(device, non_blocking=non_block)
+        _sync_dev(device)
+        run_one_fn(use_fast, xb0, cb0, 10)
+        _sync_dev(device)
+        del xb0, cb0
+
+        slot_ts: list[float] = []
+        for j in range(slot_steps):
+            xb_src, cb_src = fixed_batches[(b_start + 1 + j) % nb]
+            xb = xb_src if xb_src.device == device else xb_src.to(device, non_blocking=non_block)
+            cb = cb_src if cb_src.device == device else cb_src.to(device, non_blocking=non_block)
+            _sync_dev(device)
+            t0 = time.perf_counter()
+            run_one_fn(use_fast, xb, cb, 10 + j)
+            _sync_dev(device)
+            slot_ts.append((time.perf_counter() - t0) * 1000.0)
+            del xb, cb
+        return slot_ts
+
+    b_cursor = 0
+    pair_idx = 0
+    for _ in range(rounds):
+        for cand_first in (False, True):
+            p_seed = 990000 + pair_idx * 100 + rank_id
+            if not cand_first:
+                r_slot = _run_slot(False, b_cursor, p_seed)
+                c_slot = _run_slot(True, b_cursor, p_seed)
+            else:
+                c_slot = _run_slot(True, b_cursor, p_seed)
+                r_slot = _run_slot(False, b_cursor, p_seed)
+            ref_times.extend(r_slot)
+            cand_times.extend(c_slot)
+            b_cursor += 1 + slot_steps
+            pair_idx += 1
+
+    ref_max_seq = reduce_max_step_ms(ref_times, device, world)
+    cand_max_seq = reduce_max_step_ms(cand_times, device, world)
+    paired_deltas = sorted(c - r for r, c in zip(ref_max_seq, cand_max_seq))
+    wins = sum(1 for r, c in zip(ref_max_seq, cand_max_seq) if c < r)
+    ref_max = sorted(ref_max_seq)
+    cand_max = sorted(cand_max_seq)
     r_med = ref_max[len(ref_max) // 2]
     c_med = cand_max[len(cand_max) // 2]
+    p_med = paired_deltas[len(paired_deltas) // 2]
     return {
         "abba_samples_per_mode": len(ref_max),
         "abba_ref_med_ms": round(r_med, 3),
         "abba_cand_med_ms": round(c_med, 3),
         "abba_delta_ms": round(c_med - r_med, 3),
+        "abba_paired_med_delta_ms": round(p_med, 3),
+        "abba_wins": f"{wins}/{len(ref_max_seq)}",
         "abba_speedup_x": round(r_med / max(1e-6, c_med), 4),
     }
 
@@ -541,11 +573,21 @@ def run_remaining_ladder_shapes(
         if not bool(go_flag.item()):
             break
 
+        _iaf = getattr(M, "inkling_attn_fused", None)
+        if _iaf is not None:
+            if hasattr(_iaf, "_GL_STATE"):
+                _iaf._GL_STATE.clear()
+            if hasattr(_iaf, "_BOUNDS_CACHE"):
+                _iaf._BOUNDS_CACHE.clear()
+            if hasattr(_iaf, "_BOUNDS_OWNER"):
+                _iaf._BOUNDS_OWNER = (None, None, -1, -1)
         gc.collect()
         if device.type == "cuda":
             torch.cuda.empty_cache()
             torch._dynamo.reset()
-            torch._dynamo.config.cache_size_limit = 128
+            torch._dynamo.config.cache_size_limit = 256
+            if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
+                torch._dynamo.config.accumulated_cache_size_limit = 1024
 
         B = max(world, int(B_cfg))
         if B % world != 0:
@@ -855,7 +897,7 @@ def run_remaining_ladder_shapes(
 
         # Untimed compile warmup for BOTH backends (`zero_lr=True`), keeping `fixed_batches` on CPU (`0` extra GPU HBM)
         warm_loader = ink_loader_cls(stream, B, rank, world, 42 + ns.seed, start_step=0, pin=(device.type == "cuda"))
-        fixed_batches = [warm_loader.next(torch.device("cpu")) for _ in range(4)]
+        fixed_batches = [warm_loader.next(torch.device("cpu")) for _ in range(8)]
         warm_loader.stop()
 
         if base_args.compile and device.type == "cuda":
@@ -971,6 +1013,13 @@ def run_remaining_ladder_shapes(
         fixed_batches = mtp_flat_views = mtp_params = mtp_zero_amask = args_stats_out = head_works = None
         _step_fn = _reset_state = None
         model = opt = mtp_mod = mtp_opt = mtp_ws = ce_ws = gW_acc = mtp_flat_buf = None
+        if _iaf is not None:
+            if hasattr(_iaf, "_GL_STATE"):
+                _iaf._GL_STATE.clear()
+            if hasattr(_iaf, "_BOUNDS_CACHE"):
+                _iaf._BOUNDS_CACHE.clear()
+            if hasattr(_iaf, "_BOUNDS_OWNER"):
+                _iaf._BOUNDS_OWNER = (None, None, -1, -1)
         gc.collect()
         if device.type == "cuda":
             torch.cuda.empty_cache()
