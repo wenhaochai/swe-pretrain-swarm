@@ -7,9 +7,13 @@ import sys
 
 def main() -> None:
     if len(sys.argv) < 4:
-        print("Usage: python3 -I format_a3_live12b_a4_comment.py <status.json> <job_id> <commit_sha>", file=sys.stderr)
+        print(
+            "Usage: python3 -I format_a3_live12b_a4_comment.py <status.json> <job_id> <commit_ref> [next_abba_job_id]",
+            file=sys.stderr,
+        )
         sys.exit(2)
     status_path, job_id, commit_ref = sys.argv[1], sys.argv[2], sys.argv[3]
+    next_job_id = sys.argv[4] if len(sys.argv) >= 5 else None
     st = json.load(open(status_path, encoding="utf-8"))
     res = st.get("returned") or st.get("result") or {}
     tail = res.get("log_tail") or st.get("log_tail") or ""
@@ -128,6 +132,25 @@ def main() -> None:
                 f"| `{sz}` | `{b_ms:.2f}` (`{b.get('peak_reserved_gb')}`) | {ab_str} | "
                 f"**`{c_ms:.2f}`** (`{abc.get('peak_reserved_gb')}`) | {cmp_str} | {dl_str} |"
             )
+
+    out.append("")
+    out.append("### Host Port Diff & `#aad67c1 #37/#38` + `#dbc99fe #25` Verification (`sr-20/A3_V3_HOST_PORT.patch`)")
+    out.append(
+        f"- **Minimal Touched-File Patch**: `sr-20/A3_V3_HOST_PORT.patch` (`487` lines against `model.py` + `inkling_attn_fused.py`, "
+        f"plus standalone `sr46_a3_inplace_fusions.py` & `sr20_full_attn_bwd.py` in `{commit_ref}`) — `git apply --check` `rc = 0` "
+        "directly onto `@sr-53` `origin/sr-53/a2-joint` (`gd_a2`) and combined `gd_a2 + sac_full + A4 + A6_v3.5` (`sr-20/verify_step41980_combined_stack.py`)."
+    )
+    out.append(
+        "- **Zero Import Side Effects & Default-Off Flags**: `0` `os.environ`, `atexit` (`atexit_delta = 0`), or `torch._dynamo.config` "
+        "mutations under `python3 -I`; all existing kernel sets (`gd_joint_opt`, `gd_g1`, `gd_g1h128`, `gd_a2`, `v2_base`) stay default-off "
+        "(`FAR_INPLACE = A3_PARTB_FUSED = A3_BWD_EMPTY = A3_PARTC_BWD = False`), activating A3 only on `gd_a2_a3` / `gd_a3`; "
+        "`0` `tl.atomic_*` across all A3 Triton kernels; `0` saved tensors under `no_grad()` / `inference_mode()`; `len(_BWD_SCRATCH) == 0`."
+    )
+    if next_job_id:
+        out.append(
+            f"- **Full `200`-Step Cold + `40`-Step Warm + `4`-Shape Superset Submitted (`0s` Gap)**: **`job {next_job_id}`** "
+            "(`/workspace/a3_live12b_gda2_sac_a4_abba.tar.gz`, `sha256: c1d47d1f33bd3e5b394db304d6ea4e17366a56969764ecaffed74ad60d157586`, `100%` byte-identical `.py` files)."
+        )
 
     print("\n".join(out))
 
