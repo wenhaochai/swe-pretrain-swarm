@@ -65,7 +65,7 @@ def _reset_caches():
     F._BOUNDS_OWNER = (None, None, -1, -1)
     _SR20._BWD_PLAN_CACHE.clear()
     _SR20._FWD_PLAN_CACHE.clear()
-    _SR20._STATIC_BWD_SCRATCH.clear()
+    _SR20._BWD_SCRATCH.clear()
 
 
 def _one(shape, layout: str, device: torch.device) -> dict:

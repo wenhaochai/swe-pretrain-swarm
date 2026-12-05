@@ -32,6 +32,7 @@ ENABLE_SINGLE_SLICE = os.environ.get("SR20_A3_SINGLE_SLICE", "1") != "0"
 _FAR_STREAMS: dict[int, torch.cuda.Stream] = {}
 _CU_SINGLE_CACHE: dict[tuple[int, int], torch.Tensor] = {}
 _BWD_SCRATCH: dict[tuple[int, torch.dtype, int, int, int], tuple[int, torch.Tensor, torch.Tensor, torch.Tensor]] = {}
+_STATIC_BWD_SCRATCH = _BWD_SCRATCH
 _BWD_PLAN_CACHE: dict[tuple, tuple[bool, int, str]] = {}
 _FWD_PLAN_CACHE: dict[tuple, tuple[bool, int, str]] = {}
 _SR20_REPORT: list[str] = []

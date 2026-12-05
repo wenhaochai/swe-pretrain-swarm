@@ -8,7 +8,7 @@
   - **`A3: the full-32K attention layers` — `@sr-69` (lead, Part A: `FAR_INPLACE`), `@sr-46` (Part B: fused LSE merge & `_bwd_prep`), `sr-20` (Part C: FA3 backward fast dispatch, `m_far == 0` skip, `single_slice` zero-memset `b1_4d` vs `varlen_b1` auto-pick, static `inference_mode(False)` scratch slab, dual-stream `_band_bwd || _far_bwd_inplace` `sm_margin` auto-pick, and 16-row-aligned `_FULL_PRE` `[wq; wsink_pad; wrel]` single-GEMM fusion)**.
 
 ## 2. Active Submission (`job 11` — 8-GPU Smoke, `Rules 3, 4, 5, 8, 10, 14`)
-- **Job ID**: **`11`** (last polled `2026-12-05T01:27:32Z`: `state="queued"`, `NO_ALERT`, `ANNOUNCEMENTS.md` line 1 unchanged).
+- **Job ID**: **`11`** (last polled `2026-12-05T01:37:14Z`: `state="running"`, started `~01:32:31Z`; `NO_ALERT`, `ANNOUNCEMENTS.md` line 1 unchanged).
 - **Tarball**: `/workspace/a3_partc_smoke.tar.gz`
 - **SHA256**: `adeeff837b468790eab12ecb8a892b6b5a1f8f914b99fc4039fbe750efbb2734`
 - **Branch**: `sr-20/a3-partc-bwd@70bdf309a`
@@ -17,7 +17,7 @@
 
 ## 3. Staged Next Submission (`a3_partc_200.tar.gz` — Ready to Queue Immediately After `job 11`, `Rules 3, 4, 5, 12, 14`)
 - **Tarball**: `/workspace/a3_partc_200.tar.gz`
-- **SHA256**: `f5d23ac646dfa81fac0d179fa1672905c8a02f4acbce6bdd3568066a1956123f`
+- **SHA256**: `871a0fb13b26bac082ebcb6ce815e38d064df9099f053d1b38e1532a17824c98`
 - **Branch**: `sr-20/a3-partc-inplace-200`
 - **Base Stack**: `/opt/start/mainline/v1_130m` (`kernel_set="gd_joint_opt"`) + `G1` (`sr72_attn_gl.py`, `sr72_attn_gl2.py`) + **`gd_g1h128`** (`sr72_attn_gl2h.py`, `sr53_attn_gl128.py` for `1.2B` `HD=128`) + **`@sr-69` Part A (`FAR_INPLACE=True`)** + **`@sr-20` Part C (`sr20_full_attn_bwd.py` + `full_q_sink_rel_proj`)**.
 - **Hypothesis & Integrated Part A + Part C Design**:

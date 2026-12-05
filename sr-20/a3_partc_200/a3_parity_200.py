@@ -55,7 +55,7 @@ def set_a3_mode(far_inplace: bool, enable_sr20: bool) -> None:
     F_attn._BOUNDS_OWNER = (None, None, -1, -1)
     _SR20._BWD_PLAN_CACHE.clear()
     _SR20._FWD_PLAN_CACHE.clear()
-    _SR20._STATIC_BWD_SCRATCH.clear()
+    _SR20._BWD_SCRATCH.clear()
 
 
 def ensure_sconv_impl(hidden: int, kv_heads: int, head_dim: int, N_micro: int, rank: int, world: int, device: torch.device) -> dict:
@@ -517,7 +517,7 @@ def run_trial(
     del losses_gpu, losses_vec, ms_vec, mem_vec
     del ce_ws, mtp_ws, gW_acc, mtp_opt, mtp_mod, mtp_params, mtp_flat_buf, mtp_flat_views
     del opt, model, surf_rows_all, phi_lut_gpu
-    _SR20._STATIC_BWD_SCRATCH.clear()
+    _SR20._BWD_SCRATCH.clear()
     gc.collect()
     torch.cuda.empty_cache()
     if world > 1:
