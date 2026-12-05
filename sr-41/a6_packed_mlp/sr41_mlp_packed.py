@@ -56,9 +56,12 @@ except Exception:  # pragma: no cover
 # 1. Plug-In Hooks for Area A6 Part A (@sr-39) & Part B (@sr-40)
 # ==============================================================================
 _FWD_BACKEND: Optional[Callable] = None
+_FWD_HAS_SAVE_GU_KW: bool = False
+_FWD_HAS_W_GU_KW: bool = False
 _BWD_BACKEND: Optional[Callable] = None
 _WGRAD_BACKEND: Optional[Callable] = None
 _WGRAD_BACKEND_NARGS: int = 6
+_TEST_EXT_ON_CPU: bool = os.environ.get("A6_TEST_EXT_ON_CPU", "0") == "1"
 
 
 def _unpack_backend_arg(args: tuple) -> Optional[Callable]:
@@ -68,10 +71,24 @@ def _unpack_backend_arg(args: tuple) -> Optional[Callable]:
 
 
 def register_fwd_backend(*args) -> None:
-    """Register Part A (@sr-39) fused forward backend (accepts ``(fn,)`` or ``(name, fn)``):
-    ``fn(h_2d, wg_dt, wu_dt, gate_cap, up_cap, need_gu) -> (act, gu_or_none)``."""
-    global _FWD_BACKEND
-    _FWD_BACKEND = _unpack_backend_arg(args)
+    """Register Part A (@sr-39) fused forward backend (accepts ``(fn,)`` or ``(name, fn)``)."""
+    global _FWD_BACKEND, _FWD_HAS_SAVE_GU_KW, _FWD_HAS_W_GU_KW
+    fn = _unpack_backend_arg(args)
+    _FWD_BACKEND = fn
+    _FWD_HAS_SAVE_GU_KW = False
+    _FWD_HAS_W_GU_KW = False
+    if fn is not None:
+        import inspect
+
+        try:
+            params = inspect.signature(fn).parameters
+            _FWD_HAS_SAVE_GU_KW = (
+                "save_gu" in params
+                and params["save_gu"].kind == inspect.Parameter.KEYWORD_ONLY
+            )
+            _FWD_HAS_W_GU_KW = "w_gu_bf16" in params
+        except (TypeError, ValueError):
+            pass
 
 
 def register_bwd_backend(*args) -> None:
@@ -627,8 +644,16 @@ def _mlp_core_op(
 
     w_gu_dt, wd_dt = _get_packed_weights(wg, wu, wd, dt)
 
-    if _FWD_BACKEND is not None and h_2d.is_cuda and dt == torch.bfloat16:
-        act, gu = _FWD_BACKEND(h_2d, w_gu_dt[:I], w_gu_dt[I:], gate_cap, up_cap, need_saved)
+    if _FWD_BACKEND is not None and ((h_2d.is_cuda and dt == torch.bfloat16) or _TEST_EXT_ON_CPU):
+        if _FWD_HAS_SAVE_GU_KW:
+            if _FWD_HAS_W_GU_KW:
+                act, gu = _FWD_BACKEND(
+                    h_2d, w_gu_dt[:I], w_gu_dt[I:], gate_cap, up_cap, save_gu=need_saved, w_gu_bf16=w_gu_dt
+                )
+            else:
+                act, gu = _FWD_BACKEND(h_2d, w_gu_dt[:I], w_gu_dt[I:], gate_cap, up_cap, save_gu=need_saved)
+        else:
+            act, gu = _FWD_BACKEND(h_2d, w_gu_dt[:I], w_gu_dt[I:], gate_cap, up_cap, need_saved)
         if gu is None or not need_saved:
             gu = torch.empty((0, 0), dtype=dt, device=h_2d.device)
     else:
