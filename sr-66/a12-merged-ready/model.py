@@ -28,7 +28,7 @@ if _THIS_DIR not in sys.path:
 
 import lexical as LEX
 import inkling_attn_fused
-import a12_score_lifecycle
+import a12_score_lifecycle as _A12L
 
 try:
     import triton  # noqa: F401
@@ -232,7 +232,14 @@ class CopyTikTok:
         return [p + t for p, t in zip(pref, tails)]
 
     def decode(self, ids) -> str:
-        return a12_score_lifecycle.fast_copy_tiktok_decode(self.ps, self.pb, ids)
+        if _A12L.ENABLE_A12_PARTA:
+            return _A12L.fast_copy_tiktok_decode(self.ps, self.pb, ids)
+        ps = self.ps
+        try:
+            return "".join(ps[int(i)] for i in ids)
+        except TypeError:
+            pb = self.pb
+            return b"".join(pb[int(i)] for i in ids).decode("utf-8", errors="replace")
 
     def token_to_id(self, s: str):
         if s in self.special_tokens:
@@ -316,7 +323,7 @@ class CopyTikTok:
 
     @classmethod
     def load(cls, path: str):
-        return a12_score_lifecycle.load_copy_tiktok_cached(cls, path)
+        return _A12L.load_copy_tiktok_cached(cls, path)
 
 
 _RE_GUTTER_BYTES = re.compile(rb"^(?:[\r\n]+ *)?[0-9]{1,6}\t$")
@@ -1421,7 +1428,7 @@ class _M:
 
     def __init__(
         self,
-        model,
+        model: Inkling2Mini | None,
         tok,
         device: torch.device,
         context: int,
@@ -1429,20 +1436,12 @@ class _M:
         extra_models=None,
         ens_weights=None,
         ens_temps=None,
-        eos_id=None,
-        lazy_cfg=None,
+        lazy_loader=None,
+        eos_id: int | None = None,
     ):
-        self._models = ([model] + (list(extra_models) if extra_models else [])) if model is not None else []
-        self._lazy_cfg = lazy_cfg
-        if self._models:
-            n_m = len(self._models)
-        elif lazy_cfg is not None:
-            ens_d = lazy_cfg[1].get("ensemble")
-            n_m = len(ens_d["members"]) if (ens_d and len(ens_d.get("members", [])) >= 2) else 1
-        else:
-            n_m = 1
-        self.ens_weights = [float(w) for w in ens_weights] if ens_weights else [1.0 / n_m] * n_m
-        self.ens_temps = [float(t) for t in ens_temps] if ens_temps else [1.0] * n_m
+        self._raw_ens_weights = ens_weights
+        self._raw_ens_temps = ens_temps
+        self._lazy_loader = lazy_loader
         self.tok = tok
         self.device = torch.device(device)
         self.bos_id = None
@@ -1450,38 +1449,63 @@ class _M:
             self.eos_id = int(eos_id)
         elif model is not None:
             self.eos_id = int(model.c.get("eos_id", EOS_ID))
+        elif isinstance(tok, CopyTikTok):
+            self.eos_id = int(tok.eos_id)
         else:
             self.eos_id = EOS_ID
         self.context = int(context)
         self.num_passes = num_passes
         self._is_custom = isinstance(tok, CopyTikTok)
+        if self._is_custom and _A12L.ENABLE_A12_PARTA:
+            self.detokenize = _A12L.make_fast_detokenize(tok.ps, tok.pb)
+        if model is not None:
+            self._init_loaded_models([model] + (list(extra_models) if extra_models else []))
+        else:
+            self._models = None
+            self.ens_weights = None
+            self.ens_temps = None
+            self._head_casts = None
+
+    def _init_loaded_models(self, models_list: list) -> list:
+        self._models = models_list
+        n_m = len(models_list)
+        ew, et = self._raw_ens_weights, self._raw_ens_temps
+        self.ens_weights = [float(w) for w in ew] if ew else [1.0 / n_m] * n_m
+        self.ens_temps = [float(t) for t in et] if et else [1.0] * n_m
         self._head_casts = [None] * n_m
-        if self._is_custom:
-            self.tokenize = tok.encode
-            self.token_offsets = tok.token_offsets
-            self.detokenize = tok.decode
+        self._lazy_loader = None
+        return models_list
 
-    def _ensure_models(self):
-        if not self._models:
-            if self._lazy_cfg is None:
-                raise RuntimeError("_M has no loaded model and no lazy_cfg")
-            out_dir, cfg = self._lazy_cfg
-            self._models = a12_score_lifecycle.materialize_models_from_cfg(out_dir, cfg, self.device, Inkling2Mini)
-            if len(self._head_casts) != len(self._models):
-                self._head_casts = [None] * len(self._models)
-
-    @property
-    def model(self) -> Inkling2Mini:
-        self._ensure_models()
-        return self._models[0]
+    def _ensure_models(self) -> list:
+        ms = self._models
+        if ms is not None:
+            return ms
+        if self._lazy_loader is None:
+            raise RuntimeError("_M initialized without models or lazy_loader")
+        return self._init_loaded_models(self._lazy_loader())
 
     @property
     def models(self) -> list:
-        self._ensure_models()
-        return self._models
+        return self._ensure_models()
+
+    @models.setter
+    def models(self, value: list):
+        self._init_loaded_models(list(value))
+
+    @property
+    def model(self) -> Inkling2Mini:
+        return self._ensure_models()[0]
+
+    @model.setter
+    def model(self, value: Inkling2Mini):
+        if self._models and len(self._models) > 1:
+            self._models[0] = value
+        else:
+            self._init_loaded_models([value])
 
     def _get_head_weight(self, m_idx: int, dtype: torch.dtype) -> torch.Tensor:
-        mdl = self._models[m_idx]
+        ms = self._ensure_models()
+        mdl = ms[m_idx]
         w_base = mdl.lm_head.weight
         hsr = mdl.head_surface_rows
         no_hsr = hsr is None or hsr.numel() == 0
@@ -1502,8 +1526,9 @@ class _M:
         return W
 
     def eval(self):
-        for m in self._models:
-            m.eval()
+        if self._models is not None:
+            for m in self._models:
+                m.eval()
         return self
 
     def tokenize(self, text: str):
@@ -1522,45 +1547,52 @@ class _M:
         return self.tok.decode([int(i) for i in ids], skip_special_tokens=False)
 
     def _run_one_seq(self, m_idx: int, ids_1d: torch.Tensor) -> torch.Tensor:
-        self._ensure_models()
-        with torch.inference_mode():
-            mdl = self._models[m_idx]
-            cu, mx = doc_boundaries(ids_1d.unsqueeze(0), eos_id=self.eos_id)
-            h = mdl.hidden(ids_1d, cu, mx, num_passes=self.num_passes)
-            W = self._get_head_weight(m_idx, h.dtype)
-            N = int(ids_1d.numel())
-            V = int(W.shape[0])
-            out = torch.empty((N, V), dtype=torch.float32, device=self.device)
-            inv_t = 1.0 / max(1e-6, float(self.ens_temps[m_idx]))
-            for i in range(0, N, 4096):
-                lg = F.linear(h[i : i + 4096], W).float()
-                out[i : i + 4096] = lg * inv_t if inv_t != 1.0 else lg
-            return out
+        ms = self._ensure_models()
+        mdl = ms[m_idx]
+        cu, mx = doc_boundaries(ids_1d.unsqueeze(0), eos_id=self.eos_id)
+        h = mdl.hidden(ids_1d, cu, mx, num_passes=self.num_passes)
+        W = self._get_head_weight(m_idx, h.dtype)
+        N = int(ids_1d.numel())
+        V = int(W.shape[0])
+        out = torch.empty((N, V), dtype=torch.float32, device=self.device)
+        inv_t = 1.0 / max(1e-6, float(self.ens_temps[m_idx]))
+        for i in range(0, N, 4096):
+            lg = F.linear(h[i : i + 4096], W).float()
+            out[i : i + 4096] = lg * inv_t if inv_t != 1.0 else lg
+        return out
+
+    def _logits_impl(self, ids: torch.Tensor):
+        ms = self._ensure_models()
+        ids = ids.to(self.device, dtype=torch.long)
+        B, T = ids.shape
+        assert T <= self.context
+        if len(ms) == 1:
+            cu, mx = doc_boundaries(ids, eos_id=self.eos_id)
+            h = ms[0].hidden(ids.reshape(-1), cu, mx, num_passes=self.num_passes)
+            W = self._get_head_weight(0, h.dtype)
+            return _A12L.linear_logits_epilogue(h, W, B, T)
+
+        V = int(ms[0].lm_head.weight.shape[0])
+        out_all = torch.empty((B, T, V), dtype=torch.float32, device=self.device)
+        for b in range(B):
+            acc = None
+            for m_idx in range(len(ms)):
+                w_m = float(self.ens_weights[m_idx])
+                if w_m <= 0.0:
+                    continue
+                lp = F.log_softmax(self._run_one_seq(m_idx, ids[b]), dim=-1) + math.log(w_m)
+                acc = lp if acc is None else torch.logaddexp(acc, lp)
+            out_all[b] = acc
+        return out_all
 
     def logits(self, ids: torch.Tensor):
-        self._ensure_models()
-        with torch.inference_mode():
-            ids = ids.to(self.device, dtype=torch.long)
-            B, T = ids.shape
-            assert T <= self.context
-            if len(self._models) == 1:
-                cu, mx = doc_boundaries(ids, eos_id=self.eos_id)
-                h = self._models[0].hidden(ids.reshape(-1), cu, mx, num_passes=self.num_passes)
-                W = self._get_head_weight(0, h.dtype)
-                return a12_score_lifecycle.linear_logits_epilogue(h, W, B, T)
-
-            V = int(self._models[0].lm_head.weight.shape[0])
-            out_all = torch.empty((B, T, V), dtype=torch.float32, device=self.device)
-            for b in range(B):
-                acc = None
-                for m_idx in range(len(self._models)):
-                    w_m = float(self.ens_weights[m_idx])
-                    if w_m <= 0.0:
-                        continue
-                    lp = F.log_softmax(self._run_one_seq(m_idx, ids[b]), dim=-1) + math.log(w_m)
-                    acc = lp if acc is None else torch.logaddexp(acc, lp)
-                out_all[b] = acc
-            return out_all
+        if _A12L.ENABLE_A12_PARTA:
+            if torch.is_inference_mode_enabled():
+                return self._logits_impl(ids)
+            with torch.inference_mode():
+                return self._logits_impl(ids)
+        with torch.no_grad():
+            return self._logits_impl(ids)
 
 
 def load(out_dir: str, device, num_passes=None):
@@ -1578,28 +1610,30 @@ def load(out_dir: str, device, num_passes=None):
         tok_path = resolve_tokenizer_path(os.path.join(out_dir, "tokenizer.json"), cfg.get("tokenizer_path", ""))
         tok = Tokenizer.from_file(tok_path)
 
-    m_cfg = cfg["model"]
     ens_cfg = cfg.get("ensemble")
-    if ens_cfg and len(ens_cfg.get("members", [])) >= 2:
-        eos_val = int(ens_cfg["members"][0]["model"].get("eos_id", EOS_ID))
+    eos_val = int(cfg["model"].get("eos_id", EOS_ID))
+    if _A12L.ENABLE_A12_PARTA:
         return _M(
             None,
             tok,
             dev,
-            int(m_cfg["seq_len"]),
+            int(cfg["model"]["seq_len"]),
             num_passes=num_passes,
-            ens_weights=ens_cfg.get("weights"),
-            ens_temps=ens_cfg.get("temps"),
+            ens_weights=(ens_cfg or {}).get("weights"),
+            ens_temps=(ens_cfg or {}).get("temps"),
+            lazy_loader=lambda: _A12L.materialize_models_from_cfg(out_dir, cfg, dev, Inkling2Mini),
             eos_id=eos_val,
-            lazy_cfg=(str(out_dir), cfg),
         )
 
+    models_loaded = _A12L.materialize_models_from_cfg(out_dir, cfg, dev, Inkling2Mini)
     return _M(
-        None,
+        models_loaded[0],
         tok,
         dev,
-        int(m_cfg["seq_len"]),
+        int(cfg["model"]["seq_len"]),
         num_passes=num_passes,
-        eos_id=int(m_cfg.get("eos_id", EOS_ID)),
-        lazy_cfg=(str(out_dir), cfg),
+        extra_models=models_loaded[1:] if len(models_loaded) > 1 else None,
+        ens_weights=(ens_cfg or {}).get("weights"),
+        ens_temps=(ens_cfg or {}).get("temps"),
+        eos_id=eos_val,
     )

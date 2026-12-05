@@ -1,14 +1,14 @@
-"""A12 Part B (sr-66): SM90 H100 smoke verification & 4-ladder-shape scoring benchmark.
+"""A12 Part B Wave-2 (sr-66): SM90 H100 smoke verification & 4-ladder-shape scoring benchmark.
 
-Runs ONLY on rank 0 when `NANOTB_SMOKE == "1"` BEFORE the training step clock starts:
-  1. Verifies training (`torch.is_grad_enabled() == True`) step-1 loss & grad norm are bit-identical (`dLoss == 0.0`).
-  2. Verifies SM90 `_fwd_kernel_gl2_infer` + zero-copy FA3 + fused Triton LSE merge against exact FP32 reference
-     (`M.inkling_attn_ref`) AND stock `gd_g1h128` across ALL FOUR Rule-12 ladder shapes (`130M`, `300M`, `520M`, `1.2B`),
-     for both `sliding` and `full` layers, `single_doc` and `multi_doc`, at `N = 2049` (unaligned tail + FA3 + LSE merge).
-  3. Empirically proves the `N = 32` (`stateless_probe_init`) wrong-kernel lock-in + cold-compile cost on H100, and
-     benchmarks steady-state `torch.inference_mode()` `ms/window` at `N = 32,768` (`B = 1`) Before vs After across all
-     four main-line ladder shapes (`130M`, `300M`, `520M`, `1.2B`) — both isolated L-layer Attention+DocMeta and full
-     end-to-end `_M.logits([1, 32768])`.
+Runs ONLY on rank 0 after DDP teardown in smoke mode (`NANOTB_SMOKE == "1"`):
+  1. Verifies training (`torch.is_grad_enabled() == True`) step-1 loss & grad norm parity (`dLoss == 0.0`).
+  2. Verifies SM90 Wave-2 (`_fwd_nw8_gqa_hd64_infer`, `_fwd_nw8_gqa4_hd128_infer`, 4D FA3, `seqused` multi-doc FA3,
+     and 2-SFU Triton LSE merge) against exact FP32 reference (`M.inkling_attn_ref`), `Part B v2` (`NW=4`), AND stock
+     `gd_g1h128` across ALL FOUR Rule-12 ladder shapes (`130M`, `300M`, `520M`, `1.2B`) at unaligned `N = 2049`
+     (`single_doc`, `multi_doc` with `max_seqlen > rel_ext`, and `multi_doc_short` with `max_seqlen <= rel_ext`).
+  3. Empirically measures `N = 32` (`stateless_probe_init`) wrong-kernel lock-in + cold-compile cost on H100, and
+     benchmarks steady-state `torch.inference_mode()` `ms/window` at `N = 32,768` (`B = 1`) across all four main-line
+     ladder shapes (`130M`, `300M`, `520M`, `1.2B`): Stock vs `Part B v2 (NW=4)` vs `Part B Wave-2 (NW=8 GQA + 4D FA3)`.
 """
 from __future__ import annotations
 
@@ -120,7 +120,7 @@ def _bench_cuda_ms(fn, warmup: int = 3, iters: int = 10) -> float:
 
 
 def _verify_fp32_and_stock_parity(device: torch.device) -> list[dict]:
-    """FP32 reference & stock `gd_g1h128` parity across all 4 ladder head/kv/hd shapes."""
+    """FP32 reference, `Part B v2`, & stock `gd_g1h128` parity across all 4 ladder shapes at unaligned `N=2049`."""
     out_rows = []
     rel_ext = 1024
     win = 1024
@@ -137,41 +137,61 @@ def _verify_fp32_and_stock_parity(device: torch.device) -> list[dict]:
         pw = torch.randn((rel_ext, DR), device=device, dtype=torch.float32) * 0.25
         sk = torch.randn((N_test, H), device=device, dtype=torch.float32)
 
-        for doc_mode in ("single", "multi"):
+        for doc_mode in ("single", "multi_long", "multi_short"):
             with torch.inference_mode():
                 if doc_mode == "single":
                     cu = A12.get_single_doc_cu(N_test, device, tag_single=True)
-                else:
+                elif doc_mode == "multi_long":
                     cu = torch.tensor([0, 700, 1900, N_test], dtype=torch.int32, device=device)
+                    cu._a12_max_seqlen = 1200  # type: ignore[attr-defined]  # > 1024 -> exercises seqused FA3!
+                else:
+                    cu = torch.tensor([0, 700, 1400, N_test], dtype=torch.int32, device=device)
+                    cu._a12_max_seqlen = 700   # type: ignore[attr-defined]  # <= 1024 -> exercises 100% far skip!
                 ds, de, _, _, _, _ = A12.build_doc_meta_infer(cu, N_test, 8192, 0.1)
 
                 for is_sl in (True, False):
                     w_cur = win if is_sl else 32768
+                    # Wave-2 (NW=8 GQA-packed + 4D FA3 + seqused multi-doc)
                     A12.ENABLE_A12_PARTB = True
-                    y_a12 = IAF.inkling_attn_fused(q, k, v, rs, pw, sk, ds, de, is_sl, w_cur, rel_ext)
+                    A12.ENABLE_A12_GQA_PACK = True
+                    A12.ENABLE_A12_FA3_FAST = True
+                    y_w2 = IAF.inkling_attn_fused(q, k, v, rs, pw, sk, ds, de, is_sl, w_cur, rel_ext)
 
+                    # Part B v2 (NW=4 swizzle + varlen FA3)
+                    A12.ENABLE_A12_GQA_PACK = False
+                    A12.ENABLE_A12_FA3_FAST = False
+                    y_v2 = IAF.inkling_attn_fused(q, k, v, rs, pw, sk, ds, de, is_sl, w_cur, rel_ext)
+                    A12.ENABLE_A12_GQA_PACK = True
+                    A12.ENABLE_A12_FA3_FAST = True
+
+                    # Stock gd_g1h128
                     A12.ENABLE_A12_PARTB = False
                     y_stk = IAF.inkling_attn_fused(q, k, v, rs, pw, sk, ds, de, is_sl, w_cur, rel_ext)
                     A12.ENABLE_A12_PARTB = True
 
                     y_ref = M.inkling_attn_ref(q, k, v, rs, pw, sk, cu, is_sl, w_cur, rel_ext)
 
-                    err_ref_a12 = float((y_a12.float() - y_ref.float()).abs().max().item())
+                    err_ref_w2 = float((y_w2.float() - y_ref.float()).abs().max().item())
                     err_ref_stk = float((y_stk.float() - y_ref.float()).abs().max().item())
-                    err_vs_stk = float((y_a12.float() - y_stk.float()).abs().max().item())
-                    assert err_ref_a12 <= 0.035, (
-                        f"FP32 parity failed on {name} {doc_mode} sl={is_sl}: a12={err_ref_a12} stk={err_ref_stk}"
+                    err_vs_stk = float((y_w2.float() - y_stk.float()).abs().max().item())
+                    err_vs_v2 = float((y_w2.float() - y_v2.float()).abs().max().item())
+                    assert err_ref_w2 <= 0.035, (
+                        f"FP32 parity failed on {name} {doc_mode} sl={is_sl}: w2={err_ref_w2} stk={err_ref_stk}"
                     )
                     assert err_vs_stk <= 0.02, (
                         f"Stock parity failed on {name} {doc_mode} sl={is_sl}: vs_stk={err_vs_stk}"
+                    )
+                    assert err_vs_v2 <= 1e-3, (
+                        f"Wave-2 vs v2 drift on {name} {doc_mode} sl={is_sl}: vs_v2={err_vs_v2}"
                     )
                     out_rows.append({
                         "shape": name,
                         "doc": doc_mode,
                         "sliding": is_sl,
-                        "max_vs_fp32": round(err_ref_a12, 6),
+                        "max_vs_fp32": round(err_ref_w2, 6),
                         "stk_vs_fp32": round(err_ref_stk, 6),
                         "max_vs_stk": round(err_vs_stk, 6),
+                        "max_vs_v2": round(err_vs_v2, 8),
                     })
     return out_rows
 
@@ -218,6 +238,8 @@ def _verify_train_step1_and_logits_parity(device: torch.device, ctok) -> dict:
         nll_stk = float(F.cross_entropy(logits_stk[0, :-1], x_eval[0, 1:]).item())
 
         A12.ENABLE_A12_PARTB = True
+        A12.ENABLE_A12_GQA_PACK = True
+        A12.ENABLE_A12_FA3_FAST = True
         logits_a12 = wrap.logits(x_eval)
         nll_a12 = float(F.cross_entropy(logits_a12[0, :-1], x_eval[0, 1:]).item())
         max_dlogits = float((logits_a12 - logits_stk).abs().max().item())
@@ -243,7 +265,7 @@ def _verify_train_step1_and_logits_parity(device: torch.device, ctok) -> dict:
 
 
 def _bench_ladder_shapes(device: torch.device, ctok, t_proc0: float | None = None) -> list[dict]:
-    """Benchmarks Before (stock gd_g1h128 after real N=32 probe init) vs After (A12 Part B) across all 4 shapes."""
+    """Benchmarks Stock vs Part B v2 (NW=4) vs Part B Wave-2 (NW=8 GQA + 4D FA3) across all 4 ladder shapes."""
     N = 32768
     rel_ext = 1024
     win = 1024
@@ -257,11 +279,6 @@ def _bench_ladder_shapes(device: torch.device, ctok, t_proc0: float | None = Non
         n_slid = sum(1 for s in layer_is_sliding if s)
         n_full = L - n_slid
 
-        # ------------------------------------------------------------------
-        # 1. Isolated L-layer Attention + DocMeta benchmark at N = 32,768
-        #    Reproduces exact scorer worker sequence: N=32 x_warm probe FIRST,
-        #    then N=32768 single-doc windows!
-        # ------------------------------------------------------------------
         torch.manual_seed(42)
         ids_warm = torch.randint(10, 8000, (1, 32), device=device, dtype=torch.long)
         ids_32k = torch.randint(10, 8000, (1, N), device=device, dtype=torch.long)
@@ -289,7 +306,7 @@ def _bench_ladder_shapes(device: torch.device, ctok, t_proc0: float | None = Non
             probe_init_stock_ms = (time.perf_counter() - t0) * 1000.0
             locked_kernels = {f"{k[0]}_sl{int(k[1])}": str(v) for k, v in IAF._GL_STATE.items()}
 
-            def _run_attn_stock():
+            def _run_attn_current_fn():
                 cu, _ = M.doc_boundaries(ids_32k, int(ctok.eos_id))
                 ds, de, _ls, _s1, _s2, _s3 = M.build_doc_meta(cu, N, 8192, 0.1)
                 out = None
@@ -300,14 +317,21 @@ def _bench_ladder_shapes(device: torch.device, ctok, t_proc0: float | None = Non
                     )
                 return out
 
-            attn_stock_after_n32_ms = _bench_cuda_ms(_run_attn_stock, warmup=2, iters=8)
+            attn_stock_after_n32_ms = _bench_cuda_ms(_run_attn_current_fn, warmup=2, iters=8)
 
-            # Also measure stock if _GL_STATE had been tuned directly at N=32768 (isolating kernel+meta win vs N=32 bug)
             _clear_stock_caches()
-            attn_stock_tuned32k_ms = _bench_cuda_ms(_run_attn_stock, warmup=2, iters=8)
+            attn_stock_tuned32k_ms = _bench_cuda_ms(_run_attn_current_fn, warmup=2, iters=8)
 
-            # --- AFTER: A12 Part B (with prewarm_scorer_attn_kernels already populated) ---
+            # --- Part B v2 ablation (NW=4 swizzle + varlen FA3) ---
             A12.ENABLE_A12_PARTB = True
+            A12.ENABLE_A12_GQA_PACK = False
+            A12.ENABLE_A12_FA3_FAST = False
+            _clear_a12_caches()
+            attn_v2_ms = _bench_cuda_ms(_run_attn_current_fn, warmup=2, iters=8)
+
+            # --- AFTER: A12 Part B Wave-2 (NW=8 GQA-packed + 4D FA3 + prewarm) ---
+            A12.ENABLE_A12_GQA_PACK = True
+            A12.ENABLE_A12_FA3_FAST = True
             _clear_a12_caches()
             mcfg_shape = _make_ladder_cfg(ctok, L, hid, inter, H, KV, HD, seq_len=N)
             A12.prewarm_scorer_attn_kernels(mcfg_shape, 0, 1, device)
@@ -323,18 +347,7 @@ def _bench_ladder_shapes(device: torch.device, ctok, t_proc0: float | None = Non
             torch.cuda.synchronize()
             probe_init_a12_ms = (time.perf_counter() - t0) * 1000.0
 
-            def _run_attn_a12():
-                cu, _ = M.doc_boundaries(ids_32k, int(ctok.eos_id))
-                ds, de, _ls, _s1, _s2, _s3 = M.build_doc_meta(cu, N, 8192, 0.1)
-                out = None
-                for li, is_sl in enumerate(layer_is_sliding):
-                    out = IAF.inkling_attn_fused(
-                        q_32k, k_32k, v_32k, rs_32k, pws[li], sk_32k,
-                        ds, de, is_sl, win if is_sl else 32768, rel_ext,
-                    )
-                return out
-
-            attn_a12_ms = _bench_cuda_ms(_run_attn_a12, warmup=2, iters=8)
+            attn_a12_ms = _bench_cuda_ms(_run_attn_current_fn, warmup=2, iters=8)
 
         del q_32k, k_32k, v_32k, rs_32k, sk_32k, pws
         gc.collect()
@@ -342,8 +355,6 @@ def _bench_ladder_shapes(device: torch.device, ctok, t_proc0: float | None = Non
 
         # ------------------------------------------------------------------
         # 2. Full End-to-End `_M.logits([1, 32768])` under inference_mode
-        #    Model & _M constructed OUTSIDE inference_mode via meta->GPU fp32
-        #    (matching actual saved `model.pt` dtype & `M.load` flow)
         # ------------------------------------------------------------------
         cfg_full = _make_ladder_cfg(ctok, L, hid, inter, H, KV, HD, seq_len=N)
         with torch.inference_mode(False), torch.no_grad():
@@ -372,8 +383,18 @@ def _bench_ladder_shapes(device: torch.device, ctok, t_proc0: float | None = Non
             torch.cuda.synchronize()
             e2e_stock_ms = _bench_cuda_ms(lambda: wrap.logits(ids_32k), warmup=1, iters=4)
 
-            # A12 Part B scorer flow
+            # Part B v2 E2E
             A12.ENABLE_A12_PARTB = True
+            A12.ENABLE_A12_GQA_PACK = False
+            A12.ENABLE_A12_FA3_FAST = False
+            _clear_a12_caches()
+            _ = wrap.logits(ids_warm)
+            torch.cuda.synchronize()
+            e2e_v2_ms = _bench_cuda_ms(lambda: wrap.logits(ids_32k), warmup=1, iters=4)
+
+            # Part B Wave-2 E2E
+            A12.ENABLE_A12_GQA_PACK = True
+            A12.ENABLE_A12_FA3_FAST = True
             _clear_a12_caches()
             _ = wrap.logits(ids_warm)
             torch.cuda.synchronize()
@@ -391,9 +412,12 @@ def _bench_ladder_shapes(device: torch.device, ctok, t_proc0: float | None = Non
             "probe_n32_after_ms": round(probe_init_a12_ms, 2),
             "attn_meta_before_ms": round(attn_stock_after_n32_ms, 3),
             "attn_meta_tuned32k_ms": round(attn_stock_tuned32k_ms, 3),
+            "attn_meta_v2_ms": round(attn_v2_ms, 3),
             "attn_meta_after_ms": round(attn_a12_ms, 3),
             "attn_meta_speedup": round(attn_stock_after_n32_ms / max(1e-6, attn_a12_ms), 3),
+            "attn_meta_vs_v2_speedup": round(attn_v2_ms / max(1e-6, attn_a12_ms), 3),
             "e2e_logits_before_ms": round(e2e_stock_ms, 3),
+            "e2e_logits_v2_ms": round(e2e_v2_ms, 3),
             "e2e_logits_after_ms": round(e2e_a12_ms, 3),
             "e2e_logits_speedup": round(e2e_stock_ms / max(1e-6, e2e_a12_ms), 3),
         }
@@ -410,9 +434,10 @@ def run_smoke_checks(device: torch.device, ctok, t_proc0: float | None = None) -
     parity_rows = _verify_fp32_and_stock_parity(device)
     max_fp32 = max(r["max_vs_fp32"] for r in parity_rows)
     max_stk = max(r["max_vs_stk"] for r in parity_rows)
+    max_v2 = max(r["max_vs_v2"] for r in parity_rows)
     print(
         "A12_PARTB_FP32_PARITY",
-        json.dumps({"cases": len(parity_rows), "max_vs_fp32": max_fp32, "max_vs_stk": max_stk}),
+        json.dumps({"cases": len(parity_rows), "max_vs_fp32": max_fp32, "max_vs_stk": max_stk, "max_vs_v2": max_v2}),
         flush=True,
     )
     e2e_parity = _verify_train_step1_and_logits_parity(device, ctok)
@@ -421,6 +446,8 @@ def run_smoke_checks(device: torch.device, ctok, t_proc0: float | None = None) -
     _clear_stock_caches()
     _clear_a12_caches()
     A12.ENABLE_A12_PARTB = True
+    A12.ENABLE_A12_GQA_PACK = True
+    A12.ENABLE_A12_FA3_FAST = True
     gc.collect()
     torch.cuda.empty_cache()
     torch.cuda.reset_peak_memory_stats(device)

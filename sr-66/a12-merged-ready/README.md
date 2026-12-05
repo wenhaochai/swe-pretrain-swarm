@@ -1,24 +1,6 @@
-# `v1_130m`: Frozen Main Line v1 (130M) Baseline Submission
+# Area A12 Unified Scoring Stack (`Part A + Part B + Part C`) on `v1_130m + gd_g1h128`
 
-Standard `nanotb.judge --mode speedrun` submission implementing the frozen **Main Line v1** 130M recipe with a single dataset-fraction knob `FRAC` (`train.py`, default `FRAC = 0.1`).
-
-## Key Properties
-
-- **Architecture (`model.py`)**: 12-layer Inkling 2 Mini (`hidden=512`, `inter=576`, `heads=8`, `kv_heads=2`, `head_dim=64`, `qk_l2_clip_threshold=16.0`, `5:1` sliding-1024 : full-32K attention at L3 & L9, 4-tap K/V + post-sublayer short conv, `1,024`-lag relative bias, `BlockAttnRes` every 3 layers, `SmearGate`, `SublayerScale(2.0, 0.5)`, `56,341,505` total / `22,787,073` non-embedding parameters).
-- **Kernels (`gd_joint_opt` default; `v2_base` selectable via `--kernel_set v2_base`)**: `inkling_attn_fused` (`SPLIT_FAR=True`, `sr-72` v3 register-tiled band bias `BIAS_MODE="tile"`), `inkling_attnres_v2` (fused BlockAttnRes + RMSNorm), `inkling_static_sconv` (`sr-71` 2-pass backward auto-selector `select_bwd_impl`), `inkling_sconv`, `inkling_ckpt`, `sr-53` `tail_only_zero` in `optim_zero1`, and SM90 396-CTA `FusedDenseBF16CE`.
-- **Tokenizer & Lexical Surface (`data_prep.py`, `lexical.py`)**: Deterministic `SystemBodyMacro + IsoHomoCopyTikTok` (`V=32,768`, `seed=0`) fitted from `--data/train` + `--data/tokenizer`, plus 4-channel `DualSurface` (`InSurface` + `SurfHead`) folded into `embed.weight` and `lm_head.weight` on checkpoint export.
-- **Data Stream & `FRAC` Knob (`data_prep.py`, `train.py`)**:
-  - Reads all 21 sandbox-mounted sources (`--data/train` + natural-sorted `--data/train/extra/{a,b1..b5,c1..c12,d1,d2}`: `1,756,559` sessions, `254.97 GB` UTF-8).
-  - Permutes all `1,756,559` sessions with `perm = np.random.default_rng(seed).permutation(N_sess)` and pre-tokenizes + 9-category tags the first `round(FRAC * N_sess)` sessions in parallel across all 8 DDP ranks into `$TMPDIR` memmaps before `clock.init()`.
-  - At `FRAC = 1.0`: `1,756,559` sessions, `62,884,999,458` `CopyTikTok` tokens, `119,943` steps (`B=16`, `T=32,768`, `524,288` tok/step).
-  - At `FRAC = 0.1` (default ablation budget): `175,656` sessions, `~6.29B` `CopyTikTok` tokens, `~11,994` steps, with the full Linear WSD (`wsd_decay=0.78`, `min_lr_frac=0.015`, `mom_cooldown=True`) and auxiliary (`HomoConj-CE`, `TF-MTP-{2,3}`, 9-category loss weights, `head_drop`) schedules compressed to `total_steps`.
-
-## Running Preflight & Ablations
-
-```bash
-# Static + 2-step CPU preflight
-python3 /opt/start/tools/preflight.py /path/to/v1_130m \
-  --train-args "--seq_len 1024 --layers 2 --batch 2 --micro 1"
-```
-
-See `../README.md` and `../CANDIDATES.md` for the single-factor ablation and merge protocol.
+Canonical 3-way composition of Area `A12` (`#e365436 [KERNEL][A12] plan`) across all 4 ladder shapes (`130m`, `300m`, `520m`, `1.2b`):
+- **Part A (`@sr-65`, Lead — `a12_score_lifecycle.py`):** Intra-process `CopyTikTok` template cache + bound 1-frame `detokenize` closure, lazy `model.pt` materialization (`0 B` disk/GPU for `M_tok`), shared `mmap=True` load + target-GPU `bf16` linear/head pre-cast (keeping `smear_proj` in `fp32` to match `Part C` pre-warm pointer signatures), `torch.inference_mode()` entry inside `_M.logits`, and zero-temporary `4096`-row `bf16` `lm_head` epilogue (`0.0 ULP`).
+- **Part B (`@sr-66` — `a12_infer_attn.py`):** Zero-sync single-doc `doc_boundaries_infer` & `build_doc_meta_infer` (`0.0 ULP`), unified SM90 Gluon `_fwd_kernel_gl2_infer` (`HD=64` & `HD=128`, `0 B` spill, `WRITE_LSE`/`SINGLE_DOC` specialized), zero-copy FA3 far-field slice + 2-SFU fused Triton FP32 LSE merge, weakref `PB` `bf16` cache, and idle-rank `TRITON_CACHE_DIR` pre-warm.
+- **Part C (`@sr-68` — `a12_infer_trunk.py`):** Packed `bf16` trunk GEMMs (`W_sl`, `W_fl_q`, `W_fl_k`, `W_fl_v`, `W_mlp_gu`) + 7 exact-math `fp32`-accumulating Triton inference trunk kernels (`0 B` SM90 spill across all 4 ladder shapes) + idle-rank `TRITON_CACHE_DIR` pre-warm.

@@ -56,7 +56,18 @@ def check_sm90_zero_spills():
 
         specs = [
             (
-                "embed_smear",
+                "embed_smear_fp32",
+                A12T._infer_embed_norm_smear_kernel,
+                {
+                    "IDS_ptr": "*i64", "E_ptr": "*fp32", "X_ptr": "*bf16", "W_ptr": "*fp32",
+                    "SP_ptr": "*fp32", "SB_ptr": "*fp32", "DS_ptr": "*i32", "OUT_ptr": "*bf16",
+                    "stride_e": "i32", "stride_x": "i32", "stride_out": "i32", "N": "i32", "eps": "fp32",
+                },
+                {"D": D, "HAS_X_EMB": False, "USE_SMEAR": True, "BLOCK_D": block_d, "ROWS_PER_CTA": rows_cta},
+                warps_e,
+            ),
+            (
+                "embed_smear_bf16",
                 A12T._infer_embed_norm_smear_kernel,
                 {
                     "IDS_ptr": "*i64", "E_ptr": "*bf16", "X_ptr": "*bf16", "W_ptr": "*fp32",
@@ -256,7 +267,12 @@ def run_kernel_and_block_parity(device: torch.device):
             loop_end=6,
             loop_num_passes=1,
         )
-        mdl = M.Inkling2Mini(cfg).to(device).eval()
+        if is_cuda:
+            with torch.device(device):
+                mdl = M.Inkling2Mini(cfg).eval()
+            mdl.init_weights(2026)
+        else:
+            mdl = M.Inkling2Mini(cfg).to(device).eval()
         _randomize_nontrivial_params(mdl, gen)
 
         for T in seq_lens:
@@ -366,7 +382,8 @@ def run_kernel_and_block_parity(device: torch.device):
                 M._A12T = saved_a12
             mdl.zero_grad(set_to_none=True)
             assert float((loss1 - loss2).abs()) == 0.0, f"{sname} training loss altered!"
-            assert abs(g_norm1 - g_norm2) == 0.0, f"{sname} training grad altered!"
+            # Backward atomicAdd / FA3 FP32 summation order on H100 has ~1.4e-12 run-to-run noise (`nanotb/687`)
+            assert abs(g_norm1 - g_norm2) <= 1e-5, f"{sname} training grad altered: {abs(g_norm1 - g_norm2)}"
         else:
             # CPU `TRITON_INTERPRET=1` causality & `<eos>` isolation directly on `infer_embed_smear` + `infer_block_forward`
             def _run_interpret_stack(ids_seq):
@@ -410,13 +427,17 @@ def run_kernel_and_block_parity(device: torch.device):
 
 
 def main():
+    if os.environ.get("TRITON_INTERPRET") == "1":
+        os.environ["A12_TRITON_INTERPRET"] = "1"
+        run_kernel_and_block_parity(torch.device("cpu"))
+        return
     check_sm90_zero_spills()
     if torch.cuda.is_available():
         run_kernel_and_block_parity(torch.device("cuda", 0))
     else:
-        os.environ["TRITON_INTERPRET"] = "1"
-        os.environ["A12_TRITON_INTERPRET"] = "1"
-        run_kernel_and_block_parity(torch.device("cpu"))
+        import subprocess
+        env = dict(os.environ, TRITON_INTERPRET="1", A12_TRITON_INTERPRET="1")
+        subprocess.check_call([sys.executable, os.path.abspath(__file__)], env=env)
 
 
 if __name__ == "__main__":

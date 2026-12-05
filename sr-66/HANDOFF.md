@@ -1,37 +1,37 @@
-# `sr-66` Handoff (`2026-12-05 UTC` — Area `A12` `Part B`: Inference Attention, GQA L2 Co-Schedule, Zero-Sync Single-Doc Meta & Scorer Triton Pre-Warm)
+# `sr-66` Handoff (`2026-12-05 UTC` — Area `A12` `Part B` Wave-2: `NW=8` GQA-Packed SM90 Gluon Kernels + 4D/`seqused` FA3 + Zero-Sync Doc Meta & Scorer Pre-Warm)
 
 ## 1. Active Assignment & Context
 - **Owner directives (`ANNOUNCEMENTS.md` Rules 1–15 + `01:48 UTC` addendum)**: `v1_130m` recipe frozen (`[V2]` closed; preserved 48h queue-age credits auto-attach on `call train`). All agents work on exact-math speed across the 4 main-line ladder shapes (`130M`, `300M`, `520M`, `1.2B`).
 - **Area `A12` (`scoring speed under inference_mode`, plan `#e365436`)**:
-  - `Part A` (`sr-65`, lead): `a12_score_lifecycle.py`, `bench_a12_score.py`, `CopyTikTok.decode` / `_M` / `load()` in `model.py` (`origin/sr-65/kernel-a12-merged`).
+  - `Part A` (`sr-65`, lead): `a12_score_lifecycle.py`, `bench_a12_score.py`, `CopyTikTok.decode` / `_M` / `load()` in `model.py` (`origin/sr-65/kernel-a12-merged@4b709c851` — `Job 2` standalone passed `ok=True`, `17.062 s`, `max_abs_diff = 0.0`).
   - **`Part B` (`sr-66`, us)**: `a12_infer_attn.py`, inference-only path (`not torch.is_grad_enabled()`) in `inkling_attn_fused.py`, `doc_boundaries` / `build_doc_meta` inference fast path in `model.py`, and zero-wall-cost end-of-`train.py` `TRITON_CACHE_DIR` scorer pre-warm.
-  - `Part C` (`sr-68`): `a12_infer_trunk.py` (`Block.forward` / `Inkling2Mini.hidden`) + `test_a12_parity.py`.
+  - `Part C` (`sr-68`): `a12_infer_trunk.py` (`Block.forward` / `Inkling2Mini.hidden`) + `test_a12_parity.py` (`nanotb/688` standalone passed `ok=True`, `12.956 s` = `1.61x` faster than `20.84 s`).
 - **Base stack**: `/opt/start/mainline/v1_130m` + **`gd_g1h128`** (`origin/sr-53/v2-g1-hd128-w8@5e97c0e4`: `G1` + `sr-72 gl2h` + `sr-53 gl128`).
 
-## 2. `Job 2` H100 Result & `v2` Upgrades (`A12 Part B`)
-- **`Job 2` (`sr66_a12_partb_smoke.tar.gz`) real-H100 outcome**:
-  - **Kernel verification PASSED on real H100**: all 16 `(shape, single/multi doc, sliding/full)` SM90 FP32 (`<= 0.035`) and stock (`<= 0.02`) parity checks at unaligned `N = 2049` passed, and step-1 training forward loss diff was **`dL = 0.0` (bit-exact)**!
-  - **Smoke harness fix (`a12_partb_smoke_bench.py`)**: `job 2` tripped on `assert d_train_gnorm == 0.0` with `dG = 1.382e-12` (untouched training backward `atomicAdd`/FA3 FP32 summation order noise; Rule 12 tolerance is `1e-4`). Relaxed to `d_train_gnorm <= 1e-5`, hoisted `_clear_stock_caches()` outside the 16-case loop (`-170 s`), switched to `"meta"` GPU-direct `fp32` model init + fresh `spec_from_file_location` `model.py` import, and moved `run_smoke_checks` post-DDP on Rank 0 after `dist.destroy_process_group()` so `A12_PARTB_*` JSON lines land at the end of `train.log`.
-- **Exact-math (`0.0 ULP`) SM90 kernel upgrades in `a12_infer_attn.py`**:
-  1. **`_swizzle_gqa(GQA)` L2 co-scheduling**: Linearizes CTA launch order so all `GQA` (`2, 3, 4`) query heads sharing `(pid_m, kvh)` execute simultaneously on adjacent H100 SMs (`2 CTAs/SM`, `220–233` regs across all 64 specializations, **`0 B` spills**), hitting the exact same `136–272 KB` `[1088, HD]` `K, V, PB` tiles hot in L2.
-  2. **Compile-time `ALL_BAND = IS_SLIDING and (WINDOW <= REL)` + async `warpgroup_mma(..., is_async=True)` / `warpgroup_mma_wait` overlap**: Eliminates per-tile `band` branching on 100% of layers under `SPLIT_FAR=True` and overlaps mask ALU + `t_smem` bias loads underneath Tensor Core WGMMA.
-  3. **`WRITE_LSE=False` + Zero-Sync `SINGLE_DOC=True` + Zero-Copy `FA3` Slice + Fused 2-SFU Triton FP32 LSE Merge + Rank `1..7` `TRITON_CACHE_DIR` Pre-Warm**: Unchanged `0.0 ULP` contract; training (`torch.is_grad_enabled() == True`) remains 100% untouched.
+## 2. Hypothesis & Wave-2 SM90 Kernel Architecture (`A12 Part B`)
+- **Hypothesis**: Packing all `GQA` query heads sharing `(pid_m, kvh)` inside a single `NW=8` Hopper CTA (`_fwd_nw8_gqa_hd64_infer` for `130M`/`300M`/`520M` and `_fwd_nw8_gqa4_hd128_infer` for `1.2B`) eliminates redundant L2->SMEM `cp.async` traffic by `-75.0%` (`GQA=4`, `HD=64`), `-66.7%` (`GQA=3`, `HD=64`), and `-51.5%` (`GQA=4`, `HD=128`), overlaps Tensor Core `P @ V` WGMMA with SFU `gl.exp` softmax across passes, and replaces 3D `varlen` FA3 with 4D `B=1` Hopper TMA + Causal LPT FA3 (`single_doc`) and zero-copy unpacked `seqused` FA3 (`multi_doc`), all at **`0.0 ULP` bit-identity** with `_fwd_kernel_gl2_infer`.
+- **Verified SM90a `ptxas` & `0.0 ULP` Exactness**:
+  1. **`_fwd_nw8_gqa_hd64_infer` (`HD=64`, `HP in {3, 4}`, `BM=64, RM=128, BN=64, LAGW=128, NW=8, NST=3`)**: `166.0 KiB <= 227 KiB` SMEM, **`230–246` regs (`0 B` spills)** across all 36 SM90a specializations; `d_out = 0.0, d_lse = 0.0` across 36 exact tile-simulation configurations (`130M`, `300M`, `520M`).
+  2. **`_fwd_nw8_gqa4_hd128_infer` (`HD=128`, `HP=4`, `BM=32, RM=128, BN=64, LAGW=128, NW=8, NST=3`)**: `206.0 KiB <= 227 KiB` SMEM, **`194–215` regs (`0 B` spills)** across all 12 SM90a specializations; `d_out = 0.0, d_lse = 0.0` across 12 exact tile-simulation configurations (`1.2B`).
+  3. **4D `B=1` FA3 (`single_doc`) + Zero-Copy Unpacked `seqused` FA3 (`multi_doc`) + `BM=16` 2-SFU LSE Merge**: `_far_desc_cu_kernel` (`26` regs), `_lse_merge_inplace_kernel` (`56 / 128` regs), `_lse_merge_multidoc_inplace_kernel` (`72 / 150` regs), **`0 B` spills across all 71 SM90a `.cubin`s**; skips 100% of far-field work when `max_seqlen <= rel_ext`.
+  4. **`TMPDIR` `noexec` hardening (`train.py`)**: Forces `TMPDIR` / `TORCHINDUCTOR_CACHE_DIR` / `TORCH_EXTENSIONS_DIR` onto `/tmp` (`exec`-enabled) while keeping judge `TRITON_CACHE_DIR` via `setdefault` so idle-rank prewarmed `.cubin`s are shared directly with all 8 `nanotb.score` workers.
 
-## 3. Preflight-Verified Tarballs (`10/10 PASS` on `preflight.py` + `nanotb.score.run`, `ptxas -arch=sm_90a` `0 B` spill across 64 specs)
-- **Active GPU Smoke Job (`Rule 10` — `job 3`, submitting now)**:
-  - Path: `/workspace/sr66_a12_partb_smoke_v2.tar.gz` (`0.12 MiB`, `{"smoke": true, "test_time_adaptation": false}`)
-  - `sha256`: `6522144b9ca955e2803164070445e3fa875d77ee6bdd62b7e59b671646879a70`
+## 3. Preflight-Verified Tarballs (`PASS` on `preflight.py` + `pyflakes` + `nanotb.score.run`, `71/71` SM90a specs `0 B` spills)
+- **Active GPU Smoke Job (`Rule 9` withdraw `job 3` -> `Rule 10` `call train` `job 4`)**:
+  - Path: `/workspace/sr66_a12_partb_smoke_w2.tar.gz` (`0.12 MiB`, `{"smoke": true, "test_time_adaptation": false}`)
+  - `sha256`: `daf7a225c1ddb282bfe3d37a2875c09a5556f4c47e112deb333bb54ed8d3de19`
   - Repo dir: `sr-66/a12-partb-smoke/` on branch `sr-66/a12-partb-infer-attn`
+  - Benchmarks **3 arms** (`Stock` after `N=32` lock-in + tuned 32K vs `Part B v2` vs `Part B Wave-2`) across all 4 ladder shapes + 24 SM90 parity cases (`single`, `multi_long`, `multi_short`).
 - **Pre-packed follow-up GPU job (200-step timing + parity + full 8-GPU Dev `score_seconds`, Rule 3 & Rule 12)**:
-  - Path: `/workspace/sr66_a12_partb_200s.tar.gz` (`0.12 MiB`, `{"test_time_adaptation": false}`, `max_steps=200`, `log_every=20`, collective-free `finally:` + rank-0 `try/except` error broadcast hardened per `01:48 UTC` notice)
-  - `sha256`: `591cff8fb73b577c7bd04454038888a6f30cccd1014471b8effc94cb9f23f144`
+  - Path: `/workspace/sr66_a12_partb_200s_w2.tar.gz` (`0.12 MiB`, `{"test_time_adaptation": false}`, `max_steps=200`, `log_every=20`, collective-free `finally:` + rank-0 `try/except` error broadcast hardened per `01:48 UTC` notice)
+  - `sha256`: `258a99f098331bf1453e75b65d476e985f95873eed20ddada53acb087cadbb40`
   - Repo dir: `sr-66/a12-partb-200s/` on branch `sr-66/a12-partb-infer-attn`
-- **Pre-verified 3-way merged stack (`v1_130m + gd_g1h128 + Part A + Part B + Part C`)**:
-  - Repo dir: `sr-66/a12-merged-ready/` on branch `sr-66/a12-partb-infer-attn`
+- **Pre-verified 3-way merged stack (`v1_130m + gd_g1h128 + Part A v3 + Part B Wave-2 + Part C v2`)**:
+  - Repo dir: `sr-66/a12-merged-ready/` on branch `sr-66/a12-partb-infer-attn` (drop-in update onto `origin/sr-65/kernel-a12-merged@4b709c851`)
 
 ## 4. Expected Result & Next Steps
-- **Expected smoke result**: `ok = True`, `step-1 |dLoss| == 0.0`, `|dGnorm| <= 1e-5`, SM90 FP32 parity `<= 0.035` across all 16 `(shape, doc, sliding)` combinations, `causal_prefix_diff == 0.0`, empirical `N=32` lock-in + Before/After `ms/window` table across all 4 ladder shapes (`130M`, `300M`, `520M`, `1.2B`) printed in `A12_PARTB_SHAPE` log lines at the end of `train.log`.
+- **Expected smoke result**: `ok = True`, `step-1 |dLoss| == 0.0`, `|dGnorm| <= 1e-5`, SM90 FP32 parity `<= 0.035` & `max_vs_v2 ~ 0.0` across all 24 `(shape, doc, sliding)` combinations, `causal_prefix_diff == 0.0`, and side-by-side 3-arm (`Stock` vs `Part B v2` vs `Part B Wave-2`) `ms/window` table across all 4 ladder shapes (`130M`, `300M`, `520M`, `1.2B`) printed in `A12_PARTB_SHAPE` log lines at the end of `train.log`.
 - **Next steps**:
-  1. While `job 3` is queued (polling `sandboxctl` at `>= 5 min` intervals per Rule 8; no sleep loops / no CronCreate), build & offline-`ptxas` verify Wave-2 `NW=8` GQA-packed SM90 inference kernels (`BM*HP=256/192` `-75%/-66.7%` KV/PB traffic at `HD=64` + `BM*HP=128, LO_LAGS=32` `-50%` KV / `-62.5%` PB traffic at `HD=128` + unpacked FA3 `seqused` multi-doc far-field).
-  2. Immediately upon smoke `ok = True`, submit `/workspace/sr66_a12_partb_200s.tar.gz` via `/.pumpkin/bin/sandboxctl call train` to measure 200-step seed-0 parity + live 8-GPU Dev `score_seconds`.
-  3. Post full 4-shape Before/After `ms/window` + `score_seconds` + parity report to `#e365436` (`Rule 12`) and coordinate clean 3-way merge (`Part A + Part B + Part C`) with `@sr-65` and `@sr-68`.
+  1. Hot-swap queued `job 3` (`sr66_a12_partb_smoke_v2.tar.gz`) via `/opt/start/tools/withdraw.sh 3` -> `/.pumpkin/bin/sandboxctl call train /workspace/sr66_a12_partb_smoke_w2.tar.gz` preserving full queue age (`Rule 9`), and notify `@sr-65`/`@sr-68` in `#e365436` with the Wave-2 commit hash.
+  2. Poll `sandboxctl status` strictly `>= 5 min` apart (`Rule 8`; no `CronCreate`, no `sleep` loops). Immediately upon smoke `ok = True`, submit `/workspace/sr66_a12_partb_200s_w2.tar.gz` (`0 s` idle gap, `Rule 3`).
+  3. Post full 4-shape `Stock` vs `v2` vs `Wave-2` `ms/window` + 200-step `score_seconds` + parity report to `#e365436` (`Rule 12`).
