@@ -876,8 +876,9 @@ def run_shape_arm(
                 mtp_opt.step()
         if rec_ev:
             ev_end.record()
-        _ = float((args_nll_sum / args_cnt_sum.clamp(min=1.0)).item())
-        return loss_step
+        if arm_name == "base":
+            _ = float((args_nll_sum / args_cnt_sum.clamp(min=1.0)).item())
+        return loss_step, args_nll_sum, args_cnt_sum
 
     try:
         # Untimed compile warmup (`zero_lr=True`), restoring exact `seed` weights before step 1
@@ -921,7 +922,9 @@ def run_shape_arm(
                 # Mirror `nanotb.clock.start()` + `nanotb.clock.stop()` step boundary identically
                 torch.cuda.synchronize()
                 t0 = time.perf_counter()
-                loss_s = _run_step(ids_bl, cats_bl, step_1idx=s, zero_lr=False, rec_ev=rec_ev)
+                loss_s, args_nll_sum_s, args_cnt_sum_s = _run_step(
+                    ids_bl, cats_bl, step_1idx=s, zero_lr=False, rec_ev=rec_ev
+                )
                 torch.cuda.synchronize()
                 dt_ms = (time.perf_counter() - t0) * 1000.0
                 if world > 1:
@@ -932,6 +935,8 @@ def run_shape_arm(
                 losses_log_buf.append(loss_s)
                 if s % 50 == 0 or s <= 3 or s == n_steps:
                     _ = torch.stack(losses_log_buf).float().mean().item()
+                    if rank == 0 and arm_name != "base":
+                        _ = float((args_nll_sum_s / args_cnt_sum_s.clamp(min=1.0)).item())
                     losses_log_buf.clear()
 
                 if rec_ev:

@@ -361,6 +361,11 @@ def _worker(rank: int, world: int, init_file: str):
                 if rank == 0:
                     assert set(sd_b["adam_state"].keys()) == set(sd_abc["adam_state"].keys())
                     assert len(sd_b["swa_adam"]) == len(sd_abc["swa_adam"])
+                    for arm_sd in (sd_b, sd_abc):
+                        for st_val in arm_sd["adam_state"]["state"].values():
+                            for tv in st_val.values():
+                                if torch.is_tensor(tv):
+                                    assert tv.device.type == "cpu", f"non-CPU tensor in adam_state: {tv.device}"
 
                 # Verify 3-way cross-resume at step 2 -> step 4: `part_abc -> base` AND `base -> part_abc` AND `part_abc -> part_abc`
                 mod_s2_abc, opt_s2_abc, _ = _run_arm(cfg, rank, world, abc_flags, steps=2, n_micro=2, emb_wd=emb_wd)
@@ -483,7 +488,7 @@ def main():
             mp.spawn(_worker, args=(w, init_file), nprocs=w, join=True)
         print(f"  -> PASS (`world={w}`)", flush=True)
 
-    print("ALL UNIFIED AREA A9 (`Part A v2 + Part B v2 + Part C`) TESTS PASSED!", flush=True)
+    print("ALL UNIFIED AREA A9 (`Part A v2 + Part B v4 + Part C`) TESTS PASSED!", flush=True)
 
 
 if __name__ == "__main__":

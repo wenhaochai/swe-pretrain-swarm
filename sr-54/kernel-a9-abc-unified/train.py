@@ -24,9 +24,11 @@ import os
 import shutil
 import tempfile
 
+_orig_judge_tmp = os.environ.get("TMPDIR") or os.environ.get("TEMP") or os.environ.get("TMP") or ""
 _local_rank_env = os.environ.get("LOCAL_RANK", "0")
 _jit_root = f"/tmp/nanotb_jit_{os.getuid()}_{os.getpid()}_r{_local_rank_env}"
-_shared_tmp = f"{_jit_root}/tmp"
+_shared_tmp = f"/tmp/nanotb_tmp_{os.getuid()}"
+os.makedirs(_jit_root, exist_ok=True)
 os.makedirs(_shared_tmp, exist_ok=True)
 # Unconditionally override TMPDIR/TEMP/TMP to `/tmp` (exec-mounted tmpfs) so TorchInductor/Triton
 # C++ compilation never hits a `noexec`-mounted judge output directory (`PermissionError` on `1.2B`).
@@ -425,18 +427,25 @@ def main():
     logf = None
     opt = None
     try:
-        ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
-            data_dir=args.data,
-            out_dir=args.out,
-            seed=args.seed,
-            frac=float(args.frac),
-            T=T,
-            B=B,
-            rank=rank,
-            world=world,
-            use_ddp=use_ddp,
-            is_cpu_only=(device.type == "cpu"),
-        )
+        # Keep the ~19 GiB `.u16`/`.u8` memmap store (`FRAC = 0.1`) on the judge's NVMe TMPDIR when present,
+        # while keeping `/tmp` (`_shared_tmp`) active for Inductor/Triton C++ compilation (`noexec` safe).
+        _store_tmp_base = _orig_judge_tmp if (_orig_judge_tmp and os.path.isdir(_orig_judge_tmp)) else _shared_tmp
+        tempfile.tempdir = _store_tmp_base
+        try:
+            ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
+                data_dir=args.data,
+                out_dir=args.out,
+                seed=args.seed,
+                frac=float(args.frac),
+                T=T,
+                B=B,
+                rank=rank,
+                world=world,
+                use_ddp=use_ddp,
+                is_cpu_only=(device.type == "cpu"),
+            )
+        finally:
+            tempfile.tempdir = _shared_tmp
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
 
@@ -812,8 +821,7 @@ def main():
 
             if rec_ev and ev_end is not None:
                 ev_end.record()
-            args_nll = float((args_nll_sum / args_cnt_sum.clamp(min=1.0)).item())
-            return loss_step, args_nll, lr_cur / max(1e-12, peak_lr), st
+            return loss_step, args_nll_sum, args_cnt_sum, lr_cur / max(1e-12, peak_lr), st
 
         # Untimed Triton/Inductor compile warmup (`lr=0`), restoring exact initial weights before `clock.init()`
         t_comp0 = time.perf_counter()
@@ -921,7 +929,9 @@ def main():
             rec_ev = bool(a9_suite_active and (step + 1) > 20)
             clock.start()
             t0_step = time.perf_counter()
-            loss, args_nll, lr_fac, st = run_step(ids_bl, cats_bl, step_1idx=step + 1, zero_lr=False, rec_ev=rec_ev)
+            loss, args_nll_sum, args_cnt_sum, lr_fac, st = run_step(
+                ids_bl, cats_bl, step_1idx=step + 1, zero_lr=False, rec_ev=rec_ev
+            )
             if a9_suite_active and device.type == "cuda":
                 torch.cuda.synchronize()
             dt_step_ms = (time.perf_counter() - t0_step) * 1000.0
@@ -941,6 +951,7 @@ def main():
                 ls = torch.stack(losses).float().mean().item()
                 dt = (time.perf_counter() - t_log) / max(1, n_log)
                 if rank == 0:
+                    args_nll = float((args_nll_sum / args_cnt_sum.clamp(min=1.0)).item())
                     mem_gb = (torch.cuda.max_memory_allocated(device) / (2 ** 30)) if device.type == "cuda" else 0.0
                     rec = {
                         "step": step,

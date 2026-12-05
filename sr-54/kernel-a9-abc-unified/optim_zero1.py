@@ -1312,7 +1312,17 @@ class ShardedInklingMuonH:
                 sd["ema_fast_adam"] = _clone_list(ema_fa)
                 sd["ema_slow_adam"] = _clone_list(ema_sa)
             else:
-                sd["adam_state"] = self.adam.state_dict()
+                raw_adam_sd = self.adam.state_dict()
+                cpu_adam_state = {}
+                for sk, st_val in raw_adam_sd["state"].items():
+                    cpu_adam_state[sk] = {
+                        k: (v.detach().cpu().clone() if torch.is_tensor(v) else v)
+                        for k, v in st_val.items()
+                    }
+                sd["adam_state"] = {
+                    "state": cpu_adam_state,
+                    "param_groups": [dict(pg) for pg in raw_adam_sd["param_groups"]],
+                }
                 sd["swa_adam"] = _clone_list(self.swa_adam)
                 sd["swa_late_adam"] = _clone_list(self.swa_late_adam)
                 sd["ema_fast_adam"] = _clone_list(self.ema_fast_adam)
@@ -1387,10 +1397,14 @@ class ShardedInklingMuonH:
             self.ema_slow_adam = self.zero1_adam.slice_full_list_to_sh_pair(shared_sd.get("ema_slow_adam"))
         else:
             self.adam.load_state_dict(shared_sd["adam_state"])
+            is_fused = any(bool(pg.get("fused", False)) for pg in self.adam.param_groups)
             for st_val in self.adam.state.values():
                 for k, v in list(st_val.items()):
                     if torch.is_tensor(v):
-                        st_val[k] = v.to(self.dev)
+                        if k == "step" and not is_fused:
+                            st_val[k] = v.cpu()
+                        else:
+                            st_val[k] = v.to(self.dev)
             self.swa_adam = _to_dev_list(shared_sd.get("swa_adam"))
             self.swa_late_adam = _to_dev_list(shared_sd.get("swa_late_adam"))
             self.ema_fast_adam = _to_dev_list(shared_sd.get("ema_fast_adam"))
