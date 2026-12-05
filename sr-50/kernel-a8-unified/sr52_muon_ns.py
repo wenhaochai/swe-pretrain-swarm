@@ -28,6 +28,15 @@ try:
     import triton
     import triton.language as tl
     _HAS_TRITON = True
+    if os.environ.get("TRITON_INTERPRET") == "1":
+        import triton.runtime.interpreter as _ti
+        if not getattr(_ti, "_sr52_np2_patched", False):
+            _orig_patch_lt = _ti._patch_lang_tensor
+            def _sr52_patch_lt(tensor, scope):
+                _orig_patch_lt(tensor, scope)
+                scope.set_attr(tensor, "__index__", lambda self: int(self.handle.data.item()))
+            _ti._patch_lang_tensor = _sr52_patch_lt
+            _ti._sr52_np2_patched = True
 except Exception:
     triton = None
     tl = None
@@ -193,6 +202,81 @@ def _get_sc_cache(device: torch.device) -> _DeviceScalarCache:
         sc = _DeviceScalarCache(device)
         _SCALAR_CACHES[idx] = sc
     return sc
+
+
+class _NSStreamWorkspace:
+    """Stream-indexed zero-allocation scratch buffers (`inference_mode(False)` safe in both grad & inference modes)."""
+
+    def __init__(self, device: torch.device):
+        self.device = device
+        with torch.inference_mode(False):
+            self.x0_flat = torch.empty((0,), dtype=torch.float32, device=device)
+            self.x1_flat = torch.empty((0,), dtype=torch.float32, device=device)
+            self.s_flat = torch.empty((0,), dtype=torch.float32, device=device)
+            self.q_flat = torch.empty((0,), dtype=torch.float32, device=device)
+            self.inv_v_flat = torch.empty((0,), dtype=torch.float32, device=device)
+            # Invariant: `u_sq_pre[:]` is ALL 0.0 before every Tier-2 call; piggyback-cleared by post_ns_part1!
+            self.u_sq_pre = torch.zeros((64,), dtype=torch.float64, device=device)
+            self.sc_post = torch.empty((192,), dtype=torch.float64, device=device)
+
+    def get_small16(self, B: int, N: int) -> torch.Tensor:
+        need = B * 16 * N
+        if self.x0_flat.numel() < need:
+            with torch.inference_mode(False):
+                self.x0_flat = torch.empty((need,), dtype=torch.float32, device=self.device)
+        return self.x0_flat.narrow(0, 0, need).view(B, 16, N)
+
+    def get_tier2(
+        self, B: int, M: int, N: int, v_len: int
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        mn = B * M * N
+        mm = B * M * M
+        bv = B * v_len
+        with torch.inference_mode(False):
+            if self.x0_flat.numel() < mn:
+                self.x0_flat = torch.empty((mn,), dtype=torch.float32, device=self.device)
+            if self.x1_flat.numel() < mn:
+                self.x1_flat = torch.empty((mn,), dtype=torch.float32, device=self.device)
+            if self.s_flat.numel() < mm:
+                self.s_flat = torch.empty((mm,), dtype=torch.float32, device=self.device)
+            if self.q_flat.numel() < mm:
+                self.q_flat = torch.empty((mm,), dtype=torch.float32, device=self.device)
+            if self.inv_v_flat.numel() < bv:
+                self.inv_v_flat = torch.empty((bv,), dtype=torch.float32, device=self.device)
+            if self.u_sq_pre.numel() < B:
+                cap = max(B, self.u_sq_pre.numel() * 2)
+                self.u_sq_pre = torch.zeros((cap,), dtype=torch.float64, device=self.device)
+            if self.sc_post.numel() < B * 3:
+                cap_sc = max(B * 3, self.sc_post.numel() * 2)
+                self.sc_post = torch.empty((cap_sc,), dtype=torch.float64, device=self.device)
+        return (
+            self.x0_flat.narrow(0, 0, mn).view(B, M, N),
+            self.x1_flat.narrow(0, 0, mn).view(B, M, N),
+            self.s_flat.narrow(0, 0, mm).view(B, M, M),
+            self.q_flat.narrow(0, 0, mm).view(B, M, M),
+            self.inv_v_flat.narrow(0, 0, bv).view(B, v_len),
+            self.u_sq_pre.narrow(0, 0, B),
+            self.sc_post.narrow(0, 0, B * 3),
+        )
+
+
+_STREAM_WORKSPACES: dict[tuple[int, int], _NSStreamWorkspace] = {}
+
+
+def _get_stream_ws(device: torch.device) -> _NSStreamWorkspace:
+    idx = 0 if device.index is None else int(device.index)
+    s_id = int(torch.cuda.current_stream(device).cuda_stream) if device.type == "cuda" else 0
+    key = (idx, s_id)
+    ws = _STREAM_WORKSPACES.get(key)
+    if ws is None or ws.device != device:
+        ws = _NSStreamWorkspace(device)
+        _STREAM_WORKSPACES[key] = ws
+    return ws
+
+
+def clear_workspaces() -> None:
+    """Releases cached scratch workspaces (e.g. between benchmark shapes/arms for clean peak-HBM measurement)."""
+    _STREAM_WORKSPACES.clear()
 
 
 def _allow_tf32() -> bool:
@@ -376,7 +460,7 @@ if _HAS_TRITON:
         # 3. Fused step-4 output + column `v_buf_sh` update + `O_eq` + exact FP64 `(u_sq, wu_dot, w_sq)`
         va = tl.load(va_ptr).to(tl.float32)
         bc2 = tl.load(bc2_ptr).to(tl.float32)
-        inv_m = 1.0 / M.to(tl.float32)
+        inv_m = tl.div_rn(1.0, M.to(tl.float32))
         u_sq = tl.zeros((), dtype=tl.float64)
         wu_dot = tl.zeros((), dtype=tl.float64)
         w_sq = tl.zeros((), dtype=tl.float64)
@@ -397,7 +481,8 @@ if _HAS_TRITON:
             v_new = v_old + va * (v_mean - v_old)
             tl.store(V_ptr + v_offs, v_new, mask=mask_n)
 
-            inv_v = tl.rsqrt(tl.maximum(v_new / bc2, 1e-12))
+            bc2_vec = tl.zeros((BN,), dtype=tl.float32) + bc2
+            inv_v = tl.rsqrt(tl.maximum(tl.div_rn(v_new, bc2_vec), 1e-12))
             o_eq = tl.where(mask, o_tile * inv_v[None, :], 0.0)
             tl.store(ws_ptr + base_ws + rm[:, None] * N + rn[None, :], o_eq, mask=mask)
 
@@ -486,17 +571,24 @@ if _HAS_TRITON:
     def _muon_pre_ns_scale_kernel(
         X_ptr,
         u_sq_ptr,
+        sc_post_ptr,
         MN,
         eps,
+        CLEAR_SC: tl.constexpr,
         BLOCK: tl.constexpr,
     ):
         b = tl.program_id(0)
-        offs = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
+        pid_1 = tl.program_id(1)
+        offs = pid_1 * BLOCK + tl.arange(0, BLOCK)
         mask = offs < MN
         u_sq = tl.load(u_sq_ptr + b)
         inv_norm = (1.0 / (tl.math.sqrt(u_sq) * 1.02 + eps)).to(tl.float32)
         x = tl.load(X_ptr + b * MN + offs, mask=mask, other=0.0)
         tl.store(X_ptr + b * MN + offs, x * inv_norm, mask=mask)
+        if CLEAR_SC:
+            if pid_1 == 0:
+                offs_sc = tl.arange(0, 4)
+                tl.store(sc_post_ptr + b * 3 + offs_sc, 0.0, mask=offs_sc < 3)
 
     @triton.jit
     def _polar_copy_norm_part1_kernel(
@@ -612,10 +704,12 @@ if _HAS_TRITON:
         V_ptr,
         inv_v_ptr,
         sc_ptr,
+        u_sq_pre_ptr,
         va_ptr,
         bc2_ptr,
         M,
         N,
+        CLEAR_USQ: tl.constexpr,
         BM: tl.constexpr,
         BN: tl.constexpr,
     ):
@@ -650,7 +744,8 @@ if _HAS_TRITON:
         v_new = v_old + va * (v_mean - v_old)
         tl.store(V_ptr + v_offs, v_new, mask=mask_m)
 
-        inv_v = tl.rsqrt(tl.maximum(v_new / bc2, 1e-12))
+        bc2_vec = tl.zeros((BM,), dtype=tl.float32) + bc2
+        inv_v = tl.rsqrt(tl.maximum(tl.div_rn(v_new, bc2_vec), 1e-12))
         tl.store(inv_v_ptr + v_offs, inv_v, mask=mask_m)
 
         r64 = tl.where(mask_m, inv_v.to(tl.float64), 0.0)
@@ -662,6 +757,9 @@ if _HAS_TRITON:
         tl.atomic_add(sc_base + 0, u_sq)
         tl.atomic_add(sc_base + 1, wu_dot)
         tl.atomic_add(sc_base + 2, w_sq)
+        if CLEAR_USQ:
+            if pid_m == 0:
+                tl.store(u_sq_pre_ptr + b + tl.arange(0, 1), 0.0)
 
     @triton.jit
     def _muon_post_ns_col_part1_kernel(
@@ -670,10 +768,12 @@ if _HAS_TRITON:
         V_ptr,
         inv_v_ptr,
         sc_ptr,
+        u_sq_pre_ptr,
         va_ptr,
         bc2_ptr,
         M,
         N,
+        CLEAR_USQ: tl.constexpr,
         BM: tl.constexpr,
         BN: tl.constexpr,
     ):
@@ -708,7 +808,8 @@ if _HAS_TRITON:
         v_new = v_old + va * (v_mean - v_old)
         tl.store(V_ptr + v_offs, v_new, mask=mask_n)
 
-        inv_v = tl.rsqrt(tl.maximum(v_new / bc2, 1e-12))
+        bc2_vec = tl.zeros((BN,), dtype=tl.float32) + bc2
+        inv_v = tl.rsqrt(tl.maximum(tl.div_rn(v_new, bc2_vec), 1e-12))
         tl.store(inv_v_ptr + v_offs, inv_v, mask=mask_n)
 
         r64 = tl.where(mask_n, inv_v.to(tl.float64), 0.0)
@@ -720,6 +821,9 @@ if _HAS_TRITON:
         tl.atomic_add(sc_base + 0, u_sq)
         tl.atomic_add(sc_base + 1, wu_dot)
         tl.atomic_add(sc_base + 2, w_sq)
+        if CLEAR_USQ:
+            if pid_n == 0:
+                tl.store(u_sq_pre_ptr + b + tl.arange(0, 1), 0.0)
 
     @triton.jit
     def _muon_post_ns_part2_kernel(
@@ -933,8 +1037,12 @@ def _run_pe_5steps_dispatch(
         return _run_pe_5steps_cublas_pp(X0, X1, S_buf, Q_buf)
     if impl == "hybrid_q64":
         return _run_pe_5steps_hybrid_q64(X0, X1, S_buf, Q_buf, allow_tf32)
+    if impl == "syrk_128_bk64":
+        return _run_pe_5steps_syrk_cfg(X0, X1, S_buf, Q_buf, allow_tf32, BM=128, BK=64, nw=8, ns=2)
     if impl == "syrk_128_s3":
         return _run_pe_5steps_syrk_cfg(X0, X1, S_buf, Q_buf, allow_tf32, BM=128, BK=32, nw=8, ns=3)
+    if impl == "syrk_64_bk64":
+        return _run_pe_5steps_syrk_cfg(X0, X1, S_buf, Q_buf, allow_tf32, BM=64, BK=64, nw=4, ns=2)
     if impl == "syrk_64_s3":
         return _run_pe_5steps_syrk_cfg(X0, X1, S_buf, Q_buf, allow_tf32, BM=64, BK=32, nw=4, ns=3)
     return _run_pe_5steps_syrk_cfg(X0, X1, S_buf, Q_buf, allow_tf32, BM=64, BK=32, nw=4, ns=2)
@@ -947,9 +1055,24 @@ def _pick_ns_impl(B: int, M: int, N: int, allow_tf32: bool) -> str:
         return choice
     if not allow_tf32:
         return "syrk_ieee32"
+    if M > 1024:
+        return "cublas_pp"
     if M >= 1024 and (M % 128 == 0):
         return "syrk_128_s3"
     return "syrk_64_s2"
+
+
+def bucket_shapes_for_model(model, world: int) -> list[tuple[int, int, int]]:
+    """Extracts exact canonical `(per, M, N)` Muon bucket tuples for `model` at `world` ranks."""
+    groups: dict[tuple[int, int], int] = {}
+    w = max(1, int(world))
+    for blk in model.layers:
+        for _, p in blk.named_parameters():
+            if p.ndim == 2:
+                r, c = int(p.shape[0]), int(p.shape[1])
+                key = (c, r) if r > c else (r, c)
+                groups[key] = groups.get(key, 0) + 1
+    return [((cnt + w - 1) // w, m_d, n_d) for (m_d, n_d), cnt in groups.items()]
 
 
 @torch.no_grad()
@@ -976,9 +1099,10 @@ def select_ns_impl(
         X_init = torch.randn((B, M, N), dtype=torch.float32, device=device)
         X_init.div_(torch.linalg.matrix_norm(X_init, keepdim=True) * 1.02 + 1e-6)
 
-        cands = ["syrk_64_s2", "syrk_64_s3", "hybrid_q64", "cublas_pp"]
+        cands = ["syrk_64_s2", "syrk_64_s3", "syrk_64_bk64", "hybrid_q64", "cublas_pp"]
         if M >= 512 and (M % 128 == 0):
-            cands.insert(2, "syrk_128_s3")
+            cands.insert(3, "syrk_128_s3")
+            cands.insert(4, "syrk_128_bk64")
 
         for cname in cands:
             for _ in range(3):
@@ -1002,6 +1126,50 @@ def select_ns_impl(
         t_str = " ".join(f"{k}={v:.3f}ms" for k, v in timings.items())
         lines.append(f"[sr52_muon_ns] ({B}, {M}, {N}) tf32={int(allow_tf32)}: {t_str} -> {winner}")
     return choices, lines
+
+
+@torch.no_grad()
+def ensure_ns_tuned(
+    device: torch.device,
+    shapes: list[tuple[int, int, int]],
+    rank: int = 0,
+    world: int = 1,
+    iters: int = 20,
+) -> None:
+    """DDP-hang-safe rank-0 PolarExpress backend autotuner + broadcast into `NS_IMPL`."""
+    if device.type != "cuda" or not _HAS_TRITON or not shapes:
+        return
+    import traceback
+    import torch.distributed as dist
+
+    allow_tf32 = _allow_tf32()
+    missing = sorted(
+        {
+            (int(b), int(min(r, c)), int(max(r, c)))
+            for (b, r, c) in shapes
+            if int(b) > 0 and (int(b), int(min(r, c)), int(max(r, c)), allow_tf32) not in NS_IMPL
+        }
+    )
+    if not missing:
+        return
+    obj: list = [{}, [], None]
+    if int(rank) == 0:
+        try:
+            ch, lines = select_ns_impl(device, missing, iters=iters)
+            obj = [ch, lines, None]
+        except BaseException as exc:
+            tb_str = traceback.format_exc()
+            traceback.print_exc()
+            obj = [{}, [], f"{exc!r}\n{tb_str}"]
+    if int(world) > 1 and dist.is_initialized():
+        dist.broadcast_object_list(obj, src=0)
+    if obj[2] is not None:
+        raise RuntimeError(f"rank 0 sr52_muon_ns.select_ns_impl failed: {obj[2]}")
+    NS_IMPL.update(obj[0])
+    if int(rank) == 0:
+        for ln in obj[1]:
+            print(ln, flush=True)
+    torch.cuda.empty_cache()
 
 
 def polar_express_fp32(G: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
@@ -1045,7 +1213,9 @@ def polar_express_fp32(G: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
             BM=BM_C, BN=BN_C, num_warps=4,
         )
         MN = M * N
-        _muon_pre_ns_scale_kernel[(B, (MN + 1023) // 1024)](X0, u_sq, MN, float(eps), BLOCK=1024, num_warps=4)
+        _muon_pre_ns_scale_kernel[(B, (MN + 1023) // 1024)](
+            X0, u_sq, u_sq, MN, float(eps), CLEAR_SC=False, BLOCK=1024, num_warps=4
+        )
         impl = _pick_ns_impl(B, M, N, allow_tf32)
         out = _run_pe_5steps_dispatch(impl, X0, X1, S_buf, Q_buf, allow_tf32)
 
@@ -1160,10 +1330,11 @@ def _muon_shard_step_impl(
     out_is_bf16 = (act_dtype == torch.bfloat16)
 
     out_act = torch.empty((B, M, N), dtype=act_dtype, device=P_sh.device) if out_bf16 is None else out_bf16
+    ws = _get_stream_ws(P_sh.device)
 
     # Tier 1: Single-launch persistent fused kernel for `M <= 16` (`COL`, `N >= 16`)
     if is_col and M <= 16 and N >= 16:
-        ws_small = torch.empty((B, 16, N), dtype=torch.float32, device=P_sh.device)
+        ws_small = ws.get_small16(B, N)
         _muon_small16_col_persistent_kernel[(B,)](
             P_sh, pn_init, g_raw_sh, buf_sh, v_buf_sh, out_act, ws_small,
             clip_t, mom_t, lr_t, va_t, bc2_t, fbs_t,
@@ -1176,15 +1347,12 @@ def _muon_shard_step_impl(
         )
         return out_act
 
-    # Tier 2: Pre-NS single-pass + Symmetric 5-step PolarExpress + 2-pass Post-NS quadratic retraction
-    X0 = torch.empty((B, M, N), dtype=torch.float32, device=P_sh.device)
-    X1 = torch.empty((B, M, N), dtype=torch.float32, device=P_sh.device)
-    S_buf = torch.empty((B, M, M), dtype=torch.float32, device=P_sh.device)
-    Q_buf = torch.empty((B, M, M), dtype=torch.float32, device=P_sh.device)
+    # Tier 2: Zero-alloc Pre-NS single-pass + Symmetric 5-step PolarExpress + 2-pass Post-NS retraction
+    v_len = N if is_col else M
+    X0, X1, S_buf, Q_buf, inv_v, u_sq_pre, sc_post = ws.get_tier2(B, M, N, v_len)
     MN = M * N
 
-    # 1. Pre-NS
-    u_sq_pre = torch.zeros((B,), dtype=torch.float64, device=P_sh.device)
+    # 1. Pre-NS (`u_sq_pre[:B]` is invariant-0.0 on entry; `_muon_pre_ns_scale_kernel` piggyback-clears `sc_post`)
     BLOCK_PRE = 1024
     ITEMS_PRE = 4
     n_cta_pre = (MN + BLOCK_PRE * ITEMS_PRE - 1) // (BLOCK_PRE * ITEMS_PRE)
@@ -1193,28 +1361,25 @@ def _muon_shard_step_impl(
         BLOCK=BLOCK_PRE, ITEMS_PER_CTA=ITEMS_PRE, num_warps=4,
     )
     _muon_pre_ns_scale_kernel[(B, (MN + 1023) // 1024)](
-        X0, u_sq_pre, MN, 1e-6, BLOCK=1024, num_warps=4,
+        X0, u_sq_pre, sc_post, MN, 1e-6, CLEAR_SC=True, BLOCK=1024, num_warps=4,
     )
 
     # 2. 5-step PolarExpress (`O` has shape `[B, M, N]` since `M <= N`)
     impl = _pick_ns_impl(B, M, N, allow_tf32)
     O = _run_pe_5steps_dispatch(impl, X0, X1, S_buf, Q_buf, allow_tf32)
 
-    # 3. Post-NS Pass 1 + Pass 2
-    sc_post = torch.zeros((B * 3,), dtype=torch.float64, device=P_sh.device)
+    # 3. Post-NS Pass 1 (`CLEAR_USQ=True` piggyback-clears `u_sq_pre[:B]` for the next call) + Pass 2
     if is_col:
-        inv_v = torch.empty((B, N), dtype=torch.float32, device=P_sh.device)
         BM_P1, BN_P1 = 32, 64
         _muon_post_ns_col_part1_kernel[(B, (N + BN_P1 - 1) // BN_P1)](
-            O, P_sh, v_buf_sh, inv_v, sc_post, va_t, bc2_t, M, N,
-            BM=BM_P1, BN=BN_P1, num_warps=4,
+            O, P_sh, v_buf_sh, inv_v, sc_post, u_sq_pre, va_t, bc2_t, M, N,
+            CLEAR_USQ=True, BM=BM_P1, BN=BN_P1, num_warps=4,
         )
     else:
-        inv_v = torch.empty((B, M), dtype=torch.float32, device=P_sh.device)
         BM_P1, BN_P1 = 16, 64
         _muon_post_ns_row_part1_kernel[(B, (M + BM_P1 - 1) // BM_P1)](
-            O, P_sh, v_buf_sh, inv_v, sc_post, va_t, bc2_t, M, N,
-            BM=BM_P1, BN=BN_P1, num_warps=4,
+            O, P_sh, v_buf_sh, inv_v, sc_post, u_sq_pre, va_t, bc2_t, M, N,
+            CLEAR_USQ=True, BM=BM_P1, BN=BN_P1, num_warps=4,
         )
 
     BM_P2, BN_P2 = 16, 128

@@ -20,44 +20,53 @@ reading ONLY sandbox mounts (`--data/train`, `--data/train/extra/*`, `--data/tok
 from __future__ import annotations
 
 import atexit
+import json
+import multiprocessing as _mp
 import os
 import shutil
 import tempfile
 
+_is_root_proc = _mp.parent_process() is None
 _orig_judge_tmp = os.environ.get("TMPDIR") or ""
 _local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
 _run_tag_env = os.environ.get("NANOTB_RUN_TAG", f"local_{os.getppid()}")
 _shared_tmp = f"/tmp/nanotb_tmp_{os.getuid()}_{_run_tag_env}"
 _jit_root = f"/tmp/nanotb_jit_{os.getuid()}_p{os.getpid()}_r{_local_rank_env}"
 os.makedirs(_shared_tmp, mode=0o755, exist_ok=True)
-for _jit_sub in ("triton", "inductor", "torch_ext"):
-    os.makedirs(f"{_jit_root}/{_jit_sub}", mode=0o755, exist_ok=True)
-# Unconditionally override judge noexec FUSE TMPDIR/TORCHINDUCTOR_CACHE_DIR onto /tmp (exec-enabled GPFS)
-# before importing torch/triton so PyTorch 2.10 Inductor header_CxxBuild never hits EPERM on 1.2B.
-os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
-os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
-os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
+if _is_root_proc:
+    for _jit_sub in ("triton", "inductor", "torch_ext"):
+        os.makedirs(f"{_jit_root}/{_jit_sub}", mode=0o755, exist_ok=True)
+    # Unconditionally override judge noexec FUSE TMPDIR/TORCHINDUCTOR_CACHE_DIR onto /tmp (exec-enabled GPFS)
+    # before importing torch/triton so PyTorch 2.10 Inductor header_CxxBuild never hits EPERM on 1.2B.
+    os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
+    os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
+    os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
+    atexit.register(shutil.rmtree, _jit_root, True)
 os.environ["TMPDIR"] = _shared_tmp
 os.environ["TEMP"] = _shared_tmp
 os.environ["TMP"] = _shared_tmp
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 tempfile.tempdir = _shared_tmp
-atexit.register(shutil.rmtree, _jit_root, True)
-if _local_rank_env == "0":
-    atexit.register(shutil.rmtree, _shared_tmp, True)
 
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
 # Default `FRAC = 0.1` (~11,994 steps, ~6.29B CopyTikTok tokens, ~1.4 h on 8xH100).
 FRAC = float(os.environ.get("V2_FRAC", "0.1"))
-_is_smoke_env = os.environ.get("NANOTB_SMOKE") == "1"
-MAX_STEPS = int(os.environ.get("NANOTB_MAX_STEPS", "3" if _is_smoke_env else "200"))
+_budget_smoke = False
+try:
+    _bpath = os.path.join(os.path.dirname(os.path.abspath(__file__)), "budget.json")
+    if os.path.isfile(_bpath):
+        with open(_bpath, encoding="utf-8") as _bf:
+            _budget_smoke = bool(json.load(_bf).get("smoke"))
+except Exception:
+    _budget_smoke = False
+_is_smoke_env = (os.environ.get("NANOTB_SMOKE") == "1") or _budget_smoke
+MAX_STEPS = int(os.environ.get("NANOTB_MAX_STEPS", "10" if _is_smoke_env else "200"))
 A8_AB_STEPS = int(os.environ.get("NANOTB_A8_AB_STEPS", "0" if _is_smoke_env else "200"))
 A8_BENCH_LADDER = int(os.environ.get("NANOTB_A8_BENCH_LADDER", "0" if _is_smoke_env else "1"))
 
 import argparse
 import datetime
 import gc
-import json
 import math
 import queue
 import sys
@@ -70,6 +79,10 @@ import numpy as np
 import torch
 import torch.distributed as dist
 import torch.nn.functional as F
+
+if hasattr(torch, "_inductor") and hasattr(torch._inductor, "config"):
+    if hasattr(torch._inductor.config, "cpp_cache_precompile_headers"):
+        torch._inductor.config.cpp_cache_precompile_headers = False
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -220,6 +233,13 @@ class InklingLoader:
 
     def stop(self):
         self._stop.set()
+        while True:
+            try:
+                self.q.get_nowait()
+            except queue.Empty:
+                break
+        if self._thr.is_alive():
+            self._thr.join(timeout=5.0)
 
 
 class _MTPHorizonHead(torch.nn.Module):
@@ -425,6 +445,7 @@ def main():
                 is_cpu_only=(device.type == "cpu"),
             )
         finally:
+            os.makedirs(_shared_tmp, mode=0o755, exist_ok=True)
             tempfile.tempdir = _shared_tmp
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
@@ -441,6 +462,7 @@ def main():
         SR26.install_into_a8_overlap(A8O)
 
         sconv_bwd_choice = {}
+        ns_impl_choice = {}
         if device.type == "cuda":
             if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
                 cs_list = sorted({int(args.hidden), int(args.kv_heads) * int(args.head_dim)})
@@ -450,8 +472,9 @@ def main():
                         ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
                         obj = [ch, ln, None]
                     except BaseException as exc:
+                        tb_s = traceback.format_exc()
                         traceback.print_exc()
-                        obj = [{}, [], repr(exc)]
+                        obj = [{}, [], f"{exc!r}\n{tb_s}"]
                 if world > 1:
                     dist.broadcast_object_list(obj, src=0)
                 if obj[2] is not None:
@@ -467,8 +490,52 @@ def main():
             else:
                 inkling_static_sconv.BWD_IMPL.clear()
 
+            if hasattr(SR52, "select_ns_impl") and hasattr(SR52, "bucket_shapes_for_model"):
+                obj_ns = [{}, [], None]
+                if rank == 0:
+                    try:
+                        with torch.device("meta"):
+                            _m_meta = M.Inkling2Mini(build_model_config(args, ctok))
+                        _ns_shapes = list(SR52.bucket_shapes_for_model(_m_meta, world))
+                        del _m_meta
+                        if _is_smoke_env:
+                            import a8_ladder_bench as _A8LB_SMK
+                            for _sk_s, _sp_s in _A8LB_SMK.LADDER_SPECS.items():
+                                _ns_s = argparse.Namespace(
+                                    layers=_sp_s["layers"], hidden=_sp_s["hidden"], inter=_sp_s["inter"],
+                                    heads=_sp_s["heads"], kv_heads=_sp_s["kv_heads"], head_dim=_sp_s["head_dim"],
+                                    qk_l2_clip=_sp_s["qk_l2_clip"], seq_len=int(args.seq_len), act_ckpt=_sp_s["act_ckpt"],
+                                )
+                                with torch.device("meta"):
+                                    _m_s = M.Inkling2Mini(build_model_config(_ns_s, ctok))
+                                for _tp in SR52.bucket_shapes_for_model(_m_s, world):
+                                    if _tp not in _ns_shapes:
+                                        _ns_shapes.append(_tp)
+                                del _m_s
+                        _ns_iters = 5 if _is_smoke_env else 20
+                        ch_ns, ln_ns = SR52.select_ns_impl(device, _ns_shapes, iters=_ns_iters)
+                        obj_ns = [ch_ns, ln_ns, None]
+                    except BaseException as exc:
+                        tb_ns = traceback.format_exc()
+                        traceback.print_exc()
+                        obj_ns = [{}, [], f"{exc!r}\n{tb_ns}"]
+                if world > 1:
+                    dist.broadcast_object_list(obj_ns, src=0)
+                if obj_ns[2] is not None:
+                    raise RuntimeError(f"rank 0 select_ns_impl failed: {obj_ns[2]}")
+                ns_impl_choice, ns_impl_lines = obj_ns[0], obj_ns[1]
+                SR52.NS_IMPL.clear()
+                SR52.NS_IMPL.update(ns_impl_choice)
+                if rank == 0:
+                    for line in ns_impl_lines:
+                        print(line, flush=True)
+                if hasattr(SR52, "clear_workspaces"):
+                    SR52.clear_workspaces()
+                torch.cuda.empty_cache()
+                torch.cuda.reset_peak_memory_stats(device)
+
         if (
-            (os.environ.get("NANOTB_SMOKE") == "1" or int(args.a8_ab_steps) > 0 or int(args.a8_bench_ladder) > 0)
+            (_is_smoke_env or int(args.a8_ab_steps) > 0 or int(args.a8_bench_ladder) > 0)
             and device.type == "cuda"
         ):
             A8O.run_smoke_verification_8gpu(device, args.out)
@@ -559,6 +626,14 @@ def main():
             )
 
         opt = _make_opt()
+        if device.type == "cuda" and hasattr(SR52, "ensure_ns_tuned"):
+            SR52.ensure_ns_tuned(
+                device,
+                [tuple(int(x) for x in v.shape) for v in opt.P_sh.values()],
+                rank=rank,
+                world=world,
+                iters=20,
+            )
         if args.compile and device.type == "cuda":
             opt.warmup_compiled_helpers()
 
@@ -886,6 +961,7 @@ def main():
             init_mtp_ab = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
             if getattr(opt, "_a8_overlap", None) is not None:
                 opt._a8_overlap.destroy_comm_groups()
+            SR52.clear_workspaces()
             del opt
             gc.collect()
             torch.cuda.empty_cache()
@@ -1001,15 +1077,17 @@ def main():
         clock.init(args.out)
         raw_budget_s = float(clock.budget_seconds())
         declared_budget = os.environ.get("NANOTB_BUDGET_DECLARED") == "1"
-        is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
+        is_smoke_lane = _is_smoke_env
         if is_smoke_lane:
-            hard_wall_s = 460.0
+            hard_wall_s = 780.0
+            wall_stop_s = 720.0
         elif declared_budget:
             hard_wall_s = raw_budget_s
+            wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
         else:
             job_s = float(os.environ.get("NANOTB_JOB_SECONDS") or (10800.0 if raw_budget_s <= 9000.0 else 23400.0))
             hard_wall_s = max(raw_budget_s, job_s - 600.0)
-        wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
+            wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
 
         pc = model.param_counts()
         tok_step = B * T
@@ -1045,6 +1123,7 @@ def main():
                     "lr_mult": args.lr_mult,
                     "kernel_set": kernel_set,
                     "sconv_bwd_choice": {str(k): v for k, v in sconv_bwd_choice.items()},
+                    "ns_impl_choice": {str(k): v for k, v in ns_impl_choice.items()},
                     "budget_seconds": raw_budget_s,
                     "hard_wall_seconds": hard_wall_s,
                 }
@@ -1261,10 +1340,19 @@ def main():
         # Clean distributed teardown ONLY on normal completion (never inside finally, per ANNOUNCEMENTS 01:48 UTC)
         if opt is not None and getattr(opt, "_a8_overlap", None) is not None:
             opt._a8_overlap.destroy_comm_groups()
+        SR52.clear_workspaces()
+        if stream is not None:
+            if hasattr(stream, "toks"):
+                stream.toks.clear()
+            if hasattr(stream, "cats"):
+                stream.cats.clear()
         if use_ddp and dist.is_initialized():
             dist.barrier()
-        if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
-            shutil.rmtree(tmp_store_dir, ignore_errors=True)
+        if rank == 0:
+            if tmp_store_dir and os.path.isdir(tmp_store_dir):
+                shutil.rmtree(tmp_store_dir, ignore_errors=True)
+            if _shared_tmp and os.path.isdir(_shared_tmp):
+                shutil.rmtree(_shared_tmp, ignore_errors=True)
         if use_ddp and dist.is_initialized():
             dist.barrier()
             dist.destroy_process_group()
@@ -1282,8 +1370,11 @@ def main():
             stream.toks.clear()
             stream.cats.clear()
             stream = None
-        if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir) and not use_ddp:
-            shutil.rmtree(tmp_store_dir, ignore_errors=True)
+        if rank == 0 and not use_ddp:
+            if tmp_store_dir and os.path.isdir(tmp_store_dir):
+                shutil.rmtree(tmp_store_dir, ignore_errors=True)
+            if _shared_tmp and os.path.isdir(_shared_tmp):
+                shutil.rmtree(_shared_tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

@@ -1271,8 +1271,19 @@ class FusedFlatAdamEngine:
         self.adam_opt = adam_opt
         self._ext_step_dirty = False
 
-    def mark_external_step(self) -> None:
-        self._ext_step_dirty = True
+    def mark_external_step(self, n_steps: int = 1) -> None:
+        if not self.use_triton or not self.params:
+            return
+        p0 = self.params[0]
+        first_st = self.adam_opt.state.get(p0)
+        if (
+            first_st is not None
+            and not getattr(self, "_ext_step_dirty", False)
+            and int(first_st["exp_avg"].data_ptr()) == int(self._exp_avg_slab.data_ptr())
+        ):
+            self._step_count += int(n_steps)
+        else:
+            self._ext_step_dirty = True
 
     def _refresh_param_meta(self) -> None:
         ptrs = tuple(int(p.data_ptr()) for p in self.params)
@@ -2292,6 +2303,8 @@ def install_into_a8_overlap(a8_module) -> None:
             or not getattr(self, "_sr26_overlap_active", False)
             or not getattr(self.opt, "_sr26_active", False)
         ):
+            if mtp_eng is not None and self._mtp_lr > 0.0 and mtp_opt is not None:
+                mtp_eng.mark_external_step()
             return orig_launch_mtp(self)
 
         buf = self._mtp_flat_buf
@@ -2387,6 +2400,8 @@ def install_into_a8_overlap(a8_module) -> None:
             or not getattr(self, "_sr26_overlap_active", False)
             or not getattr(opt, "_sr26_active", False)
         ):
+            if adam_eng is not None:
+                adam_eng.mark_external_step()
             return orig_run_adam(self)
 
         lr_0 = self._cur_adam_lr * float(opt.adam.param_groups[0].get("lr_scale", 1.0))
@@ -2507,9 +2522,9 @@ def set_a8_abc_mode(
         sr52_module.set_sr52_enabled(oz_module, enabled)
 
     if getattr(opt, "_sr26_adam_engine", None) is not None:
-        opt._sr26_adam_engine.mark_external_step()
+        opt._sr26_adam_engine.mark_external_step(0)
     if mtp_opt is not None and getattr(mtp_opt, "_sr26_mtp_engine", None) is not None:
-        mtp_opt._sr26_mtp_engine.mark_external_step()
+        mtp_opt._sr26_mtp_engine.mark_external_step(0)
 
     a8_eng = getattr(opt, "_a8_overlap", None)
     if enabled:
