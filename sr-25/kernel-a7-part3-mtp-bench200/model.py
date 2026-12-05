@@ -19,6 +19,26 @@ import shutil
 import sys
 import tempfile
 
+
+def _is_exec_jit_dir(_p: str, _allow_any_exec: bool = False) -> bool:
+    if not _p or "/.claude-code/" in _p:
+        return False
+    if _p.startswith(("/tmp/", "/dev/shm/")):
+        return True
+    if not _allow_any_exec:
+        return False
+    try:
+        _pr = _p
+        while _pr and not os.path.exists(_pr):
+            _nx = os.path.dirname(_pr)
+            if _nx == _pr:
+                break
+            _pr = _nx
+        return bool(_pr) and (os.statvfs(_pr).f_flag & getattr(os, "ST_NOEXEC", 8)) == 0
+    except OSError:
+        return False
+
+
 _score_jit_root = f"/tmp/nanotb_score_jit_{os.getuid()}_p{os.getpid()}"
 for _ek, _sub in (
     ("TRITON_CACHE_DIR", "triton"),
@@ -29,10 +49,10 @@ for _ek, _sub in (
     ("TEMP", "tmp"),
     ("TMP", "tmp"),
 ):
-    if not (os.environ.get(_ek) or "").startswith("/tmp/"):
+    if not _is_exec_jit_dir(os.environ.get(_ek) or "", _allow_any_exec=(_ek == "TRITON_CACHE_DIR")):
         os.makedirs(f"{_score_jit_root}/{_sub}", mode=0o755, exist_ok=True)
         os.environ[_ek] = f"{_score_jit_root}/{_sub}"
-if not (tempfile.tempdir or "").startswith("/tmp/"):
+if not (tempfile.tempdir or "").startswith(("/tmp/", "/dev/shm/")):
     os.makedirs(f"{_score_jit_root}/tmp", mode=0o755, exist_ok=True)
     tempfile.tempdir = f"{_score_jit_root}/tmp"
 if os.path.isdir(_score_jit_root):
@@ -730,6 +750,8 @@ def resolve_kernel_set(kernel_set: str = "auto", size: str | None = None) -> str
             ks = SIZE_KERNEL_SET[size]
         else:
             ks = DEFAULT_KERNEL_SET
+    if ks in ("gd_g1", "gd_g1h128"):
+        ks = "gd_joint_opt"
     if ks not in KERNEL_SETS:
         raise ValueError(f"Unknown kernel_set {ks!r}; expected 'auto' or one of {KERNEL_SETS}")
     return ks
