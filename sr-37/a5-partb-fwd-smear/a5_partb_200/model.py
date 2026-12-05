@@ -27,11 +27,35 @@ _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _THIS_DIR not in sys.path:
     sys.path.insert(0, _THIS_DIR)
 
-if "TRITON_CACHE_DIR" not in os.environ:
-    _rk = os.environ.get("LOCAL_RANK", os.environ.get("RANK", str(os.getpid())))
+def _is_local_exec_dir(p: str | None, allow_any_exec: bool = False) -> bool:
+    if not p or "/.claude-code/" in p:
+        return False
+    if p.startswith(("/tmp/", "/dev/shm/")):
+        return True
+    if not allow_any_exec:
+        return False
+    try:
+        pr = p
+        while pr and not os.path.exists(pr):
+            nx = os.path.dirname(pr)
+            if nx == pr:
+                break
+            pr = nx
+        return bool(pr) and (os.statvfs(pr).f_flag & getattr(os, "ST_NOEXEC", 8)) == 0
+    except OSError:
+        return False
+
+
+_rk = os.environ.get("LOCAL_RANK", os.environ.get("RANK", str(os.getpid())))
+_cur_tcd = os.environ.get("TRITON_CACHE_DIR", "")
+if not _is_local_exec_dir(_cur_tcd, allow_any_exec=True):
     _tcd = f"/tmp/triton_cache_sr37_{_rk}"
     os.makedirs(_tcd, exist_ok=True)
     os.environ["TRITON_CACHE_DIR"] = _tcd
+if not _is_local_exec_dir(os.environ.get("CUDA_CACHE_PATH")):
+    _nvrtc = f"/tmp/cuda_cache_sr37_{_rk}"
+    os.makedirs(_nvrtc, exist_ok=True)
+    os.environ["CUDA_CACHE_PATH"] = _nvrtc
 
 import lexical as LEX
 import inkling_attn_fused
@@ -43,11 +67,6 @@ try:
 except ImportError:
     _IAR2 = None
     _HAS_TRITON = False
-
-try:
-    import sr37_attnres_fwd_smear as _SR37
-except ImportError:
-    _SR37 = None
 
 # Kernel sets:
 # - "gd_joint_opt" (default): sr-72 v3 register-tiled band bias (`BIAS_MODE="tile"`, `nanotb/566`) +
@@ -74,6 +93,12 @@ _INKLING_SB = None   # v1's separate split-band module is replaced by SPLIT_FAR 
 
 BOS_ID, EOS_ID = 128000, 128001
 SYSTEM_HEADER = "<|start_header_id|>system<|end_header_id|>"
+
+try:
+    import sr37_attnres_fwd_smear as _SR37
+    torch._dynamo.config.cache_size_limit = max(64, int(torch._dynamo.config.cache_size_limit))
+except Exception:
+    _SR37 = None
 
 # IsoHomoCopyTikTok regex (`cat -n` gutter absorption + RFC-8259 JSON escape isolation)
 ISO_HOMO_COPY_BPE_PAT = (
@@ -705,6 +730,8 @@ def resolve_kernel_set(kernel_set: str = "auto", size: str | None = None) -> str
             ks = SIZE_KERNEL_SET[size]
         else:
             ks = DEFAULT_KERNEL_SET
+    if ks in ("gd_g1", "gd_g1h128"):
+        ks = "gd_joint_opt"
     if ks not in KERNEL_SETS:
         raise ValueError(f"Unknown kernel_set {ks!r}; expected 'auto' or one of {KERNEL_SETS}")
     return ks
@@ -986,7 +1013,6 @@ _MLP_POST_NORMED = _mlp_normed_and_sconv
 def compile_blocks(**kw):
     """Compile the fixed-shape dense projection/norm/short-conv/gate stages; Triton attention runs directly."""
     global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _MLP_POST_NORMED
-    torch._dynamo.config.cache_size_limit = max(64, int(torch._dynamo.config.cache_size_limit))
     _MLP_POST_NORMED = torch.compile(_mlp_normed_and_sconv, **kw)
     _SLIDE_PRE = torch.compile(_sliding_attn_pre, **kw)
     _FULL_PRE = torch.compile(_full_attn_pre, **kw)
@@ -1413,8 +1439,14 @@ class Inkling2Mini(nn.Module):
         normed_blocks: list = []
 
         use_ckpt = torch.is_grad_enabled() and self.c.get("checkpoint_loop", True)
+        _ic_mod = sys.modules.get("inkling_ckpt")
+        _has_a10_ckpt = bool(
+            (len(self.layers) > 0 and getattr(self.layers[0], "_a10_num_layers", None) is not None)
+            or (_ic_mod is not None and hasattr(_ic_mod, "dispatch_block"))
+        )
         use_sr37_split = bool(
             use_ckpt
+            and not _has_a10_ckpt
             and _SR37 is not None
             and _SR37.ENABLED
             and ACTIVE_KERNEL_SET != "v2_base"

@@ -27,13 +27,28 @@ _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _THIS_DIR not in sys.path:
     sys.path.insert(0, _THIS_DIR)
 
-def _is_local_exec_dir(p: str | None) -> bool:
-    return bool(p) and (p.startswith("/tmp/") or p.startswith("/dev/shm/"))
+def _is_local_exec_dir(p: str | None, allow_any_exec: bool = False) -> bool:
+    if not p or "/.claude-code/" in p:
+        return False
+    if p.startswith(("/tmp/", "/dev/shm/")):
+        return True
+    if not allow_any_exec:
+        return False
+    try:
+        pr = p
+        while pr and not os.path.exists(pr):
+            nx = os.path.dirname(pr)
+            if nx == pr:
+                break
+            pr = nx
+        return bool(pr) and (os.statvfs(pr).f_flag & getattr(os, "ST_NOEXEC", 8)) == 0
+    except OSError:
+        return False
 
 
 _rk = os.environ.get("LOCAL_RANK", os.environ.get("RANK", str(os.getpid())))
 _cur_tcd = os.environ.get("TRITON_CACHE_DIR", "")
-if not _cur_tcd or "/.claude-code/" in _cur_tcd:
+if not _is_local_exec_dir(_cur_tcd, allow_any_exec=True):
     _tcd = f"/tmp/triton_cache_sr37_{_rk}"
     os.makedirs(_tcd, exist_ok=True)
     os.environ["TRITON_CACHE_DIR"] = _tcd

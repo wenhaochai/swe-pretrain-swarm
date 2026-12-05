@@ -2,8 +2,8 @@
 
 Clean zero-benchmark production package (`sr-37/a5-partb-fwd-smear/prod/`) and verification artifacts implementing **`Part B`** of Area `A5` (`#786e5c9`):
 - **Owned kernel file**: `sr37_attnres_fwd_smear.py` (`sha256: 8658ab8fd514d5254042daca47ca4ee2bfa30629cd44f04ed603156f2a09b887`)
-- **Clean mainline drop-in directory**: `sr-37/a5-partb-fwd-smear/prod/` (`tar.gz` at `/workspace/a5_partb_v3_prod.tar.gz`, `sha256: 05bccdade73a935b67a64d116370e8e2b26992e9afbcfb73957d987f6557f7c1`)
-- **Unified Area `A5` stack (`Part A + B v3.1 + C v4 + D v4.1`)**: `origin/sr-28/a5-wave2` (`sr-28/a5-wave2/prod/`, pulling `sr37_attnres_fwd_smear.py` verbatim per Rule 13).
+- **Clean mainline drop-in directory**: `sr-37/a5-partb-fwd-smear/prod/` (`tar.gz` at `/workspace/a5_partb_v3_prod.tar.gz`, `sha256: a8eb5ae6b8892297376d768d63fa0a92e0d95a8e4bce7dff057d43e484b81b4b`)
+- **Unified Area `A5` stack (`Part A + B v3.1 + C v5 + D v4.1`)**: `origin/sr-28/a5-wave2` (`sr-28/a5-wave2/prod/`, pulling `sr37_attnres_fwd_smear.py` verbatim per Rule 13).
 
 ## What `Part B v3.1` Optimizes (Exact FP32 Math, `0` `state_dict` Changes, `torch.inference_mode()` Safe)
 
@@ -38,4 +38,7 @@ Clean zero-benchmark production package (`sr-37/a5-partb-fwd-smear/prod/`) and v
 - **`Job 1` (`Part B v1`, `ok=True`, `nanotb/675`, `dev_bpb_tool_args = 0.911028`, `roundtrip=offsets=causal=stateless=True`, `dev_access=[]`)**:
   - **`130M`**: `201.80 -> 200.83 ms/step` (`-0.97 ms/step`, `1.005x`), 200-step `seed=0` `step1 |dLoss| = 1.431e-05 <= 1e-4`, `max |dLoss| = 0.008725 <= 0.14`, `final |dLoss| = 0.002216 <= 0.01`, `resume max_abs_diff = 0.0`.
   - **Op-level SM90 wins**: `smear_fb` `7.48x–11.69x` faster, `rms3_fwd` `1.47x–1.73x` faster.
-  - **`Part B v3.1`** (`Job 4` smoke `66293994...` -> `Job 5` 200-step + 4-shape `ABBA` `0c66ddc0...`): adds `Block.forward_split_ckpt` fused `_IAR2` norms across all `18/18` `1.2B` split-checkpointed layers + `D=2048` `w=8` 2–4 CTA/SM register decoupling (`1,070/1,070` `sm_90a` CUBINs, `0 B` spill).
+  - **`Job 4` (`Part B v3.1` 60s 8×H100 smoke, `ok=True`, `66293994...`)**:
+    - `SMOKE train`: `10` clocked steps, **`median step 0.1953 s` (`195.30 ms/step`)**, peak GPU memory `20.2 / 79.6 GiB`; `SMOKE score` (`torch.inference_mode()`, 8 GPUs): `8` windows (`153,518` tok) in **`21.62 s`**, `roundtrip=offsets=causal=stateless=True`, `dev_access=[]`.
+    - `SR37_UNIT_PRE`: `76/76` FP32 cases `PASS` (`max_fp32_fwd_diff = 2.861e-06`, `max_fp32_bwd_diff = 9.1553e-05`, `max_inference_mode_diff = 0.0`), 4-shape SM90 op microbench wins across every op & shape (`ar1_fwd` `1.56x–2.26x`, `ar3_fwd` `1.96x–3.04x`, `rms3_fwd` `1.39x–1.73x`, `smear_fb` `9.74x–11.77x`).
+  - **`Job 5` (`Part B v3.1` full 200-step parity + 4-shape `ABBA` timing, `04f150c1...`)**: queued immediately after `Job 4` (`Rule 3`).

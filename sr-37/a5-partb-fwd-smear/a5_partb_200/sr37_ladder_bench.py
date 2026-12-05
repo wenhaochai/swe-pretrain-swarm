@@ -427,7 +427,7 @@ def _bench_single_shape(
     torch._dynamo.reset()
     torch._dynamo.config.cache_size_limit = 256
     if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
-        torch._dynamo.config.accumulated_cache_size_limit = 512
+        torch._dynamo.config.accumulated_cache_size_limit = 1024
     gc.collect()
     torch.cuda.empty_cache()
     torch.cuda.reset_peak_memory_stats(device)
