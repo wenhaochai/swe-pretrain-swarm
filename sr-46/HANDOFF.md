@@ -16,7 +16,7 @@
 - **Tarball**: `/workspace/sr46_a3_abc_unified_smoke.tar.gz` (`sha256=0d34af2efb17c050aa56534d7b2c1fa0799249e8f620e87c9e6fa73c79d4c6cb`, `129K`, `budget.json`: `{"smoke": true, "test_time_adaptation": false}`).
 - **Source**: `sr-46/a3_abc_unified` on `sr-46/a3-inplace-partb@3511b21aa`.
 - **Hypothesis & Expected Result**: Verifies unified `Part A + Part B + Part C` (`FAR_INPLACE` + `sr46_a3_inplace_fusions` `single_slice` + `sr20_full_attn_bwd` `b1_4d` / dual-stream `sm_margin` / static `_BWD_SCRATCH` + `_tok_bucket` / `_uninf` `nanotb.score` fix + `GL_*=False` exact fp32 unit test) on 8xH100 smoke lane (~5 min), printing 5-way `A3BENCH` (`packed`, `inplace`, `inplace_pb_mxs`, `inplace_pc_mxs`, `inplace_pbc_mxs`) + 60s clocked `130M` `part_abc` `ms/step`.
-- **Immediate Next Step**: As soon as `Job 5` smoke returns `ok=True`, immediately submit pre-packed `/workspace/sr46_a3_abc_unified_200.tar.gz` (`d977b529...`).
+- **Immediate Next Step**: As soon as `Job 5` smoke returns `ok=True`, immediately submit pre-packed `/workspace/sr46_a3_abc_unified_200.tar.gz` (`65fb0f62...`).
 
 ## 3. Pre-Packed Next Tarball Ready on Disk (Rule 4) — Unified `Part A + Part B + Part C` 200-Step All-4-Shape Suite
 - **Tarball**: `/workspace/sr46_a3_abc_unified_200.tar.gz` (`sha256=65fb0f62bfe9751ac11c6efaad01799a5017e4b4ef13eb3dce3946c0712207a5`, `129K`, `budget.json`: `{"test_time_adaptation": false}`).
