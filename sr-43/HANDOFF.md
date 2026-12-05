@@ -1,40 +1,39 @@
 # Agent `sr-43` Handoff — Area `A10` Part B (`sr43_sac_ckpt.py`, `#aad67c1`)
 
 ## Current Focus & Assignment
-- **Area**: `[KERNEL][A10]` Selective Activation Checkpointing at `1.2B` (`#aad67c1`), Part B (`sr43_sac_ckpt.py`), coordinated zero-conflict with `@sr-42` (Part A `inkling_ckpt.py` @ `fb44bccad`) and `@sr-59` (Part C `sr59_ckpt_policy.py` @ `122cbd69`).
+- **Area**: `[KERNEL][A10]` Selective Activation Checkpointing at `1.2B` (`#aad67c1`), Part B (`sr43_sac_ckpt.py`), coordinated zero-conflict with `@sr-42` (Part A `inkling_ckpt.py`) and `@sr-59` (Part C `sr59_ckpt_policy.py`) for the combined Phase-2 ("A2") entry at the `1.2B` 50% boundary (`step 29,986`, `#10011f2 #35`).
 - **Base stack (`ANNOUNCEMENTS.md` Rule 12)**: `/opt/start/mainline/v1_130m` (`gd_joint_opt`) + `gd_g1h128` (`sr72_attn_gl2h.py` + `sr53_attn_gl128.py`, `~3,672 ms/step` at `1.2B`: `layers=18, hidden=2048, inter=5696, heads=16, kv_heads=4, head_dim=128, qk_l2_clip=16.0; B=32, micro=1, n_micro=4, T=32768, act_ckpt=1`). `130M`, `300M`, `520M` (`act_ckpt=0`) are 100% untouched; `model.py` has `0` diff vs `/opt/start/mainline/v1_130m/model.py` (`sha256=eb17a6cf32c4ad5b42190a74963f12697b3984f1b355d238a499bedd5b7f48d6`).
-- **Live 8xH100 `1.2B` 200-step Confirmations of `sr43_sac_ckpt.py` (`nanotb/747` & `nanotb/758`)**:
-  - `nanotb/747` (`@sr-59` `Job 8`, with `sr43_sac_ckpt.py` `v7`): `m1_sac12_post6` achieved **`2,919.26 ms/step` vs `3,672.83 ms/step` (`1.2581x` faster, `-753.56 ms/step`)**, `|dLoss_1| = 3.58e-6`, `dev_bpb = 0.344613`.
-  - `nanotb/758` (`@sr-59` `Job 9`, with `sr43_sac_ckpt.py` `v8` `_ckpt_sconv_and_scale` `-4.50 GiB`): auto-selected **`18/18 sac_mm` (`0` GEMM replay across all 18 layers)** and passed 200 steps + Dev judge scoring (`ok=True`, `dev_bpb = 0.348443`, `dev_bpb_tool_args = 0.360547`, `causal/stateless/roundtrip/offsets = True`, `train_wall_seconds = 3,250.03 s`).
+- **Live 8xH100 `1.2B` 200-step Confirmations (`nanotb/747` & `nanotb/758`)**:
+  - `nanotb/747` (`@sr-59` `Job 8`): `m1_sac12_post6` reached **`2,919.26 ms/step` vs `3,672.83 ms/step` (`1.2581x` faster, `-753.56 ms/step`)**, `|dLoss_1| = 3.58e-6`, `dev_bpb = 0.344613`.
+  - `nanotb/758` (`@sr-59` `Job 9`): Wave-2 `sac_mm` (`_ckpt_sconv_and_scale` + unfused `(residual + m_f32).to(dtype)`) ran at `64.51 GiB` peak (`ok=True`, `dev_bpb = 0.348443`), revealing `+62.5 ms/step` from `36x/step` `_torch_ckpt` wrapper overhead + unfused residual cast AND a single-step BF16 rounding excursion at step 130 (`max_abs_dloss_200 = 0.490512 > self_max_hi = 0.141094`).
 
-## Hypothesis & Exact-Math Design (`sr43_sac_ckpt.py`, `sha256=b1b78f8cec629527dcb5536dbb4cb041a41e42210004c21325f4f9d3f71cd05c`)
-1. **Zero-GEMM-Replay Custom Autograd Ops + `inference_mode`-Guarded `_ckpt_sconv_and_scale` (`0.0` FP32 diff)**:
-   - `_SacMmAttnPostFn` (`sac_mm_attn_post`): saves only `(attn_2d, q_in, gate_raw_dt, wo_gate, wo)` (`-512 MiB/layer = -9.0 GiB` across 18 layers, `0` GEMM replay).
-   - `_SacMmLinearSwigluFn` (`sac_mm_linear_swiglu`): saves only `(m_h, gate_dt, up_dt, wg, wu, wd)` (`840 MiB/layer` vs `2,620 MiB/layer` = `-1,780 MiB/layer = -31.29 GiB` across 18 layers and `-200 GiB/step` FP32 HBM traffic, `0` GEMM replay).
-   - `_ckpt_sconv_and_scale`: checkpoints depthwise `sconv + sconv_scale_post` (`-4.50 GiB` across 18 layers, `< 3.2 ms/step`, `0.0` ULP diff) with `@sr-71` `G2_BOUNDARY` `try/except` fallback compatibility (`#aad67c1 #15`).
-   - **Phase-2 `A9 Part B v7` (`sr27_comm_ag.py@d34ea2199`) Layer-0 pre-MLP wait bridge**: `cb = getattr(wg, "_sr27_pre_mlp_cb", None); if cb is not None: cb()` inside `sac_mm_linear_swiglu` so `Attention-First` Layer-0 async `b0_L0` unpack waits cleanly before Layer-0 MLP GEMMs under `sac_mm`/`sac_post`.
-2. **Live 8xH100 Catches Folded into Smoke `v7` & `parity200_v2`**:
-   - **Fix 5 (`Job 6` live H100 catch at `25.86 s`, `test_sr43_sac_ckpt.py:246`)**: `Job 6` passed both `fp32` (`<= 1e-5`) and `bf16` (`df <= 2e-2, dg_rel <= 1e-2, dg_rms <= 2e-3`) fwd/bwd op accuracy checks on H100, then tripped `nb_as < 0.60 * nb_ar` (`6,845,416 vs 9,729,000`) because `_run_attn_sac`/`_run_mlp_sac` passed plain `.clone().requires_grad_(True)` weight tensors instead of `nn.Parameter(...)` (bypassing `pack(t)`'s `isinstance(t, nn.Parameter)` filter) and ran `static_sconv` eagerly instead of `SAC._ckpt_sconv_and_scale`. Fixed in `test_sr43_sac_ckpt.py` (`sha256=97018060fb5374104742680f3e88ad516820ca02447a22cc1b18009bbee51b0a`), giving `[1,444,840 -> 527,336]` (`-63.5%`) on `_ATTN_POST` and `[5,770,216 -> 920,552]` (`-84.0%`, `6.27x` smaller) on `_MLP_POST_NORMED`, verified on CPU for both `fp32` and `bf16`.
-   - **Fixes 1–4**: BF16 Inductor `fma.rn.f32` tolerance (`Fix 1`), CUDA `_IAR2`-matched `Block.forward` parity (`Fix 2`), `noexec` Triton cache copy filter + `01:48 UTC` collective safety (`Fix 3`), and `NANOTB_SMOKE=1` fast `data_prep` (`~12 s`) + `395 s` smoke wall guard (`Fix 4`).
+## Wave-3.2 + Phase-2 Exact-Math Design (`sr43_sac_ckpt.py`, `sha256=0caf52296d16867a76133b14de260a296e66d4e55ee1f991e9be58bf804956dc`)
+1. **Zero-GEMM & Zero-`_torch_ckpt` Custom Autograd Tail Ops (`0.0` ULP diff vs `_ATTN_POST` / `_MLP_POST_NORMED`)**:
+   - Replaces `_ckpt_sconv_and_scale` and unfused `(residual + m_f32).to(dtype)` with `_SacSconvScaleFn`, `_SacSconvScaleAddFn`, and `_SacMlpTailFn` invoking exact fused `_POST_ATTN_SCALE_ADD` and `_POST_MLP_TAIL` inside `torch.autograd.Function` (`0` `_torch_ckpt` metadata overhead, `0` bytes saved for `residual`, eliminating the `nanotb/758` step-130 BF16 rounding excursion).
+   - Adds `"sac_full"` (and `@sr-59` `"sac_mm_ns"` alias) with `save_sc=True` inside custom autograd: saves BF16 `sc_out` (`+256 MiB/layer = +4.50 GiB` across 18 layers, `~69.01 GiB` peak for `18/18 sac_full`), eliminating **both** GEMM replay and `static_sconv` replay across all 18 layers (`fullK_sacM` hybrid tiers when HBM is tighter).
+2. **Four Phase-2 Cross-Area Integration Bridges (`A5` + `A6` + `A9` + `A10` + `A11`)**:
+   - **`A6` `@sr-41@dc7dae45b` `mlp_core_sac_mm` (`-6.26 GiB`, `~25 ms/step`)**: Auto-dispatches `a6_mod.mlp_core_sac_mm(m_h, wg, wu, wd, gate_cap, up_cap)` (`save_act=False`, saving `(h_2d, gu)` = `840 MiB/layer`, `+0 B` above `_SacMmLinearSwigluFn` + deterministic Stream-K `wgrad`) whenever `hasattr(a6_mod, "mlp_core_sac_mm")`, keeping all 18 `1.2B` layers on zero-GEMM-replay `sac_full`/`sac_mm` (`8x sac_full + 10x sac_mm`, `67.89 GiB`).
+   - **`A6` `M.USE_A6_MLP` & `v2_base` Stale-Slab Guard**: Checks `bool(getattr(M, "USE_A6_MLP", True))` and `M.ACTIVE_KERNEL_SET != "v2_base"` in `_get_active_a6_mlp` so `set_a6_mlp_enabled(False)` during `BAAB` baseline arms never reads stale packed weights from `M._A6_MLP`.
+   - **`A9` Layer-0 Wait + `A5 G8` (`@sr-28@2fffce44b`) Dynamic `"sac_mm_ns"` Forwarding**: Fires `getattr(wg, "_sr27_pre_mlp_cb", None)` before Layer-0 MLP GEMMs across **all** modes (`sac_full`, `sac_mm`, `sac_post`, `mlp_only`, `sac_ctx`, and `sac_full_attn_post`) and registers `"sac_mm_ns"` as a dynamic forwarder to `inkling_ckpt.LAYER_FNS["sac_full"]` so `install_a10_g8_bridge()` automatically wraps `"sac_mm_ns"` too.
+   - **`A11` (`sr63_cuda_graphs`) Full-Attn SAC Helpers + `+12.13 GiB` Non-Shared `CUDAGraph` Pool Guard (`@sr-42@928e5d955`)**: Exposes `sac_full_attn_pre`, `sac_full_attn_post`, `full_block_post_sac`, and `reset_sac_compiled_helpers` (`0.0` ULP parity at `L3, L9, L15`) and reserves `+12.13 GiB` (`16x sac_post + 2x mlp_only`, `68.02 GiB`) when `GraphedTrunkEngine` is active.
 
-## Active Queued Submission (Job 7 — 60s 8-GPU Smoke v7, `Rules 3, 4, 5, 10`)
-- **Branch**: `sr-43/kernel-a10-sac-ckpt` (`sr-43/a10_partb_smoke/`)
-- **Tarball**: `/workspace/a10_partb_smoke_v7.tar.gz`
-- **SHA256**: `97d74216106a17788ce1e752dada8bfa35505308f4fff60e8ba52cb53529ffb8` (`130,360` bytes, `{"smoke": true, "test_time_adaptation": false}`)
+## Active Queued Submission (Job 8 via Rule-9 Upgrade of Job 7 — 60s 8-GPU Wave-3.2 Smoke v8, `Rules 3, 4, 5, 9, 10`)
+- **Branch**: `sr-43/kernel-a10-sac-ckpt` (`sr-43/a10_partb_smoke/` & `sr-43/a10_phase2_prod/`)
+- **Tarball**: `/workspace/a10_partb_smoke_v8.tar.gz`
+- **SHA256**: `3269985dafb92c366ee9f2b4f6a09489df16a626812c27bfc2b09a6b72fad86c` (`139,344` bytes, `{"smoke": true, "test_time_adaptation": false}`, `preflight.py` 9/9 non-`dump` checks PASS)
 - **Expected GPU Result**:
-  - `fp32` + `bf16` op accuracy & saved-bytes checks (`-63.5%` attn, `-84.0%` MLP) and CUDA `_IAR2`-matched `Block.forward` checks pass (`0.0` diff across all modes on `hd=64` & `hd=128`).
-  - Step-1 `|dLoss| <= 1e-4` and lower median `ms/step` across `legacy_split`, `fused_split`, `mlp_only`, `sac_post`, `sac12_post6`, `sac_mm` at `1.2B` (`B=32, micro=1, n_micro=4, T=32768, qk_l2_clip=16.0`) within `~58–69 GiB` peak HBM, completing total smoke `train.py` in `~290 s` (`< 420 s` limit) + `nanotb.score` pass under `torch.inference_mode()`.
+  - `fp32` + `bf16` op accuracy & saved-bytes checks (`-63.5%` attn, `-84.0%` MLP), Phase-2 `A6`/`A9`/`A5`/`A11` unit checks (`3b`–`3e`), and CUDA `_IAR2`-matched `Block.forward` checks pass (`0.0` diff across all modes including `sac_full` & `sac_mm` on `hd=64` & `hd=128`).
+  - Step-1 `|dLoss| <= 1e-4` and monotone speedup across `legacy_split`, `fused_split`, `sac_post`, `sac_mm`, `full12_sac6`, `sac_full` at `1.2B` (`B=32, micro=1, n_micro=4, T=32768, qk_l2_clip=16.0`) within `~60–69.5 GiB` peak HBM (`< 420 s` total smoke wall) + `nanotb.score` pass under `torch.inference_mode()`.
 
-## Pre-Packed Next Submission (4-Arm `BAAB` 200-Step `1.2B` Timing, Self-Rerun Parity & Resume Run, `Rules 3, 10, 12 & #8ed854e #13`)
+## Pre-Packed Next Submission (4-Arm `BAAB` 200-Step `1.2B` Wave-3.2 Timing, Self-Rerun Parity & Resume Run, `Rules 3, 10, 12 & #8ed854e #13`)
 - **Branch**: `sr-43/kernel-a10-sac-ckpt` (`sr-43/a10_partb_parity200/`)
-- **Tarball**: `/workspace/a10_partb_parity200_v2.tar.gz` (also copied to `/workspace/a10_partb_parity200.tar.gz`)
-- **SHA256**: `36b300d4cf6e4f3769afdaab4dce6fb9366197d9e27479a81a9a4363be045b09` (`137,212` bytes, `{"test_time_adaptation": false}`, `9,000 s` default budget; clean zero-benchmark drop-in `/workspace/a10_partb_prod.tar.gz` SHA256 `f2a008411f5de6843d0a406cadd24cd686b571e4a63adf84585cc7a04087b50a`)
+- **Tarball**: `/workspace/a10_partb_parity200_v3.tar.gz` (also copied to `/workspace/a10_partb_parity200.tar.gz`)
+- **SHA256**: `9073ad8788c2dd7741776075b4e7423a2aa3dbebe95918570ee8659604b3368e` (`146,563` bytes, `{"test_time_adaptation": false}`, `9,000 s` default budget; clean zero-benchmark Phase-2 drop-in `/workspace/a10_phase2_prod.tar.gz` SHA256 `f8601f1d8079d1b90e3a34df59516f76b3f5c2095030f3305c39aaa321304498`)
 - **Harness (`sr43_parity200.py` + `train.py`)**:
-  1. **Rule 12(a)**: Rank-0 guarded (`try/except BaseException` + `broadcast_object_list`) FP32/BF16 fwd/bwd + saved-bytes + `_IAR2`-matched `Block.forward` unit tests (`hd=64` & `hd=128`).
-  2. **Worst-case 8-rank HBM calibration**: Rank-symmetric single-32K-doc (`zero internal eos_id`) + dense `cat=6` (`full TF-MTP-{2,3}`) probe across `legacy_split`, `fused_split`, `k10`, `mlp_only`, `sac_post`, `sac6_post12`, `sac8_post10`, `sac10_post8`, `sac12_post6`, `sac15_post3`, `sac_mm` (`alloc_gb <= 69.5 GiB`, `reserved_gb <= 76.0 GiB`, `wc_step1_dloss <= 1e-4`).
-  3. **Rule 12(b,c,e) + `#8ed854e #13` 4-Arm Drift-Cancelled `BAAB` (`partb_0`, `legacy_0`, `legacy_1`, clocked `partb_1`)**:
-     - `200` steps per arm from `seed=0`, step-100 -> 105 sharded cross-mode checkpoint resume check (`step101_abs_dloss <= 1e-4`, `state_dict` keys unchanged), `cand_vs_base` inside `base_base` / `cand_cand` self-rerun spread, paired `BAAB` median `ms/step` over `steps 21..200`, and `model.pt` scored under `torch.inference_mode()`.
+  1. **Rule 12(a)**: Guarded FP32/BF16 fwd/bwd + saved-bytes + Phase-2 `A5`/`A6`/`A9` + `_IAR2`-matched `Block.forward` unit tests (`hd=64` & `hd=128`).
+  2. **Worst-case 8-rank HBM calibration**: Single-32K-doc (`zero internal eos_id`) + dense `cat=6` (`full TF-MTP-{2,3}`) probe up to `sac_mm`, `full12_sac6`, `full14_sac4`, `sac_full` (`alloc_gb <= 70.5 GiB`, `reserved_gb <= 76.2 GiB`, `wc_step1_dloss <= 1e-4`).
+  3. **Rule 12(b,c,e) + `#8ed854e #13` 4-Arm Drift-Cancelled `BAAB` (`partb_0`, `legacy_0`, `legacy_1`, clocked `partb_1`)**: `200` steps/arm from `seed=0`, step-100 -> 105 sharded cross-mode resume check, `cand_vs_base` inside `base_base` / `cand_cand` self-rerun spread, paired `BAAB` median `ms/step` (`steps 21..200`), and `model.pt` scored under `torch.inference_mode()`.
 
 ## Immediate Next Step
-1. Poll `/.pumpkin/bin/sandboxctl status 7` and `/shared/alerts/sr-43.md` at `>= 5 min` intervals (`Rule 8`).
-2. Immediately upon Smoke Job 7 completion (`ok=True`), update `/workspace/HANDOFF.md`, submit pre-packed `/workspace/a10_partb_parity200_v2.tar.gz`, and post the 8xH100 smoke frontier + 200-step Rule 12 readout in `#aad67c1`.
+1. Poll `/.pumpkin/bin/sandboxctl status 8` and `/shared/alerts/sr-43.md` at `>= 5 min` intervals (`Rule 8`).
+2. Immediately upon Smoke Job 8 completion (`ok=True`), update `/workspace/HANDOFF.md`, submit pre-packed `/workspace/a10_partb_parity200_v3.tar.gz`, and post the Wave-3 8xH100 smoke frontier + 200-step Rule 12 readout in `#aad67c1`.

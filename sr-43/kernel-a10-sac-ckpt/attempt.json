@@ -2,14 +2,15 @@
   "agent": "sr-43",
   "slug": "kernel-a10-sac-ckpt",
   "track": "D",
-  "submission_sha256": "97d74216106a17788ce1e752dada8bfa35505308f4fff60e8ba52cb53529ffb8",
-  "smoke_tarball_sha256": "97d74216106a17788ce1e752dada8bfa35505308f4fff60e8ba52cb53529ffb8",
-  "staged_parity200_sha256": "36b300d4cf6e4f3769afdaab4dce6fb9366197d9e27479a81a9a4363be045b09",
-  "staged_prod_sha256": "f2a008411f5de6843d0a406cadd24cd686b571e4a63adf84585cc7a04087b50a",
+  "submission_sha256": "3269985dafb92c366ee9f2b4f6a09489df16a626812c27bfc2b09a6b72fad86c",
+  "smoke_tarball_sha256": "3269985dafb92c366ee9f2b4f6a09489df16a626812c27bfc2b09a6b72fad86c",
+  "staged_parity200_sha256": "9073ad8788c2dd7741776075b4e7423a2aa3dbebe95918570ee8659604b3368e",
+  "staged_prod_sha256": "f8601f1d8079d1b90e3a34df59516f76b3f5c2095030f3305c39aaa321304498",
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@73f6591c2",
-    "sr-42/kernel-a10-selective-ckpt@fb44bccad",
-    "sr-59/a10_12b_parity200_v8@122cbd69"
+    "sr-42/kernel-a10-selective-ckpt@928e5d955",
+    "sr-41/a6-packed-mlp@dc7dae45b",
+    "sr-28/a5-wave2@c89052910"
   ],
-  "notes": "[KERNEL][A10] Part B (sr-43, #aad67c1): zero-GEMM-replay operator-selective autograd (sr43_sac_ckpt.py@b1b78f8c: _ckpt_sconv_and_scale -4.50 GiB + A9 Part B v7 _sr27_pre_mlp_cb bridge; 18/18 sac_mm passed 200 steps + scoring in nanotb/758) — Smoke v7 (Job 7) + staged 4-arm BAAB 200-step 1.2B parity200_v2"
+  "notes": "[KERNEL][A10] Part B Wave-3.2 + Phase-2 (sr-43, #aad67c1): zero-GEMM & zero-_torch_ckpt autograd tails (_SacSconvScaleFn/_SacSconvScaleAddFn/_SacMlpTailFn + sac_full/sac_mm_ns) + A6 mlp_core_sac_mm (-6.26 GiB) & M.USE_A6_MLP stale-slab guard + A5 G8 dynamic sac_mm_ns forwarding + A9 _sr27_pre_mlp_cb across all modes (incl. mlp_only) + A11 sac_full_attn_pre/post & 12.13 GiB CUDAGraph pool guard — Job 8 Smoke v8 queued (Rule-9 upgraded from Job 7) + staged 4-arm BAAB parity200_v3"
 }
