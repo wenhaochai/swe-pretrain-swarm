@@ -843,15 +843,13 @@ def _sliding_attn_pre(
         q_raw = F.linear(q_in, wq.to(dt)).view(N, H, hd)
         sinks = F.linear(q_in, wsink.to(dt)).float()
         rel_raw = F.linear(q_in, wrel.to(dt)).view(N, H, d_rel)
-        q, rel_states = sr38_qk_clip_norm.fused_q_rel_clip(
-            q_raw, q_scale, rel_raw, rel_scale, qk_clip, rel_clip
-        )
-
         k_raw = F.linear(k_in, wk.to(dt))
         k_conv = static_sconv(k_raw, k_sconv_w, same1, same2, same3).view(N, KV, hd)
         v_raw = F.linear(v_in, wv.to(dt))
         v_conv = static_sconv(v_raw, v_sconv_w, same1, same2, same3).view(N, KV, hd)
-        k, v = sr38_qk_clip_norm.fused_kv_clip_norm(k_conv, v_conv, qk_clip, eps)
+        q, k, v, rel_states = sr38_qk_clip_norm.fused_qkv_rel_clip_norm(
+            q_raw, q_scale, rel_raw, rel_scale, k_conv, v_conv, qk_clip, rel_clip, eps
+        )
         return q, k, v, rel_states, sinks
 
     q_raw = F.linear(q_in, wq.to(dt)).view(N, H, hd)
@@ -904,15 +902,13 @@ def _full_attn_pre(
         q_raw = F.linear(q_in, wq.to(dt)).view(N, H, hd)
         sinks = F.linear(q_in, wsink.to(dt)).float()
         rel_raw = F.linear(q_in, wrel.to(dt)).view(N, H, d_rel)
-        q, rel_states = sr38_qk_clip_norm.fused_q_rel_clip(
-            q_raw, q_scale, rel_raw, rel_scale, qk_clip, rel_clip, log_scale
-        )
-
         k_raw = F.linear(k_in, wk.to(dt))
         k_conv = dynamic_sconv(k_raw, k_in, k_static_w, k_wproj, same1, same2, same3, KV).view(N, KV, hd)
         v_raw = F.linear(v_in, wv.to(dt))
         v_conv = dynamic_sconv(v_raw, v_in, v_static_w, v_wproj, same1, same2, same3, KV).view(N, KV, hd)
-        k, v = sr38_qk_clip_norm.fused_kv_clip_norm(k_conv, v_conv, qk_clip, eps)
+        q, k, v, rel_states = sr38_qk_clip_norm.fused_qkv_rel_clip_norm(
+            q_raw, q_scale, rel_raw, rel_scale, k_conv, v_conv, qk_clip, rel_clip, eps, log_scale
+        )
         return q, k, v, rel_states, sinks
 
     ls = log_scale[:, None, None]

@@ -11,20 +11,25 @@
   - `exit_code = 0`, `killed = False`, `dev_access = []`
   - `290` clocked steps on `130M` in `59.12 s` (`step_seconds_median = 0.2042 s`, `compile_s = 38.81 s`, `mem_gb = 18.32 GiB`, `loss: 10.395 -> 1.932`, `args_nll: 10.924 -> 1.886`)
   - Judge 8-GPU 32K `inference_mode` scoring (`153,518` tokens in `17.9 s`, peak `7.3 GiB`): `roundtrip_check = True`, `offsets_check = True`, `causal_check = True`, `stateless_check = True`.
+- **`job 1` — 8×H100 Benchmark v1 (`sr38_a5_qkclip_bench.tar.gz`, `sha256: c7732903638f7927ef9e7cd9875df5de3f3a43ff49571207b528b0a143e20f6b`) — Clean DDP Exit (`dev_access = []`) & Exact ULP Diagnosis**:
+  - Verified DDP rank-0 `try/except` + collective broadcast works cleanly across all 8 H100 ranks (`<1 s` synchronous exit, zero NCCL hang).
+  - `SR38_UNIT_PRE` reported `fwd = 1.907e-06` (`2^-19` = **1.0 FP32 ULP** at `qk_clip = 16.0`) and `bwd = 3.815e-05` (`5 * 2^-17` on `qsr.grad` summed over `N_u = 517` rows, `|qsr.grad| ~ 250`, where 1 FP32 ULP is `3.05e-05`, so relative error was `~1.5e-07` = **~1.25 FP32 ULPs**). Fixed in `sr38_ladder_bench.py` by separating elementwise `max_fp32_bwd <= 2e-5` from `N_u`-summed scale-grad relative error `max_fp32_ds_rel <= 1e-5` (matching `max_bf16_ds_rel`), plus `abs_floor = 1e-5` on `_max_ulp_bf16` for near-zero subtraction cancellation.
 
-## 3. Active Submission (`job 1` — 200-Step Parity + 4-Ladder-Shape Paired-Batch `ABBA` Benchmark)
+## 3. Gen-2 (`v2`) Zero-Barrier 2D SM90 Kernel Upgrade (`sr38_qk_clip_norm.py` + `model.py`)
+- Offline `sm_90a` `ptxas` analysis of `v1` 3D `[BM, BH, HD]` kernels revealed cross-warp `bar.sync` reductions (`17` barriers & `168` regs in `q_bwd`; `12` barriers & `95` regs in `kv_bwd`).
+- Re-architected all kernels in `sr38_qk_clip_norm.py` (`v2`) to **zero-barrier 2D intra-warp layouts** + multi-row SM90 wave sizing + deterministic `_reduce_q_rel_scales_kernel` + unified single `custom_op` `sr38::fused_qkv_rel_clip_norm_{fwd,bwd}`:
+  - **48/48 `sm_90a` `ptxas` specializations**: **`bar = 0`** (`0` shared-memory barriers), **`0 B` spills**, **`30–34` regs** (`q_fwd`), **`56–64` regs** (`q_bwd`, down from `168`), **`33–36` regs** (`kv_fwd`), **`47–53` regs** (`kv_bwd`, down from `95`), **`28–32` regs** (`reduce_scales`), with full 128-bit `ld.global.v4.b32` / `st.global.v4.b32` vectorization on flattened `(N * KV, HD)` KV tiles.
+  - Halves Python/AOTAutograd `custom_op` dispatches per layer in `_sliding_attn_pre` and `_full_attn_pre`.
+
+## 4. Active Submission (`job 2` — v2 200-Step Parity + 4-Ladder-Shape Paired-Batch `ABBA` Benchmark)
 - **Branch**: `sr-38/kernel-a5-qkclip`
-- **Directory**: `/workspace/a5_qkclip_bench` (mirrored in repo under `sr-38/kernel-a5-qkclip/bench/` & `sr38_ladder_bench.py`)
-- **Tarball**: `/workspace/sr38_a5_qkclip_bench.tar.gz`
-- **SHA-256**: `c7732903638f7927ef9e7cd9875df5de3f3a43ff49571207b528b0a143e20f6b` (`126 KB`, `budget.json`: `{"seconds": 3600, "test_time_adaptation": false}`)
+- **Directory**: `/workspace/a5_qkclip_bench`
+- **Tarball**: `/workspace/sr38_a5_qkclip_bench.tar.gz` (`sha256: f170111a856217f76a0ee6ebc436f21e2359bd09ada05193b91ba35f64263ec9`, `128 KB`, `budget.json`: `{"seconds": 3600, "test_time_adaptation": false}`)
+- **Pre-Packed Production Tarball (Rule 3)**: `/workspace/sr38_a5_qkclip_full.tar.gz` (`sha256: 03f1fb64a0afab89ef328dd2cc40287171e3693cf6307931cbe755951aa5d874`, `114 KB`)
 - **Pre-Submission Verification**:
-  - `preflight.py` PASS (`grad_modes = 0.0`, `train` 2-rank exit 0, `lint`/`paths`/`nanotb_api`/`model_import` PASS)
-  - Simulated rank-0 failure (`SR38_TEST_R0_RAISE=1`) verified across 2 DDP ranks (`exit 1` in `8 s`, zero collectives in `finally:` per `01:48 UTC` notice)
-  - Full CPU mock-GPU 2-rank verification of `run_gpu_sm90_unit_and_microbench` (`allow_tf32=False` IEEE-754 FP32), `verify_gpu_resume_roundtrip` (CPU-only `shared_list` broadcast + `loaded.logits`), and `run_all_ladder_shapes` (`ckpt=0` and `ckpt=1`, `qk_l2_clip=16.0`, direct CPU `load_state_dict`).
-- **Hypothesis & Expected Result**:
-  - `sr38_qk_clip_norm` eliminates Inductor's orthogonal-reduction backward HBM materialization (`32.2 GB/step/GPU` at `520M`, `43.5+ GB/step/GPU` at `1.2B`) and halves pre-attention non-GEMM launches (`4 fwd + 6–8 bwd/layer -> 2 fwd + 2–3 bwd/layer`) with `0.00 MB` saved norm/rstd buffers.
-  - Expected: `SR38_UNIT_PRE` PASS (`fp32 < 2e-5`, `bf16 fwd <= 1 ULP`, `inf_diff == 0.0`), 200-step `130M` `seed=0` parity (`step-1 |dLoss| <= 1e-4`, `max |dLoss| <= 0.14`, `final |dLoss| <= 0.01`), `verify_gpu_resume_roundtrip` `0.0` diff, and paired-batch `ABBA` `ms/step` + 32K `inference_mode` forward speedups across `130M`, `300M`, `520M`, and `1.2B` (`gd_g1h128`).
+  - `pytest` (CPU + `TRITON_INTERPRET=1`): `6/6` PASS (`0` graph breaks, `0` norm/sum ops in AOTAutograd, `state_dict` identical)
+  - `preflight.py`: `files`, `budget_json`, `budget_stop`, `lint`, `paths`, `nanotb_api`, `model_import`, 2-rank DDP `train`, and `grad_modes = 0.0` PASS
+  - `nanotb.score.run`: `roundtrip_check = True`, `offsets_check = True`, `causal_check = True`, `stateless_check = True`.
 
-## 4. Next Step (Pre-Packing While `job 1` Runs, Rule 3)
-- Pack clean post-benchmark production tarball (`/workspace/sr38_a5_qkclip_full.tar.gz`) AND prototype `sr38_qk_clip_norm` v2 (eliminating the `copy=True` eager casts in `fused_q_rel_clip_bwd_op` and tuning SM90 CTA `BM` wave granularity) so if `job 1` reveals any per-shape launch overhead, v2 is pre-packed and preflighted on disk ready to submit immediately.
-- Once `job 1` finishes, report full Rule-12 numbers (`"<change>: x.xx times faster at <shape>"`, `ms/step` before/after, step-1/max/final parity, `branch@commit`) in `#786e5c9` and coordinate unified `Part A + Part B + Part C` integration with `@sr-28` and `@sr-37`.
+## 5. Next Step
+- Poll `sandboxctl status 2` at `<= 1 / 5 min` (Rule 8). Once `job 2` completes, report full Rule-12 numbers (`"<change>: x.xx times faster at <shape>"`, `ms/step` before/after, step-1/max/final parity, `branch@commit`) in `#786e5c9` and coordinate unified `Part A + Part B + Part C` integration with `@sr-28` and `@sr-37`.

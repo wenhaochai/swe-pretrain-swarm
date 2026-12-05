@@ -158,13 +158,15 @@ def test_fp32_and_bf16_kernels() -> None:
                                 _assert_bf16_close(qs_in.grad, qs_ref_in.grad, max_ulps=2)
                                 _assert_bf16_close(rs_in.grad, rs_ref_in.grad, max_ulps=2)
                         else:
-                            # Triton's Python interpreter stores bf16 via uint16 RTZ truncation (SM90 PTX emits cvt.rn.bf16.f32)
+                            # Triton's Python interpreter stores bf16 via uint16 RTZ truncation (SM90 PTX emits cvt.rn.bf16.f32),
+                            # which accumulates <= 0.5 bf16 ULP/row across N rows on scale grads.
                             _assert_bf16_close(q_got.detach(), q_ref.detach(), max_ulps=3 if has_ls else 1)
                             _assert_bf16_close(rel_got.detach(), rel_ref.detach(), max_ulps=3 if has_ls else 1)
                             torch.testing.assert_close(q_in.grad, q_ref_in.grad, rtol=2.5e-2, atol=2e-2)
                             torch.testing.assert_close(r_in.grad, r_ref_in.grad, rtol=2.5e-2, atol=2e-2)
-                            torch.testing.assert_close(qs_in.grad, qs_ref_in.grad, rtol=2.5e-2, atol=8e-2)
-                            torch.testing.assert_close(rs_in.grad, rs_ref_in.grad, rtol=2.5e-2, atol=8e-2)
+                            ds_atol = max(3e-2, 5e-3 * N)
+                            torch.testing.assert_close(qs_in.grad, qs_ref_in.grad, rtol=2.5e-2, atol=ds_atol)
+                            torch.testing.assert_close(rs_in.grad, rs_ref_in.grad, rtol=2.5e-2, atol=ds_atol)
 
                 # Test fused_kv_clip_norm
                 g2 = torch.Generator().manual_seed(hash((name, N, str(dtype), "kv")) & 0x7FFFFFFF)
@@ -225,21 +227,30 @@ def test_inference_mode_and_partial_grads() -> None:
         k = torch.randn(N, KV, HD, dtype=torch.bfloat16)
         v = torch.randn(N, KV, HD, dtype=torch.bfloat16)
         ko, vo = sr38.fused_kv_clip_norm(k, v, 8.0, 1e-6)
+        qu, ku, vu, ru = sr38.fused_qkv_rel_clip_norm(q, qs, r, rs, k, v, 8.0, 6.0, 1e-6, ls)
         qo_ref, ro_ref = ref_q_rel_clip(q, qs, r, rs, 8.0, 6.0, ls)
         ko_ref, vo_ref = ref_kv_clip_norm(k, v, 8.0, 1e-6)
         _assert_bf16_close(qo, qo_ref, max_ulps=3)
         _assert_bf16_close(ro, ro_ref, max_ulps=3)
         _assert_bf16_close(ko, ko_ref, max_ulps=1)
         _assert_bf16_close(vo, vo_ref, max_ulps=1)
+        assert torch.equal(qu, qo) and torch.equal(ku, ko) and torch.equal(vu, vo) and torch.equal(ru, ro)
 
-    # Differentiate only one output of each pair
+    # Differentiate only one output of each pair + unified N=0 & partial grads
     q2 = torch.randn(N, H, HD, dtype=torch.float32, requires_grad=True)
     qs2 = torch.ones(H, HD, dtype=torch.float32, requires_grad=True)
     r2 = torch.randn(N, H, DR, dtype=torch.float32, requires_grad=True)
     rs2 = torch.ones(H, DR, dtype=torch.float32, requires_grad=True)
-    qo2, _ = sr38.fused_q_rel_clip(q2, qs2, r2, rs2, 8.0, 6.0)
-    qo2.sum().backward()
+    k2 = torch.randn(N, KV, HD, dtype=torch.float32, requires_grad=True)
+    v2 = torch.randn(N, KV, HD, dtype=torch.float32, requires_grad=True)
+    qo2, ko2, vo2, ro2 = sr38.fused_qkv_rel_clip_norm(q2, qs2, r2, rs2, k2, v2, 8.0, 6.0, 1e-6)
+    (qo2.sum() + vo2.sum()).backward()
     assert q2.grad is not None and r2.grad is not None and float(r2.grad.abs().max()) == 0.0
+    assert k2.grad is not None and v2.grad is not None and float(k2.grad.abs().max()) == 0.0
+    q0_z, k0_z, v0_z, r0_z = sr38.fused_qkv_rel_clip_norm(
+        q2[:0], qs2, r2[:0], rs2, k2[:0], v2[:0], 8.0, 6.0, 1e-6
+    )
+    assert q0_z.shape[0] == 0 and k0_z.shape[0] == 0 and v0_z.shape[0] == 0 and r0_z.shape[0] == 0
     print("[OK] test_inference_mode_and_partial_grads")
 
 
@@ -394,10 +405,8 @@ def test_model_attn_pre_and_aot_partition() -> None:
                 loss = sum(o.float().sum() for o in outs)
                 loss.backward()
 
-            assert "sr38.fused_q_rel_clip_fwd.default" in captured["fw"], captured["fw"]
-            assert "sr38.fused_kv_clip_norm_fwd.default" in captured["fw"], captured["fw"]
-            assert "sr38.fused_q_rel_clip_bwd.default" in captured["bw"], captured["bw"]
-            assert "sr38.fused_kv_clip_norm_bwd.default" in captured["bw"], captured["bw"]
+            assert "sr38.fused_qkv_rel_clip_norm_fwd.default" in captured["fw"], captured["fw"]
+            assert "sr38.fused_qkv_rel_clip_norm_bwd.default" in captured["bw"], captured["bw"]
             assert "aten.linalg_vector_norm.default" not in captured["fw"], captured["fw"]
             assert "aten.sum.dim_IntList" not in captured["bw"], captured["bw"]
             print(

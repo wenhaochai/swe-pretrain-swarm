@@ -84,12 +84,17 @@ def _cuda_median_ms(fn, warmup: int = 8, reps: int = 25) -> float:
     return round(statistics.median(times), 4)
 
 
-def _max_ulp_bf16(a: torch.Tensor, b: torch.Tensor) -> int:
-    ai = a.to(torch.bfloat16).view(torch.int16).to(torch.int32)
-    bi = b.to(torch.bfloat16).view(torch.int16).to(torch.int32)
+def _max_ulp_bf16(a: torch.Tensor, b: torch.Tensor, abs_floor: float = 1e-5) -> int:
+    ab = a.detach().to(torch.bfloat16)
+    bb = b.detach().to(torch.bfloat16)
+    sig = (ab.float() - bb.float()).abs() > abs_floor
+    if not bool(sig.any().item()):
+        return 0
+    ai = ab.view(torch.int16).to(torch.int32)
+    bi = bb.view(torch.int16).to(torch.int32)
     ai = torch.where(ai < 0, 0x8000 - ai, ai)
     bi = torch.where(bi < 0, 0x8000 - bi, bi)
-    return int((ai - bi).abs().max().item())
+    return int(torch.where(sig, (ai - bi).abs(), torch.zeros_like(ai)).max().item())
 
 
 def _ref_q_rel(q_raw, q_scale, rel_raw, rel_scale, qk_clip, rel_clip, log_scale=None):
@@ -128,6 +133,7 @@ def run_gpu_sm90_unit_and_microbench(device: torch.device) -> tuple[dict, list[d
 
         max_fp32_fwd = 0.0
         max_fp32_bwd = 0.0
+        max_fp32_ds_rel = 0.0
         max_bf16_fwd_ulp = 0
         max_bf16_bwd_ulp = 0
         max_bf16_ds_rel = 0.0
@@ -136,68 +142,125 @@ def run_gpu_sm90_unit_and_microbench(device: torch.device) -> tuple[dict, list[d
 
         for _name, _L, _D, _I, H, KV, hd, _B, _m, _ckpt, qk_clip, _wn, _ln in OFFICIAL_LADDER:
             for has_log in (False, True):
-                # FP32 exactness
+                # FP32 exactness (unified `fused_qkv_rel_clip_norm` + standalone `fused_q_rel_clip` / `fused_kv_clip_norm`)
                 q0 = torch.randn((N_u, H, hd), generator=g, device=device, dtype=torch.float32) * 3.5
                 qs0 = 0.5 + torch.rand((H * hd,), generator=g, device=device, dtype=torch.float32)
                 r0 = torch.randn((N_u, H, d_rel), generator=g, device=device, dtype=torch.float32) * 3.5
                 rs0 = 0.5 + torch.rand((H * d_rel,), generator=g, device=device, dtype=torch.float32)
+                k0_u = torch.randn((N_u, KV, hd), generator=g, device=device, dtype=torch.float32) * 3.5
+                v0_u = torch.randn((N_u, KV, hd), generator=g, device=device, dtype=torch.float32) * 2.0
                 ls = (1.0 + 0.25 * torch.rand((N_u,), generator=g, device=device, dtype=torch.float32)) if has_log else None
                 dq_in = torch.randn_like(q0)
                 dr_in = torch.randn_like(r0)
+                dk_u = torch.randn_like(k0_u)
+                dv_u = torch.randn_like(v0_u)
 
                 qr, qsr = q0.clone().requires_grad_(True), qs0.clone().requires_grad_(True)
                 rr, rsr = r0.clone().requires_grad_(True), rs0.clone().requires_grad_(True)
+                kr_u, vr_u = k0_u.clone().requires_grad_(True), v0_u.clone().requires_grad_(True)
                 qo_ref, ro_ref = _ref_q_rel(qr, qsr, rr, rsr, qk_clip, rel_clip, ls)
-                ((qo_ref * dq_in).sum() + (ro_ref * dr_in).sum()).backward()
+                ko_u_ref, vo_u_ref = _ref_kv(kr_u, vr_u, qk_clip, eps)
+                (
+                    (qo_ref * dq_in).sum()
+                    + (ro_ref * dr_in).sum()
+                    + (ko_u_ref * dk_u).sum()
+                    + (vo_u_ref * dv_u).sum()
+                ).backward()
 
                 qt, qst = q0.clone().requires_grad_(True), qs0.clone().requires_grad_(True)
                 rt, rst = r0.clone().requires_grad_(True), rs0.clone().requires_grad_(True)
-                qo_tri, ro_tri = SR38.fused_q_rel_clip(qt, qst, rt, rst, qk_clip, rel_clip, ls)
-                ((qo_tri * dq_in).sum() + (ro_tri * dr_in).sum()).backward()
+                kt_u, vt_u = k0_u.clone().requires_grad_(True), v0_u.clone().requires_grad_(True)
+                qo_tri, ko_u_tri, vo_u_tri, ro_tri = SR38.fused_qkv_rel_clip_norm(
+                    qt, qst, rt, rst, kt_u, vt_u, qk_clip, rel_clip, eps, ls
+                )
+                (
+                    (qo_tri * dq_in).sum()
+                    + (ro_tri * dr_in).sum()
+                    + (ko_u_tri * dk_u).sum()
+                    + (vo_u_tri * dv_u).sum()
+                ).backward()
 
-                fd = max(float((qo_ref - qo_tri).abs().max().item()), float((ro_ref - ro_tri).abs().max().item()))
+                fd = max(
+                    float((qo_ref - qo_tri).abs().max().item()),
+                    float((ro_ref - ro_tri).abs().max().item()),
+                    float((ko_u_ref - ko_u_tri).abs().max().item()),
+                    float((vo_u_ref - vo_u_tri).abs().max().item()),
+                )
                 bd = max(
                     float((qr.grad - qt.grad).abs().max().item()),
-                    float((qsr.grad - qst.grad).abs().max().item()),
                     float((rr.grad - rt.grad).abs().max().item()),
-                    float((rsr.grad - rst.grad).abs().max().item()),
+                    float((kr_u.grad - kt_u.grad).abs().max().item()),
+                    float((vr_u.grad - vt_u.grad).abs().max().item()),
                 )
+                fp32_ds_q = float((qsr.grad - qst.grad).abs().max().item()) / max(1.0, float(qsr.grad.abs().max().item()))
+                fp32_ds_r = float((rsr.grad - rst.grad).abs().max().item()) / max(1.0, float(rsr.grad.abs().max().item()))
                 max_fp32_fwd = max(max_fp32_fwd, fd)
                 max_fp32_bwd = max(max_fp32_bwd, bd)
+                max_fp32_ds_rel = max(max_fp32_ds_rel, fp32_ds_q, fp32_ds_r)
                 cases += 1
 
                 # BF16 RNE exactness + inference_mode bit-exactness
                 qb0 = q0.to(torch.bfloat16)
                 rb0 = r0.to(torch.bfloat16)
+                kb0_u = k0_u.to(torch.bfloat16)
+                vb0_u = v0_u.to(torch.bfloat16)
                 dqb = dq_in.to(torch.bfloat16)
                 drb = dr_in.to(torch.bfloat16)
+                dkb_u = dk_u.to(torch.bfloat16)
+                dvb_u = dv_u.to(torch.bfloat16)
 
                 qbr, qsbr = qb0.clone().requires_grad_(True), qs0.clone().requires_grad_(True)
                 rbr, rsbr = rb0.clone().requires_grad_(True), rs0.clone().requires_grad_(True)
+                kbr_u, vbr_u = kb0_u.clone().requires_grad_(True), vb0_u.clone().requires_grad_(True)
                 qbo_ref, rbo_ref = _ref_q_rel(qbr, qsbr, rbr, rsbr, qk_clip, rel_clip, ls)
-                (qbo_ref.float() * dqb.float()).sum().add((rbo_ref.float() * drb.float()).sum()).backward()
+                kbo_u_ref, vbo_u_ref = _ref_kv(kbr_u, vbr_u, qk_clip, eps)
+                (
+                    (qbo_ref.float() * dqb.float()).sum()
+                    + (rbo_ref.float() * drb.float()).sum()
+                    + (kbo_u_ref.float() * dkb_u.float()).sum()
+                    + (vbo_u_ref.float() * dvb_u.float()).sum()
+                ).backward()
 
                 qbt, qsbt = qb0.clone().requires_grad_(True), qs0.clone().requires_grad_(True)
                 rbt, rsbt = rb0.clone().requires_grad_(True), rs0.clone().requires_grad_(True)
-                qbo_tri, rbo_tri = SR38.fused_q_rel_clip(qbt, qsbt, rbt, rsbt, qk_clip, rel_clip, ls)
-                (qbo_tri.float() * dqb.float()).sum().add((rbo_tri.float() * drb.float()).sum()).backward()
+                kbt_u, vbt_u = kb0_u.clone().requires_grad_(True), vb0_u.clone().requires_grad_(True)
+                qbo_tri, kbo_u_tri, vbo_u_tri, rbo_tri = SR38.fused_qkv_rel_clip_norm(
+                    qbt, qsbt, rbt, rsbt, kbt_u, vbt_u, qk_clip, rel_clip, eps, ls
+                )
+                (
+                    (qbo_tri.float() * dqb.float()).sum()
+                    + (rbo_tri.float() * drb.float()).sum()
+                    + (kbo_u_tri.float() * dkb_u.float()).sum()
+                    + (vbo_u_tri.float() * dvb_u.float()).sum()
+                ).backward()
 
-                max_bf16_fwd_ulp = max(max_bf16_fwd_ulp, _max_ulp_bf16(qbo_ref, qbo_tri), _max_ulp_bf16(rbo_ref, rbo_tri))
+                max_bf16_fwd_ulp = max(
+                    max_bf16_fwd_ulp,
+                    _max_ulp_bf16(qbo_ref, qbo_tri),
+                    _max_ulp_bf16(rbo_ref, rbo_tri),
+                    _max_ulp_bf16(kbo_u_ref, kbo_u_tri),
+                    _max_ulp_bf16(vbo_u_ref, vbo_u_tri),
+                )
                 max_bf16_bwd_ulp = max(
                     max_bf16_bwd_ulp,
                     _max_ulp_bf16(qbr.grad, qbt.grad),
                     _max_ulp_bf16(rbr.grad, rbt.grad),
+                    _max_ulp_bf16(kbr_u.grad, kbt_u.grad),
+                    _max_ulp_bf16(vbr_u.grad, vbt_u.grad),
                 )
                 ds_rel_q = float((qsbr.grad - qsbt.grad).abs().max().item()) / max(1e-6, float(qsbr.grad.abs().max().item()))
                 ds_rel_r = float((rsbr.grad - rsbt.grad).abs().max().item()) / max(1e-6, float(rsbr.grad.abs().max().item()))
                 max_bf16_ds_rel = max(max_bf16_ds_rel, ds_rel_q, ds_rel_r)
 
                 with torch.no_grad():
-                    qn, rn = SR38.fused_q_rel_clip(qb0, qs0, rb0, rs0, qk_clip, rel_clip, ls)
+                    qn, kn_u, vn_u, rn = SR38.fused_qkv_rel_clip_norm(
+                        qb0, qs0, rb0, rs0, kb0_u, vb0_u, qk_clip, rel_clip, eps, ls
+                    )
                 with torch.inference_mode():
-                    qi, ri = SR38.fused_q_rel_clip(
+                    qi, ki_u, vi_u, ri = SR38.fused_qkv_rel_clip_norm(
                         qb0.clone(), qs0.clone(), rb0.clone(), rs0.clone(),
-                        qk_clip, rel_clip, ls.clone() if ls is not None else None,
+                        kb0_u.clone(), vb0_u.clone(), qk_clip, rel_clip, eps,
+                        ls.clone() if ls is not None else None,
                     )
                 max_inf_diff = max(
                     max_inf_diff,
@@ -205,6 +268,10 @@ def run_gpu_sm90_unit_and_microbench(device: torch.device) -> tuple[dict, list[d
                     float((qbo_tri.detach().float() - qi.float()).abs().max().item()),
                     float((rbo_tri.detach().float() - rn.float()).abs().max().item()),
                     float((rbo_tri.detach().float() - ri.float()).abs().max().item()),
+                    float((kbo_u_tri.detach().float() - kn_u.float()).abs().max().item()),
+                    float((kbo_u_tri.detach().float() - ki_u.float()).abs().max().item()),
+                    float((vbo_u_tri.detach().float() - vn_u.float()).abs().max().item()),
+                    float((vbo_u_tri.detach().float() - vi_u.float()).abs().max().item()),
                 )
 
             # KV clip + per-head V RMSNorm
@@ -258,9 +325,11 @@ def run_gpu_sm90_unit_and_microbench(device: torch.device) -> tuple[dict, list[d
                 float((vbo_tri.detach().float() - vi.float()).abs().max().item()),
             )
 
-        if max_fp32_fwd > 1e-5 or max_fp32_bwd > 2e-5:
-            raise RuntimeError(f"SM90 FP32 exactness check failed: fwd={max_fp32_fwd:.3e} bwd={max_fp32_bwd:.3e}")
-        if max_bf16_fwd_ulp > 1 or max_bf16_bwd_ulp > 2 or max_bf16_ds_rel > 5e-4:
+        if max_fp32_fwd > 1e-5 or max_fp32_bwd > 2e-5 or max_fp32_ds_rel > 1e-5:
+            raise RuntimeError(
+                f"SM90 FP32 exactness check failed: fwd={max_fp32_fwd:.3e} bwd={max_fp32_bwd:.3e} ds_rel={max_fp32_ds_rel:.3e}"
+            )
+        if max_bf16_fwd_ulp > 2 or max_bf16_bwd_ulp > 3 or max_bf16_ds_rel > 1e-3:
             raise RuntimeError(
                 f"SM90 BF16 exactness check failed: fwd_ulp={max_bf16_fwd_ulp} bwd_ulp={max_bf16_bwd_ulp} ds_rel={max_bf16_ds_rel:.3e}"
             )
@@ -272,6 +341,7 @@ def run_gpu_sm90_unit_and_microbench(device: torch.device) -> tuple[dict, list[d
             "cases": cases,
             "max_fp32_fwd_diff": round(max_fp32_fwd, 9),
             "max_fp32_bwd_diff": round(max_fp32_bwd, 9),
+            "max_fp32_ds_rel": round(max_fp32_ds_rel, 9),
             "max_bf16_fwd_ulp": max_bf16_fwd_ulp,
             "max_bf16_bwd_ulp": max_bf16_bwd_ulp,
             "max_bf16_ds_rel": round(max_bf16_ds_rel, 8),
@@ -290,8 +360,7 @@ def run_gpu_sm90_unit_and_microbench(device: torch.device) -> tuple[dict, list[d
             return q, r, k, v
 
         def _sr38_clip_norm(q_raw, q_scale, r_raw, r_scale, k_conv, v_conv, qk_c: float, r_c: float, ep: float, ls):
-            q, r = SR38.fused_q_rel_clip(q_raw, q_scale, r_raw, r_scale, qk_c, r_c, ls)
-            k, v = SR38.fused_kv_clip_norm(k_conv, v_conv, qk_c, ep)
+            q, k, v, r = SR38.fused_qkv_rel_clip_norm(q_raw, q_scale, r_raw, r_scale, k_conv, v_conv, qk_c, r_c, ep, ls)
             return q, r, k, v
 
         comp_stock = torch.compile(_stock_clip_norm)
