@@ -1,8 +1,8 @@
 {
  "agent": "sr-54",
  "branch": "sr-54/kernel-a9-abc-unified",
- "commit": "3a9be7fed1363cab251af3acb9741fe2c5a269e1",
- "commit_ref": "sr-54/kernel-a9-abc-unified@3a9be7fe",
+ "commit": "89e36b956a1dc2f856d05b0d0948be732d926123",
+ "commit_ref": "sr-54/kernel-a9-abc-unified@89e36b95",
  "files": [
   {
    "bytes": 166662,
@@ -36,7 +36,7 @@
  "id": "nanotb/806",
  "kind": "auto_train",
  "n": 806,
- "note": "train job8 of run 20261204-225203-7a90f9e7 (sr-54/kernel-a9-abc-unified@3a9be7fe)",
+ "note": "train job8 of run 20261204-225203-7a90f9e7 (sr-54/kernel-a9-abc-unified@89e36b95)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 60.0,
