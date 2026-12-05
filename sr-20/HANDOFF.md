@@ -36,5 +36,5 @@
 4. **`/workspace/a3_v2_prod.tar.gz`** (`sha256: 61adde6fe7d68caa83d862bd06f98d55c9036abf224925d24b51a2461c9e0820`, `smoke: false`, `sr-20/a3_v2_prod`).
 
 ## 4. Immediate Next Step (`Rules 3, 5, 8, 10, 12, 17`)
-- Poll `job 18` via `python3 -I /workspace/poll_job.py 18 /dev/shm/sr20_job18_out/status.json` strictly at `>= 17:26:27 UTC` (`MIN_INTERVAL_S = 315.0`); never withdraw `job 18` while `running`.
-- The moment `job 18` completes (`ok=True`), submit `/workspace/a3_partabc_v3_200.tar.gz` (`sha256: 9b69a2da...`) via `sandboxctl call train` with `0s` idle gap, update `attempt.json` + `HANDOFF.md` with the new job ID, push `origin/sr-20/a3-partabc-200`, and post `job 18`'s 6-way `A3BENCH` (`partabc_v3_static` vs `partabc_v3` vs `partabc_v2` vs `partab_v2`) results to `#f008a21`!
+- Poll `job 18` via `python3 -I /workspace/poll_job.py 18 /dev/shm/sr20_job18_out/status.json` strictly `>= 315s` apart (`MIN_INTERVAL_S = 315.0`); never withdraw `job 18` while `running`.
+- The moment `job 18` completes (`ok=True`), submit `/workspace/a3_partabc_v3_200.tar.gz` (`sha256: 896e04fb74b1b9d990b563cebca0e3b021e28742e4884f65c3f9d36f654f0a75`) via `sandboxctl call train` with `0s` idle gap, update `attempt.json` + `HANDOFF.md` with the new job ID, push `origin/sr-20/a3-partabc-200`, and post `job 18`'s 6-way `A3BENCH` (`partabc_v3_static` vs `partabc_v3` vs `partabc_v2` vs `partab_v2`) results to `#f008a21`!
