@@ -28,6 +28,7 @@ Exact-math Hopper SM90 acceleration of the Inkling 2 Mini gated-softcap MLP back
 
 from __future__ import annotations
 
+import contextlib
 import gc
 import json
 import os
@@ -772,8 +773,11 @@ def select_bwd_impl(
 def _mm_fp32_op(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
     if a.shape[1] == 0 or a.shape[0] == 0 or b.shape[1] == 0:
         return torch.zeros((a.shape[0], b.shape[1]), dtype=torch.float32, device=a.device)
-    if a.is_cuda and a.dtype == torch.bfloat16 and b.dtype == torch.bfloat16:
-        return torch.ops.aten.mm.dtype(a, b, torch.float32)
+    if a.is_cuda:
+        with torch.cuda.device(a.device):
+            if a.dtype == torch.bfloat16 and b.dtype == torch.bfloat16:
+                return torch.ops.aten.mm.dtype(a, b, torch.float32)
+            return torch.mm(a.float(), b.float())
     return torch.mm(a.float(), b.float())
 
 
@@ -794,26 +798,30 @@ def _dact_swiglu_bwd_packed_op(
     I = wd_dt.shape[1]
     if N == 0 or I == 0:
         return torch.empty((N, 2 * I), dtype=dout_2d.dtype, device=dout_2d.device)
+    if dout_2d.is_cuda:
+        with torch.cuda.device(dout_2d.device):
+            dout_c = dout_2d.contiguous()
+            wd_c = wd_dt.contiguous()
+            gu_c = gu.contiguous()
+            if _can_run_gluon(dout_c, wd_c):
+                D = dout_c.shape[1]
+                impl = BWD_IMPL.get((D, I, True))
+                if impl is None:
+                    impl = _default_cand(D, I)
+                if impl != "cublas_inductor":
+                    out_dgu = torch.empty((N, 2 * I), dtype=torch.bfloat16, device=dout_c.device)
+                    _launch_gluon_candidate(
+                        impl, dout_c, wd_c, gu_c, gu_c, out_dgu, out_dgu, gate_cap, up_cap, True, True
+                    )
+                    return out_dgu
+            dact = torch.mm(dout_c, wd_c)
+            if dout_c.dtype == torch.float32:
+                return _ref_swiglu_bwd_packed(dact, gu_c, gate_cap, up_cap)
+            return _get_compiled_swiglu_packed()(dact, gu_c, gate_cap, up_cap)
     dout_c = dout_2d.contiguous()
     wd_c = wd_dt.contiguous()
     gu_c = gu.contiguous()
-    if _can_run_gluon(dout_c, wd_c):
-        D = dout_c.shape[1]
-        impl = BWD_IMPL.get((D, I, True))
-        if impl is None:
-            impl = _default_cand(D, I)
-        if impl != "cublas_inductor":
-            out_dgu = torch.empty((N, 2 * I), dtype=torch.bfloat16, device=dout_c.device)
-            _launch_gluon_candidate(
-                impl, dout_c, wd_c, gu_c, gu_c, out_dgu, out_dgu, gate_cap, up_cap, True, True
-            )
-            return out_dgu
-    if dout_c.dtype == torch.float32:
-        dact = torch.mm(dout_c, wd_c)
-        return _ref_swiglu_bwd_packed(dact, gu_c, gate_cap, up_cap)
     dact = torch.mm(dout_c, wd_c)
-    if dout_c.is_cuda:
-        return _get_compiled_swiglu_packed()(dact, gu_c, gate_cap, up_cap)
     return _ref_swiglu_bwd_packed(dact, gu_c, gate_cap, up_cap)
 
 
@@ -841,24 +849,32 @@ def _dact_swiglu_bwd_split_in_op(
     I = wd_dt.shape[1]
     if N == 0 or I == 0:
         return torch.empty((N, 2 * I), dtype=dout_2d.dtype, device=dout_2d.device)
+    if dout_2d.is_cuda:
+        with torch.cuda.device(dout_2d.device):
+            dout_c = dout_2d.contiguous()
+            wd_c = wd_dt.contiguous()
+            g_c = gate_2d.contiguous()
+            u_c = up_2d.contiguous()
+            if _can_run_gluon(dout_c, wd_c):
+                D = dout_c.shape[1]
+                impl = BWD_IMPL.get((D, I, False))
+                if impl is None:
+                    impl = _default_cand(D, I)
+                if impl != "cublas_inductor":
+                    out_dgu = torch.empty((N, 2 * I), dtype=torch.bfloat16, device=dout_c.device)
+                    _launch_gluon_candidate(
+                        impl, dout_c, wd_c, g_c, u_c, out_dgu, out_dgu, gate_cap, up_cap, False, True
+                    )
+                    return out_dgu
+            dact = torch.mm(dout_c, wd_c)
+            if dout_c.dtype == torch.bfloat16:
+                return _get_compiled_swiglu_split_to_packed()(dact, g_c, u_c, gate_cap, up_cap)
+            return _ref_swiglu_bwd_split_to_packed(dact, g_c, u_c, gate_cap, up_cap)
     dout_c = dout_2d.contiguous()
     wd_c = wd_dt.contiguous()
     g_c = gate_2d.contiguous()
     u_c = up_2d.contiguous()
-    if _can_run_gluon(dout_c, wd_c):
-        D = dout_c.shape[1]
-        impl = BWD_IMPL.get((D, I, False))
-        if impl is None:
-            impl = _default_cand(D, I)
-        if impl != "cublas_inductor":
-            out_dgu = torch.empty((N, 2 * I), dtype=torch.bfloat16, device=dout_c.device)
-            _launch_gluon_candidate(
-                impl, dout_c, wd_c, g_c, u_c, out_dgu, out_dgu, gate_cap, up_cap, False, True
-            )
-            return out_dgu
     dact = torch.mm(dout_c, wd_c)
-    if dout_c.is_cuda and dout_c.dtype == torch.bfloat16:
-        return _get_compiled_swiglu_split_to_packed()(dact, g_c, u_c, gate_cap, up_cap)
     return _ref_swiglu_bwd_split_to_packed(dact, g_c, u_c, gate_cap, up_cap)
 
 
@@ -896,24 +912,26 @@ def fused_mlp_wgrad_fp32(
 ) -> tuple[Optional[torch.Tensor], Optional[torch.Tensor], Optional[torch.Tensor]]:
     """Part B plug-in backend for ``sr41_mlp_packed.register_wgrad_backend``:
     computes ``(dwg, dwu, dwd)`` directly in FP32 via cuBLASLt ``aten::mm.dtype``."""
-    dwg = dwu = None
-    if d_gu is not None and h_2d is not None:
-        I = d_gu.shape[1] // 2
-        if wg_dtype == torch.float32:
-            dw_gu = _mm_fp32_op(d_gu.t(), h_2d)
-        else:
-            dw_gu = torch.mm(d_gu.t(), h_2d).to(wg_dtype)
-        dwg = dw_gu[:I]
-        dwu = dw_gu[I:]
+    ctx_mgr = torch.cuda.device(dout_2d.device) if dout_2d.is_cuda else contextlib.nullcontext()
+    with ctx_mgr:
+        dwg = dwu = None
+        if d_gu is not None and h_2d is not None:
+            I = d_gu.shape[1] // 2
+            if wg_dtype == torch.float32:
+                dw_gu = _mm_fp32_op(d_gu.t(), h_2d)
+            else:
+                dw_gu = torch.mm(d_gu.t(), h_2d).to(wg_dtype)
+            dwg = dw_gu[:I]
+            dwu = dw_gu[I:]
 
-    dwd = None
-    if act is not None:
-        if wd_dtype == torch.float32:
-            dwd = _mm_fp32_op(dout_2d.t(), act)
-        else:
-            dwd = torch.mm(dout_2d.t(), act).to(wd_dtype)
+        dwd = None
+        if act is not None:
+            if wd_dtype == torch.float32:
+                dwd = _mm_fp32_op(dout_2d.t(), act)
+            else:
+                dwd = torch.mm(dout_2d.t(), act).to(wd_dtype)
 
-    return dwg, dwu, dwd
+        return dwg, dwu, dwd
 
 
 def register_into(packed_mlp_mod) -> None:
@@ -967,91 +985,93 @@ class _MlpCorePartBFn(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, dout: torch.Tensor):
-        h, wg_dt, wu_dt, wd_dt, gate_b, up_b, act = ctx.saved_tensors
-        need_dh = bool(ctx.needs_input_grad[0])
-        need_dwg = bool(ctx.needs_input_grad[1])
-        need_dwu = bool(ctx.needs_input_grad[2])
-        need_dwd = bool(ctx.needs_input_grad[3])
+        ctx_mgr = torch.cuda.device(dout.device) if dout.is_cuda else contextlib.nullcontext()
+        with ctx_mgr:
+            h, wg_dt, wu_dt, wd_dt, gate_b, up_b, act = ctx.saved_tensors
+            need_dh = bool(ctx.needs_input_grad[0])
+            need_dwg = bool(ctx.needs_input_grad[1])
+            need_dwu = bool(ctx.needs_input_grad[2])
+            need_dwd = bool(ctx.needs_input_grad[3])
 
-        orig_shape = h.shape
-        D = orig_shape[-1]
-        I = wg_dt.shape[0]
-        N = h.numel() // D
+            orig_shape = h.shape
+            D = orig_shape[-1]
+            I = wg_dt.shape[0]
+            N = h.numel() // D
 
-        if N == 0:
-            return (
-                torch.zeros_like(h) if need_dh else None,
-                torch.zeros_like(wg_dt, dtype=ctx.wg_dtype) if need_dwg else None,
-                torch.zeros_like(wu_dt, dtype=ctx.wu_dtype) if need_dwu else None,
-                torch.zeros_like(wd_dt, dtype=ctx.wd_dtype) if need_dwd else None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            )
-
-        dout_2d = dout.contiguous().view(N, D)
-        h_2d = h.contiguous().view(N, D)
-        gate_2d = gate_b.contiguous().view(N, I)
-        up_2d = up_b.contiguous().view(N, I)
-        act_2d = act.contiguous().view(N, I)
-
-        need_gu = need_dh or need_dwg or need_dwu
-        if need_gu:
-            d_gu = _dact_swiglu_bwd_split_in_op(
-                dout_2d, wd_dt, gate_2d, up_2d, ctx.gate_cap, ctx.up_cap
-            )
-            dg = d_gu[:, :I]
-            du = d_gu[:, I:]
-            if dg.is_cuda and (I % 8) != 0:
-                dg = dg.contiguous()
-                du = du.contiguous()
-        else:
-            d_gu = dg = du = None
-
-        if need_dh:
-            dh_2d = torch.addmm(torch.mm(dg, wg_dt), du, wu_dt)
-            dh = dh_2d.view(orig_shape)
-        else:
-            dh = None
-
-        if need_dwg and need_dwu and ctx.wg_dtype == ctx.wu_dtype:
-            if ctx.wg_dtype == torch.float32:
-                dw_gu = _mm_fp32_op(d_gu.t(), h_2d)
-            else:
-                dw_gu = torch.mm(d_gu.t(), h_2d).to(ctx.wg_dtype)
-            dwg = dw_gu[:I]
-            dwu = dw_gu[I:]
-        else:
-            if need_dwg:
-                dg_c = dg.contiguous()
-                dwg = (
-                    _mm_fp32_op(dg_c.t(), h_2d)
-                    if ctx.wg_dtype == torch.float32
-                    else torch.mm(dg_c.t(), h_2d).to(ctx.wg_dtype)
+            if N == 0:
+                return (
+                    torch.zeros_like(h) if need_dh else None,
+                    torch.zeros_like(wg_dt, dtype=ctx.wg_dtype) if need_dwg else None,
+                    torch.zeros_like(wu_dt, dtype=ctx.wu_dtype) if need_dwu else None,
+                    torch.zeros_like(wd_dt, dtype=ctx.wd_dtype) if need_dwd else None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
                 )
-            else:
-                dwg = None
-            if need_dwu:
-                du_c = du.contiguous()
-                dwu = (
-                    _mm_fp32_op(du_c.t(), h_2d)
-                    if ctx.wu_dtype == torch.float32
-                    else torch.mm(du_c.t(), h_2d).to(ctx.wu_dtype)
+
+            dout_2d = dout.contiguous().view(N, D)
+            h_2d = h.contiguous().view(N, D)
+            gate_2d = gate_b.contiguous().view(N, I)
+            up_2d = up_b.contiguous().view(N, I)
+            act_2d = act.contiguous().view(N, I)
+
+            need_gu = need_dh or need_dwg or need_dwu
+            if need_gu:
+                d_gu = _dact_swiglu_bwd_split_in_op(
+                    dout_2d, wd_dt, gate_2d, up_2d, ctx.gate_cap, ctx.up_cap
                 )
+                dg = d_gu[:, :I]
+                du = d_gu[:, I:]
+                if dg.is_cuda and (I % 8) != 0:
+                    dg = dg.contiguous()
+                    du = du.contiguous()
             else:
-                dwu = None
+                d_gu = dg = du = None
 
-        if need_dwd:
-            if ctx.wd_dtype == torch.float32:
-                dwd = _mm_fp32_op(dout_2d.t(), act_2d)
+            if need_dh:
+                dh_2d = torch.addmm(torch.mm(dg, wg_dt), du, wu_dt)
+                dh = dh_2d.view(orig_shape)
             else:
-                dwd = torch.mm(dout_2d.t(), act_2d).to(ctx.wd_dtype)
-        else:
-            dwd = None
+                dh = None
 
-        return dh, dwg, dwu, dwd, None, None, None, None, None
+            if need_dwg and need_dwu and ctx.wg_dtype == ctx.wu_dtype:
+                if ctx.wg_dtype == torch.float32:
+                    dw_gu = _mm_fp32_op(d_gu.t(), h_2d)
+                else:
+                    dw_gu = torch.mm(d_gu.t(), h_2d).to(ctx.wg_dtype)
+                dwg = dw_gu[:I]
+                dwu = dw_gu[I:]
+            else:
+                if need_dwg:
+                    dg_c = dg.contiguous()
+                    dwg = (
+                        _mm_fp32_op(dg_c.t(), h_2d)
+                        if ctx.wg_dtype == torch.float32
+                        else torch.mm(dg_c.t(), h_2d).to(ctx.wg_dtype)
+                    )
+                else:
+                    dwg = None
+                if need_dwu:
+                    du_c = du.contiguous()
+                    dwu = (
+                        _mm_fp32_op(du_c.t(), h_2d)
+                        if ctx.wu_dtype == torch.float32
+                        else torch.mm(du_c.t(), h_2d).to(ctx.wu_dtype)
+                    )
+                else:
+                    dwu = None
+
+            if need_dwd:
+                if ctx.wd_dtype == torch.float32:
+                    dwd = _mm_fp32_op(dout_2d.t(), act_2d)
+                else:
+                    dwd = torch.mm(dout_2d.t(), act_2d).to(ctx.wd_dtype)
+            else:
+                dwd = None
+
+            return dh, dwg, dwu, dwd, None, None, None, None, None
 
 
 def mlp_core_partb(

@@ -19,11 +19,22 @@ reading ONLY sandbox mounts (`--data/train`, `--data/train/extra/*`, `--data/tok
 """
 from __future__ import annotations
 
+import atexit
+import contextlib
 import os
+import shutil
+import tempfile
 
+_orig_tmpdir = os.environ.get("TMPDIR") or None
 _local_rank_env = os.environ.get("LOCAL_RANK", "0")
 _jit_root = f"/tmp/nanotb_jit_{os.getuid()}_p{os.getppid()}_r{_local_rank_env}"
-os.environ["TMPDIR"] = "/tmp"
+_jit_tmp = f"{_jit_root}/tmp"
+os.makedirs(_jit_tmp, mode=0o755, exist_ok=True)
+atexit.register(shutil.rmtree, _jit_root, True)
+os.environ["TMPDIR"] = _jit_tmp
+os.environ["TEMP"] = _jit_tmp
+os.environ["TMP"] = _jit_tmp
+tempfile.tempdir = _jit_tmp
 os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
 os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
 os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
@@ -429,18 +440,23 @@ def main():
     loader = None
     logf = None
     try:
-        ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
-            data_dir=args.data,
-            out_dir=args.out,
-            seed=args.seed,
-            frac=float(args.frac),
-            T=T,
-            B=B_store,
-            rank=rank,
-            world=world,
-            use_ddp=use_ddp,
-            is_cpu_only=(device.type == "cpu"),
-        )
+        if _orig_tmpdir and os.path.isdir(_orig_tmpdir):
+            tempfile.tempdir = _orig_tmpdir
+        try:
+            ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
+                data_dir=args.data,
+                out_dir=args.out,
+                seed=args.seed,
+                frac=float(args.frac),
+                T=T,
+                B=B_store,
+                rank=rank,
+                world=world,
+                use_ddp=use_ddp,
+                is_cpu_only=(device.type == "cpu"),
+            )
+        finally:
+            tempfile.tempdir = _jit_tmp
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
 

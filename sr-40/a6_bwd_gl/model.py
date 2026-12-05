@@ -9,12 +9,28 @@ SPLIT_FAR (exact Triton relative-lag band + FA3 far field, "hyb" bias gradient) 
 
 Spec 8.2 interface: load(out_dir, device) -> M with tokenize / detokenize / token_offsets / bos_id / context / logits.
 """
+import atexit
 import base64
 import json
 import math
 import os
 import re
+import shutil
 import sys
+import tempfile
+
+if not os.environ.get("TRITON_CACHE_DIR", "").startswith("/tmp/nanotb_jit_"):
+    _m_jit_root = f"/tmp/nanotb_jit_m_{os.getuid()}_p{os.getpid()}"
+    _m_jit_tmp = f"{_m_jit_root}/tmp"
+    os.makedirs(_m_jit_tmp, mode=0o755, exist_ok=True)
+    atexit.register(shutil.rmtree, _m_jit_root, True)
+    os.environ["TMPDIR"] = _m_jit_tmp
+    os.environ["TEMP"] = _m_jit_tmp
+    os.environ["TMP"] = _m_jit_tmp
+    tempfile.tempdir = _m_jit_tmp
+    os.environ["TRITON_CACHE_DIR"] = f"{_m_jit_root}/triton"
+    os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_m_jit_root}/inductor"
+    os.environ["TORCH_EXTENSIONS_DIR"] = f"{_m_jit_root}/torch_ext"
 
 import numpy as np
 import torch

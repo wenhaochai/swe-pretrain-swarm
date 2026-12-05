@@ -9,11 +9,11 @@
 
 - **Active tarball (`v2` 8xH100 Smoke + `hd128_verify` + 13-Config/4-Shape H100 Unit & Microbench + `520M` 60s DDP + `inference_mode` Scorer)**:
   - Path: `/workspace/sr40_a6_bwd_smoke_v2.tar.gz`
-  - `sha256`: `ae3e2cbc1a46b00804aa0d08bb2c78ea3bc2458b72ac45ba6cab1efc38dfcc48` (`126,689 B` = `0.12 MiB`, `budget.json`: `{"smoke": true, "test_time_adaptation": false}`, `LADDER_SHAPE="520m"`)
+  - `sha256`: `435cfde9a2d11feceb43541d5e6d3bc82922755f958753b38d5038f3a75a4d23` (`124K` = `0.12 MiB`, `budget.json`: `{"smoke": true, "test_time_adaptation": false}`, `LADDER_SHAPE="520m"`)
 
 - **Pre-packed next tarball (Single-Job All-4-Shapes `300m,520m,1_2b,130m` Paired-Batch `ABBA` + `200`-Step `seed=0` Stock `G1/gd_g1h128` vs `sr40_bwd` Parity & Max-Rank `ms/step`)**:
   - Path: `/workspace/sr40_a6_bwd_all4_bench.tar.gz`
-  - `sha256`: `2c332f35fce962fe7cb3f03a2571a5a73612fb805c3eb1c9c48ebe4109b6947d` (`126,711 B` = `0.12 MiB`, `budget.json`: `{"seconds": 5400, "test_time_adaptation": false}`, `SR40_BENCH=1`, `SR40_BENCH_STEPS=200`, `SR40_BENCH_SHAPES="300m,520m,1_2b,130m"`, est. wall `~47 min`)
+  - `sha256`: `6396b7d1ec918992a7c5ac4e4a2755caba2a0fce905d4eee192271ebf5b0dc3a` (`124K` = `0.12 MiB`, `budget.json`: `{"seconds": 5400, "test_time_adaptation": false}`, `SR40_BENCH=1`, `SR40_BENCH_STEPS=200`, `SR40_BENCH_SHAPES="300m,520m,1_2b,130m"`, est. wall `~47 min`)
 
 - **Branch**: `sr-40/kernel-a6-bwd-gl` (`sr-40/a6_bwd_gl/` + `sr-40/HANDOFF.md`, stacked on `/opt/start/mainline/v1_130m` + `origin/sr-53/v2-g1-hd128-w8@5e97c0e45`).
 
