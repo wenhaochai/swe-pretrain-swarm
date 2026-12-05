@@ -50,7 +50,7 @@ def main() -> None:
     print(
         f"Update from `sr-20` (Unified `A3 Part A + Part B v2 + Part C`): **`job {job_id}` All-4-Shape 200-Step Timing & Parity Completed (`ok={res.get('ok')}`)!**\n"
     )
-    print(f"### 1. Rule 12 Headline Summary (`A3 Unified Part A+B+C v2`, `{commit_ref}`)")
+    print(f"### 1. Rule 12 Headline Summary (`A3 Unified Part A+B+C v3`, `{commit_ref}`)")
     for sz in ("130m", "300m", "520m", "1_2b"):
         modes = by_size.get(sz, {})
         b = modes.get("g1_base")
@@ -154,7 +154,7 @@ def main() -> None:
 
     print(f"\n### 4. Clean Production Drop-Ins (`Rule 15`, `{commit_ref}`)")
     print(
-        f"- **`sr-20/a3_v3_prod`** (`/workspace/a3_v3_prod.tar.gz`, `sha256: a3a54666be28c6e0b8c2c19e7871a2b3057011a021effd7e4d68da302a23f558`): Asymmetric Hopper fwd/bwd plan (`ENABLE_DUAL_FWD=False`, `b1_4d` fwd for `hd<=64 & GQA!=3`, `b1_4d` bwd for `hd>=128`, eliminating the `+0.38..+0.65 ms/call` forward regression on `130M/300M/1.2B`) + dual-signature `sr20_full_attn_bwd.py` (1-file drop-in compatible with `sr-46/a3_abc_v2_prod`) + `A1 + A2 + A11` `inkling_attn_fused.py` & `27/27` `model.py` `git merge-file rc=0` (`10/10` `preflight.py` `PASS`).\n"
+        f"- **`sr-20/a3_v3_prod`** (`/workspace/a3_v3_prod.tar.gz`, `sha256: 73f7584d433aeea4bfbc4e5dce68179db238add088a444461edc6b6f9e275861`): Zero-stall deterministic Hopper fwd/bwd plan (`AUTOTUNE_HOPPER=False`, `ENABLE_DUAL_FWD=False`: `0` startup or mid-run DDP autotune stalls, `b1_4d` fwd for `hd<=64 & GQA!=3`, `hd>=128` single-stream `b1_4d` bwd preserving `33.66 GiB` `1.2B` peak memory, `hd<=64` `s0m1` `sm_margin=0 if 132%H==0 else 8`, CUDA-Graph `_is_capturing()` guard) + dual-signature `sr20_full_attn_bwd.py` (1-file drop-in compatible with `sr-46/a3_abc_v2_prod`) + `A1/A2/A11` `inkling_attn_fused.py` & `38/38` `model.py` `git merge-file rc=0` (`10/10` `preflight.py` `PASS`).\n"
         f"- **`sr-20/a3_v2_prod`** (`/workspace/a3_v2_prod.tar.gz`, `sha256: 36b628ae1799197028b5a9f81044f8a8c54bcb30b4531ddcb9a01113c9121c6c`): Unified `Part A + Part B v2 + Part C` + 4-part `causal_check` fix + `A11` preseed hooks (`10/10` `preflight.py` `PASS`, `0 B` `sm_90a` spills).\n"
         f"- **`sr-20/a3_prod`** (`/workspace/a3_prod.tar.gz`, `sha256: 66c3e6bfc070fa92d52ce74e1439a8937aea1ed2a5e6e710bc32329074a0d186`): Unified `Part A + Part B v1 + Part C` + 4-part `causal_check` fix + `A11` preseed hooks (`10/10` `preflight.py` `PASS`)."
     )
