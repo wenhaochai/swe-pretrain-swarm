@@ -34,11 +34,11 @@
     1. **Back-to-Back Async `warpgroup_mma_wait(num_outstanding=1)` Pipeline (`v4`)**: Removes mid-loop `wgmma.wait_group 0` stalls across all non-persistent and persistent SM90 Gluon forward kernels (`use_acc=False, is_async=True` on K-tile 0, steady-state `wait_group 1` keeping 1 warpgroup MMA group continuously in flight across TMA barrier waits, single `wait_group 0` at K-loop end) + adds `gl_64x128_s3_w4` (`120 KiB` SMEM, `154` regs) + `fork_rng` around `select_fwd_impl`/`_pick_fwd`.
     2. **`2x NUM_SMS` Co-Resident Persistent SM90 Gluon All-TMA Forward (`v5`)**: Adds `_gl_pers_dual_tma_fwd_kernel` (`gl_pers2x_128x64_s3_w8` at **`90` regs & `96.0 KiB` SMEM -> `264` persistent CTAs = `2 CTAs/SM` on H100**, `gl_pers1x_128x64_s4_w8` at `98` regs & `128.0 KiB` SMEM, and `gl_pers1x_128x128_s3_w8` at `156` regs & `144.0 KiB` SMEM).
     3. **Verification**: `A6_TEST_EXT_ON_CPU=1 TMPDIR=/tmp python3 a6_partA_verify.py` PASS (`53/53` `sm_90a` kernels [`40 sr39 + 13 sr40 v2`] `0 B` spill, `0` warnings, `0` `tanh.approx`) + `preflight.py` `RESULT PASS: 7 pass, 0 fail` on both `a6_sr39_abc_parity200` and `a6_merged_prod`.
-  - **Pre-Packed `v5` Tarballs & SHA-256s (Preserving `v3` & `v4` on Disk)**:
-    - Staged 4-shape bench `v5`: `/workspace/a6_sr39_abc_parity200_v5.tar.gz` (`0.154 MiB`, `sha256=54452d446e2e1b051d1377c01d208783784e401d75ff3cfd47df4c1de22e330d`)
-    - Staged `1.2B` backup `v5`: `/workspace/a6_sr39_abc_parity200_1_2b_v5.tar.gz` (`0.154 MiB`, `sha256=f0729460ee1d3f65bc9f843a52af476045913c50f87f07c9bcc365a75273aba7`)
-    - Staged clean Rule-15 prod drop-in `v5`: `/workspace/a6_merged_prod_v5.tar.gz` (`0.142 MiB`, `sha256=e37b2625c13d5eb23ffcdf5a1c19d2dfde449370a9a8158f5536805aabfa756a`)
-    - Preserved `v4` tarballs: `a6_sr39_abc_parity200_v4.tar.gz` (`3c213233...`), `a6_merged_prod_v4.tar.gz` (`505df8a3...`)
+  - **Pre-Packed `v5b` Tarballs & SHA-256s (Preserving `v3`, `v4`, `v5` on Disk)**:
+    - Staged 4-shape bench `v5b` (+ verbatim `sr41@dc7dae45b` `mlp_core_sac_mm`/`SAVES_ACT` `-6.26 GiB` Phase-2 A10 bridge): `/workspace/a6_sr39_abc_parity200_v5b.tar.gz` (`0.154 MiB`, `sha256=12322de347d233c3dbb39ba3a412e18899d715f3298283cd537dc858b2fa255f`)
+    - Staged `1.2B` backup `v5b`: `/workspace/a6_sr39_abc_parity200_1_2b_v5b.tar.gz` (`0.154 MiB`, `sha256=3345fc8aa5b55857e4888f6033614d95bdca2d4873a5619d6b19ee3ca510f774`)
+    - Staged clean Rule-15 prod drop-in `v5b`: `/workspace/a6_merged_prod_v5b.tar.gz` (`0.142 MiB`, `sha256=38596ac5dc2545d30d333a7430f11265a743070a4c85fb09e9f2f2add7869083`)
+    - Preserved prior tarballs: `v5` (`54452d44...`, `e37b2625...`), `v4` (`3c213233...`, `505df8a3...`), `v3` (`cc28d938...`, `fb1f254f...`)
 
 - **Next Steps**:
   1. Sync `sr-39/HANDOFF.md`, `sr-39/kernel-a6-fwd-gl/` (with `attempt.json`), and `sr-39/a6-merged-prod/` (with `attempt.json`) to `origin/sr-39/kernel-a6-fwd-gl`.
