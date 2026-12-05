@@ -296,52 +296,58 @@ def check_offline_sm90_ptx() -> list[dict]:
 
     out = []
     for name, _L, _D, I, _Nm, _nm, _ck in LADDER_MLP_SHAPES:
-        bm, bi, nw = A6._select_tile_2d(I)
-        even = (I % bi == 0)
-        entry = {"shape": name, "I": I, "tile": f"{bm}x{bi}", "nw": nw}
-        for tag, fn, sig in (
+        entry = {"shape": name, "I": I, "fwd": [], "bwd": []}
+        for tag, fn, sig, cands in (
             (
                 "fwd",
                 A6._softcap_swiglu_fwd_2d_kernel,
                 dict(GU="*bf16", ACT="*bf16", stride_gum="i32", stride_actm="i32", N="i32"),
+                A6._fwd_candidates_2d(I),
             ),
             (
                 "bwd",
                 A6._softcap_swiglu_bwd_2d_kernel,
                 dict(DACT="*bf16", GU="*bf16", DGU="*bf16", stride_dam="i32", stride_gum="i32", stride_dgum="i32", N="i32"),
+                A6._bwd_candidates_2d(I),
             ),
         ):
             div16 = [a for a in sig if a != "N"]
             attrs = {(i,): [["tt.divisibility", 16]] for i, a in enumerate(fn.arg_names) if a in div16}
-            consts = dict(
-                I=I, INV_GC=0.25, GC=4.0, INV_UC=0.04, UC=25.0,
-                BM=bm, BI=bi, EVEN_I=even, USE_LIBDEVICE=True,
-            )
-            ck = triton.compile(
-                ASTSource(fn=fn, signature=sig, constexprs=consts, attrs=attrs),
-                target=GPUTarget("cuda", 90, 32),
-                options=dict(num_warps=nw),
-            )
-            ptx = ck.asm["ptx"]
-            with tempfile.NamedTemporaryFile("w", suffix=".ptx", delete=False) as tf:
-                tf.write(ptx)
-                ptx_path = tf.name
-            try:
-                res = subprocess.run([ptxas, "-arch=sm_90a", "-v", ptx_path, "-o", os.devnull], capture_output=True, text=True)
-            finally:
-                os.unlink(ptx_path)
-            assert res.returncode == 0, f"ptxas failed on {name} {tag}: {res.stderr}"
-            txt = res.stdout + res.stderr
-            regs = re.findall(r"Used (\d+) registers", txt)
-            sp = re.findall(r"(\d+) bytes spill stores", txt)
-            spill_b = int(sp[-1]) if sp else 0
-            assert spill_b == 0, f"Non-zero register spill on {name} {tag}: {spill_b} B"
-            loads = sorted(set(re.findall(r"ld\.global[^\s]*", ptx)))
-            stores = sorted(set(re.findall(r"st\.global[^\s]*", ptx)))
-            assert any("v4" in s for s in loads) and any("v4" in s for s in stores), (
-                f"Expected 128-bit v4 global vectorization on {name} {tag}: loads={loads} stores={stores}"
-            )
-            entry[tag] = {"regs": int(regs[-1]), "spill_B": spill_b, "loads": loads, "stores": stores}
+            for bm, bi, nw, rloop in cands:
+                even = (I % bi == 0)
+                consts = dict(
+                    I=I, INV_GC=0.25, GC=4.0, INV_UC=0.04, UC=25.0,
+                    BM=bm, BI=bi, EVEN_I=even, USE_LIBDEVICE=True, RLOOP=rloop,
+                )
+                ck = triton.compile(
+                    ASTSource(fn=fn, signature=sig, constexprs=consts, attrs=attrs),
+                    target=GPUTarget("cuda", 90, 32),
+                    options=dict(num_warps=nw),
+                )
+                ptx = ck.asm["ptx"]
+                with tempfile.NamedTemporaryFile("w", suffix=".ptx", delete=False) as tf:
+                    tf.write(ptx)
+                    ptx_path = tf.name
+                try:
+                    res = subprocess.run([ptxas, "-arch=sm_90a", "-v", ptx_path, "-o", os.devnull], capture_output=True, text=True)
+                finally:
+                    os.unlink(ptx_path)
+                assert res.returncode == 0, f"ptxas failed on {name} {tag} {bm}x{bi}@w{nw}x{rloop}: {res.stderr}"
+                txt = res.stdout + res.stderr
+                regs = re.findall(r"Used (\d+) registers", txt)
+                sp = re.findall(r"(\d+) bytes spill stores", txt)
+                spill_b = int(sp[-1]) if sp else 0
+                assert spill_b == 0, f"Non-zero register spill on {name} {tag}: {spill_b} B"
+                loads = sorted(set(re.findall(r"ld\.global[^\s]*", ptx)))
+                stores = sorted(set(re.findall(r"st\.global[^\s]*", ptx)))
+                assert any("v4" in s for s in loads) and any("v4" in s for s in stores), (
+                    f"Expected 128-bit v4 global vectorization on {name} {tag}: loads={loads} stores={stores}"
+                )
+                entry[tag].append({
+                    "cfg": f"{bm}x{bi}@w{nw}r{rloop}",
+                    "regs": int(regs[-1]),
+                    "spill_B": spill_b,
+                })
         out.append(entry)
     return out
 

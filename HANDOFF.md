@@ -22,11 +22,11 @@
      - Path: `/workspace/a6_smoke_520m.tar.gz`
      - SHA-256: `b933985a80ba654c14ea03d0f84fb147d5c4c3e9ca1b13c96fe0ba1b72ed1ce0`
      - Expected result: `ok=True` under 8-GPU `inference_mode()` scorer on `520M`, exact 4-shape H100 FP32 parity (`<= 2e-5`), and standalone compiled MLP fwd+bwd speedups logged in `[a6_summary]` across `130m, 300m, 520m, 1_2b`.
-   - **Pre-packed & `preflight.py`-verified 200-step timing + parity + ABBA tarballs across all 4 ladder shapes**:
-     - `520M`: `/workspace/a6_bench_520m.tar.gz` (`sha256=e1e24a1c9800f85812a88181595ccff9c1a21a3d954137865e1a84be0ee801b7`)
-     - `1.2B`: `/workspace/a6_bench_1_2b.tar.gz` (`sha256=d883519c4222673dafdb58ba13572f05158d77f953719046017ef676d4c612ba`)
-     - `300M`: `/workspace/a6_bench_300m.tar.gz` (`sha256=d12d34ff5513c77be0acc0d6c087a1fb3b0ca137700da997855eec561a7655ef`)
-     - `130M`: `/workspace/a6_bench_130m.tar.gz` (`sha256=84a045af295003bdc4935b1e2d66fd1b2c19032c8958b69a71e8bf2bec28a152`)
+   - **Pre-packed & `preflight.py`-verified 200-step timing + parity + ABBA tarballs across all 4 ladder shapes** (includes per-shape `_pick_fwd_cfg` / `_pick_bwd_cfg` SM90 auto-selector across `w4r1`, `w8r1`, `w4r4` zero-spill `v4.b32` kernels):
+     - `520M`: `/workspace/a6_bench_520m.tar.gz` (`sha256=07adb1118262ded6998c685659b823a19d53ec2f48a327c299e7060a196d81bc`)
+     - `1.2B`: `/workspace/a6_bench_1_2b.tar.gz` (`sha256=41d722b6f17cef62260444e4a45941330c560b365c345b5caa0a4975fb87b21a`)
+     - `300M`: `/workspace/a6_bench_300m.tar.gz` (`sha256=ae66513c0a2e2d4e97562f6daebe0c1d4315995bcf9e75ed8829dbd415397c6d`)
+     - `130M`: `/workspace/a6_bench_130m.tar.gz` (`sha256=944294766a26bb8358f9e0492987c8928c59283166c9bf38eb3e2a2d0e68d699`)
      - Expected result: step-1 `|dLoss| <= 1e-4`, 200-step `max |dLoss| <= 0.14`, `final |dLoss| <= 0.01`, lower steady-state max-rank median `ms/step` (`steps 21..200` + drift-controlled `ABBA`) vs stock `gd_g1`/`gd_g1h128`, and `ok=True` scorer checks.
    - **3-way A6 integration verified**: `sr41_mlp_packed.py` `register_{fwd,bwd,wgrad}_backend` accepts both `(fn,)` and `(name, fn)` (matching `@sr-39`'s `sr39_mlp_fwd_gl.register_into` and `@sr-40`'s 4-arg `fused_mlp_wgrad_fp32`), plus `gu is None` handling when `save_gu=False`.
 

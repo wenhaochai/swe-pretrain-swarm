@@ -294,34 +294,53 @@ if _HAS_TRITON:
         BI: tl.constexpr,
         EVEN_I: tl.constexpr,
         USE_LIBDEVICE: tl.constexpr,
+        RLOOP: tl.constexpr = 1,
     ):
         pid_m = tl.program_id(0)
         pid_i = tl.program_id(1)
-        rows = pid_m * BM + tl.arange(0, BM)
         cols = pid_i * BI + tl.arange(0, BI)
-        mask_m = rows < N
-        if EVEN_I:
-            mask = mask_m[:, None]
+        if RLOOP == 1:
+            rows = pid_m * BM + tl.arange(0, BM)
+            mask_m = rows < N
+            mask = mask_m[:, None] if EVEN_I else (mask_m[:, None] & (cols[None, :] < I))
+            row_gu = GU + rows[:, None].to(tl.int64) * stride_gum + cols[None, :]
+            g = tl.load(row_gu, mask=mask, other=0.0).to(tl.float32)
+            u = tl.load(row_gu + I, mask=mask, other=0.0).to(tl.float32)
+            xg = g * INV_GC
+            xu = u * INV_UC
+            if USE_LIBDEVICE:
+                tg = libdevice.tanh(xg)
+                tu = libdevice.tanh(xu)
+            else:
+                eg = tl.exp(-2.0 * tl.abs(xg))
+                tg = tl.where(xg >= 0.0, 1.0, -1.0) * (1.0 - eg) / (1.0 + eg)
+                eu = tl.exp(-2.0 * tl.abs(xu))
+                tu = tl.where(xu >= 0.0, 1.0, -1.0) * (1.0 - eu) / (1.0 + eu)
+            sg = tl.sigmoid(g)
+            act = ((tg * GC) * sg * (tu * UC)).to(GU.dtype.element_ty)
+            tl.store(ACT + rows[:, None].to(tl.int64) * stride_actm + cols[None, :], act, mask=mask)
         else:
-            mask = mask_m[:, None] & (cols[None, :] < I)
-
-        row_gu = GU + rows[:, None].to(tl.int64) * stride_gum + cols[None, :]
-        g = tl.load(row_gu, mask=mask, other=0.0).to(tl.float32)
-        u = tl.load(row_gu + I, mask=mask, other=0.0).to(tl.float32)
-
-        xg = g * INV_GC
-        xu = u * INV_UC
-        if USE_LIBDEVICE:
-            tg = libdevice.tanh(xg)
-            tu = libdevice.tanh(xu)
-        else:
-            eg = tl.exp(-2.0 * tl.abs(xg))
-            tg = tl.where(xg >= 0.0, 1.0, -1.0) * (1.0 - eg) / (1.0 + eg)
-            eu = tl.exp(-2.0 * tl.abs(xu))
-            tu = tl.where(xu >= 0.0, 1.0, -1.0) * (1.0 - eu) / (1.0 + eu)
-        sg = tl.sigmoid(g)
-        act = ((tg * GC) * sg * (tu * UC)).to(GU.dtype.element_ty)
-        tl.store(ACT + rows[:, None].to(tl.int64) * stride_actm + cols[None, :], act, mask=mask)
+            base_m = pid_m * (BM * RLOOP)
+            for r in range(RLOOP):
+                rows = base_m + r * BM + tl.arange(0, BM)
+                mask_m = rows < N
+                mask = mask_m[:, None] if EVEN_I else (mask_m[:, None] & (cols[None, :] < I))
+                row_gu = GU + rows[:, None].to(tl.int64) * stride_gum + cols[None, :]
+                g = tl.load(row_gu, mask=mask, other=0.0).to(tl.float32)
+                u = tl.load(row_gu + I, mask=mask, other=0.0).to(tl.float32)
+                xg = g * INV_GC
+                xu = u * INV_UC
+                if USE_LIBDEVICE:
+                    tg = libdevice.tanh(xg)
+                    tu = libdevice.tanh(xu)
+                else:
+                    eg = tl.exp(-2.0 * tl.abs(xg))
+                    tg = tl.where(xg >= 0.0, 1.0, -1.0) * (1.0 - eg) / (1.0 + eg)
+                    eu = tl.exp(-2.0 * tl.abs(xu))
+                    tu = tl.where(xu >= 0.0, 1.0, -1.0) * (1.0 - eu) / (1.0 + eu)
+                sg = tl.sigmoid(g)
+                act = ((tg * GC) * sg * (tu * UC)).to(GU.dtype.element_ty)
+                tl.store(ACT + rows[:, None].to(tl.int64) * stride_actm + cols[None, :], act, mask=mask)
 
     @triton.jit
     def _softcap_swiglu_bwd_2d_kernel(
@@ -341,49 +360,74 @@ if _HAS_TRITON:
         BI: tl.constexpr,
         EVEN_I: tl.constexpr,
         USE_LIBDEVICE: tl.constexpr,
+        RLOOP: tl.constexpr = 1,
     ):
         pid_m = tl.program_id(0)
         pid_i = tl.program_id(1)
-        rows = pid_m * BM + tl.arange(0, BM)
         cols = pid_i * BI + tl.arange(0, BI)
-        mask_m = rows < N
-        if EVEN_I:
-            mask = mask_m[:, None]
+        if RLOOP == 1:
+            rows = pid_m * BM + tl.arange(0, BM)
+            mask_m = rows < N
+            mask = mask_m[:, None] if EVEN_I else (mask_m[:, None] & (cols[None, :] < I))
+            da = tl.load(
+                DACT + rows[:, None].to(tl.int64) * stride_dam + cols[None, :], mask=mask, other=0.0
+            ).to(tl.float32)
+            row_gu = GU + rows[:, None].to(tl.int64) * stride_gum + cols[None, :]
+            g = tl.load(row_gu, mask=mask, other=0.0).to(tl.float32)
+            u = tl.load(row_gu + I, mask=mask, other=0.0).to(tl.float32)
+            xg = g * INV_GC
+            xu = u * INV_UC
+            if USE_LIBDEVICE:
+                tg = libdevice.tanh(xg)
+                tu = libdevice.tanh(xu)
+            else:
+                eg = tl.exp(-2.0 * tl.abs(xg))
+                tg = tl.where(xg >= 0.0, 1.0, -1.0) * (1.0 - eg) / (1.0 + eg)
+                eu = tl.exp(-2.0 * tl.abs(xu))
+                tu = tl.where(xu >= 0.0, 1.0, -1.0) * (1.0 - eu) / (1.0 + eu)
+            sg = tl.sigmoid(g)
+            cg = tg * GC
+            cu = tu * UC
+            du = (da * (cg * sg) * (1.0 - tu * tu)).to(GU.dtype.element_ty)
+            dg = (da * (cu * sg) * ((1.0 - tg * tg) + cg * (1.0 - sg))).to(GU.dtype.element_ty)
+            row_dgu = DGU + rows[:, None].to(tl.int64) * stride_dgum + cols[None, :]
+            tl.store(row_dgu, dg, mask=mask)
+            tl.store(row_dgu + I, du, mask=mask)
         else:
-            mask = mask_m[:, None] & (cols[None, :] < I)
-
-        da = tl.load(
-            DACT + rows[:, None].to(tl.int64) * stride_dam + cols[None, :], mask=mask, other=0.0
-        ).to(tl.float32)
-        row_gu = GU + rows[:, None].to(tl.int64) * stride_gum + cols[None, :]
-        g = tl.load(row_gu, mask=mask, other=0.0).to(tl.float32)
-        u = tl.load(row_gu + I, mask=mask, other=0.0).to(tl.float32)
-
-        xg = g * INV_GC
-        xu = u * INV_UC
-        if USE_LIBDEVICE:
-            tg = libdevice.tanh(xg)
-            tu = libdevice.tanh(xu)
-        else:
-            eg = tl.exp(-2.0 * tl.abs(xg))
-            tg = tl.where(xg >= 0.0, 1.0, -1.0) * (1.0 - eg) / (1.0 + eg)
-            eu = tl.exp(-2.0 * tl.abs(xu))
-            tu = tl.where(xu >= 0.0, 1.0, -1.0) * (1.0 - eu) / (1.0 + eu)
-        sg = tl.sigmoid(g)
-        cg = tg * GC
-        cu = tu * UC
-
-        du = (da * (cg * sg) * (1.0 - tu * tu)).to(GU.dtype.element_ty)
-        dg = (da * (cu * sg) * ((1.0 - tg * tg) + cg * (1.0 - sg))).to(GU.dtype.element_ty)
-
-        row_dgu = DGU + rows[:, None].to(tl.int64) * stride_dgum + cols[None, :]
-        tl.store(row_dgu, dg, mask=mask)
-        tl.store(row_dgu + I, du, mask=mask)
+            base_m = pid_m * (BM * RLOOP)
+            for r in range(RLOOP):
+                rows = base_m + r * BM + tl.arange(0, BM)
+                mask_m = rows < N
+                mask = mask_m[:, None] if EVEN_I else (mask_m[:, None] & (cols[None, :] < I))
+                da = tl.load(
+                    DACT + rows[:, None].to(tl.int64) * stride_dam + cols[None, :], mask=mask, other=0.0
+                ).to(tl.float32)
+                row_gu = GU + rows[:, None].to(tl.int64) * stride_gum + cols[None, :]
+                g = tl.load(row_gu, mask=mask, other=0.0).to(tl.float32)
+                u = tl.load(row_gu + I, mask=mask, other=0.0).to(tl.float32)
+                xg = g * INV_GC
+                xu = u * INV_UC
+                if USE_LIBDEVICE:
+                    tg = libdevice.tanh(xg)
+                    tu = libdevice.tanh(xu)
+                else:
+                    eg = tl.exp(-2.0 * tl.abs(xg))
+                    tg = tl.where(xg >= 0.0, 1.0, -1.0) * (1.0 - eg) / (1.0 + eg)
+                    eu = tl.exp(-2.0 * tl.abs(xu))
+                    tu = tl.where(xu >= 0.0, 1.0, -1.0) * (1.0 - eu) / (1.0 + eu)
+                sg = tl.sigmoid(g)
+                cg = tg * GC
+                cu = tu * UC
+                du = (da * (cg * sg) * (1.0 - tu * tu)).to(GU.dtype.element_ty)
+                dg = (da * (cu * sg) * ((1.0 - tg * tg) + cg * (1.0 - sg))).to(GU.dtype.element_ty)
+                row_dgu = DGU + rows[:, None].to(tl.int64) * stride_dgum + cols[None, :]
+                tl.store(row_dgu, dg, mask=mask)
+                tl.store(row_dgu + I, du, mask=mask)
 
 
 def _select_tile_2d(I: int) -> tuple[int, int, int]:
     # 1024 elements/CTA (8 elements/thread at nw=4) -> 128-bit ld.global.v4.b32 & st.global.v4.b32,
-    # 38 regs (fwd) / 40 regs (bwd), 0 B spill across all 4 ladder shapes (576, 2688, 3328, 5696).
+    # 37 regs (fwd) / 40 regs (bwd), 0 B spill across all 4 ladder shapes (576, 2688, 3328, 5696).
     if I % 256 == 0:
         return 4, 256, 4
     if I % 128 == 0:
@@ -391,6 +435,103 @@ def _select_tile_2d(I: int) -> tuple[int, int, int]:
     if I % 64 == 0:
         return 16, 64, 4
     return 8, 64, 4
+
+
+_FWD_CFG_CACHE: dict[tuple[int, int, torch.dtype, int], tuple[int, int, int, int]] = {}
+_BWD_CFG_CACHE: dict[tuple[int, int, torch.dtype, int], tuple[int, int, int, int]] = {}
+
+
+def _fwd_candidates_2d(I: int) -> list[tuple[int, int, int, int]]:
+    bm, bi, nw = _select_tile_2d(I)
+    return [(bm, bi, nw, 1), (bm * 2, bi, 8, 1), (bm, bi, nw, 4)]
+
+
+def _bwd_candidates_2d(I: int) -> list[tuple[int, int, int, int]]:
+    bm, bi, nw = _select_tile_2d(I)
+    return [(bm, bi, nw, 1), (bm * 2, bi, 8, 1)]
+
+
+def _pick_fwd_cfg(gu: torch.Tensor, act: torch.Tensor, gate_cap: float, up_cap: float) -> tuple[int, int, int, int]:
+    N, two_I = gu.shape
+    I = two_I // 2
+    bm0, bi0, nw0 = _select_tile_2d(I)
+    if not gu.is_cuda or TRITON_INTERPRET or N < 4096 or torch.cuda.is_current_stream_capturing():
+        return bm0, bi0, nw0, 1
+    key = (N, I, gu.dtype, int(gu.device.index or 0))
+    hit = _FWD_CFG_CACHE.get(key)
+    if hit is not None:
+        return hit
+    best_cfg = (bm0, bi0, nw0, 1)
+    best_ms = 1e30
+    ev0 = torch.cuda.Event(enable_timing=True)
+    ev1 = torch.cuda.Event(enable_timing=True)
+    for bm, bi, nw, rloop in _fwd_candidates_2d(I):
+        grid = (triton.cdiv(N, bm * rloop), triton.cdiv(I, bi))
+        for _ in range(2):
+            _softcap_swiglu_fwd_2d_kernel[grid](
+                gu, act, gu.stride(0), act.stride(0), N,
+                I=I, INV_GC=1.0 / float(gate_cap), GC=float(gate_cap),
+                INV_UC=1.0 / float(up_cap), UC=float(up_cap),
+                BM=bm, BI=bi, EVEN_I=(I % bi == 0), USE_LIBDEVICE=True, RLOOP=rloop, num_warps=nw,
+            )
+        ev0.record()
+        for _ in range(8):
+            _softcap_swiglu_fwd_2d_kernel[grid](
+                gu, act, gu.stride(0), act.stride(0), N,
+                I=I, INV_GC=1.0 / float(gate_cap), GC=float(gate_cap),
+                INV_UC=1.0 / float(up_cap), UC=float(up_cap),
+                BM=bm, BI=bi, EVEN_I=(I % bi == 0), USE_LIBDEVICE=True, RLOOP=rloop, num_warps=nw,
+            )
+        ev1.record()
+        ev1.synchronize()
+        ms = float(ev0.elapsed_time(ev1)) / 8.0
+        if ms < best_ms:
+            best_ms = ms
+            best_cfg = (bm, bi, nw, rloop)
+    _FWD_CFG_CACHE[key] = best_cfg
+    return best_cfg
+
+
+def _pick_bwd_cfg(
+    dact: torch.Tensor, gu: torch.Tensor, dgu: torch.Tensor, gate_cap: float, up_cap: float
+) -> tuple[int, int, int, int]:
+    N, I = dact.shape
+    bm0, bi0, nw0 = _select_tile_2d(I)
+    if not gu.is_cuda or TRITON_INTERPRET or N < 4096 or torch.cuda.is_current_stream_capturing():
+        return bm0, bi0, nw0, 1
+    key = (N, I, gu.dtype, int(gu.device.index or 0))
+    hit = _BWD_CFG_CACHE.get(key)
+    if hit is not None:
+        return hit
+    best_cfg = (bm0, bi0, nw0, 1)
+    best_ms = 1e30
+    ev0 = torch.cuda.Event(enable_timing=True)
+    ev1 = torch.cuda.Event(enable_timing=True)
+    for bm, bi, nw, rloop in _bwd_candidates_2d(I):
+        grid = (triton.cdiv(N, bm * rloop), triton.cdiv(I, bi))
+        for _ in range(2):
+            _softcap_swiglu_bwd_2d_kernel[grid](
+                dact, gu, dgu, dact.stride(0), gu.stride(0), dgu.stride(0), N,
+                I=I, INV_GC=1.0 / float(gate_cap), GC=float(gate_cap),
+                INV_UC=1.0 / float(up_cap), UC=float(up_cap),
+                BM=bm, BI=bi, EVEN_I=(I % bi == 0), USE_LIBDEVICE=True, RLOOP=rloop, num_warps=nw,
+            )
+        ev0.record()
+        for _ in range(8):
+            _softcap_swiglu_bwd_2d_kernel[grid](
+                dact, gu, dgu, dact.stride(0), gu.stride(0), dgu.stride(0), N,
+                I=I, INV_GC=1.0 / float(gate_cap), GC=float(gate_cap),
+                INV_UC=1.0 / float(up_cap), UC=float(up_cap),
+                BM=bm, BI=bi, EVEN_I=(I % bi == 0), USE_LIBDEVICE=True, RLOOP=rloop, num_warps=nw,
+            )
+        ev1.record()
+        ev1.synchronize()
+        ms = float(ev0.elapsed_time(ev1)) / 8.0
+        if ms < best_ms:
+            best_ms = ms
+            best_cfg = (bm, bi, nw, rloop)
+    _BWD_CFG_CACHE[key] = best_cfg
+    return best_cfg
 
 
 def softcap_swiglu_fwd(gu: torch.Tensor, gate_cap: float = 4.0, up_cap: float = 25.0) -> torch.Tensor:
@@ -403,8 +544,8 @@ def softcap_swiglu_fwd(gu: torch.Tensor, gate_cap: float = 4.0, up_cap: float = 
     if not use_triton:
         return _ref_softcap_swiglu_fwd(gu, gate_cap, up_cap)
     act = torch.empty((N, I), dtype=gu.dtype, device=gu.device)
-    bm, bi, nw = _select_tile_2d(I)
-    grid = (triton.cdiv(N, bm), triton.cdiv(I, bi))
+    bm, bi, nw, rloop = _pick_fwd_cfg(gu, act, gate_cap, up_cap)
+    grid = (triton.cdiv(N, bm * rloop), triton.cdiv(I, bi))
     _softcap_swiglu_fwd_2d_kernel[grid](
         gu,
         act,
@@ -420,6 +561,7 @@ def softcap_swiglu_fwd(gu: torch.Tensor, gate_cap: float = 4.0, up_cap: float = 
         BI=bi,
         EVEN_I=(I % bi == 0),
         USE_LIBDEVICE=(gu.is_cuda and not TRITON_INTERPRET),
+        RLOOP=rloop,
         num_warps=nw,
     )
     return act
@@ -436,8 +578,8 @@ def softcap_swiglu_bwd(
     if not use_triton:
         return _ref_softcap_swiglu_bwd(dact, gu, gate_cap, up_cap)
     dgu = torch.empty((N, 2 * I), dtype=gu.dtype, device=gu.device)
-    bm, bi, nw = _select_tile_2d(I)
-    grid = (triton.cdiv(N, bm), triton.cdiv(I, bi))
+    bm, bi, nw, rloop = _pick_bwd_cfg(dact, gu, dgu, gate_cap, up_cap)
+    grid = (triton.cdiv(N, bm * rloop), triton.cdiv(I, bi))
     _softcap_swiglu_bwd_2d_kernel[grid](
         dact,
         gu,
@@ -455,6 +597,7 @@ def softcap_swiglu_bwd(
         BI=bi,
         EVEN_I=(I % bi == 0),
         USE_LIBDEVICE=(gu.is_cuda and not TRITON_INTERPRET),
+        RLOOP=rloop,
         num_warps=nw,
     )
     return dgu
