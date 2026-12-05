@@ -397,6 +397,32 @@ def test_gpu_snapshot_fp32_fwd_bwd_and_inference_mode():
     for k, v in model.state_dict().items():
         assert torch.equal(v, orig_params[k]), f"Bit-exact restore mismatch on {k}!"
 
+    import types
+
+    def _mock_win():
+        return None
+
+    class _MockIAF:
+        SPLIT_FAR = True
+
+    mock_ia = types.SimpleNamespace(
+        InklingAttnFused=_MockIAF,
+        _GL_STATE={},
+        _BOUNDS_CACHE={"stale": 1},
+        _BOUNDS_DOC=("stale",),
+    )
+
+    def _mock_attn_fused(q, k, v, r, p_w, sinks, doc_start, doc_end, b_sl, b_win, r_ext):
+        cu_mock = torch.unique(torch.cat([doc_start, doc_end])).to(torch.int32)
+        mock_ia._GL_STATE[("fwd", bool(b_sl), int(b_win), int(r_ext), (q.shape[1], q.shape[2]))] = _mock_win
+        return M.inkling_attn_ref(q, k, v, r, p_w, sinks, cu_mock, b_sl, b_win, r_ext)
+
+    mock_ia.inkling_attn_fused = _mock_attn_fused
+    dry_gl = SC.preselect_gl_state_rank0(
+        mock_ia, model, M, torch.zeros((2, 32), dtype=torch.long), cfg, torch.device("cpu"), _force_cpu_dryrun=True
+    )
+    assert len(dry_gl) >= 1 and mock_ia._BOUNDS_CACHE == {} and mock_ia._BOUNDS_DOC is None, f"dryrun failed: {dry_gl}"
+
     model.eval()
     sub_ids = ids[:1, :32].contiguous()
     with torch.no_grad():

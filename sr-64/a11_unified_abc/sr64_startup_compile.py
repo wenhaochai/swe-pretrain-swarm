@@ -19,6 +19,7 @@ import gc
 import math
 import os
 import shutil
+import tempfile
 import time
 from typing import Callable
 
@@ -130,13 +131,20 @@ def setup_jit_env(prefer_shm: bool = True, parallel_ranks: bool = True) -> str:
     triton_dir = f"{jit_root}/triton"
     inductor_dir = f"{jit_root}/inductor"
     ext_dir = f"{jit_root}/torch_ext"
-    for d in (jit_root, triton_dir, inductor_dir, ext_dir):
+    tmp_dir = f"{jit_root}/tmp"
+    for d in (jit_root, triton_dir, inductor_dir, ext_dir, tmp_dir):
         os.makedirs(d, mode=0o755, exist_ok=True)
         try:
             os.chmod(d, 0o755)
         except OSError:
             pass
     atexit.register(shutil.rmtree, jit_root, True)
+
+    if base_root == "/dev/shm":
+        os.environ["TMPDIR"] = tmp_dir
+        os.environ["TEMP"] = tmp_dir
+        os.environ["TMP"] = tmp_dir
+        tempfile.tempdir = tmp_dir
 
     os.environ["TRITON_CACHE_DIR"] = triton_dir
     os.environ["TORCHINDUCTOR_CACHE_DIR"] = inductor_dir
@@ -301,7 +309,16 @@ def import_gl_state_names(ia_mod, gl_names: dict[tuple, str]) -> int:
     return populated
 
 
-def preselect_gl_state_rank0(ia_mod, model, model_mod, mb_ids, mcfg: dict, device) -> dict[tuple, str]:
+def preselect_gl_state_rank0(
+    ia_mod,
+    model,
+    model_mod,
+    mb_ids,
+    mcfg: dict,
+    device,
+    *,
+    _force_cpu_dryrun: bool = False,
+) -> dict[tuple, str]:
     """Run eager `inkling_attn_fused` fwd+bwd on `N_micro` once per unique block band config on Rank 0.
 
     Populates `ia_mod._GL_STATE` (`fwd`, `dq`, `dkv` SM90 Gluon winners) and compiles their `.cubin`s
@@ -310,26 +327,39 @@ def preselect_gl_state_rank0(ia_mod, model, model_mod, mb_ids, mcfg: dict, devic
     """
     import torch
 
-    if ia_mod is None or device.type != "cuda":
+    if ia_mod is None:
         return {}
-    if torch.cuda.get_device_capability(device)[0] != 9:
-        return {}
+    if not _force_cpu_dryrun:
+        if device.type != "cuda":
+            return {}
+        if torch.cuda.get_device_capability(device)[0] != 9:
+            return {}
     H = int(mcfg["heads"])
     KV = int(mcfg["kv_heads"])
     HD = int(mcfg["head_dim"])
     DR = int(mcfg.get("d_rel", 16))
-    if HD not in (64, 128):
+    if not _force_cpu_dryrun and HD not in (64, 128):
         return {}
 
     N = int(mb_ids.numel())
     eos_id = int(mcfg["eos_id"])
-    cu_w, _ = model_mod.doc_boundaries(mb_ids, eos_id=eos_id)
-    meta_w = model.build_doc_meta(cu_w, N)
+    ids_2d = mb_ids if mb_ids.ndim == 2 else mb_ids.view(1, N)
+    cu_w, _ = model_mod.doc_boundaries(ids_2d, eos_id=eos_id)
+    doc_meta_fn = getattr(model_mod, "_build_doc_meta_ref", model_mod.build_doc_meta)
+    meta_w = doc_meta_fn(
+        cu_w,
+        N,
+        int(mcfg.get("log_scaling_n_floor", 4096)),
+        float(mcfg.get("log_scaling_alpha", 0.25)),
+    )
     doc_start, doc_end = meta_w[0], meta_w[1]
 
+    blocks = getattr(model, "layers", None)
+    if blocks is None:
+        blocks = getattr(model, "blocks")
     seen_cfgs: list[tuple[bool, int, int, int]] = []
     split_far = bool(getattr(ia_mod.InklingAttnFused, "SPLIT_FAR", True))
-    for bi, blk in enumerate(model.blocks):
+    for bi, blk in enumerate(blocks):
         key_cfg = (
             True if (split_far and (not blk.is_sliding or blk.window > blk.rel_ext)) else bool(blk.is_sliding),
             int(blk.rel_ext) if (split_far and (not blk.is_sliding or blk.window > blk.rel_ext)) else int(blk.window),
@@ -338,16 +368,17 @@ def preselect_gl_state_rank0(ia_mod, model, model_mod, mb_ids, mcfg: dict, devic
         if not any(c[:3] == key_cfg for c in seen_cfgs):
             seen_cfgs.append((*key_cfg, bi))
 
-    gen = torch.Generator(device=device).manual_seed(17)
-    q = torch.randn((N, H, HD), generator=gen, device=device, dtype=torch.bfloat16, requires_grad=True)
-    k = torch.randn((N, KV, HD), generator=gen, device=device, dtype=torch.bfloat16, requires_grad=True)
-    v = torch.randn((N, KV, HD), generator=gen, device=device, dtype=torch.bfloat16, requires_grad=True)
-    r = torch.randn((N, H, DR), generator=gen, device=device, dtype=torch.bfloat16, requires_grad=True)
+    gen = torch.Generator(device=device).manual_seed(17) if device.type == "cuda" else torch.Generator().manual_seed(17)
+    dt = torch.bfloat16 if device.type == "cuda" else torch.float32
+    q = torch.randn((N, H, HD), generator=gen, device=device, dtype=dt, requires_grad=True)
+    k = torch.randn((N, KV, HD), generator=gen, device=device, dtype=dt, requires_grad=True)
+    v = torch.randn((N, KV, HD), generator=gen, device=device, dtype=dt, requires_grad=True)
+    r = torch.randn((N, H, DR), generator=gen, device=device, dtype=dt, requires_grad=True)
     sinks = torch.zeros((N, H), device=device, dtype=torch.float32, requires_grad=True)
-    do = torch.randn((N, H, HD), generator=gen, device=device, dtype=torch.bfloat16)
+    do = torch.randn((N, H, HD), generator=gen, device=device, dtype=dt)
 
     for b_sl, b_win, r_ext, bi in seen_cfgs:
-        blk = model.blocks[bi]
+        blk = blocks[bi]
         p_w = blk.rel_proj.weight.detach().clone().requires_grad_(True)
         out = ia_mod.inkling_attn_fused(q, k, v, r, p_w, sinks, doc_start, doc_end, b_sl, b_win, r_ext)
         out.backward(do)
@@ -357,7 +388,11 @@ def preselect_gl_state_rank0(ia_mod, model, model_mod, mb_ids, mcfg: dict, devic
         r.grad = None
         sinks.grad = None
 
-    torch.cuda.synchronize()
+    if device.type == "cuda":
+        torch.cuda.synchronize()
+    if hasattr(ia_mod, "_BOUNDS_CACHE"):
+        ia_mod._BOUNDS_CACHE.clear()
+        ia_mod._BOUNDS_DOC = None
     del q, k, v, r, sinks, do, cu_w, meta_w, doc_start, doc_end
     return export_gl_state_names(ia_mod)
 
