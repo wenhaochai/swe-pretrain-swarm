@@ -515,7 +515,7 @@ def run_gpu_4shape_optim_bench(
 
     for _dk in ("cache_size_limit", "recompile_limit", "accumulated_cache_size_limit", "accumulated_recompile_limit"):
         if hasattr(torch._dynamo.config, _dk):
-            setattr(torch._dynamo.config, _dk, 256)
+            setattr(torch._dynamo.config, _dk, max(2048, int(getattr(torch._dynamo.config, _dk, 256))))
     SR26.install_into_optim_zero1(OZ_BASE)
     if device.type == "cuda":
         OZ_BASE.compile_optim_helpers()
@@ -683,12 +683,31 @@ def run_gpu_preclock_suite(
     world: int,
     out_dir: str,
     full_bench: bool = False,
+    run_bench: bool = True,
 ) -> dict:
-    """Runs pre-clock GPU unit tests + 4-shape e2e resume/fold parity + ABBA `opt.step + mtp_opt` benchmark."""
+    """Runs pre-clock GPU unit tests + 4-shape e2e resume/fold parity + optional ABBA `opt.step + mtp_opt` benchmark."""
+    import traceback
+
     t0 = time.perf_counter()
-    unit_m = verify_triton_unit_kernels(device)
+    if world > 1:
+        unit_box = [{}, None]
+        if rank == 0:
+            try:
+                unit_box = [verify_triton_unit_kernels(device), None]
+            except BaseException as exc:
+                tb_u = traceback.format_exc()
+                traceback.print_exc()
+                unit_box = [{}, f"{exc!r}\n{tb_u}"]
+        dist.broadcast_object_list(unit_box, src=0)
+        if unit_box[1] is not None:
+            raise RuntimeError(f"rank 0 unit verification failed: {unit_box[1]}")
+        unit_m = unit_box[0]
+    else:
+        unit_m = verify_triton_unit_kernels(device)
     e2e_m = verify_end_to_end_4shapes(rank=rank, world=world, device=device)
-    if full_bench:
+    if not run_bench:
+        bench_m = {}
+    elif full_bench:
         bench_m = run_gpu_4shape_optim_bench(
             device=device, rank=rank, world=world, n_warmup=6, n_rounds=8, iters_per_slot=3,
             shapes=("130M", "300M", "520M", "1.2B"),
@@ -714,7 +733,6 @@ def run_gpu_preclock_suite(
                 json.dump(payload, f, indent=2)
             print("A8_PRECLOCK_VERIFY", json.dumps({"elapsed_s": payload["elapsed_s"], "unit": unit_m, "optim_abba_ms": bench_m}), flush=True)
         except Exception:
-            import traceback
             traceback.print_exc()
     if world > 1:
         dist.barrier()

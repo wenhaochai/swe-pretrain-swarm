@@ -515,7 +515,7 @@ def run_gpu_4shape_optim_bench(
 
     for _dk in ("cache_size_limit", "recompile_limit", "accumulated_cache_size_limit", "accumulated_recompile_limit"):
         if hasattr(torch._dynamo.config, _dk):
-            setattr(torch._dynamo.config, _dk, 256)
+            setattr(torch._dynamo.config, _dk, max(2048, int(getattr(torch._dynamo.config, _dk, 256))))
     SR26.install_into_optim_zero1(OZ_BASE)
     if device.type == "cuda":
         OZ_BASE.compile_optim_helpers()

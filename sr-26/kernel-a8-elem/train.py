@@ -552,7 +552,10 @@ def main():
                 A8O.run_smoke_verification_8gpu(device, args.out)
             else:
                 import a8_verify as _A8V_UNIT
-                _A8V_UNIT.run_gpu_preclock_suite(device, rank, world, args.out, full_bench=False)
+                _will_run_4shape_bench = bool(_is_smoke_env or int(args.a8_bench_ladder) > 0)
+                _A8V_UNIT.run_gpu_preclock_suite(
+                    device, rank, world, args.out, full_bench=False, run_bench=(not _will_run_4shape_bench)
+                )
             if _is_smoke_env or int(args.a8_bench_ladder) > 0:
                 import a8_verify as _A8V_SMK
                 _smk_opt_bench = _A8V_SMK.run_gpu_4shape_optim_bench(

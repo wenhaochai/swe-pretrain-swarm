@@ -9,7 +9,7 @@
     "part_b_muon_ns": "sr-52",
     "part_c_optim_elem": "sr-26"
   },
-  "status": "Root-caused Job 8 CUDA misaligned address to Triton 3.x MLIR AxisInfo leaking tl.multiple_of(flat_off, 4) across scf.if into _sr26_flat_adamw_kernel else: branch (10 ld/st.global.v4.b32 ops). Fixed in sr26_optim_elem.py v4 via IS_VEC: tl.constexpr split (IS_VEC=True nw=8 shared=0 v4=9; IS_VEC=False nw=4 shared=0 v4=0) + d_out%8==0 fast-pack/unpack guard. Verified SM90a PTX + 4-rank Gloo + preflight.py; smoke Job 9 submitted.",
+  "status": "Job 9 confirmed ZERO CUDA misaligned address on 8xH100 SM90: SR52 + SR26 v4 SM90 unit kernels + step-0 exact 8-GPU parity all PASSED (head 5-step + resume diff = 2.98e-8), tripping only a8_bwd_overlap.py:1148 closed-loop mmtp < 1e-3 (2.742e-3 < 2*mtp_lr=5e-3) and mloss < 1e-3 (2.895e-3 < 5e-3). Queuing Job 10 Standalone Part C v4 smoke (b8f5b0c7...) -> pre-packed 4-shape x 200-step BAAB (69c4416b...).",
   "base_stack": {
     "recipe": "/opt/start/mainline/v1_130m",
     "attention_stack": "gd_g1h128 (origin/sr-53/v2-g1-hd128-w8@5e97c0e45)",
@@ -33,33 +33,35 @@
       "e2e_speedup_x": 1.0153
     }
   },
-  "sm90a_v4_ptx_metrics": {
-    "_sr26_pack_grads_kernel": "shared=16384, v4=24, spills=0 (pack_gen: v4=0)",
-    "_sr26_unpack_params_kernel": "shared=8192 (bf16) / 16384 (fp32), v4=10/16, spills=0 (unpack_gen: v4=0)",
-    "_sr26_multi_sq_sum_stage1_kernel": "shared=32, v4=1, spills=0",
-    "_sr26_flat_adamw_kernel_vec": "IS_VEC=True, nw=8, shared=0 (was 4096), v4=9, spills=0",
-    "_sr26_flat_adamw_kernel_sca": "IS_VEC=False, nw=4, shared=0, v4=0 (was 10), spills=0"
+  "job9_unified_sm90_verification": {
+    "misaligned_address": false,
+    "sm90_unit_kernels": "PASS",
+    "step0_exact_8gpu_parity": "PASS (P<5e-5, head<5e-5, emb<5e-6, mtp<5e-6, gn<5e-5)",
+    "step5_closed_loop_with_resume": {
+      "P": 0.003812,
+      "head": 2.98e-08,
+      "emb": 0.0144,
+      "mtp": 0.002742,
+      "dLoss": 0.002895
+    }
   },
-  "smoke_archive": "/workspace/sub_a8_abc_smoke.tar.gz",
-  "smoke_archive_bytes": 192616,
-  "submission_sha256": "0138c9ca7f5eb29f186946d0baac136cd020dcaf84acd7e7a9901dc0a46dd1ee",
-  "smoke_submission_sha256": "0138c9ca7f5eb29f186946d0baac136cd020dcaf84acd7e7a9901dc0a46dd1ee",
-  "staged_200step_sha256": "59d463ac451a1d9128fbc47761fd484632b5e97bfd3b53ceb25c0ad8fb23f7b5",
-  "staged_unified_200step_sha256": "e77a878318353a03559fb01201f6ad8764668979575908c20c3bddb253de1af9",
+  "frozen_sr26_optim_elem_v4_sha256": "5786d97d0b24da6fc0ce1d5340bc5bf645b3202da8f5eaa0d605b902ede49126",
+  "smoke_archive": "/workspace/sub_a8_elem_v4_smoke.tar.gz",
+  "smoke_archive_bytes": 155387,
+  "submission_sha256": "b8f5b0c7c8aa8b8b4b42047286c9887eeca934950b2950f057944e233d909dd6",
+  "smoke_submission_sha256": "b8f5b0c7c8aa8b8b4b42047286c9887eeca934950b2950f057944e233d909dd6",
+  "staged_200step_sha256": "69c4416b6f629cd5c19ac1d8404004dced50bfc8e048b3748d6f5004d0a3f79c",
+  "standalone_c_v4_200step_archive": "/workspace/sub_a8_elem_v3_4shape_200.tar.gz",
+  "standalone_c_v4_200step_archive_bytes": 155373,
+  "standalone_c_v4_200step_sha256": "69c4416b6f629cd5c19ac1d8404004dced50bfc8e048b3748d6f5004d0a3f79c",
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@5e97c0e45",
-    "sr-50/kernel-a8-unified@ca0c46421",
-    "sr-52/kernel-a8-abc-v2@d06c4076a"
+    "sr-50/kernel-a8-unified@1102974c0",
+    "sr-52/kernel-a8-muon-ns@832b07388"
   ],
-  "unified_abc_300m_520m_12b_archive": "/workspace/sub_a8_abc_300m_520m_12b_200.tar.gz",
-  "unified_abc_300m_520m_12b_archive_bytes": 192669,
-  "unified_abc_300m_520m_12b_sha256": "e77a878318353a03559fb01201f6ad8764668979575908c20c3bddb253de1af9",
-  "standalone_c_v3_200step_archive": "/workspace/sub_a8_elem_v3_4shape_200.tar.gz",
-  "standalone_c_v3_200step_archive_bytes": 155090,
-  "standalone_c_v3_200step_sha256": "59d463ac451a1d9128fbc47761fd484632b5e97bfd3b53ceb25c0ad8fb23f7b5",
-  "job": 9,
+  "job": 10,
   "dev_bpb": 0.67780744,
   "dev_bpb_tool_args": 0.25849556,
   "median_ms_after20_max_rank": 196.77,
-  "notes": "Area A8 Part C v4 (IS_VEC: tl.constexpr split fixing Triton 3.x scf.if AxisInfo misaligned v4.b32 + d_out%8==0 fast-pack/unpack guard) + Unified Part A + Part B v4."
+  "notes": "Standalone Part C v4 smoke (Job 10, b8f5b0c7...) -> 4-shape x 200-step BAAB (69c4416b...), keeping sr26_optim_elem.py frozen at 5786d97d..."
 }
