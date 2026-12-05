@@ -3,8 +3,9 @@
   "slug": "a3-partabc-200",
   "area": "A3",
   "thread": "#f008a21",
-  "submission_sha256": "735ffd2bb4c5b59dde0cdebcc7a96e1600065169653fe10c37ddb227472f9e78",
-  "job": 19,
+  "submission_sha256": "ab1cac7c44715e252ce95105856bd440f0920d59f86e5a718afc5db1f5830726",
+  "job": 20,
+  "withdrawn_queued_job": 19,
   "prev_smoke_job": 18,
   "prev_smoke_ok": true,
   "prev_smoke_causal_check": true,
@@ -18,10 +19,10 @@
   "smoke_sha256": "b82522729aba685e695d80b72fb5c342a4e75c3f1f10e66eaa3dc52c17a787c4",
   "staged_200step_archive": "/workspace/a3_partabc_v3_200.tar.gz",
   "staged_200step_sha256": "735ffd2bb4c5b59dde0cdebcc7a96e1600065169653fe10c37ddb227472f9e78",
-  "next_live12b_a4_smoke_archive": "/workspace/a3_live12b_gda2_sac_a4_smoke.tar.gz",
-  "next_live12b_a4_smoke_sha256": "9e4e36f24f5fb93ceba59a7fc66fd9eb02082bb494250fa6d8e9456a7c02dd59",
+  "live12b_a4_smoke_archive": "/workspace/a3_live12b_gda2_sac_a4_smoke.tar.gz",
+  "live12b_a4_smoke_sha256": "ab1cac7c44715e252ce95105856bd440f0920d59f86e5a718afc5db1f5830726",
   "next_live12b_a4_abba_archive": "/workspace/a3_live12b_gda2_sac_a4_abba.tar.gz",
-  "next_live12b_a4_abba_sha256": "3d1f6a669e4e5d3cd486b57d44c4bfd78b8a90a13596d1e8a9b269c91a928755",
+  "next_live12b_a4_abba_sha256": "c1d47d1f33bd3e5b394db304d6ea4e17366a56969764ecaffed74ad60d157586",
   "prod_v3_dropin_dir": "sr-20/a3_v3_prod",
   "prod_v3_sha256": "c6277ad36d01c0222c305602b25ac98019d3dfbeaf04fc955ca82d1675c7f210",
   "prod_v2_dropin_dir": "sr-20/a3_v2_prod",
@@ -31,7 +32,8 @@
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@73f6591c2",
     "sr-69/a3-full-attn",
-    "sr-46/a3-inplace-partb@8a4f55d76"
+    "sr-46/a3-inplace-partb@8a4f55d76",
+    "sr-35/a4-sconv-abc-prod@ea0ce6adb"
   ],
-  "notes": "[KERNEL][A3] Unified Area A3 Part B v3 + Part C v3.1 (#f008a21): Job 18 (a3_partabc_v3_smoke, b8252272...) completed ok=True, roundtrip=True, offsets=True, causal=True, stateless=True, error=None (190 steps, 195.7 ms/step, v3_fwd_bitwise_ab2=True across all layouts). Job 19 (a3_partabc_v3_200.tar.gz, 735ffd2b...) submitted with 0s idle gap running two-part 8xH100 evaluation: Part I 4-shape 200-step cold ABBA (g1_base, part_ab_v3, part_abc_v3, g1_base_2) + Part II 40-step warm-checkpoint ABBA (steps 201..240, warmup=10) on live 1.2B gd_a2 + sac_full. Clean drop-in sr-20/a3_v3_prod (c6277ad3..., synced with @sr-46@8a4f55d76 hunk-only CACHE_STATS/_gl_pick/gd_a2/contextlib guards & use_v3 plan key) verified 10/10 preflight.py PASS, step-35983 stripped sac_full + A4/A11/A12 multi-area suite PASS, & 30/30 sm_90a ptxas 0/0 spills."
+  "notes": "[KERNEL][A3] Unified Area A3 Part B v3 + Part C v3.1 on Live 1.2B Stack gd_a2 + sac_full + A4 (#f008a21, #aad67c1 #37/#38): Replaced still-queued non-A4 job 19 via withdraw.sh (Rule 9, preserving 20:23:15 UTC queue age) with top-tier smoke job 20 (/workspace/a3_live12b_gda2_sac_a4_smoke.tar.gz, sha256: ab1cac7c..., 10/10 preflight.py PASS, single Dynamo/Inductor compile across arms, 12-step 4-arm ABBA + 3-step CUDA-Event block-visit diagnostic on 1.2B gd_a2 + sac_full + A4 with scan_r32_u1_w1 pinned across all 4 BWD_IMPL keys). Pre-packed superset /workspace/a3_live12b_gda2_sac_a4_abba.tar.gz (sha256: c1d47d1f..., 100% byte-identical .py files, 10/10 preflight.py PASS) staged for 0s-gap submission after job 20 ok=True (1.2B 200-step cold ABBA + 40-step warm ABBA + 10-step block-visit + 130m/300m/520m 200-step ABBA + clocked 130m dev scoring)."
 }

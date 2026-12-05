@@ -11,8 +11,8 @@ def main() -> None:
         sys.exit(2)
     status_path, job_id, commit_ref = sys.argv[1], sys.argv[2], sys.argv[3]
     st = json.load(open(status_path, encoding="utf-8"))
-    res = st.get("result") or {}
-    tail = st.get("log_tail") or ""
+    res = st.get("returned") or st.get("result") or {}
+    tail = res.get("log_tail") or st.get("log_tail") or ""
 
     recs: dict[str, list[dict]] = {}
     for raw in tail.splitlines():
@@ -29,6 +29,11 @@ def main() -> None:
                 tag = prefix.strip()
                 recs.setdefault(tag, []).append(json.loads(line[len(prefix) :]))
 
+    s0 = (res.get("seeds") or {}).get("0") or {}
+    dev_acc = res.get("dev_access") if res.get("dev_access") is not None else s0.get("dev_access")
+    offsets_ok = res.get("offsets_check") if res.get("offsets_check") is not None else ("offsets True" in tail)
+    stateless_ok = res.get("stateless_check") if res.get("stateless_check") is not None else ("stateless True" in tail)
+
     out = []
     out.append(
         f"**[KERNEL][A3] Live `1.2B` (`gd_a2 + sac_full + A4`, `scan_r32_u1_w1` pinned) `ABBA` & Block-Visit Report "
@@ -36,11 +41,11 @@ def main() -> None:
     )
     out.append("")
     out.append(
-        f"- **Judge / Scorer**: `state={st.get('state')}`, `ok={res.get('ok')}`, `error={st.get('error')}`, "
-        f"`dev_access={res.get('dev_access')}`, `roundtrip_check={res.get('roundtrip_check')}`, "
-        f"`offsets_check={res.get('offsets_check')}`, `causal_check={res.get('causal_check')}`, "
-        f"`stateless_check={res.get('stateless_check')}`, `dev_bpb={res.get('dev_bpb')}`, "
-        f"`score_seconds={res.get('score_seconds')}`."
+        f"- **Judge / Scorer**: `state={st.get('state')}`, `ok={res.get('ok')}`, `error={res.get('error')}`, "
+        f"`dev_access={dev_acc}`, `roundtrip_check={res.get('roundtrip_check')}`, "
+        f"`offsets_check={offsets_ok}`, `causal_check={res.get('causal_check')}`, "
+        f"`stateless_check={stateless_ok}`, `dev_bpb={res.get('dev_bpb')}`, "
+        f"`score_seconds={res.get('score_seconds')}`, `total_seconds={res.get('total_seconds')}`."
     )
 
     for tag in ("A3_SMOKE_ABBA_A4", "A3_12B_WARM40_ABBA_A4", "A3_12B_COLD200_ABBA_A4"):
@@ -90,6 +95,39 @@ def main() -> None:
         for v in recs.get(tag, []):
             out.append("")
             out.append(f"- **Per-Block Visit Breakdown (`{tag}`)**: `{json.dumps(v)}`")
+
+    if recs.get("A3_200STEP"):
+        by_size: dict[str, dict[str, dict]] = {}
+        for r in recs["A3_200STEP"]:
+            cur = by_size.setdefault(r["size"], {}).get(r["mode"])
+            if cur is None or ("vs_abba_base" in r and "vs_abba_base" not in cur):
+                by_size[r["size"]][r["mode"]] = r
+        out.append("")
+        out.append("### Rule 12 Multi-Shape 200-Step `ABBA` (`130M`, `300M`, `520M`, `steps 21..200`, 8xH100)")
+        out.append("")
+        out.append("| Shape | `g1_base` ABBA (`ms`, `GiB`) | `part_ab_v3` (`ms`) | `part_abc_v3` (`ms`, `GiB`) | Speedup vs `g1_base` / vs `part_ab_v3` | `|dL|` (`step1` / `max` / `final`) |")
+        out.append("|---|---:|---:|---:|---|---|")
+        for sz in ("130m", "300m", "520m", "1_2b"):
+            modes = by_size.get(sz, {})
+            b = modes.get("g1_base")
+            b2 = modes.get("g1_base_2")
+            ab = modes.get("part_ab_v3") or modes.get("part_ab_v2")
+            abc = modes.get("part_abc_v3") or modes.get("part_abc_v2")
+            if not (b and abc):
+                continue
+            b_ms = 0.5 * (float(b["med_ms"]) + float(b2["med_ms"])) if b2 else float(b["med_ms"])
+            c_ms = float(abc["med_ms"])
+            ab_str = f"`{float(ab['med_ms']):.2f}`" if ab else "—"
+            cmp_str = f"**`{b_ms / c_ms:.4f}x` (`-{b_ms - c_ms:.2f} ms`)**"
+            if ab:
+                ab_ms = float(ab["med_ms"])
+                cmp_str += f" / **`{ab_ms / c_ms:.4f}x` (`{c_ms - ab_ms:+.2f} ms`)**"
+            vs = abc.get("vs_abba_base") or abc.get("vs_g1_base") or {}
+            dl_str = f"`{vs.get('dloss_step1')}` / `{vs.get('dloss_max')}` / `{vs.get('dloss_final')}`"
+            out.append(
+                f"| `{sz}` | `{b_ms:.2f}` (`{b.get('peak_reserved_gb')}`) | {ab_str} | "
+                f"**`{c_ms:.2f}`** (`{abc.get('peak_reserved_gb')}`) | {cmp_str} | {dl_str} |"
+            )
 
     print("\n".join(out))
 

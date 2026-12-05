@@ -99,6 +99,7 @@ def restore_130m_clock_stack() -> None:
     inkling_ckpt.set_kernel_set("gd_joint_opt", legacy_sets={"v2_base", "gd_joint_opt", "gd_g1h128"})
     inkling_ckpt.set_mode("legacy_split")
     P200.set_a3_mode(far_inplace=True, partb_fused=True, enable_sr20=True, use_v2=True, use_v3=True)
+    sr43_sac_ckpt.reset_sac_compiled_helpers()
     torch._dynamo.reset()
 
 
@@ -112,6 +113,7 @@ def run_trial_a4(
     warm_ckpt_in: dict | None = None,
     capture_warm_out: list | None = None,
     measure_visits: bool = False,
+    warmup_opt: bool = False,
     base_args,
     ctok,
     stream,
@@ -135,7 +137,6 @@ def run_trial_a4(
     inkling_ckpt.set_mode("sac_full")
     M.set_a4_enabled(True)
     P200.set_a3_mode(far_inplace=a3_on, partb_fused=a3_on, enable_sr20=a3_on, use_v2=a3_on, use_v3=a3_on)
-    torch._dynamo.reset()
 
     T = int(base_args.seq_len)
     B = max(world, int(spec["batch"]))
@@ -147,10 +148,6 @@ def run_trial_a4(
         micro -= 1
     n_micro = bl // micro
     N_micro = micro * T
-
-    if base_args.compile and device.type == "cuda":
-        M.compile_blocks()
-        OZ.compile_optim_helpers()
 
     t_args = types.SimpleNamespace(
         layers=spec["layers"],
@@ -202,7 +199,7 @@ def run_trial_a4(
         head_wd=0.0,
         head_row_eq=0.15,
     )
-    if base_args.compile and device.type == "cuda":
+    if warmup_opt and base_args.compile and device.type == "cuda":
         opt.warmup_compiled_helpers()
 
     mtp_cap_micro = max(16, min(int(base_args.mtp_cap) // n_micro, N_micro))
@@ -701,7 +698,17 @@ def run_live12b_a4_suite(
     aux_sched_fn,
 ) -> list[tuple[str, dict]]:
     out_lines: list[tuple[str, dict]] = []
+    pin_deterministic_a4()
+    F_attn.set_kernel_set("gd_a2")
+    inkling_ckpt.set_kernel_set("gd_a2_a10", legacy_sets={"v2_base", "gd_joint_opt", "gd_g1h128"})
+    inkling_ckpt.set_mode("sac_full")
+    M.set_a4_enabled(True)
+    torch._dynamo.reset()
+    sr43_sac_ckpt.reset_sac_compiled_helpers()
     sr43_sac_ckpt.install(inkling_ckpt, compile_helpers=(bool(base_args.compile) and device.type == "cuda"))
+    if base_args.compile and device.type == "cuda":
+        M.compile_blocks()
+        OZ.compile_optim_helpers()
 
     common_kw = dict(
         base_args=base_args,
@@ -727,8 +734,8 @@ def run_live12b_a4_suite(
     ]
 
     if is_smoke:
-        s_steps = 6
-        s_warm = 2
+        s_steps = max(4, min(12, int(cold_steps)))
+        s_warm = min(2, max(1, s_steps // 4))
         warm_holder: list[dict] = []
         s_res: dict[str, tuple[list[float], dict]] = {}
         for arm_name, a3_on in arms:
@@ -742,6 +749,7 @@ def run_live12b_a4_suite(
                 steps=s_steps,
                 warmup=s_warm,
                 capture_warm_out=cap,
+                warmup_opt=(arm_name == "A_off"),
                 **common_kw,
             )
             s_res[arm_name] = (l_avg, summ)
@@ -749,13 +757,14 @@ def run_live12b_a4_suite(
                 print("A3_SMOKE_ARM_A4 " + json.dumps(summ, separators=(",", ":")), flush=True)
 
         if len(s_res) == 4:
-            agg = summarize_abba_4arm("smoke6_cold_a4", s_res)
+            agg = summarize_abba_4arm(f"smoke{s_steps}_cold_a4", s_res)
             out_lines.append(("A3_SMOKE_ABBA_A4", agg))
             if rank == 0:
                 print("A3_SMOKE_ABBA_A4 " + json.dumps(agg, separators=(",", ":")), flush=True)
 
         if warm_holder and not _should_stop_wall(rank, world, device, t_proc0, max_wall_s):
             w_ckpt = warm_holder[0]
+            v_steps = 3 if s_steps >= 10 else 2
             v_pair: dict[str, dict] = {}
             for v_tag, a3_on in (("off", False), ("on", True)):
                 if _should_stop_wall(rank, world, device, t_proc0, max_wall_s):
@@ -764,7 +773,7 @@ def run_live12b_a4_suite(
                     mode_name=f"smoke_visit_{v_tag}",
                     a3_on=a3_on,
                     start_step=s_steps,
-                    steps=2,
+                    steps=v_steps,
                     warmup=1,
                     warm_ckpt_in=w_ckpt,
                     measure_visits=True,
@@ -774,6 +783,18 @@ def run_live12b_a4_suite(
                     "sd_l1_match": v_summ["sd_l1_match"],
                     "visit_ms": v_summ.get("visit_ms", {}),
                 }
+            if (
+                "off" in v_pair
+                and "on" in v_pair
+                and v_pair["off"].get("visit_ms")
+                and v_pair["on"].get("visit_ms")
+            ):
+                v_pair["delta_full_visit_ms"] = round(
+                    float(v_pair["off"]["visit_ms"]["full_visit_ms"])
+                    - float(v_pair["on"]["visit_ms"]["full_visit_ms"]),
+                    3,
+                )
+                v_pair["delta_12visits_per_step_ms"] = round(12.0 * v_pair["delta_full_visit_ms"], 3)
             if v_pair:
                 out_lines.append(("A3_SMOKE_VISIT_A4", v_pair))
                 if rank == 0:
@@ -799,6 +820,7 @@ def run_live12b_a4_suite(
             steps=c_steps,
             warmup=c_warm,
             capture_warm_out=cap,
+            warmup_opt=(arm_name == "A_off"),
             **common_kw,
         )
         cold_res[arm_name] = (l_avg, summ)
