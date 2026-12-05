@@ -17,5 +17,9 @@
     "sr-54/kernel-a9-abc-unified@fe2e99412",
     "sr-27/kernel-a9-ag-overlap@dd668f6e0"
   ],
-  "notes": "[KERNEL][A9] Job 10 smoke PASS (ok=True, 202.52 ms/step, 18.30 GiB, SR36_UNIT_CKPT_EARLY PASS); launched Job 11 full 4-shape Rule-12 benchmark + 200-step parity + RS bucket sweep (d9c40915...); synced a9_ladder_dropin to Part B v7.4 (601bc5b0..., stripped-sac_full live 1.2B safeguard)."
+  "notes": "[KERNEL][A9] Job 11 active (d9c40915...); pre-packed & preflight-verified a9_v94_gda2_sac (live 1.2B gd_a2 + stripped sac_full + Unified A9 v9.4 40-step ABBA + EMA/SWA HBM + hot-swap + RS sweep; smoke 7c63b0f4..., bench 66433148...).",
+  "v94_gda2_sac_smoke_archive": "/workspace/sr36_a9_v94_gda2_sac_smoke.tar.gz",
+  "v94_gda2_sac_smoke_sha256": "7c63b0f4dcc010cae08ef7f86b38e6585f1319f1c96d71712b7dd9cd9c913381",
+  "v94_gda2_sac_bench_archive": "/workspace/sr36_a9_v94_gda2_sac_bench.tar.gz",
+  "v94_gda2_sac_bench_sha256": "66433148178649816c249fd4559b93856766924be2b0dae3f5b25e4006a5004e"
 }
