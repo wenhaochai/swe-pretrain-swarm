@@ -22,6 +22,8 @@ import os
 import subprocess
 import tempfile
 import time
+import types
+import warnings
 
 if "TMPDIR" not in os.environ:
     os.environ["TMPDIR"] = "/tmp"
@@ -32,6 +34,8 @@ from torch.utils.checkpoint import checkpoint as torch_ckpt
 
 import model as M
 import sr39_mlp_fwd_gl as K
+import sr40_mlp_bwd_gl as K40
+import sr41_mlp_packed as P41
 
 LADDER_SHAPES: tuple[tuple[str, int, int, int, int, bool], ...] = (
     # (label, layers, N_micro, D, I, split_ckpt)
@@ -194,9 +198,46 @@ def run_cpu_unit_tests() -> None:
 
     dp = _DummyPacked()
     K.register_into(dp)
-    assert getattr(dp, "EXT_FWD_FN", None) is K.fused_gate_up_swiglu_fwd
+    assert getattr(dp, "EXT_FWD_FN", None) is K._packed_fwd_backend
 
-    # 3. `Inkling2Mini` `state_dict()` key invariance check
+    # Verify live 3-way integration (`sr39 + sr40 + sr41`: `register_into` + `mlp_core` + `aot_eager` zero-FakeTensor-warning + grad modes)
+    K.register_into(P41)
+    K40.register_into(P41)
+    assert P41._FWD_BACKEND is K._packed_fwd_backend
+    assert P41._BWD_BACKEND is K40.fused_dact_swiglu_bwd
+    assert P41._WGRAD_BACKEND is K40.fused_mlp_wgrad_fp32
+    wd0 = (torch.randn((D, I), generator=g) * 0.04).requires_grad_(True)
+    dout_d = torch.randn((N, D), generator=g)
+    out_r41 = F.linear(K.ref_mlp_gate_up_act(h0, wg0, wu0, 4.0, 25.0), wd0)
+    gr_r41 = torch.autograd.grad((out_r41 * dout_d).sum(), (h0, wg0, wu0, wd0))
+    hp, wgp, wup, wdp = (x.detach().clone().requires_grad_(True) for x in (h0, wg0, wu0, wd0))
+    out_p41 = P41.mlp_core(hp, wgp, wup, wdp, 4.0, 25.0)
+    gr_p41 = torch.autograd.grad((out_p41 * dout_d).sum(), (hp, wgp, wup, wdp))
+    for a, b in zip([out_p41, *gr_p41], [out_r41, *gr_r41]):
+        assert _max_abs(a, b) <= 1e-5
+
+    # Fullgraph `aot_eager` compile of `P41.mlp_core` asserting zero `FakeTensor.data_ptr()` warnings
+    comp_abc = torch.compile(lambda hh, wgg, wuu, wdd: P41.mlp_core(hh, wgg, wuu, wdd, 4.0, 25.0), backend="aot_eager", fullgraph=True)
+    hc, wgc, wuc, wdc = (x.detach().clone().requires_grad_(True) for x in (h0, wg0, wu0, wd0))
+    with warnings.catch_warnings(record=True) as w_rec:
+        warnings.simplefilter("always")
+        out_c = comp_abc(hc, wgc, wuc, wdc)
+        gr_c = torch.autograd.grad((out_c * dout_d).sum(), (hc, wgc, wuc, wdc))
+    ft_warns = [str(w.message) for w in w_rec if "data_ptr" in str(w.message)]
+    assert not ft_warns, f"FakeTensor.data_ptr warning leaked in AOTAutograd: {ft_warns}"
+    for a, b in zip([out_c, *gr_c], [out_r41, *gr_r41]):
+        assert _max_abs(a, b) <= 1e-5
+
+    with torch.inference_mode():
+        out_im = P41.mlp_core(hp.detach().clone(), wgp.detach().clone(), wup.detach().clone(), wdp.detach().clone(), 4.0, 25.0)
+    out_def = P41.mlp_core(hp, wgp, wup, wdp, 4.0, 25.0)
+    with torch.no_grad():
+        out_ng = P41.mlp_core(hp, wgp, wup, wdp, 4.0, 25.0)
+    assert _max_abs(out_im, out_def) <= 1e-6 and _max_abs(out_ng, out_def) <= 1e-6
+
+    K40.run_unit_tests()
+
+    # 3. `Inkling2Mini` `state_dict()` key invariance check across all 4 modes
     cfg = dict(
         M.CONFIG,
         layers=2,
@@ -211,13 +252,15 @@ def run_cpu_unit_tests() -> None:
         bos_id=1020,
         eos_id=1021,
     )
-    K.ENABLED = False
+    M.set_a6_mode(0)
     m_stock = M.Inkling2Mini(cfg)
     sd_stock = list(m_stock.state_dict().keys())
-    K.ENABLED = True
-    m_cand = M.Inkling2Mini(cfg)
-    sd_cand = list(m_cand.state_dict().keys())
-    assert sd_stock == sd_cand, "state_dict keys changed!"
+    for m_chk in (1, 2, 3):
+        M.set_a6_mode(m_chk)
+        m_cand = M.Inkling2Mini(cfg)
+        sd_cand = list(m_cand.state_dict().keys())
+        assert sd_stock == sd_cand, f"state_dict keys changed at mode {m_chk}!"
+    M.set_a6_mode(3)
 
 
 def run_smoke_checks(device: torch.device, out_dir: str) -> None:
@@ -321,7 +364,23 @@ def run_smoke_checks(device: torch.device, out_dir: str) -> None:
             torch.cuda.empty_cache()
         report["pick"] = ops_res
 
-        # 3. End-to-end compiled MLP sublayer (`stock Inductor` vs `sr39_mlp_fwd_gl`) fwd+bwd + saved HBM across all 4 shapes
+        # 2b. Per-shape `sr40_mlp_bwd_gl.select_bwd_impl` across all 4 ladder shapes (`packed_gu=True`)
+        ch40, ln40 = K40.select_bwd_impl(
+            device,
+            [(n_mic, D, I) for _, _, n_mic, D, I, _ in LADDER_SHAPES],
+            packed_modes=(True,),
+            iters=15,
+        )
+        K40.BWD_IMPL.clear()
+        K40.BWD_IMPL.update(ch40)
+        for ln_b in ln40:
+            _SUMMARY_LINES.append(ln_b)
+            print(ln_b, flush=True)
+        report["sr40_bwd_pick"] = ln40
+        torch.cuda.empty_cache()
+
+        # 3. End-to-end compiled MLP sublayer (`stock` vs `sr39_gl` vs `a6_abc` Full A+B+C) fwd+bwd + saved HBM across all 4 shapes
+        M.set_a6_mode(3)
         e2e_res: dict = {}
         for label, n_layers, n_mic, D, I, use_split in LADDER_SHAPES:
             ln_w = torch.ones(D, device=device, dtype=torch.float32, requires_grad=True)
@@ -335,27 +394,47 @@ def run_smoke_checks(device: torch.device, out_dir: str) -> None:
             same3 = torch.ones((n_mic - 3, 1), device=device, dtype=torch.float32)
             dout = torch.randn((n_mic, D), generator=g, device=device, dtype=torch.float32)
 
+            dummy_mdl = types.SimpleNamespace(
+                training=True,
+                _ws_dirty=True,
+                norm=ln_w,
+                layers=[
+                    types.SimpleNamespace(
+                        gate_proj=types.SimpleNamespace(weight=wg),
+                        up_proj=types.SimpleNamespace(weight=wu),
+                        down_proj=types.SimpleNamespace(weight=wd),
+                    )
+                ],
+            )
+            P41.refresh_model_mlp_cache(dummy_mdl)
+
             if use_split:
                 x_in = (torch.randn((n_mic, D), generator=g, device=device, dtype=torch.float32) * 0.5).requires_grad_(True)
-                fn_stock = torch.compile(M._mlp_and_sconv)
-                fn_cand = torch.compile(M._mlp_and_sconv)
+                fn_stock = torch.compile(M._mlp_and_sconv_stock)
+                fn_sr39 = torch.compile(M._mlp_and_sconv)
+                fn_abc = torch.compile(M._mlp_and_sconv_a6ac)
                 call_stock = lambda: torch_ckpt(  # noqa: E731
                     fn_stock, x_in, ln_w, wg, wu, wd, pm_sc, same1, same2, same3, 4.0, 25.0, 1e-6, pm_scale, use_reentrant=False
                 )
-                call_cand = lambda: torch_ckpt(  # noqa: E731
-                    fn_cand, x_in, ln_w, wg, wu, wd, pm_sc, same1, same2, same3, 4.0, 25.0, 1e-6, pm_scale, use_reentrant=False
+                call_sr39 = lambda: torch_ckpt(  # noqa: E731
+                    fn_sr39, x_in, ln_w, wg, wu, wd, pm_sc, same1, same2, same3, 4.0, 25.0, 1e-6, pm_scale, use_reentrant=False
+                )
+                call_abc = lambda: torch_ckpt(  # noqa: E731
+                    fn_abc, x_in, ln_w, wg, wu, wd, pm_sc, same1, same2, same3, 4.0, 25.0, 1e-6, pm_scale, use_reentrant=False
                 )
             else:
                 x_in = (torch.randn((n_mic, D), generator=g, device=device, dtype=torch.bfloat16) * 0.5).requires_grad_(True)
-                fn_stock = torch.compile(M._mlp_normed_and_sconv)
-                fn_cand = torch.compile(M._mlp_normed_and_sconv)
+                fn_stock = torch.compile(M._mlp_normed_and_sconv_stock)
+                fn_sr39 = torch.compile(M._mlp_normed_and_sconv)
+                fn_abc = torch.compile(M._mlp_normed_and_sconv_a6ac)
                 call_stock = lambda: fn_stock(x_in, wg, wu, wd, pm_sc, same1, same2, same3, 4.0, 25.0, pm_scale)  # noqa: E731
-                call_cand = lambda: fn_cand(x_in, wg, wu, wd, pm_sc, same1, same2, same3, 4.0, 25.0, pm_scale)  # noqa: E731
+                call_sr39 = lambda: fn_sr39(x_in, wg, wu, wd, pm_sc, same1, same2, same3, 4.0, 25.0, pm_scale)  # noqa: E731
+                call_abc = lambda: fn_abc(x_in, wg, wu, wd, pm_sc, same1, same2, same3, 4.0, 25.0, pm_scale)  # noqa: E731
 
             params_t = (x_in, wg, wu, wd, pm_sc, pm_scale) + ((ln_w,) if use_split else ())
             arm_stats: dict = {}
             arm_grads: dict = {}
-            for arm_name, flag, fn_call in (("stock", False, call_stock), ("sr39_gl", True, call_cand)):
+            for arm_name, flag, fn_call in (("stock", False, call_stock), ("sr39_gl", True, call_sr39), ("a6_abc", True, call_abc)):
                 K.ENABLED = flag
                 for _ in range(3):
                     for p in params_t:
@@ -376,7 +455,7 @@ def run_smoke_checks(device: torch.device, out_dir: str) -> None:
                 y_m.backward(dout)
                 del y_m
 
-                reps = 8
+                reps = 6
                 best_fw = best_bw = 1e9
                 for _ in range(2):
                     fw_s = bw_s = 0.0
@@ -401,23 +480,29 @@ def run_smoke_checks(device: torch.device, out_dir: str) -> None:
                     "saved_mb_per_layer": round(saved_mb, 2),
                 }
 
-            mx_rms = max(_rel_rms(a, b) for a, b in zip(arm_grads["sr39_gl"], arm_grads["stock"]))
+            mx_rms_39 = max(_rel_rms(a, b) for a, b in zip(arm_grads["sr39_gl"], arm_grads["stock"]))
+            mx_rms_abc = max(_rel_rms(a, b) for a, b in zip(arm_grads["a6_abc"], arm_grads["stock"]))
+            assert mx_rms_abc < 2e-2, f"a6_abc grad mismatch at {label}: {mx_rms_abc}"
             n_mic_step = 1 if n_mic == 65536 else 4
             calls_per_step = n_layers * n_mic_step
-            saved_step_ms = round(
+            saved_step_39 = round(
                 (arm_stats["stock"]["tot_ms"] - arm_stats["sr39_gl"]["tot_ms"]) * calls_per_step, 2
             )
-            fw_sp = round(arm_stats["stock"]["fw_ms"] / max(1e-6, arm_stats["sr39_gl"]["fw_ms"]), 3)
-            tot_sp = round(arm_stats["stock"]["tot_ms"] / max(1e-6, arm_stats["sr39_gl"]["tot_ms"]), 3)
+            saved_step_abc = round(
+                (arm_stats["stock"]["tot_ms"] - arm_stats["a6_abc"]["tot_ms"]) * calls_per_step, 2
+            )
             e2e_res[label] = {
                 "stock": arm_stats["stock"],
                 "sr39_gl": arm_stats["sr39_gl"],
-                "fw_speedup": fw_sp,
-                "tot_speedup": tot_sp,
-                "est_step_ms_saved": saved_step_ms,
-                "rms_vs_stock": round(mx_rms, 6),
+                "a6_abc": arm_stats["a6_abc"],
+                "sr39_step_ms_saved": saved_step_39,
+                "a6_abc_step_ms_saved": saved_step_abc,
+                "a6_abc_tot_speedup": round(arm_stats["stock"]["tot_ms"] / max(1e-6, arm_stats["a6_abc"]["tot_ms"]), 3),
+                "sr39_rms_vs_stock": round(mx_rms_39, 6),
+                "a6_abc_rms_vs_stock": round(mx_rms_abc, 6),
             }
-            del ln_w, wg, wu, wd, pm_sc, pm_scale, same1, same2, same3, dout, x_in, arm_grads
+            P41._evict_ptr_keys(dummy_mdl._a6_mlp_cache["ptr_keys"])
+            del dummy_mdl, ln_w, wg, wu, wd, pm_sc, pm_scale, same1, same2, same3, dout, x_in, arm_grads
             torch.cuda.empty_cache()
 
         _emit("e2e_4shapes", {"elapsed_s": round(time.perf_counter() - t0, 2), **e2e_res})
@@ -432,6 +517,7 @@ def run_smoke_checks(device: torch.device, out_dir: str) -> None:
         K.ENABLED = orig_en
         K._FWD_STATE.clear()
         K._FWD_REPORT.clear()
+        M.set_a6_mode(3)
         torch._dynamo.reset()
         torch.cuda.empty_cache()
         torch.cuda.reset_peak_memory_stats(device)
@@ -441,6 +527,12 @@ if __name__ == "__main__":
     t_s = time.perf_counter()
     run_cpu_unit_tests()
     ptx_res = verify_sm90a_ptxas()
-    print(f"CPU unit tests PASS across all 4 ladder shapes + aot_eager + ckpt + inference_mode + state_dict ({len(ptx_res)} sm_90a kernels 0B spill) in {time.perf_counter() - t_s:.2f}s:")
+    ptx40_res = K40.verify_offline_sm90a_zero_spill()
+    print(
+        f"CPU unit tests PASS across all 4 ladder shapes + Full A+B+C aot_eager (0 FakeTensor warnings) + ckpt + inference_mode + state_dict "
+        f"({len(ptx_res)} sr39 + {len(ptx40_res)} sr40 = {len(ptx_res) + len(ptx40_res)} sm_90a kernels 0B spill) in {time.perf_counter() - t_s:.2f}s:"
+    )
     for r in ptx_res:
-        print(" ", r)
+        print("  [sr39]", r)
+    for r in ptx40_res:
+        print("  [sr40]", r)

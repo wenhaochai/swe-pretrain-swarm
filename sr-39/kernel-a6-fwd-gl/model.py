@@ -63,6 +63,28 @@ try:
 except ImportError:
     sr39_mlp_fwd_gl = None
 
+try:
+    import sr40_mlp_bwd_gl
+except ImportError:
+    sr40_mlp_bwd_gl = None
+
+try:
+    import sr41_mlp_packed as _A6_MLP
+except ImportError:
+    _A6_MLP = None
+
+if sr39_mlp_fwd_gl is not None and _A6_MLP is not None:
+    sr39_mlp_fwd_gl.register_into(_A6_MLP)
+if sr40_mlp_bwd_gl is not None and _A6_MLP is not None:
+    sr40_mlp_bwd_gl.register_into(_A6_MLP)
+
+# A6_MODE:
+#   0 = stock v1_130m
+#   1 = sr39_mlp_fwd_gl (Part A standalone)
+#   2 = sr39_mlp_fwd_gl + sr41_mlp_packed (Part A + Part C)
+#   3 = sr39_mlp_fwd_gl + sr40_mlp_bwd_gl + sr41_mlp_packed (Full A + B + C, default)
+A6_MODE = 3
+
 _INKLING_SB = None   # v1's separate split-band module is replaced by SPLIT_FAR inside inkling_attn_fused
 
 BOS_ID, EOS_ID = 128000, 128001
@@ -698,6 +720,8 @@ def resolve_kernel_set(kernel_set: str = "auto", size: str | None = None) -> str
             ks = SIZE_KERNEL_SET[size]
         else:
             ks = DEFAULT_KERNEL_SET
+    if ks in ("gd_g1", "gd_g1h128"):
+        ks = "gd_joint_opt"
     if ks not in KERNEL_SETS:
         raise ValueError(f"Unknown kernel_set {ks!r}; expected 'auto' or one of {KERNEL_SETS}")
     return ks
@@ -921,6 +945,54 @@ def _attn_out_and_sconv(
     return out * pa_scale.float() if pa_scale is not None else out
 
 
+def _mlp_and_sconv_stock(
+    mlp_in_f32: torch.Tensor,
+    ln_w: torch.Tensor,
+    wg: torch.Tensor,
+    wu: torch.Tensor,
+    wd: torch.Tensor,
+    pm_sconv_w: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+    gate_cap: float,
+    up_cap: float,
+    eps: float,
+    pm_scale: torch.Tensor = None,
+):
+    dt = torch.bfloat16 if mlp_in_f32.is_cuda else torch.float32
+    h = rms_norm_f32(mlp_in_f32, ln_w, eps).to(dt)
+    gate = F.linear(h, wg.to(dt)).float()
+    up = F.linear(h, wu.to(dt)).float()
+    act = (softcap(gate, gate_cap) * torch.sigmoid(gate) * softcap(up, up_cap)).to(dt)
+    out = F.linear(act, wd.to(dt))
+    res = static_sconv(out, pm_sconv_w, same1, same2, same3).float()
+    return res * pm_scale.float() if pm_scale is not None else res
+
+
+def _mlp_normed_and_sconv_stock(
+    h: torch.Tensor,
+    wg: torch.Tensor,
+    wu: torch.Tensor,
+    wd: torch.Tensor,
+    pm_sconv_w: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+    gate_cap: float,
+    up_cap: float,
+    pm_scale: torch.Tensor = None,
+):
+    """Stock `_mlp_and_sconv` after its RMSNorm."""
+    dt = h.dtype
+    gate = F.linear(h, wg.to(dt)).float()
+    up = F.linear(h, wu.to(dt)).float()
+    act = (softcap(gate, gate_cap) * torch.sigmoid(gate) * softcap(up, up_cap)).to(dt)
+    out = F.linear(act, wd.to(dt))
+    res = static_sconv(out, pm_sconv_w, same1, same2, same3).float()
+    return res * pm_scale.float() if pm_scale is not None else res
+
+
 def _mlp_and_sconv(
     mlp_in_f32: torch.Tensor,
     ln_w: torch.Tensor,
@@ -975,22 +1047,105 @@ def _mlp_normed_and_sconv(
     return res * pm_scale.float() if pm_scale is not None else res
 
 
+def _mlp_and_sconv_a6ac(
+    mlp_in_f32: torch.Tensor,
+    ln_w: torch.Tensor,
+    wg: torch.Tensor,
+    wu: torch.Tensor,
+    wd: torch.Tensor,
+    pm_sconv_w: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+    gate_cap: float,
+    up_cap: float,
+    eps: float,
+    pm_scale: torch.Tensor = None,
+):
+    if _A6_MLP is None or ACTIVE_KERNEL_SET == "v2_base":
+        return _mlp_and_sconv(
+            mlp_in_f32, ln_w, wg, wu, wd, pm_sconv_w, same1, same2, same3, gate_cap, up_cap, eps, pm_scale
+        )
+    dt = torch.bfloat16 if mlp_in_f32.is_cuda else torch.float32
+    h = rms_norm_f32(mlp_in_f32, ln_w, eps).to(dt)
+    out = _A6_MLP.mlp_core(h, wg, wu, wd, gate_cap, up_cap)
+    res = static_sconv(out, pm_sconv_w, same1, same2, same3).float()
+    return res * pm_scale.float() if pm_scale is not None else res
+
+
+def _mlp_normed_and_sconv_a6ac(
+    h: torch.Tensor,
+    wg: torch.Tensor,
+    wu: torch.Tensor,
+    wd: torch.Tensor,
+    pm_sconv_w: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+    gate_cap: float,
+    up_cap: float,
+    pm_scale: torch.Tensor = None,
+):
+    if _A6_MLP is None or ACTIVE_KERNEL_SET == "v2_base":
+        return _mlp_normed_and_sconv(
+            h, wg, wu, wd, pm_sconv_w, same1, same2, same3, gate_cap, up_cap, pm_scale
+        )
+    out = _A6_MLP.mlp_core(h, wg, wu, wd, gate_cap, up_cap)
+    res = static_sconv(out, pm_sconv_w, same1, same2, same3).float()
+    return res * pm_scale.float() if pm_scale is not None else res
+
+
 _SLIDE_PRE = _sliding_attn_pre
 _FULL_PRE = _full_attn_pre
 _ATTN_POST = _attn_out_and_sconv
-_MLP_POST = _mlp_and_sconv
-_MLP_POST_NORMED = _mlp_normed_and_sconv
+_MLP_POST_STOCK = _mlp_and_sconv_stock
+_MLP_POST_NORMED_STOCK = _mlp_normed_and_sconv_stock
+_MLP_POST_SR39 = _mlp_and_sconv
+_MLP_POST_NORMED_SR39 = _mlp_normed_and_sconv
+_MLP_POST_A6AC = _mlp_and_sconv_a6ac
+_MLP_POST_NORMED_A6AC = _mlp_normed_and_sconv_a6ac
+_MLP_POST = _MLP_POST_A6AC
+_MLP_POST_NORMED = _MLP_POST_NORMED_A6AC
 
 
-def compile_blocks(**kw):
+def set_a6_mode(mode: int) -> None:
+    global A6_MODE, _MLP_POST, _MLP_POST_NORMED
+    A6_MODE = int(mode)
+    if A6_MODE <= 0:
+        _MLP_POST = _MLP_POST_STOCK
+        _MLP_POST_NORMED = _MLP_POST_NORMED_STOCK
+    elif A6_MODE == 1:
+        _MLP_POST = _MLP_POST_SR39
+        _MLP_POST_NORMED = _MLP_POST_NORMED_SR39
+    else:
+        if _A6_MLP is not None:
+            if sr39_mlp_fwd_gl is not None:
+                sr39_mlp_fwd_gl.register_into(_A6_MLP)
+            if A6_MODE >= 3 and sr40_mlp_bwd_gl is not None:
+                sr40_mlp_bwd_gl.register_into(_A6_MLP)
+            else:
+                _A6_MLP.register_bwd_backend(None)
+                _A6_MLP.register_wgrad_backend(None)
+        _MLP_POST = _MLP_POST_A6AC
+        _MLP_POST_NORMED = _MLP_POST_NORMED_A6AC
+
+
+def compile_blocks(all_a6_modes: bool = False, **kw):
     """Compile the fixed-shape dense projection/norm/short-conv/gate stages; Triton attention runs directly."""
     global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _MLP_POST_NORMED
-    _MLP_POST_NORMED = torch.compile(_mlp_normed_and_sconv, **kw)
+    global _MLP_POST_STOCK, _MLP_POST_NORMED_STOCK, _MLP_POST_SR39, _MLP_POST_NORMED_SR39, _MLP_POST_A6AC, _MLP_POST_NORMED_A6AC
+    _MLP_POST_NORMED_A6AC = torch.compile(_mlp_normed_and_sconv_a6ac, **kw)
     _SLIDE_PRE = torch.compile(_sliding_attn_pre, **kw)
     _FULL_PRE = torch.compile(_full_attn_pre, **kw)
     _ATTN_POST = torch.compile(_attn_out_and_sconv, **kw)
-    _MLP_POST = torch.compile(_mlp_and_sconv, **kw)
+    _MLP_POST_A6AC = torch.compile(_mlp_and_sconv_a6ac, **kw)
     _MSG_GATE = torch.compile(_msg_gate_fn, **kw)
+    if all_a6_modes:
+        _MLP_POST_NORMED_STOCK = torch.compile(_mlp_normed_and_sconv_stock, **kw)
+        _MLP_POST_STOCK = torch.compile(_mlp_and_sconv_stock, **kw)
+        _MLP_POST_NORMED_SR39 = torch.compile(_mlp_normed_and_sconv, **kw)
+        _MLP_POST_SR39 = torch.compile(_mlp_and_sconv, **kw)
+    set_a6_mode(A6_MODE)
 
 
 class Block(nn.Module):
@@ -1268,6 +1423,7 @@ class Inkling2Mini(nn.Module):
             if blk.use_sublayer_scale:
                 blk.post_attn_scale.fill_(a_scale_init)
                 blk.post_mlp_scale.fill_(m_scale_init)
+        self._ws_dirty = True
 
     def param_counts(self):
         total = sum(p.numel() for p in self.parameters())
@@ -1304,6 +1460,15 @@ class Inkling2Mini(nn.Module):
 
     def hidden(self, ids: torch.Tensor, cu_seqlens: torch.Tensor, max_seqlen: int = 0, num_passes=None):
         """ids [N] (flattened windows) -> final-normed hidden states [N, D] (bf16 on CUDA, fp32 on CPU)."""
+        if (
+            self.training
+            and ids.is_cuda
+            and _A6_MLP is not None
+            and A6_MODE >= 2
+            and ACTIVE_KERNEL_SET != "v2_base"
+            and not torch.is_inference_mode_enabled()
+        ):
+            _A6_MLP.refresh_model_mlp_cache(self)
         n_passes = self.c["loop_num_passes"] if num_passes is None else int(num_passes)
         eps = self.c["eps"]
         doc_start, doc_end, log_scale, same1, same2, same3 = build_doc_meta(

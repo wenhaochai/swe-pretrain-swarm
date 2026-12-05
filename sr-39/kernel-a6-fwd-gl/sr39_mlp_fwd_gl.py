@@ -630,9 +630,48 @@ def mlp_gate_up_act(
     return act
 
 
+def _packed_fwd_backend(
+    h_2d: torch.Tensor,
+    wg_dt: torch.Tensor,
+    wu_dt: torch.Tensor,
+    gate_cap: float,
+    up_cap: float,
+    need_saved: bool,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Exact 6-positional-arg adapter for `sr41_mlp_packed.register_fwd_backend`."""
+    w_gu_view = None
+    if (
+        wg_dt.is_cuda
+        and wu_dt.is_cuda
+        and wg_dt.dtype == wu_dt.dtype
+        and wg_dt.shape == wu_dt.shape
+        and wg_dt.is_contiguous()
+        and wu_dt.is_contiguous()
+        and wu_dt.data_ptr() == wg_dt.data_ptr() + wg_dt.numel() * wg_dt.element_size()
+    ):
+        I, D = wg_dt.shape
+        w_gu_view = torch.as_strided(wg_dt, (2 * I, D), (wg_dt.stride(0), 1))
+    act, gu = fused_gate_up_swiglu_fwd(
+        h_2d,
+        wg_dt,
+        wu_dt,
+        float(gate_cap),
+        float(up_cap),
+        save_gu=bool(need_saved),
+        w_gu_bf16=w_gu_view,
+    )
+    if not need_saved or gu is None:
+        return act, h_2d.new_empty((0, 0))
+    return act, gu
+
+
 def register_into(packed_mlp_mod) -> None:
     """Plug-in hook for `sr41_mlp_packed.py` (Part C) during A6 integration."""
-    if hasattr(packed_mlp_mod, " register_fwd_backend".strip()):
-        packed_mlp_mod.register_fwd_backend("sr39_tma_wgmma", fused_gate_up_swiglu_fwd)
+    reg_fn = getattr(packed_mlp_mod, "register_fwd_backend", None)
+    if callable(reg_fn):
+        try:
+            reg_fn(_packed_fwd_backend)
+        except TypeError:
+            reg_fn("sr39_tma_wgmma", fused_gate_up_swiglu_fwd)
     else:
-        setattr(packed_mlp_mod, "EXT_FWD_FN", fused_gate_up_swiglu_fwd)
+        setattr(packed_mlp_mod, "EXT_FWD_FN", _packed_fwd_backend)

@@ -1,0 +1,890 @@
+"""Area A6 (Part C, sr-41): Packed-WeightMLP + Vectorized SM90 softcap_swiglu.
+
+Exact-math acceleration of the Inkling 2 Mini gated-softcap MLP core between
+normed hidden states ``h [..., D]`` and pre-``static_sconv`` output ``out [..., D]``:
+
+    gate = F.linear(h, wg.to(dt)).float()
+    up   = F.linear(h, wu.to(dt)).float()
+    act  = (softcap(gate, gate_cap) * sigmoid(gate) * softcap(up, up_cap)).to(dt)
+    out  = F.linear(act, wd.to(dt))
+
+Key exact-math optimizations (zero FP8, zero TF32 where FP32 was used, zero
+polynomial approximation, unchanged ``state_dict()`` keys, ``inference_mode`` safe):
+  1. Single-launch per-step BF16 weight cache (``refresh_model_mlp_cache``):
+     packs all ``L`` layers' ``(wg, wu) -> w_gu_bf16 [2*I, D]`` and ``wd -> wd_bf16 [D, I]``
+     once per optimizer step via ``torch._foreach_copy_``, eliminating redundant
+     FP32->BF16 weight casts across microbatches, ``1.2B`` split-checkpoint replays,
+     and multi-window ``torch.inference_mode()`` Dev scoring.
+  2. CuBLAS ``2 -> 1`` packed ``(gate, up)`` contractions:
+     - Forward / replay: ``gu = h @ w_gu.T`` (1 GEMM reading ``h`` once; aligns ``1.2B``
+       ``I=5696`` to ``2*I=11392 = 89*128``).
+     - Backward ``dgrad``: ``dh = d_gu @ w_gu`` (1 GEMM instead of 2 + ``[N, D]`` ``add``).
+     - Backward ``wgrad``: ``dw_gu = (d_gu.T @ h).to(wg.dtype)`` (1 GEMM reading ``h``
+       once + 1 cast instead of 2 GEMMs + 2 casts).
+  3. Standalone 128-bit vectorized SM90 Triton ``softcap_swiglu`` forward & backward
+     kernels (``ld.global.v4.b32`` / ``st.global.v4.b32``, ``38-40`` regs, ``0 B`` spill
+     across all 4 ladder shapes ``I in {576, 2688, 3328, 5696}``).
+  4. Disjoint plug-in hooks for Area A6 Part A (``@sr-39`` ``sr39_mlp_fwd_gl``) and
+     Part B (``@sr-40`` ``sr40_mlp_bwd_gl``).
+"""
+
+from __future__ import annotations
+
+import os
+import weakref
+from typing import Callable, Optional
+
+import torch
+import torch.nn.functional as F
+
+TRITON_INTERPRET = os.environ.get("TRITON_INTERPRET") == "1"
+
+try:
+    import triton
+    import triton.language as tl
+    from triton.language.extra import libdevice
+
+    _HAS_TRITON = True
+except Exception:  # pragma: no cover
+    triton = None
+    tl = None
+    libdevice = None
+    _HAS_TRITON = False
+
+
+# ==============================================================================
+# 1. Plug-In Hooks for Area A6 Part A (@sr-39) & Part B (@sr-40)
+# ==============================================================================
+_FWD_BACKEND: Optional[Callable] = None
+_FWD_HAS_SAVE_GU_KW: bool = False
+_FWD_HAS_W_GU_KW: bool = False
+_BWD_BACKEND: Optional[Callable] = None
+_BWD_MOD_BWD_IMPL: Optional[dict] = None
+_WGRAD_BACKEND: Optional[Callable] = None
+_WGRAD_BACKEND_NARGS: int = 6
+_TEST_EXT_ON_CPU: bool = os.environ.get("A6_TEST_EXT_ON_CPU", "0") == "1"
+
+
+def _unpack_backend_arg(args: tuple) -> Optional[Callable]:
+    if not args:
+        return None
+    return args[-1]
+
+
+def register_fwd_backend(*args) -> None:
+    """Register Part A (@sr-39) fused forward backend (accepts ``(fn,)`` or ``(name, fn)``)."""
+    global _FWD_BACKEND, _FWD_HAS_SAVE_GU_KW, _FWD_HAS_W_GU_KW
+    fn = _unpack_backend_arg(args)
+    _FWD_BACKEND = fn
+    _FWD_HAS_SAVE_GU_KW = False
+    _FWD_HAS_W_GU_KW = False
+    if fn is not None:
+        import inspect
+
+        try:
+            params = inspect.signature(fn).parameters
+            _FWD_HAS_SAVE_GU_KW = (
+                "save_gu" in params
+                and params["save_gu"].kind == inspect.Parameter.KEYWORD_ONLY
+            )
+            _FWD_HAS_W_GU_KW = "w_gu_bf16" in params
+        except (TypeError, ValueError):
+            pass
+
+
+def register_bwd_backend(*args) -> None:
+    """Register Part B (@sr-40) fused dact+swiglu_bwd backend (accepts ``(fn,)`` or ``(name, fn)``):
+    ``fn(dout_2d, wd_dt, gu, gate_cap, up_cap) -> d_gu``."""
+    global _BWD_BACKEND, _BWD_MOD_BWD_IMPL
+    fn = _unpack_backend_arg(args)
+    _BWD_BACKEND = fn
+    _BWD_MOD_BWD_IMPL = None
+    if fn is not None:
+        import inspect
+
+        mod = inspect.getmodule(fn)
+        if mod is not None:
+            _BWD_MOD_BWD_IMPL = getattr(mod, "BWD_IMPL", None)
+
+
+def register_wgrad_backend(*args) -> None:
+    """Register Part B (@sr-40) fused FP32 wgrad backend (accepts ``(fn,)`` or ``(name, fn)``):
+    ``fn(dout_2d, act, d_gu, h_2d[, wg_dtype, wd_dtype]) -> (dwg, dwu, dwd)``."""
+    global _WGRAD_BACKEND, _WGRAD_BACKEND_NARGS
+    fn = _unpack_backend_arg(args)
+    _WGRAD_BACKEND = fn
+    if fn is not None:
+        import inspect
+
+        try:
+            params = [
+                p
+                for p in inspect.signature(fn).parameters.values()
+                if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+            ]
+            _WGRAD_BACKEND_NARGS = len(params)
+        except (TypeError, ValueError):
+            _WGRAD_BACKEND_NARGS = 4
+
+
+# ==============================================================================
+# 2. Step-Cached Packed BF16 MLP Weights (Zero state_dict / Optimizer Changes)
+# ==============================================================================
+# Maps (wg_ptr, wu_ptr, wd_ptr, device_index) -> (w_gu_bf16, wd_bf16, wg_v, wu_v, wd_v)
+_PTR_TO_PACKED: dict[tuple[int, int, int, int], tuple[torch.Tensor, torch.Tensor, int, int, int]] = {}
+
+
+def _safe_ver(t: torch.Tensor) -> int:
+    return -1 if t.is_inference() else int(t._version)
+
+
+def _evict_ptr_keys(keys: list[tuple[int, int, int, int]]) -> None:
+    for k in keys:
+        _PTR_TO_PACKED.pop(k, None)
+
+
+@torch.no_grad()
+def refresh_model_mlp_cache(model) -> None:
+    """Pack all ``L`` layers' ``(wg, wu, wd)`` into contiguous BF16 slabs in ONE
+    ``torch._foreach_copy_`` launch whenever weights were initialized, loaded, or stepped.
+
+    Invalidation tracks:
+      - ``model._ws_dirty`` (set on ``__init__``, ``init_weights``, ``load_state_dict``,
+        ``mark_weights_dirty``, ``sync_fp32_to_model``);
+      - ``_safe_ver(model.norm)`` (incremented by ``AdamW.step()`` inside every
+        ``ShardedInklingMuonH.step()`` even when ``muon_params`` copy into ``p.data``);
+      - every layer's ``(wg, wu, wd)`` ``(data_ptr, _safe_ver)`` (catches ``assign=True``
+        loads, ``.to(device)``, and direct parameter edits).
+    """
+    if not getattr(model, "training", True) or torch.is_inference_mode_enabled():
+        return
+    layers = getattr(model, "layers", None)
+    if not layers or len(layers) == 0:
+        return
+    w0 = layers[0].gate_proj.weight
+    if not w0.is_cuda:
+        return
+
+    dev_idx = int(w0.device.index or 0)
+    norm_p = getattr(model, "norm", None)
+    norm_ver = _safe_ver(norm_p) if isinstance(norm_p, torch.Tensor) else -1
+
+    layer_meta = []
+    for blk in layers:
+        wg = blk.gate_proj.weight
+        wu = blk.up_proj.weight
+        wd = blk.down_proj.weight
+        layer_meta.append(
+            (
+                int(wg.data_ptr()),
+                _safe_ver(wg),
+                int(wu.data_ptr()),
+                _safe_ver(wu),
+                int(wd.data_ptr()),
+                _safe_ver(wd),
+            )
+        )
+    state_sig = (dev_idx, norm_ver, tuple(layer_meta))
+
+    cache = getattr(model, "_a6_mlp_cache", None)
+    ws_dirty = bool(getattr(model, "_ws_dirty", False))
+    if cache is not None and (not ws_dirty) and cache["sig"] == state_sig:
+        return
+
+    L = len(layers)
+    I, D = int(w0.shape[0]), int(w0.shape[1])
+    need_alloc = (
+        cache is None
+        or cache["device"] != w0.device
+        or cache["shape"] != (L, I, D)
+    )
+    if need_alloc:
+        if cache is not None and cache.get("ptr_keys"):
+            _evict_ptr_keys(cache["ptr_keys"])
+        slab = torch.empty((L * 3 * I * D,), dtype=torch.bfloat16, device=w0.device)
+        w_gu_views: list[torch.Tensor] = []
+        wd_views: list[torch.Tensor] = []
+        copy_dsts: list[torch.Tensor] = []
+        step_elems = 3 * I * D
+        gu_elems = 2 * I * D
+        for li in range(L):
+            base = li * step_elems
+            w_gu = slab[base : base + gu_elems].view(2 * I, D)
+            wd_b = slab[base + gu_elems : base + step_elems].view(D, I)
+            w_gu_views.append(w_gu)
+            wd_views.append(wd_b)
+            copy_dsts.append(w_gu[:I])
+            copy_dsts.append(w_gu[I:])
+            copy_dsts.append(wd_b)
+        cache = {
+            "device": w0.device,
+            "shape": (L, I, D),
+            "slab": slab,
+            "w_gu": w_gu_views,
+            "wd": wd_views,
+            "dsts": copy_dsts,
+            "ptr_keys": [],
+            "finalizer": None,
+            "sig": None,
+        }
+        object.__setattr__(model, "_a6_mlp_cache", cache)
+
+    copy_srcs: list[torch.Tensor] = []
+    for blk in layers:
+        copy_srcs.append(blk.gate_proj.weight.detach())
+        copy_srcs.append(blk.up_proj.weight.detach())
+        copy_srcs.append(blk.down_proj.weight.detach())
+    torch._foreach_copy_(cache["dsts"], copy_srcs)
+
+    old_keys = cache["ptr_keys"]
+    new_keys: list[tuple[int, int, int, int]] = []
+    for li, meta_i in enumerate(layer_meta):
+        wg_ptr, wg_v, wu_ptr, wu_v, wd_ptr, wd_v = meta_i
+        pk = (wg_ptr, wu_ptr, wd_ptr, dev_idx)
+        new_keys.append(pk)
+        _PTR_TO_PACKED[pk] = (cache["w_gu"][li], cache["wd"][li], wg_v, wu_v, wd_v)
+
+    if old_keys and old_keys != new_keys:
+        stale = [k for k in old_keys if k not in new_keys]
+        if stale:
+            _evict_ptr_keys(stale)
+    if cache["finalizer"] is None or old_keys != new_keys:
+        if cache["finalizer"] is not None:
+            cache["finalizer"].detach()
+        cache["finalizer"] = weakref.finalize(model, _evict_ptr_keys, list(new_keys))
+
+    cache["ptr_keys"] = new_keys
+    cache["sig"] = state_sig
+    model._ws_dirty = False
+
+
+def _get_packed_weights(
+    wg: torch.Tensor, wu: torch.Tensor, wd: torch.Tensor, dt: torch.dtype
+) -> tuple[torch.Tensor, torch.Tensor]:
+    if dt == torch.bfloat16 and wg.is_cuda:
+        dev_idx = int(wg.device.index or 0)
+        pk = (int(wg.data_ptr()), int(wu.data_ptr()), int(wd.data_ptr()), dev_idx)
+        ent = _PTR_TO_PACKED.get(pk)
+        if ent is not None:
+            w_gu_b, wd_b, wg_v, wu_v, wd_v = ent
+            if _safe_ver(wg) == wg_v and _safe_ver(wu) == wu_v and _safe_ver(wd) == wd_v:
+                return w_gu_b, wd_b
+    w_gu = torch.cat([wg.detach().to(dt), wu.detach().to(dt)], dim=0).contiguous()
+    wd_dt = wd.detach().to(dt).contiguous()
+    return w_gu, wd_dt
+
+
+# ==============================================================================
+# 3. Vectorized SM90 Triton softcap_swiglu Forward & Backward Kernels
+# ==============================================================================
+def _ref_softcap_swiglu_fwd(gu: torch.Tensor, gate_cap: float, up_cap: float) -> torch.Tensor:
+    dt = gu.dtype
+    I = gu.shape[-1] // 2
+    g = gu[:, :I].float()
+    u = gu[:, I:].float()
+    act = ((torch.tanh(g / gate_cap) * gate_cap) * torch.sigmoid(g) * (torch.tanh(u / up_cap) * up_cap)).to(dt)
+    return act
+
+
+def _ref_softcap_swiglu_bwd(
+    dact: torch.Tensor, gu: torch.Tensor, gate_cap: float, up_cap: float
+) -> torch.Tensor:
+    dt = gu.dtype
+    I = dact.shape[-1]
+    da = dact.float()
+    g = gu[:, :I].float()
+    u = gu[:, I:].float()
+    tg = torch.tanh(g / gate_cap)
+    sg = torch.sigmoid(g)
+    tu = torch.tanh(u / up_cap)
+    cg = tg * gate_cap
+    cu = tu * up_cap
+    du = (da * (cg * sg) * (1.0 - tu * tu)).to(dt)
+    dg = (da * (cu * sg) * ((1.0 - tg * tg) + cg * (1.0 - sg))).to(dt)
+    return torch.cat([dg, du], dim=-1)
+
+
+if _HAS_TRITON:
+
+    @triton.jit
+    def _softcap_swiglu_fwd_2d_kernel(
+        GU,
+        ACT,
+        stride_gum,
+        stride_actm,
+        N,
+        I: tl.constexpr,
+        INV_GC: tl.constexpr,
+        GC: tl.constexpr,
+        INV_UC: tl.constexpr,
+        UC: tl.constexpr,
+        BM: tl.constexpr,
+        BI: tl.constexpr,
+        EVEN_I: tl.constexpr,
+        USE_LIBDEVICE: tl.constexpr,
+        RLOOP: tl.constexpr = 1,
+    ):
+        pid_m = tl.program_id(0)
+        pid_i = tl.program_id(1)
+        cols = pid_i * BI + tl.arange(0, BI)
+        if RLOOP == 1:
+            rows = pid_m * BM + tl.arange(0, BM)
+            mask_m = rows < N
+            mask = mask_m[:, None] if EVEN_I else (mask_m[:, None] & (cols[None, :] < I))
+            row_gu = GU + rows[:, None].to(tl.int64) * stride_gum + cols[None, :]
+            g = tl.load(row_gu, mask=mask, other=0.0).to(tl.float32)
+            u = tl.load(row_gu + I, mask=mask, other=0.0).to(tl.float32)
+            xg = g * INV_GC
+            xu = u * INV_UC
+            if USE_LIBDEVICE:
+                tg = libdevice.tanh(xg)
+                tu = libdevice.tanh(xu)
+            else:
+                eg = tl.exp(-2.0 * tl.abs(xg))
+                tg = tl.where(xg >= 0.0, 1.0, -1.0) * (1.0 - eg) / (1.0 + eg)
+                eu = tl.exp(-2.0 * tl.abs(xu))
+                tu = tl.where(xu >= 0.0, 1.0, -1.0) * (1.0 - eu) / (1.0 + eu)
+            sg = tl.sigmoid(g)
+            act = ((tg * GC) * sg * (tu * UC)).to(GU.dtype.element_ty)
+            tl.store(ACT + rows[:, None].to(tl.int64) * stride_actm + cols[None, :], act, mask=mask)
+        else:
+            base_m = pid_m * (BM * RLOOP)
+            for r in range(RLOOP):
+                rows = base_m + r * BM + tl.arange(0, BM)
+                mask_m = rows < N
+                mask = mask_m[:, None] if EVEN_I else (mask_m[:, None] & (cols[None, :] < I))
+                row_gu = GU + rows[:, None].to(tl.int64) * stride_gum + cols[None, :]
+                g = tl.load(row_gu, mask=mask, other=0.0).to(tl.float32)
+                u = tl.load(row_gu + I, mask=mask, other=0.0).to(tl.float32)
+                xg = g * INV_GC
+                xu = u * INV_UC
+                if USE_LIBDEVICE:
+                    tg = libdevice.tanh(xg)
+                    tu = libdevice.tanh(xu)
+                else:
+                    eg = tl.exp(-2.0 * tl.abs(xg))
+                    tg = tl.where(xg >= 0.0, 1.0, -1.0) * (1.0 - eg) / (1.0 + eg)
+                    eu = tl.exp(-2.0 * tl.abs(xu))
+                    tu = tl.where(xu >= 0.0, 1.0, -1.0) * (1.0 - eu) / (1.0 + eu)
+                sg = tl.sigmoid(g)
+                act = ((tg * GC) * sg * (tu * UC)).to(GU.dtype.element_ty)
+                tl.store(ACT + rows[:, None].to(tl.int64) * stride_actm + cols[None, :], act, mask=mask)
+
+    @triton.jit
+    def _softcap_swiglu_bwd_2d_kernel(
+        DACT,
+        GU,
+        DGU,
+        stride_dam,
+        stride_gum,
+        stride_dgum,
+        N,
+        I: tl.constexpr,
+        INV_GC: tl.constexpr,
+        GC: tl.constexpr,
+        INV_UC: tl.constexpr,
+        UC: tl.constexpr,
+        BM: tl.constexpr,
+        BI: tl.constexpr,
+        EVEN_I: tl.constexpr,
+        USE_LIBDEVICE: tl.constexpr,
+        RLOOP: tl.constexpr = 1,
+    ):
+        pid_m = tl.program_id(0)
+        pid_i = tl.program_id(1)
+        cols = pid_i * BI + tl.arange(0, BI)
+        if RLOOP == 1:
+            rows = pid_m * BM + tl.arange(0, BM)
+            mask_m = rows < N
+            mask = mask_m[:, None] if EVEN_I else (mask_m[:, None] & (cols[None, :] < I))
+            da = tl.load(
+                DACT + rows[:, None].to(tl.int64) * stride_dam + cols[None, :], mask=mask, other=0.0
+            ).to(tl.float32)
+            row_gu = GU + rows[:, None].to(tl.int64) * stride_gum + cols[None, :]
+            g = tl.load(row_gu, mask=mask, other=0.0).to(tl.float32)
+            u = tl.load(row_gu + I, mask=mask, other=0.0).to(tl.float32)
+            xg = g * INV_GC
+            xu = u * INV_UC
+            if USE_LIBDEVICE:
+                tg = libdevice.tanh(xg)
+                tu = libdevice.tanh(xu)
+            else:
+                eg = tl.exp(-2.0 * tl.abs(xg))
+                tg = tl.where(xg >= 0.0, 1.0, -1.0) * (1.0 - eg) / (1.0 + eg)
+                eu = tl.exp(-2.0 * tl.abs(xu))
+                tu = tl.where(xu >= 0.0, 1.0, -1.0) * (1.0 - eu) / (1.0 + eu)
+            sg = tl.sigmoid(g)
+            cg = tg * GC
+            cu = tu * UC
+            du = (da * (cg * sg) * (1.0 - tu * tu)).to(GU.dtype.element_ty)
+            dg = (da * (cu * sg) * ((1.0 - tg * tg) + cg * (1.0 - sg))).to(GU.dtype.element_ty)
+            row_dgu = DGU + rows[:, None].to(tl.int64) * stride_dgum + cols[None, :]
+            tl.store(row_dgu, dg, mask=mask)
+            tl.store(row_dgu + I, du, mask=mask)
+        else:
+            base_m = pid_m * (BM * RLOOP)
+            for r in range(RLOOP):
+                rows = base_m + r * BM + tl.arange(0, BM)
+                mask_m = rows < N
+                mask = mask_m[:, None] if EVEN_I else (mask_m[:, None] & (cols[None, :] < I))
+                da = tl.load(
+                    DACT + rows[:, None].to(tl.int64) * stride_dam + cols[None, :], mask=mask, other=0.0
+                ).to(tl.float32)
+                row_gu = GU + rows[:, None].to(tl.int64) * stride_gum + cols[None, :]
+                g = tl.load(row_gu, mask=mask, other=0.0).to(tl.float32)
+                u = tl.load(row_gu + I, mask=mask, other=0.0).to(tl.float32)
+                xg = g * INV_GC
+                xu = u * INV_UC
+                if USE_LIBDEVICE:
+                    tg = libdevice.tanh(xg)
+                    tu = libdevice.tanh(xu)
+                else:
+                    eg = tl.exp(-2.0 * tl.abs(xg))
+                    tg = tl.where(xg >= 0.0, 1.0, -1.0) * (1.0 - eg) / (1.0 + eg)
+                    eu = tl.exp(-2.0 * tl.abs(xu))
+                    tu = tl.where(xu >= 0.0, 1.0, -1.0) * (1.0 - eu) / (1.0 + eu)
+                sg = tl.sigmoid(g)
+                cg = tg * GC
+                cu = tu * UC
+                du = (da * (cg * sg) * (1.0 - tu * tu)).to(GU.dtype.element_ty)
+                dg = (da * (cu * sg) * ((1.0 - tg * tg) + cg * (1.0 - sg))).to(GU.dtype.element_ty)
+                row_dgu = DGU + rows[:, None].to(tl.int64) * stride_dgum + cols[None, :]
+                tl.store(row_dgu, dg, mask=mask)
+                tl.store(row_dgu + I, du, mask=mask)
+
+
+def _select_tile_2d(I: int) -> tuple[int, int, int]:
+    # 1024 elements/CTA (8 elements/thread at nw=4) -> 128-bit ld.global.v4.b32 & st.global.v4.b32,
+    # 37 regs (fwd) / 40 regs (bwd), 0 B spill across all 4 ladder shapes (576, 2688, 3328, 5696).
+    if I % 256 == 0:
+        return 4, 256, 4
+    if I % 128 == 0:
+        return 8, 128, 4
+    if I % 64 == 0:
+        return 16, 64, 4
+    return 8, 64, 4
+
+
+_FWD_CFG_CACHE: dict[tuple[int, int, torch.dtype, int], tuple[int, int, int, int]] = {}
+_BWD_CFG_CACHE: dict[tuple[int, int, torch.dtype, int], tuple[int, int, int, int]] = {}
+
+
+def _fwd_candidates_2d(I: int) -> list[tuple[int, int, int, int]]:
+    bm, bi, nw = _select_tile_2d(I)
+    return [(bm, bi, nw, 1), (bm * 2, bi, 8, 1), (bm, bi, nw, 4)]
+
+
+def _bwd_candidates_2d(I: int) -> list[tuple[int, int, int, int]]:
+    bm, bi, nw = _select_tile_2d(I)
+    return [(bm, bi, nw, 1), (bm * 2, bi, 8, 1)]
+
+
+def _pick_fwd_cfg(gu: torch.Tensor, act: torch.Tensor, gate_cap: float, up_cap: float) -> tuple[int, int, int, int]:
+    N, two_I = gu.shape
+    I = two_I // 2
+    bm0, bi0, nw0 = _select_tile_2d(I)
+    if not gu.is_cuda or TRITON_INTERPRET or N < 4096 or torch.cuda.is_current_stream_capturing():
+        return bm0, bi0, nw0, 1
+    key = (N, I, gu.dtype, int(gu.device.index or 0))
+    hit = _FWD_CFG_CACHE.get(key)
+    if hit is not None:
+        return hit
+    best_cfg = (bm0, bi0, nw0, 1)
+    best_ms = 1e30
+    ev0 = torch.cuda.Event(enable_timing=True)
+    ev1 = torch.cuda.Event(enable_timing=True)
+    for bm, bi, nw, rloop in _fwd_candidates_2d(I):
+        grid = (triton.cdiv(N, bm * rloop), triton.cdiv(I, bi))
+        for _ in range(2):
+            _softcap_swiglu_fwd_2d_kernel[grid](
+                gu, act, gu.stride(0), act.stride(0), N,
+                I=I, INV_GC=1.0 / float(gate_cap), GC=float(gate_cap),
+                INV_UC=1.0 / float(up_cap), UC=float(up_cap),
+                BM=bm, BI=bi, EVEN_I=(I % bi == 0), USE_LIBDEVICE=True, RLOOP=rloop, num_warps=nw,
+            )
+        ev0.record()
+        for _ in range(8):
+            _softcap_swiglu_fwd_2d_kernel[grid](
+                gu, act, gu.stride(0), act.stride(0), N,
+                I=I, INV_GC=1.0 / float(gate_cap), GC=float(gate_cap),
+                INV_UC=1.0 / float(up_cap), UC=float(up_cap),
+                BM=bm, BI=bi, EVEN_I=(I % bi == 0), USE_LIBDEVICE=True, RLOOP=rloop, num_warps=nw,
+            )
+        ev1.record()
+        ev1.synchronize()
+        ms = float(ev0.elapsed_time(ev1)) / 8.0
+        if ms < best_ms:
+            best_ms = ms
+            best_cfg = (bm, bi, nw, rloop)
+    _FWD_CFG_CACHE[key] = best_cfg
+    return best_cfg
+
+
+def _pick_bwd_cfg(
+    dact: torch.Tensor, gu: torch.Tensor, dgu: torch.Tensor, gate_cap: float, up_cap: float
+) -> tuple[int, int, int, int]:
+    N, I = dact.shape
+    bm0, bi0, nw0 = _select_tile_2d(I)
+    if not gu.is_cuda or TRITON_INTERPRET or N < 4096 or torch.cuda.is_current_stream_capturing():
+        return bm0, bi0, nw0, 1
+    key = (N, I, gu.dtype, int(gu.device.index or 0))
+    hit = _BWD_CFG_CACHE.get(key)
+    if hit is not None:
+        return hit
+    best_cfg = (bm0, bi0, nw0, 1)
+    best_ms = 1e30
+    ev0 = torch.cuda.Event(enable_timing=True)
+    ev1 = torch.cuda.Event(enable_timing=True)
+    for bm, bi, nw, rloop in _bwd_candidates_2d(I):
+        grid = (triton.cdiv(N, bm * rloop), triton.cdiv(I, bi))
+        for _ in range(2):
+            _softcap_swiglu_bwd_2d_kernel[grid](
+                dact, gu, dgu, dact.stride(0), gu.stride(0), dgu.stride(0), N,
+                I=I, INV_GC=1.0 / float(gate_cap), GC=float(gate_cap),
+                INV_UC=1.0 / float(up_cap), UC=float(up_cap),
+                BM=bm, BI=bi, EVEN_I=(I % bi == 0), USE_LIBDEVICE=True, RLOOP=rloop, num_warps=nw,
+            )
+        ev0.record()
+        for _ in range(8):
+            _softcap_swiglu_bwd_2d_kernel[grid](
+                dact, gu, dgu, dact.stride(0), gu.stride(0), dgu.stride(0), N,
+                I=I, INV_GC=1.0 / float(gate_cap), GC=float(gate_cap),
+                INV_UC=1.0 / float(up_cap), UC=float(up_cap),
+                BM=bm, BI=bi, EVEN_I=(I % bi == 0), USE_LIBDEVICE=True, RLOOP=rloop, num_warps=nw,
+            )
+        ev1.record()
+        ev1.synchronize()
+        ms = float(ev0.elapsed_time(ev1)) / 8.0
+        if ms < best_ms:
+            best_ms = ms
+            best_cfg = (bm, bi, nw, rloop)
+    _BWD_CFG_CACHE[key] = best_cfg
+    return best_cfg
+
+
+def softcap_swiglu_fwd(gu: torch.Tensor, gate_cap: float = 4.0, up_cap: float = 25.0) -> torch.Tensor:
+    """Compute ``act [N, I]`` from packed ``gu [N, 2*I]`` in exact FP32 internal math."""
+    N, two_I = gu.shape
+    I = two_I // 2
+    if N == 0 or I == 0:
+        return torch.empty((N, I), dtype=gu.dtype, device=gu.device)
+    use_triton = _HAS_TRITON and (gu.is_cuda or TRITON_INTERPRET)
+    if not use_triton:
+        return _ref_softcap_swiglu_fwd(gu, gate_cap, up_cap)
+    act = torch.empty((N, I), dtype=gu.dtype, device=gu.device)
+    bm, bi, nw, rloop = _pick_fwd_cfg(gu, act, gate_cap, up_cap)
+    grid = (triton.cdiv(N, bm * rloop), triton.cdiv(I, bi))
+    _softcap_swiglu_fwd_2d_kernel[grid](
+        gu,
+        act,
+        gu.stride(0),
+        act.stride(0),
+        N,
+        I=I,
+        INV_GC=1.0 / float(gate_cap),
+        GC=float(gate_cap),
+        INV_UC=1.0 / float(up_cap),
+        UC=float(up_cap),
+        BM=bm,
+        BI=bi,
+        EVEN_I=(I % bi == 0),
+        USE_LIBDEVICE=(gu.is_cuda and not TRITON_INTERPRET),
+        RLOOP=rloop,
+        num_warps=nw,
+    )
+    return act
+
+
+def softcap_swiglu_bwd(
+    dact: torch.Tensor, gu: torch.Tensor, gate_cap: float = 4.0, up_cap: float = 25.0
+) -> torch.Tensor:
+    """Compute packed ``d_gu = [dg, du] [N, 2*I]`` from ``dact [N, I]`` and ``gu [N, 2*I]``."""
+    N, I = dact.shape
+    if N == 0 or I == 0:
+        return torch.empty((N, 2 * I), dtype=gu.dtype, device=gu.device)
+    use_triton = _HAS_TRITON and (gu.is_cuda or TRITON_INTERPRET)
+    if not use_triton:
+        return _ref_softcap_swiglu_bwd(dact, gu, gate_cap, up_cap)
+    dgu = torch.empty((N, 2 * I), dtype=gu.dtype, device=gu.device)
+    bm, bi, nw, rloop = _pick_bwd_cfg(dact, gu, dgu, gate_cap, up_cap)
+    grid = (triton.cdiv(N, bm * rloop), triton.cdiv(I, bi))
+    _softcap_swiglu_bwd_2d_kernel[grid](
+        dact,
+        gu,
+        dgu,
+        dact.stride(0),
+        gu.stride(0),
+        dgu.stride(0),
+        N,
+        I=I,
+        INV_GC=1.0 / float(gate_cap),
+        GC=float(gate_cap),
+        INV_UC=1.0 / float(up_cap),
+        UC=float(up_cap),
+        BM=bm,
+        BI=bi,
+        EVEN_I=(I % bi == 0),
+        USE_LIBDEVICE=(gu.is_cuda and not TRITON_INTERPRET),
+        RLOOP=rloop,
+        num_warps=nw,
+    )
+    return dgu
+
+
+# ==============================================================================
+# 4. torch.library Custom Op (compile_blocks & torch.inference_mode Safe)
+# ==============================================================================
+@torch.library.custom_op("sr41::mlp_core", mutates_args=())
+def _mlp_core_op(
+    h_2d: torch.Tensor,
+    wg: torch.Tensor,
+    wu: torch.Tensor,
+    wd: torch.Tensor,
+    gate_cap: float,
+    up_cap: float,
+    need_saved: bool,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    dt = h_2d.dtype
+    N, D = h_2d.shape
+    I = wg.shape[0]
+    if N == 0:
+        empty_out = torch.empty((0, D), dtype=dt, device=h_2d.device)
+        empty_gu = torch.empty((0, 2 * I if need_saved else 0), dtype=dt, device=h_2d.device)
+        empty_act = torch.empty((0, I if need_saved else 0), dtype=dt, device=h_2d.device)
+        return empty_out, empty_gu, empty_act
+
+    w_gu_dt, wd_dt = _get_packed_weights(wg, wu, wd, dt)
+
+    if _FWD_BACKEND is not None and ((h_2d.is_cuda and dt == torch.bfloat16) or _TEST_EXT_ON_CPU):
+        if _FWD_HAS_SAVE_GU_KW:
+            if _FWD_HAS_W_GU_KW:
+                act, gu = _FWD_BACKEND(
+                    h_2d, w_gu_dt[:I], w_gu_dt[I:], gate_cap, up_cap, save_gu=need_saved, w_gu_bf16=w_gu_dt
+                )
+            else:
+                act, gu = _FWD_BACKEND(h_2d, w_gu_dt[:I], w_gu_dt[I:], gate_cap, up_cap, save_gu=need_saved)
+        else:
+            act, gu = _FWD_BACKEND(h_2d, w_gu_dt[:I], w_gu_dt[I:], gate_cap, up_cap, need_saved)
+        if gu is None or not need_saved:
+            gu = torch.empty((0, 0), dtype=dt, device=h_2d.device)
+    else:
+        gu_full = torch.mm(h_2d, w_gu_dt.t())
+        act = softcap_swiglu_fwd(gu_full, gate_cap, up_cap)
+        gu = gu_full if need_saved else torch.empty((0, 0), dtype=dt, device=h_2d.device)
+
+    out = torch.mm(act, wd_dt.t())
+    saved_act = act if need_saved else torch.empty((0, 0), dtype=dt, device=h_2d.device)
+    return out, gu, saved_act
+
+
+@_mlp_core_op.register_fake
+def _(
+    h_2d: torch.Tensor,
+    wg: torch.Tensor,
+    wu: torch.Tensor,
+    wd: torch.Tensor,
+    gate_cap: float,
+    up_cap: float,
+    need_saved: bool,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    dt = h_2d.dtype
+    N, D = h_2d.shape
+    I = wg.shape[0]
+    out = h_2d.new_empty((N, D))
+    gu = h_2d.new_empty((N, 2 * I)) if need_saved else h_2d.new_empty((0, 0), dtype=dt)
+    act = h_2d.new_empty((N, I)) if need_saved else h_2d.new_empty((0, 0), dtype=dt)
+    return out, gu, act
+
+
+def _mlp_core_setup_context(ctx, inputs, output):
+    h_2d, wg, wu, wd, gate_cap, up_cap, _need_saved = inputs
+    _out, gu, act = output
+    ctx.gate_cap = float(gate_cap)
+    ctx.up_cap = float(up_cap)
+    ctx.wg_dtype = wg.dtype
+    ctx.wu_dtype = wu.dtype
+    ctx.wd_dtype = wd.dtype
+    ctx.save_for_backward(h_2d, wg, wu, wd, gu, act)
+
+
+@torch.library.custom_op("sr41::mlp_core_bwd", mutates_args=())
+def _mlp_core_bwd_op(
+    dout_2d: torch.Tensor,
+    h_2d: torch.Tensor,
+    wg: torch.Tensor,
+    wu: torch.Tensor,
+    wd: torch.Tensor,
+    gu: torch.Tensor,
+    act: torch.Tensor,
+    gate_cap: float,
+    up_cap: float,
+    need_dh: bool,
+    need_dwg: bool,
+    need_dwu: bool,
+    need_dwd: bool,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    dt = h_2d.dtype
+    N, D = h_2d.shape
+    I = wg.shape[0]
+    out_gu_dtype = wg.dtype if wg.dtype == wu.dtype else torch.float32
+    dout_c = dout_2d.contiguous()
+
+    if N == 0:
+        return (
+            torch.zeros_like(h_2d) if need_dh else torch.empty_like(h_2d),
+            torch.zeros((2 * I, D), dtype=out_gu_dtype, device=wg.device)
+            if (need_dwg or need_dwu)
+            else torch.empty((2 * I, D), dtype=out_gu_dtype, device=wg.device),
+            torch.zeros_like(wd) if need_dwd else torch.empty_like(wd),
+        )
+
+    w_gu_dt, wd_dt = _get_packed_weights(wg, wu, wd, dt)
+
+    need_gu_grad = need_dh or need_dwg or need_dwu
+    if need_gu_grad:
+        use_ext_bwd = _BWD_BACKEND is not None and ((dout_c.is_cuda and dt == torch.bfloat16) or _TEST_EXT_ON_CPU)
+        if (
+            use_ext_bwd
+            and dout_c.is_cuda
+            and _BWD_MOD_BWD_IMPL is not None
+            and _BWD_MOD_BWD_IMPL.get((D, I, True)) == "cublas_inductor"
+        ):
+            use_ext_bwd = False
+        if use_ext_bwd:
+            d_gu = _BWD_BACKEND(dout_c, wd_dt, gu, gate_cap, up_cap)
+        else:
+            dact = torch.mm(dout_c, wd_dt)
+            d_gu = softcap_swiglu_bwd(dact, gu, gate_cap, up_cap)
+    else:
+        d_gu = None
+
+    dh = torch.mm(d_gu, w_gu_dt) if need_dh else torch.empty_like(h_2d)
+
+    if _WGRAD_BACKEND is not None and ((dout_c.is_cuda and dt == torch.bfloat16) or _TEST_EXT_ON_CPU):
+        need_w_gu = need_dwg or need_dwu
+        if need_w_gu or need_dwd:
+            act_in = act if need_dwd else None
+            dgu_in = d_gu if need_w_gu else None
+            h_in = h_2d if need_w_gu else None
+            if _WGRAD_BACKEND_NARGS >= 6:
+                dwg_b, dwu_b, dwd_b = _WGRAD_BACKEND(dout_c, act_in, dgu_in, h_in, out_gu_dtype, wd.dtype)
+            else:
+                dwg_b, dwu_b, dwd_b = _WGRAD_BACKEND(dout_c, act_in, dgu_in, h_in)
+            if need_w_gu and dwg_b is not None and dwu_b is not None:
+                if (
+                    dwg_b.dtype == out_gu_dtype
+                    and dwu_b.dtype == out_gu_dtype
+                    and dwg_b.is_contiguous()
+                    and dwu_b.is_contiguous()
+                    and dwg_b.untyped_storage().data_ptr() == dwu_b.untyped_storage().data_ptr()
+                    and dwu_b.storage_offset() == dwg_b.storage_offset() + I * D
+                ):
+                    dw_gu_out = torch.as_strided(dwg_b, (2 * I, D), (D, 1))
+                else:
+                    dw_gu_out = torch.cat([dwg_b.to(out_gu_dtype), dwu_b.to(out_gu_dtype)], dim=0)
+            else:
+                dw_gu_out = torch.empty((2 * I, D), dtype=out_gu_dtype, device=wg.device)
+            if need_dwd and dwd_b is not None:
+                dwd_out = dwd_b.to(wd.dtype) if dwd_b.dtype != wd.dtype else dwd_b
+            else:
+                dwd_out = torch.empty_like(wd)
+            return dh, dw_gu_out, dwd_out
+
+    if need_dwg or need_dwu:
+        dw_gu_raw = torch.mm(d_gu.t(), h_2d)
+        dw_gu_out = dw_gu_raw.to(out_gu_dtype) if dw_gu_raw.dtype != out_gu_dtype else dw_gu_raw
+    else:
+        dw_gu_out = torch.empty((2 * I, D), dtype=out_gu_dtype, device=wg.device)
+
+    if need_dwd:
+        dwd_raw = torch.mm(dout_c.t(), act)
+        dwd_out = dwd_raw.to(wd.dtype) if dwd_raw.dtype != wd.dtype else dwd_raw
+    else:
+        dwd_out = torch.empty_like(wd)
+
+    return dh, dw_gu_out, dwd_out
+
+
+@_mlp_core_bwd_op.register_fake
+def _(
+    dout_2d: torch.Tensor,
+    h_2d: torch.Tensor,
+    wg: torch.Tensor,
+    wu: torch.Tensor,
+    wd: torch.Tensor,
+    gu: torch.Tensor,
+    act: torch.Tensor,
+    gate_cap: float,
+    up_cap: float,
+    need_dh: bool,
+    need_dwg: bool,
+    need_dwu: bool,
+    need_dwd: bool,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    I, D = wg.shape
+    out_gu_dtype = wg.dtype if wg.dtype == wu.dtype else torch.float32
+    return (
+        torch.empty_like(h_2d),
+        wg.new_empty((2 * I, D), dtype=out_gu_dtype),
+        torch.empty_like(wd),
+    )
+
+
+def _mlp_core_backward(ctx, dout_2d: torch.Tensor, _d_gu_unused: torch.Tensor, _d_act_unused: torch.Tensor):
+    h_2d, wg, wu, wd, gu, act = ctx.saved_tensors
+    I = wg.shape[0]
+    need_dh = bool(ctx.needs_input_grad[0])
+    need_dwg = bool(ctx.needs_input_grad[1])
+    need_dwu = bool(ctx.needs_input_grad[2])
+    need_dwd = bool(ctx.needs_input_grad[3])
+
+    dh_raw, dw_gu_raw, dwd_raw = _mlp_core_bwd_op(
+        dout_2d,
+        h_2d,
+        wg,
+        wu,
+        wd,
+        gu,
+        act,
+        float(ctx.gate_cap),
+        float(ctx.up_cap),
+        need_dh,
+        need_dwg,
+        need_dwu,
+        need_dwd,
+    )
+    dh = dh_raw if need_dh else None
+    dwg = None
+    if need_dwg:
+        dwg_s = dw_gu_raw[:I]
+        dwg = dwg_s.to(ctx.wg_dtype) if dwg_s.dtype != ctx.wg_dtype else dwg_s
+    dwu = None
+    if need_dwu:
+        dwu_s = dw_gu_raw[I:]
+        dwu = dwu_s.to(ctx.wu_dtype) if dwu_s.dtype != ctx.wu_dtype else dwu_s
+    dwd = None
+    if need_dwd:
+        dwd = dwd_raw.to(ctx.wd_dtype) if dwd_raw.dtype != ctx.wd_dtype else dwd_raw
+    return dh, dwg, dwu, dwd, None, None, None
+
+
+_mlp_core_op.register_autograd(_mlp_core_backward, setup_context=_mlp_core_setup_context)
+
+
+def mlp_core(
+    h: torch.Tensor,
+    wg: torch.Tensor,
+    wu: torch.Tensor,
+    wd: torch.Tensor,
+    gate_cap: float = 4.0,
+    up_cap: float = 25.0,
+) -> torch.Tensor:
+    """Drop-in exact replacement for the Inkling 2 Mini gated-softcap MLP projections."""
+    orig_shape = h.shape
+    D = orig_shape[-1]
+    h_2d = h.contiguous().view(-1, D)
+    need_saved = torch.is_grad_enabled() and (
+        h_2d.requires_grad or wg.requires_grad or wu.requires_grad or wd.requires_grad
+    )
+    out_2d, _gu, _act = _mlp_core_op(h_2d, wg, wu, wd, float(gate_cap), float(up_cap), bool(need_saved))
+    return out_2d.view(orig_shape)
