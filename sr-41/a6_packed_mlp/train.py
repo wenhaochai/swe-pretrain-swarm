@@ -240,6 +240,13 @@ class InklingLoader:
 
     def stop(self):
         self._stop.set()
+        while True:
+            try:
+                self.q.get_nowait()
+            except queue.Empty:
+                break
+        if self._thr.is_alive():
+            self._thr.join(timeout=5.0)
 
 
 class _MTPHorizonHead(torch.nn.Module):
@@ -368,20 +375,28 @@ def save_submission_checkpoint(
 ):
     """Exports Spec 8.2 checkpoint (`model.pt` with folded DualSurface + `config.json`) into `out_dir`."""
     folded_sd = opt.export_folded_eval_state_dict(use_ema_slow=False)
+    save_err = [None]
     if rank == 0:
-        assert folded_sd is not None
-        os.makedirs(out_dir, exist_ok=True)
-        tmp_pt = os.path.join(out_dir, "model.pt.tmp")
-        torch.save(folded_sd, tmp_pt)
-        os.replace(tmp_pt, os.path.join(out_dir, "model.pt"))
+        try:
+            assert folded_sd is not None
+            os.makedirs(out_dir, exist_ok=True)
+            tmp_pt = os.path.join(out_dir, "model.pt.tmp")
+            torch.save(folded_sd, tmp_pt)
+            os.replace(tmp_pt, os.path.join(out_dir, "model.pt"))
 
-        cfg_export = dict(mcfg)
-        cfg_export["checkpoint_loop"] = False
-        cfg_export["seq_len"] = max(32768, int(mcfg["seq_len"]))
-        tmp_cfg = os.path.join(out_dir, "config.json.tmp")
-        with open(tmp_cfg, "w", encoding="utf-8") as f:
-            json.dump({"model": cfg_export, "meta": meta_dict}, f, indent=2)
-        os.replace(tmp_cfg, os.path.join(out_dir, "config.json"))
+            cfg_export = dict(mcfg)
+            cfg_export["checkpoint_loop"] = False
+            cfg_export["seq_len"] = max(32768, int(mcfg["seq_len"]))
+            tmp_cfg = os.path.join(out_dir, "config.json.tmp")
+            with open(tmp_cfg, "w", encoding="utf-8") as f:
+                json.dump({"model": cfg_export, "meta": meta_dict}, f, indent=2)
+            os.replace(tmp_cfg, os.path.join(out_dir, "config.json"))
+        except BaseException:
+            save_err[0] = traceback.format_exc()
+    if world > 1:
+        dist.broadcast_object_list(save_err, src=0)
+    if save_err[0] is not None:
+        raise RuntimeError(f"save_submission_checkpoint failed on rank 0:\n{save_err[0]}")
     if world > 1:
         dist.barrier()
 
@@ -491,6 +506,28 @@ def main():
                 torch.cuda.reset_peak_memory_stats(device)
             else:
                 inkling_static_sconv.BWD_IMPL.clear()
+            sr40_mod = getattr(M, "_SR40_BWD", None)
+            if sr40_mod is not None and hasattr(sr40_mod, "select_bwd_impl"):
+                bwd40_obj = [None, [], None]
+                if rank == 0:
+                    try:
+                        ch40, ln40 = sr40_mod.select_bwd_impl(
+                            device, [(N_micro, int(args.hidden), int(args.inter))], packed_modes=(True,), iters=20
+                        )
+                        bwd40_obj = [ch40, ln40, None]
+                    except BaseException:
+                        bwd40_obj = [None, [], traceback.format_exc()]
+                if world > 1:
+                    dist.broadcast_object_list(bwd40_obj, src=0)
+                if bwd40_obj[2] is not None:
+                    raise RuntimeError(f"sr40 select_bwd_impl failed on rank 0:\n{bwd40_obj[2]}")
+                sr40_mod.BWD_IMPL.clear()
+                sr40_mod.BWD_IMPL.update(bwd40_obj[0])
+                if rank == 0:
+                    for line in bwd40_obj[1]:
+                        print(line, flush=True)
+                torch.cuda.empty_cache()
+                torch.cuda.reset_peak_memory_stats(device)
         if os.environ.get("NANOTB_SMOKE") == "1" and device.type == "cuda":
             smoke_err = [None]
             if rank == 0:
@@ -807,9 +844,6 @@ def main():
             and (not is_preflight)
         )
 
-        init_sd = None
-        init_mtp_sd = None
-
         def _seed_rank_rng():
             torch.manual_seed(133700 + args.seed * 100 + rank)
             np.random.seed(133700 + args.seed * 100 + rank)
@@ -820,8 +854,10 @@ def main():
             nonlocal mtp_opt
             if device.type == "cuda":
                 torch.cuda.synchronize(device)
-            model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
-            mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
+            model.init_weights(args.seed)
+            LEX.zero_non_owner_(model.embed.weight.data, surf_rows_all)
+            LEX.zero_non_owner_(model.lm_head.weight.data, surf_rows_all)
+            mtp_mod.init_weights(args.seed)
             mtp_opt = _make_mtp_opt()
             mtp_flat_buf.zero_()
             for fv, p in zip(mtp_flat_views, mtp_params):
@@ -835,11 +871,9 @@ def main():
             if world > 1:
                 dist.barrier()
 
-        # Untimed Triton/Inductor compile warmup (`lr=0`), restoring exact initial weights before `clock.init()`
+        # Untimed Triton/Inductor compile warmup (`lr=0`), restoring exact initial weights in-place (zero host RAM)
         t_comp0 = time.perf_counter()
         if (args.compile or run_a6_bench) and (device.type == "cuda" or (run_a6_bench and force_cpu_bench)):
-            init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-            init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
             warm_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=(device.type == "cuda"))
             b_ids, b_cats = warm_loader.next(device)
             warm_loader.stop()
@@ -851,12 +885,13 @@ def main():
             M.set_a6_mlp_enabled(True)
             run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
             _reset_exact_from_init()
-            if not run_a6_bench:
-                del init_sd, init_mtp_sd
-                init_sd = init_mtp_sd = None
         else:
             _seed_rank_rng()
         compile_s = round(time.perf_counter() - t_comp0, 2)
+        if rank == 0:
+            sr39_mod = getattr(M, "_SR39_FWD", None)
+            for rep_ln in getattr(sr39_mod, "_FWD_REPORT", ()):
+                print(rep_ln, flush=True)
 
         clock.init(args.out)
         raw_budget_s = float(clock.budget_seconds())
@@ -983,14 +1018,11 @@ def main():
                 capture_resume: bool,
                 free_init: bool = False,
             ) -> tuple[list[float], list[float], list[float]]:
-                nonlocal init_sd, init_mtp_sd, loader, resume_snap, step
+                nonlocal loader, resume_snap, step
                 _reset_exact_from_init()
-                if free_init:
-                    del init_sd, init_mtp_sd
-                    init_sd = init_mtp_sd = None
-                    if device.type == "cuda":
-                        torch.cuda.empty_cache()
-                        torch.cuda.reset_peak_memory_stats(device)
+                if free_init and device.type == "cuda":
+                    torch.cuda.empty_cache()
+                    torch.cuda.reset_peak_memory_stats(device)
                 M.set_a6_mlp_enabled(use_a6)
                 model.mark_weights_dirty()
                 loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=(device.type == "cuda"))
@@ -1008,13 +1040,20 @@ def main():
                     if capture_resume and resume_s > 0 and s_i == resume_s:
                         rsd_c = _deep_cpu_clone(opt.rank_state_dict())
                         shared_pt = os.path.join(tmp_store_dir or args.out, f"_a6_resume_shared_s{resume_s}.pt")
+                        snap_err = [None]
                         if world > 1 and rank == 0:
-                            sh_keys = (
-                                "w_act_tot", "head_act_pad", "adam_state",
-                                "swa_adam", "swa_late_adam", "ema_fast_adam", "ema_slow_adam",
-                            )
-                            torch.save({k: rsd_c.get(k) for k in sh_keys}, shared_pt)
+                            try:
+                                sh_keys = (
+                                    "w_act_tot", "head_act_pad", "adam_state",
+                                    "swa_adam", "swa_late_adam", "ema_fast_adam", "ema_slow_adam",
+                                )
+                                torch.save({k: rsd_c.get(k) for k in sh_keys}, shared_pt)
+                            except BaseException:
+                                snap_err[0] = traceback.format_exc()
                         if world > 1:
+                            dist.broadcast_object_list(snap_err, src=0)
+                            if snap_err[0] is not None:
+                                raise RuntimeError(f"resume_snap save failed on rank 0:\n{snap_err[0]}")
                             dist.barrier()
                         resume_snap = {
                             "step": resume_s,

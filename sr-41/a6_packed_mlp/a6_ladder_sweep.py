@@ -97,6 +97,30 @@ def _run_one_shape(
         inkling_static_sconv.BWD_IMPL.clear()
         inkling_static_sconv.BWD_IMPL.update(obj[0])
 
+    sr40_mod = getattr(M, "_SR40_BWD", None)
+    if device.type == "cuda" and sr40_mod is not None and hasattr(sr40_mod, "select_bwd_impl"):
+        bwd40_obj = [None, [], None]
+        if rank == 0:
+            try:
+                ch40, ln40 = sr40_mod.select_bwd_impl(
+                    device,
+                    [(N_micro, int(shape_cfg["hidden"]), int(shape_cfg["inter"]))],
+                    packed_modes=(True,),
+                    iters=20,
+                )
+                bwd40_obj = [ch40, ln40, None]
+            except BaseException as exc:
+                bwd40_obj = [None, [], repr(exc)]
+        if world > 1:
+            dist.broadcast_object_list(bwd40_obj, src=0)
+        if bwd40_obj[2] is not None:
+            raise RuntimeError(f"sr40 select_bwd_impl failed on {shape_name}: {bwd40_obj[2]}")
+        sr40_mod.BWD_IMPL.clear()
+        sr40_mod.BWD_IMPL.update(bwd40_obj[0])
+        if rank == 0:
+            for line in bwd40_obj[1]:
+                print(line, flush=True)
+
     total_steps = max(1, stream.n // B)
     sh_args = argparse.Namespace(
         layers=int(shape_cfg["layers"]),
@@ -359,9 +383,6 @@ def _run_one_shape(
                 mtp_opt.step()
         return loss_step
 
-    init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-    init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
-
     def _seed_rng():
         torch.manual_seed(133700 + seed * 100 + rank)
         np.random.seed(133700 + seed * 100 + rank)
@@ -372,8 +393,10 @@ def _run_one_shape(
         nonlocal mtp_opt
         if device.type == "cuda":
             torch.cuda.synchronize(device)
-        model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
-        mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
+        model.init_weights(seed)
+        LEX.zero_non_owner_(model.embed.weight.data, surf_rows_all)
+        LEX.zero_non_owner_(model.lm_head.weight.data, surf_rows_all)
+        mtp_mod.init_weights(seed)
         mtp_opt = _make_mtp_opt()
         mtp_flat_buf.zero_()
         for fv, p in zip(mtp_flat_views, mtp_params):
@@ -431,7 +454,6 @@ def _run_one_shape(
     ldr.stop()
 
     _reset_init()
-    del init_sd, init_mtp_sd
     if device.type == "cuda":
         torch.cuda.empty_cache()
         torch.cuda.reset_peak_memory_stats(device)
