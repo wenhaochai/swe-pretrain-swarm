@@ -1,10 +1,10 @@
 # HANDOFF — `sr-08` (`[KERNEL][A1]` Part C: Band Attention Forward `HD == 64` + `300M` `GQA=3` + `inference_mode`)
 
-## Active Assignment & Merge Contract (`#81b7c09`, Rules 13, 16, 17)
+## Active Assignment & Merge Contract (`#81b7c09`, Rules 13, 16, 17, Host Porting `#8ed854e #32` item 5 & `#aad67c1 #37/#38`)
 - **Area `A1`** (`band attention, head_dim 64`: `sr-45` lead after Rule 16/17, `sr-08`; `sr-72` moved to `[EPOCH]` `#2153d44`):
-  - **Part A (`dq`, `sr72_attn_dq64.py` / `sr72_attn_dqws.py`)**: combined `A1` `Job 28` **`1.0482x / 1.0315x / 1.0430x`** across `130M / 300M / 520M` (`192.44 vs 201.72`, `328.99 vs 339.35`, `1772.87 vs 1849.14 ms/step`, `st=0/200`, `dev_bpb=0.8120`) on `sr-72/dq-ws-tma@4e6a795c` (`#81b7c09 #34`, which used `sr-08` `v6` `sr08_attn_fwd64.py`).
-  - **Part B (`sr-45`, lead)**: `op == "dkv"` (`sr45_attn_dkv64.py`, `Gen-7` in `Job 8` smoke on `sr-45/a1-dkv64@972e8abb3` / `sr-45/a1-dkv64-gen7-merge`).
-  - **Part C (`sr-08`, owned)**: `op == "fwd"` (`sr08_attn_fwd64.py`) + `300M` (`GQA=3`) + `torch.inference_mode()` zero-LSE scoring path (`_band_fwd_a1` in `inkling_attn_fused.py`, leaving `dq`, `dkv`, and `v3` fallback untouched; clean zero-bench drop-in at `sr-08/a1-fwd64-v12-merge`).
+  - **Part A (`dq`, `sr72_attn_dq64.py` / `sr72_attn_dqws.py`)**: combined `A1` `Job 28` **`1.0482x / 1.0315x / 1.0430x`** across `130M / 300M / 520M` (`192.44 vs 201.72`, `328.99 vs 339.35`, `1772.87 vs 1849.14 ms/step`, `st=0/200`, `dev_bpb=0.8120`) on `sr-72/dq-ws-tma@4e6a795c` (`#81b7c09 #34`).
+  - **Part B (`sr-45`, lead)**: `op == "dkv"` (`sr45_attn_dkv64.py`, `Gen-7` `8xH100` `Job 8` PASS: **`0.76 / 1.45 / 0.77 ms`**, **`1.74x / 1.24x / 1.81x`** vs `gl2`; Unified `A1 v3` at `origin/sr-45/a1-unified`).
+  - **Part C (`sr-08`, owned)**: `op == "fwd"` (`sr08_attn_fwd64.py`) + `300M` (`GQA=3`) + `torch.inference_mode()` zero-LSE scoring path (`_band_fwd_a1` in `inkling_attn_fused.py`, leaving `dq`, `dkv`, and `v3` fallback untouched; clean zero-bench 0-edit drop-in for both `/workspace/ref_g1` and `origin/sr-45/a1-unified` at `sr-08/a1-fwd64-v13-merge`).
 - **Base**: `/workspace/ref_g1` (`sr-72/gl3-attn-1h@4df24c38c`, `/opt/start/mainline/v1_130m` + `sr72_attn_gl2.py`).
 
 ## Verified H100 Result (`Job 13`, `a1_fwd64_v6@e00ae757c`)
@@ -13,27 +13,27 @@
   - `130M` (`N=65536, H=8/2`): **`sr08_2cta_hp2_xpipe = 0.863 ms`** (`sr08_w4_3cta_e2 = 0.878 ms`) vs **`gl2 = 1.20 ms` (`1.38x` op speedup)** and `v3 = 3.84 ms` (`out = 8.8e-5/2.3e-3`, `lse = 7.5e-8/2.4e-7`).
   - End-to-end `130M` step time from `fwd` alone: **`197.84 ms` vs `201.59 ms` (`1.0190x`, `-3.75 ms/step`, `dloss_step1 = 5.72e-5`)**.
 
-## Wave-12 (`v12`) Single-`P128_DESC` 6-Stage WS `cpipe` + 2-CTA `P128` `cpipe` + 3-CTA `cpipe` (`sr-08/a1-fwd64-v12` & `sr-08/a1-fwd64-all3-ab-v12`)
-- **Smoke archive**: `/workspace/a1_fwd64_v12.tar.gz` (`sha256=d9a312fc2ee6c4591ccfcd017dc2788f7cc4280568e9ab4a8860f011afa0c3b4`, `148,587 B` / `145 KiB`, `"smoke": true`, `"test_time_adaptation": false`).
-- **200-step All-3-Shape (`130M` + `300M` + `520M`) 4-Arm ABBA archive**: `/workspace/a1_fwd64_all3_ab_v12.tar.gz` (`sha256=411dad9d80c0e45267de6e191a94246b3fba81bf1c5d93fbe4933c4444231819`, `151,775 B` / `148 KiB`, `"test_time_adaptation": false`).
-- **Clean zero-bench Unified `A1` merge dir**: `sr-08/a1-fwd64-v12-merge` (pure `/workspace/ref_g1` + `sr08_attn_fwd64.py` + `inkling_attn_fused.py`, 1-file drop-in compatible with `sr-72/dq-ws-tma` and `sr-45/a1-dkv64-gen7-merge`).
-- **Strict Zero-Regression Superset of `v11` (`24a6644a2`)**:
-  1. **`_p64_sub(pb_slot, OFF)` Unaligned SMEM Reinterpret + Single `P128_DESC` TMA Load**:
-     - `pb_slot.slice(OFF, 16, dim=0)._reinterpret(gl.bfloat16, [64, 16], p_lay).permute([1, 0])` extracts any `16`-row-aligned `[64, 16]` WGMMA descriptor (`OFF in {16, 32, 48, 64}`) from a single `[128, 16]` `p128_smem` slot (`4,096 B`), collapsing `5` `PB` 2D TMA loads (`8,704 B`) into **`1` `P128_DESC` 2D TMA load (`4,096 B`)** (`-52.9%` PB TMA bytes, `-80%` PB TMA ops).
-  2. **`sr08_ws_gqa_bm64_tma_p128_nst6_cpipe` (`_ws_fwd_gqa_bm64_tma_p128_cpipe`, universal `GQA in {4, 3}`)**:
-     - `2 Consumer WGs + 1 TMA Producer WG = 384 threads` (`worker_num_warps=[4, 4]`, `worker_num_regs=[240, 240]`), `1 CTA/SM`, **`NST = 6` (`384` KV tokens in flight!)** in **`218.10 / 227.00 KiB` SMEM** (smaller SMEM than `v11` `NST=5`'s `220.59 KiB`!), `reg = 168`, `STL=0, LDL=0, races=0`, `TMA2D = 3` (down from `7`, `-57.1%` TMA ops/step), `KVP_BYTES = 20,480 B`, `BAR.SYNC = 73`.
-  3. **`sr08_2cta_gqa_bm32_tma_p128_cpipe` (`_fwd_2cta_gqa_bm32_p128_nst3_cpipe`, universal `GQA in {4, 3}`)**:
-     - **`2 CTAs/SM`** (`101.14 / 113.00 KiB` SMEM, `255 / 255` regs -> `65,280 <= 65,536` regs/SM, `STL=0, LDL=0, races=0`), `BM_TOK = 32`, `NST = 3`, `TMA2D = 12` (down from `20`, `-40%` TMA ops/step), `KVP_BYTES = 20,480 B`, `BAR.SYNC = 50` (down from `57`).
-  4. **`sr08_3cta_gqa_bm16_tma_lag80_cpipe` (`_fwd_3cta_gqa_bm16_lag80_cpipe`, `maxnreg=168`, universal `GQA in {4, 3}`)**:
-     - **`3 CTAs/SM` (`12` resident warps = `384` threads/SM)** (`70.14 / 75.00 KiB` SMEM, `168 / 168` regs -> `64,512 <= 65,536` regs/SM, `STL=0, LDL=0, races=0`), `BM_TOK = 16`, `NST = 2`, continuous Tensor-Core `cpipe` overlap (`BAR.SYNC = 34`) for high-CTA-concurrency regimes (especially `300M` `GQA=3` `KV=4` where `BM=16` yields `16,384` CTAs vs `4,096` at `BM=64`).
-  5. **Apples-to-Apples `rev_fn + _prep_pb_rev_bf16(p)` Verification & Timing in `a1_fwd64_bench.py` + Pruned Active Autotune Set (`bench_all=False`)**:
-     - Verifies bitwise `torch.equal` on `(o, l)` and `nolse` `o` (under `torch.inference_mode()` and 5-replay CUDAGraph capture/replay) and benchmarks `rev_fn` from FP32 `p` identically to `gl2`, `v3`, and `band_fwd_a1`.
+## Wave-13 (`v13`) 100%-Zero-Spill Persistent Serpentine WS Full-SS + 2D WS `P128` `NST=6` `xpipe` + 2-CTA `BM=32` `P128` `xpipe` + 3-CTA `BM=16` `lag80` `xpipe` (`sr-08/a1-fwd64-v13` & `sr-08/a1-fwd64-all3-ab-v13`)
+- **Smoke archive**: `/workspace/a1_fwd64_v13.tar.gz` (`sha256=eb10dcb41616407411913a9f4d30fe82261fa5d156fe8404eeeb668df595b9b0`, `files_sha256=314f0488ffce736a7f1bdd99b1387ee8905ff05d6b9864b76c1652e7fd0ac738`, `156,047 B` / `152 KiB`, `"smoke": true`, `"test_time_adaptation": false`).
+- **200-step All-3-Shape (`130M` + `300M` + `520M`) 4-Arm ABBA archive**: `/workspace/a1_fwd64_all3_ab_v13.tar.gz` (`sha256=852d250cb3adf8866b70534afde1b9e20dfe68be10665be9114d814c6230f3fd`, `files_sha256=e34b78ae0514f164b721a4aa8f3e46ce1472d450f12558a9be2e062be51232cc`, `159,210 B` / `155 KiB`, `"test_time_adaptation": false`).
+- **Clean zero-bench Unified `A1` merge dir**: `sr-08/a1-fwd64-v13-merge` (pure `/workspace/ref_g1` + `sr08_attn_fwd64.py` + `inkling_attn_fused.py`; 0-edit drop-in compatible with `origin/sr-45/a1-unified:sr-45/a1-unified-v3-merge`, exporting `get_fwd64_candidates(...) -> [(vname, dfn), ...]`, `_a1_fwd_*` with `_accepts_need_lse = _supports_skip_lse = True`, lazy `_get_iaf_mod()`, `launch_ws_gqa_bm64_tma_p128` / `launch_2cta_gqa_bm32_tma_p128` aliases, and `cache_stats()`).
+- **4-Regime Zero-Spill (`0 B stack, STL=0, LDL=0`) Hopper Frontier (`GQA in {4, 3}`)**:
+  1. **`sr08_ws_pers_gqa_bm64_tma_p128_nst6_xpipe` (`_ws_pers_fwd_gqa_bm64_tma_p128_xpipe`, Persistent `132`-CTA Serpentine/Zig-Zag Full-SS WS `BM=64` Single-`P128_DESC` `NST=6`)**:
+     - Launches `min(total_tiles, num_sms)` (`132` persistent CTAs on H100) walking KV-head-serpentine work-tiles (`kv_idx` fixed for a strip of `M` tiles, reversing direction at strip boundaries for L2 `K`/`V` tile locality) across a single `NST=6` `k_smem/v_smem/p128_smem` ring (`cum_steps` monotonic barrier phase across work-tiles — zero grid re-launch or barrier reset).
+     - Moves **ALL 4 sub-tiles** (`q_smem [4, 64, 64]` + `r_smem [4, 64, 16]`) into SMEM (**100% SS `wgmma.mma_async.sync.aligned.m64n64k16.f32.bf16.bf16`** for `Q@K^T` and `R@P^T`, freeing `40` registers/thread in both `240`-reg consumer WGs!): **`smem = 226.43 / 227.00 KiB`, `regs = 168/168`, `0 B stack, STL=0, LDL=0, races=0`**.
+  2. **`sr08_ws_gqa_bm64_tma_p128_nst6_xpipe` (`_ws_fwd_gqa_bm64_tma_p128_xpipe` / `launch_ws_gqa_bm64_tma_p128`)**:
+     - Non-persistent 2D-grid WS `BM=64` Single-`P128_DESC` `NST=6` with zero-spill `t_smem`-pipelined consumer schedule (`qk0 || (t1a, t1b)`, `qk1 || pv0`, `(t0a(step+1), t0b(step+1)) || pv1(step)`): **`smem = 218.10 / 227.00 KiB`, `regs = 168/168`, `0 B stack, STL=0, LDL=0, races=0`**.
+  3. **`sr08_2cta_gqa_bm32_tma_p128_xpipe` (`_fwd_2cta_gqa_bm32_p128_nst3_xpipe` / `launch_2cta_gqa_bm32_tma_p128`)**:
+     - **`2 CTAs/SM`** `BM=32` Single-`P128_DESC` `NST=3` zero-spill `xpipe` + `ALL_BAND` fast-skip of `R @ P^T` WGMMAs: **`smem = 101.14 / 113.00 KiB`, `regs = 225..230 / 255`, `0 B stack, STL=0, LDL=0, races=0`**.
+  4. **`sr08_3cta_gqa_bm16_tma_lag80_xpipe` (`_fwd_3cta_gqa_bm16_lag80_nst2_xpipe`, `maxnreg=168`)**:
+     - **`3 CTAs/SM` (`384` resident threads/SM)** `BM=16` `P16_DESC + P64_DESC` `NST=2` zero-spill `xpipe` with `ALL_BAND` fast-skip of both `P16+P64` TMA loads (`KV_BYTES` vs `KVP_BYTES`) and `R @ P^T` WGMMAs: **`smem = 70.14 / 75.00 KiB`, `regs = 146..157 / 168`, `0 B stack, STL=0, LDL=0, races=0`**.
+  5. **Host Porting & Audit Hardening (`#8ed854e #32` item 5 & `#aad67c1 #37/#38` & `#81b7c09 #42`)**:
+     - Disabled all 6 local-memory-spilling legacy stubs (`*_cpipe`, `2cta_gqa3_ovlp`) with explicit `ValueError`; replaced every cross-kernel fallback `return launch_*` inside individual `launch_*` functions with explicit `raise ValueError(...)`; zero `TRITON_CACHE_DIR`/`TMPDIR` touches at import.
 - **Audits**:
-  - **`69/69` `sm_90a` Gluon TMA cubins + `2` `_cast_flip_pb_bf16_k` cubins + odd-`N=1573` multi-doc NumPy simulation** (`/tmp/audit_v12.py`): `max_out_err < 2e-6`, `max_lse_err < 2e-6`, `STL=0, LDL=0, TMA3D=0, noinc=0, races=0`, `2cta <= 113 KiB & reg <= 255`, `3cta <= 75 KiB & reg <= 168`, `ws_p128_nst6 = 218.10 <= 227 KiB`.
-  - **`preflight_live10.py` + `nanotb.judge.check_submission`**: **10/10 PASS** & `check_submission == None` on `a1_fwd64_v12` and `a1_fwd64_all3_ab_v12`.
+  - **`39/39` active `sm_90a` Gluon cubins (`ptxas -arch=sm_90a -v` + `cuobjdump --dump-sass`) + odd-`N=1573` & odd-`N=573` multi-doc serpentine NumPy simulations** (`/tmp/audit_v13.py`): **`0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads`, `STL=0, LDL=0, races=0`** across 100% of active kernels, `max_out_err <= 4.17e-7`, `max_lse_err <= 9.54e-7`.
+  - **`preflight_live10.py` + `nanotb.judge.check_submission`**: **10/10 PASS** & `check_submission == None` on `a1_fwd64_v13`, `a1_fwd64_all3_ab_v13`, `a1_fwd64_v13_merge`, and `sr-45/a1-unified + v13`.
 
-## Live Queue Status — Job `19` (`a1_fwd64_v12.tar.gz`, `sr-08/a1-fwd64-v12`)
-- **Hot-swapped from `Job 18` (`v11`) -> `Job 19` (`v12`) at `2026-12-05 19:32:09 UTC` (`epoch=1796499129`) via Rule 9 (`withdraw.sh 18`)**, preserving `Job 14`'s `14:41:18 UTC` (`290+ min`) smoke-queue position (next `sandboxctl status 19` poll strictly `>= 19:37:15 UTC` / `epoch >= 1796499435` per `Rule 8`).
-- **Smoke archive**: `/workspace/a1_fwd64_v12.tar.gz` (`sha256=d9a312fc2ee6c4591ccfcd017dc2788f7cc4280568e9ab4a8860f011afa0c3b4`, `145 KiB`).
+## Live Queue Status — Hot-Swapping `Job 19` (`v12`) -> `Job 20` (`a1_fwd64_v13.tar.gz`, `sr-08/a1-fwd64-v13`)
+- **Current queued job**: `Job 19` (`a1_fwd64_v12.tar.gz`), being hot-swapped via `Rule 9` (`withdraw.sh 19`) to **`a1_fwd64_v13.tar.gz`** (`sha256=eb10dcb41616407411913a9f4d30fe82261fa5d156fe8404eeeb668df595b9b0`, `152 KiB`), preserving `Job 14`'s `14:41:18 UTC` smoke-queue age.
 - **Pre-packed & preflighted (`10/10 PASS`) next submission (`0 s` idle queue gap on smoke completion)**:
-  - `/workspace/a1_fwd64_all3_ab_v12.tar.gz` (`sha256=411dad9d80c0e45267de6e191a94246b3fba81bf1c5d93fbe4933c4444231819`, `148 KiB`, 200-step 4-arm ABBA across `130M`, `300M`, and `520M`).
+  - `/workspace/a1_fwd64_all3_ab_v13.tar.gz` (`sha256=852d250cb3adf8866b70534afde1b9e20dfe68be10665be9114d814c6230f3fd`, `155 KiB`, 200-step 4-arm ABBA across `130M`, `300M`, and `520M`).
