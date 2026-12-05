@@ -2025,6 +2025,10 @@ def main():
 
         if rank == 0:
             try:
+                if hasattr(M, "inkling_attn_fused") and hasattr(M.inkling_attn_fused, "_gl_atexit"):
+                    M.inkling_attn_fused._gl_atexit()
+                    if hasattr(M.inkling_attn_fused, "_GL_REPORT"):
+                        M.inkling_attn_fused._GL_REPORT.clear()
                 print("TRAIN_DONE", json.dumps(meta_end), flush=True)
                 KP.report()
                 _emit_a4_final_summary(force=True)
