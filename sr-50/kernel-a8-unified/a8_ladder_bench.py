@@ -111,6 +111,8 @@ def _run_one_shape(
             M._FA._GL_STATE.clear()
         if hasattr(M._FA, "_BOUNDS_CACHE"):
             M._FA._BOUNDS_CACHE.clear()
+        if hasattr(M._FA, "_BOUNDS_OWNER"):
+            M._FA._BOUNDS_OWNER = (None, None, -1, -1)
 
     shape_ns = types.SimpleNamespace(
         layers=spec["layers"],
@@ -630,6 +632,13 @@ def _run_one_shape(
             SR52.set_sr52_enabled(OZ, True)
         if SR52 is not None and hasattr(SR52, "clear_workspaces"):
             SR52.clear_workspaces()
+        if getattr(M, "_FA", None) is not None:
+            if hasattr(M._FA, "_GL_STATE"):
+                M._FA._GL_STATE.clear()
+            if hasattr(M._FA, "_BOUNDS_CACHE"):
+                M._FA._BOUNDS_CACHE.clear()
+            if hasattr(M._FA, "_BOUNDS_OWNER"):
+                M._FA._BOUNDS_OWNER = (None, None, -1, -1)
         del init_sd, init_mtp_sd, gW_acc, ce_ws, mtp_ws, mtp_zero_amask, mtp_mod, model
         gc.collect()
         _empty_dev()
