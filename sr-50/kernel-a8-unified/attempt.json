@@ -9,10 +9,10 @@
     "part_b_muon_ns": "sr-52 (sr52_muon_ns.py v3 @bdc3d9675/@d7a8a6a35: syrk_128_s3 M>=1024, syrk_64_s3, hybrid_q64, CLEAR_SC/USQ)",
     "part_c_optim_elem": "sr-26 (sr26_optim_elem.py v3 @d7a8a6a35: 40-reg SM90a ld/st.global.v4.b32 + 16KiB/8KiB SMEM transpose)"
   },
-  "status": "job 19 (8xH100 unified A8 v3 smoke + 4-shape opt.step bench, inheriting 08:21 UTC queue age) queued; 200-step 4-arm ABBA/BAAB across 130M/300M/520M/1.2B (seconds=8400) pre-packed & ready",
-  "smoke_job": 19,
-  "smoke_archive": "/workspace/sr50-kernel-a8-unified-smoke-v6.tar.gz",
-  "smoke_sha256": "ca4817b3a83c42fbe61eb6c8692ba1fc2483d08f183a254f2458c77b40465ddd",
+  "status": "job 20 (8xH100 unified A8 v3 smoke + 4-shape opt.step bench, inheriting 08:21 UTC queue age) queued; 200-step 4-arm ABBA/BAAB across 130M/300M/520M/1.2B (seconds=8400) pre-packed & ready",
+  "smoke_job": 20,
+  "smoke_archive": "/workspace/sr50-kernel-a8-unified-smoke-v7.tar.gz",
+  "smoke_sha256": "077d502899393f384b159ed758349bda50719e0d73af0bae4e22c43b0320489a",
   "staged_200step_archive": "/workspace/sr50-kernel-a8-unified-200step.tar.gz",
   "prod_dropin_dir": "sr-50/kernel-a8-unified/prod",
   "base_stack": {
@@ -32,7 +32,7 @@
     "rule6_no_sys_modules_dunder_name": "PASS (0 occurrences across 22 .py files)",
     "a8_verify_unit_and_4shape_e2e_v3": "PASS (fold=0.0, adamh_u_rel=2.67e-7, adamh_sc=8.28e-9, flat_adamw_rel=1.07e-7; 130M..1.2B max_param_diff<=1.91e-6, max_fold_export_diff<=1.2e-7)",
     "a8_smoke_verify_8rank_gloo": "PASS (SMOKE8_ALL_PASS)",
-    "preflight_checks": "PASS (static 7/7 pass on prod/, smoke-v6, and 200step-v5; full CPU train+score+grad_modes verified)",
+    "preflight_checks": "PASS (static 7/7 pass on prod/, smoke-v7, and 200step-v5; full CPU train+score+grad_modes verified)",
     "announcements_0148_utc_audit": "PASS (zero collectives inside finally blocks; all rank-0 blocks wrapped in try/except BaseException with traceback + synchronized error broadcast; _mp.parent_process() is None TMPDIR guard; fast smoke data_prep <=12s under 420s limit)"
   }
 }
