@@ -26,6 +26,7 @@ _jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
 os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
 os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
 os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
@@ -33,6 +34,7 @@ os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 FRAC = float(os.environ.get("V2_FRAC", "0.1"))
 
 import argparse
+import copy
 import datetime
 import json
 import math
@@ -41,6 +43,7 @@ import shutil
 import sys
 import threading
 import time
+import traceback
 import warnings
 
 import numpy as np
@@ -322,7 +325,8 @@ def save_submission_checkpoint(
 ):
     """Exports Spec 8.2 checkpoint (`model.pt` with folded DualSurface + `config.json`) into `out_dir`."""
     folded_sd = opt.export_folded_eval_state_dict(use_ema_slow=False)
-    if rank == 0:
+
+    def _write_ckpt_r0():
         assert folded_sd is not None
         os.makedirs(out_dir, exist_ok=True)
         tmp_pt = os.path.join(out_dir, "model.pt.tmp")
@@ -336,8 +340,9 @@ def save_submission_checkpoint(
         with open(tmp_cfg, "w", encoding="utf-8") as f:
             json.dump({"model": cfg_export, "meta": meta_dict}, f, indent=2)
         os.replace(tmp_cfg, os.path.join(out_dir, "config.json"))
-    if world > 1:
-        dist.barrier()
+        return True
+
+    BH.run_rank0_safe(_write_ckpt_r0, rank=rank, world=world, label="save_submission_checkpoint", fallback=False)
 
 
 def main():
@@ -399,13 +404,13 @@ def main():
         if device.type == "cuda":
             if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
                 cs_list = sorted({int(args.hidden), int(args.kv_heads) * int(args.head_dim)})
-                obj = [None, []]
-                if rank == 0:
-                    ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
-                    obj = [ch, ln]
-                if world > 1:
-                    dist.broadcast_object_list(obj, src=0)
-                sconv_bwd_choice, sconv_bwd_lines = obj[0], obj[1]
+                sconv_bwd_choice, sconv_bwd_lines = BH.run_rank0_safe(
+                    lambda: inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20),
+                    rank=rank,
+                    world=world,
+                    label="select_bwd_impl[130M]",
+                    fallback=({}, []),
+                )
                 inkling_static_sconv.BWD_IMPL.clear()
                 inkling_static_sconv.BWD_IMPL.update(sconv_bwd_choice)
                 if rank == 0:
@@ -597,6 +602,8 @@ def main():
             w_work = dist.all_reduce(w_stats, op=dist.ReduceOp.AVG, async_op=True) if world > 1 else None
 
             opt.zero_grads()
+            if use_fast_lex:
+                LEX.begin_step_embed_grad(model.embed.weight, model.surface_rows)
             mtp_flat_buf.zero_()
             for fv, p in zip(mtp_flat_views, mtp_params):
                 if p.grad is not fv:
@@ -683,6 +690,8 @@ def main():
 
                 tot_m.backward()
 
+            if use_fast_lex:
+                LEX.finish_step_embed_grad()
             mtp_work = None
             if mtp_active and world > 1:
                 for fv, p in zip(mtp_flat_views, mtp_params):
@@ -713,90 +722,114 @@ def main():
             return loss_step, args_nll, lr_cur / max(1e-12, peak_lr), st
 
         is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
+        force_bench_env = os.environ.get("A7_P2_FORCE_BENCH") == "1"
         run_a7_bench = (
-            (device.type == "cuda")
+            ((device.type == "cuda") or force_bench_env)
             and (not is_smoke_lane)
             and (os.environ.get("A7_P2_DISABLE_BENCH") != "1")
         )
-        n_parity_130m = min(total_steps, 200)
+        steps_override_env = os.environ.get("A7_P2_STEPS_OVERRIDE")
+        n_parity_130m = min(total_steps, int(steps_override_env) if steps_override_env else 200)
         ref_losses_130m: list[float] = []
         ref_ms_loc_130m: list[float] = []
         ref_peak_gb_130m = 0.0
+        ref_rsv_gb_130m = 0.0
         ref_folded_spec = None
         ref_opt_keys = None
 
-        # Untimed Triton/Inductor compile warmup (`lr=0`), restoring exact initial weights before `clock.init()`
-        t_comp0 = time.perf_counter()
-        if args.compile and device.type == "cuda":
-            init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-            init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
-            warm_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
-            b_ids, b_cats = warm_loader.next(device)
-            warm_loader.stop()
-
-            if run_a7_bench:
-                if rank == 0:
-                    sample_64k = b_ids.reshape(-1)[:65536].contiguous()
-                    unit_res = BH.run_gpu_unit_and_op_bench(surf_rows_all, sample_64k, device)
-                    print("A7_P2_UNIT_AND_OP_BENCH", json.dumps(unit_res), flush=True)
-                if world > 1:
-                    dist.barrier()
-                run_step(b_ids, b_cats, step_1idx=1, zero_lr=True, use_fast_lex=False)
+        def _sync_if_cuda():
+            if device.type == "cuda":
                 torch.cuda.synchronize(device)
 
-            run_step(b_ids, b_cats, step_1idx=1, zero_lr=True, use_fast_lex=True)
-            torch.cuda.synchronize(device)
-            model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
-            mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
+        def _reset_130m_state():
+            nonlocal mtp_opt
+            model.init_weights(args.seed)
+            LEX.zero_non_owner_(model.embed.weight.data, surf_rows_all)
+            LEX.zero_non_owner_(model.lm_head.weight.data, surf_rows_all)
+            mtp_mod.init_weights(args.seed)
             mtp_opt = _make_mtp_opt()
             mtp_flat_buf.zero_()
             opt.reset_from_model()
             opt.zero_grads()
+
+        # Untimed Triton/Inductor compile warmup (`lr=0`), restoring exact initial weights before `clock.init()`
+        t_comp0 = time.perf_counter()
+        if (args.compile and device.type == "cuda") or run_a7_bench:
+            warm_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=(device.type == "cuda"))
+            b_ids, b_cats = warm_loader.next(device)
+            warm_loader.stop()
+
+            if run_a7_bench:
+                def _run_r0_unit_and_op_bench():
+                    sample_64k = b_ids.reshape(-1)[:65536].contiguous()
+                    unit_res = BH.run_gpu_unit_and_op_bench(surf_rows_all, sample_64k, device)
+                    print("A7_P2_UNIT_AND_OP_BENCH", json.dumps(unit_res), flush=True)
+                    return True
+
+                BH.run_rank0_safe(
+                    _run_r0_unit_and_op_bench,
+                    rank=rank,
+                    world=world,
+                    label="A7_P2_UNIT_AND_OP_BENCH",
+                    fallback=False,
+                )
+                if args.compile and device.type == "cuda":
+                    run_step(b_ids, b_cats, step_1idx=1, zero_lr=True, use_fast_lex=False)
+                    _sync_if_cuda()
+
+            if args.compile and device.type == "cuda":
+                run_step(b_ids, b_cats, step_1idx=1, zero_lr=True, use_fast_lex=True)
+                _sync_if_cuda()
+                _reset_130m_state()
+            del b_ids, b_cats
 
             if run_a7_bench:
                 # Phase 1a: Untimed 200-step `seed=0` `gd_g1` reference at `130M` before `clock.init()`
                 BH.set_lexical_backend(False)
                 torch.manual_seed(133700 + args.seed * 100 + rank)
                 np.random.seed(133700 + args.seed * 100 + rank)
-                torch.cuda.manual_seed(133700 + args.seed * 100 + rank)
-                torch.cuda.empty_cache()
-                torch.cuda.reset_peak_memory_stats(device)
+                if device.type == "cuda":
+                    torch.cuda.manual_seed(133700 + args.seed * 100 + rank)
+                    torch.cuda.empty_cache()
+                    torch.cuda.reset_peak_memory_stats(device)
                 model.train()
-                ref_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
+                ref_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=(device.type == "cuda"))
                 ref_losses_t: list[torch.Tensor] = []
                 for r_step in range(n_parity_130m):
                     r_ids, r_cats = ref_loader.next(device)
-                    torch.cuda.synchronize(device)
+                    _sync_if_cuda()
                     t_r0 = time.perf_counter()
                     r_loss, _, _, _ = run_step(
                         r_ids, r_cats, step_1idx=r_step + 1, zero_lr=False, use_fast_lex=False
                     )
-                    torch.cuda.synchronize(device)
+                    _sync_if_cuda()
                     ref_ms_loc_130m.append((time.perf_counter() - t_r0) * 1000.0)
                     ref_losses_t.append(r_loss.detach())
+                    del r_ids, r_cats
                 ref_loader.stop()
-                ref_losses_130m = torch.stack(ref_losses_t).float().cpu().tolist()
-                ref_peak_gb_130m = round(torch.cuda.max_memory_allocated(device) / (2 ** 30), 3)
+                ref_losses_130m = BH.reduce_avg_losses(ref_losses_t, device, world)
+                ref_losses_t = []
+                if device.type == "cuda":
+                    ref_peak_gb_130m = round(torch.cuda.max_memory_allocated(device) / (2 ** 30), 3)
+                    ref_rsv_gb_130m = round(torch.cuda.max_memory_reserved(device) / (2 ** 30), 3)
                 ref_folded = opt.export_folded_eval_state_dict(use_ema_slow=False)
-                if rank == 0:
+
+                def _capture_r0_ref_spec():
                     assert ref_folded is not None
-                    ref_folded_spec = [(k, tuple(v.shape), str(v.dtype)) for k, v in sorted(ref_folded.items())]
+                    return [(k, tuple(v.shape), str(v.dtype)) for k, v in sorted(ref_folded.items())]
+
+                ref_folded_spec = BH.run_rank0_safe(
+                    _capture_r0_ref_spec, rank=rank, world=world, label="capture_ref_folded_spec", fallback=None
+                )
                 ref_opt_keys = sorted(opt.rank_state_dict().keys())
                 ref_folded = None
 
                 # Restore exact `seed=0` initial state for clocked `gd_g1 + A7-P2` candidate run
                 BH.set_lexical_backend(True)
-                model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
-                mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
-                mtp_opt = _make_mtp_opt()
-                mtp_flat_buf.zero_()
-                opt.reset_from_model()
-                opt.zero_grads()
-                torch.cuda.empty_cache()
-                torch.cuda.reset_peak_memory_stats(device)
-
-            init_sd = None
-            init_mtp_sd = None
+                _reset_130m_state()
+                if device.type == "cuda":
+                    torch.cuda.empty_cache()
+                    torch.cuda.reset_peak_memory_stats(device)
         compile_s = round(time.perf_counter() - t_comp0, 2)
 
         # Deterministic per-rank training RNG (`train_ot_ink.py` exact seed formula)
@@ -819,7 +852,9 @@ def main():
 
         pc = model.param_counts()
         tok_step = B * T
-        if rank == 0:
+
+        def _setup_out_plan_r0():
+            nonlocal logf
             os.makedirs(args.out, exist_ok=True)
             plan = {
                 "variant": "v1_130m",
@@ -856,6 +891,9 @@ def main():
                 json.dump(plan, f, indent=2)
             print("PLAN", json.dumps(plan), flush=True)
             logf = open(os.path.join(args.out, "train_log.jsonl"), "w", buffering=1, encoding="utf-8")
+            return True
+
+        BH.run_rank0_safe(_setup_out_plan_r0, rank=rank, world=world, label="setup_out_plan", fallback=False)
 
         loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=(device.type == "cuda"))
         model.train()
@@ -872,12 +910,12 @@ def main():
             ids_bl, cats_bl = loader.next(device)
             clock.start()
             if run_a7_bench:
-                torch.cuda.synchronize(device)
+                _sync_if_cuda()
                 t_c0 = time.perf_counter()
                 loss, args_nll, lr_fac, st = run_step(
                     ids_bl, cats_bl, step_1idx=step + 1, zero_lr=False, use_fast_lex=True
                 )
-                torch.cuda.synchronize(device)
+                _sync_if_cuda()
                 cand_ms_loc_130m.append((time.perf_counter() - t_c0) * 1000.0)
                 cand_losses_t_130m.append(loss.detach())
             else:
@@ -885,6 +923,7 @@ def main():
                     ids_bl, cats_bl, step_1idx=step + 1, zero_lr=False, use_fast_lex=True
                 )
             go = clock.stop()
+            del ids_bl, cats_bl
             step += 1
             losses.append(loss)
             n_log += 1
@@ -922,12 +961,13 @@ def main():
                 stop_reason = "completed_bench_130m" if run_a7_bench else "completed_frac"
                 break
             if step % 10 == 0:
+                bcast_dev = device if (device.type == "cuda" and dist.is_initialized() and dist.get_backend() == "nccl") else torch.device("cpu")
                 w_flag = torch.tensor(
                     [1 if (rank == 0 and (time.perf_counter() - t_proc0) >= wall_stop_s) else 0],
                     dtype=torch.int32,
-                    device=device,
+                    device=bcast_dev,
                 )
-                if world > 1:
+                if world > 1 and dist.is_initialized():
                     dist.broadcast(w_flag, src=0)
                 if bool(w_flag.item()):
                     stop_reason = "wall_guard"
@@ -955,37 +995,82 @@ def main():
         if rank == 0:
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
 
-        if run_a7_bench and len(cand_losses_t_130m) == len(ref_losses_130m) and len(ref_losses_130m) > 20:
-            cand_losses_130m = torch.stack(cand_losses_t_130m).float().cpu().tolist()
-            cand_peak_gb_130m = round(torch.cuda.max_memory_allocated(device) / (2 ** 30), 3)
+        if run_a7_bench and len(cand_losses_t_130m) == len(ref_losses_130m) and len(ref_losses_130m) >= 2:
+            cand_losses_130m = BH.reduce_avg_losses(cand_losses_t_130m, device, world)
+            cand_losses_t_130m = []
+            cand_peak_gb_130m = round(torch.cuda.max_memory_allocated(device) / (2 ** 30), 3) if device.type == "cuda" else 0.0
+            cand_rsv_gb_130m = round(torch.cuda.max_memory_reserved(device) / (2 ** 30), 3) if device.type == "cuda" else 0.0
             cand_folded = opt.export_folded_eval_state_dict(use_ema_slow=False)
             cand_opt_keys = sorted(opt.rank_state_dict().keys())
             assert cand_opt_keys == ref_opt_keys, f"opt keys mismatch: {cand_opt_keys} vs {ref_opt_keys}"
-            if rank == 0:
+            def _check_r0_folded_spec():
                 assert cand_folded is not None
                 cand_folded_spec = [(k, tuple(v.shape), str(v.dtype)) for k, v in sorted(cand_folded.items())]
                 assert cand_folded_spec == ref_folded_spec, "folded state_dict spec mismatch!"
+                return True
+
+            BH.run_rank0_safe(_check_r0_folded_spec, rank=rank, world=world, label="check_folded_spec", fallback=False)
             cand_folded = None
 
+            # Rule 12(e): ShardedInklingMuonH live-vs-resumed step-(N+1) exactness check
+            r_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=step, pin=(device.type == "cuda"))
+            r_b_ids, r_b_cats = r_loader.next(device)
+            r_loader.stop()
+            model_sd_saved = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+            opt_rsd_saved = copy.deepcopy(opt.rank_state_dict())
+            _shared_keys = ("w_act_tot", "head_act_pad", "adam_state", "swa_adam", "swa_late_adam", "ema_fast_adam", "ema_slow_adam")
+            shared_bcast = [{k: opt_rsd_saved.get(k) for k in _shared_keys} if rank == 0 else None]
+            if world > 1 and dist.is_initialized():
+                dist.broadcast_object_list(shared_bcast, src=0)
+            opt_shared_saved = shared_bcast[0]
+            mtp_sd_saved = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
+            mtp_opt_sd_saved = copy.deepcopy(mtp_opt.state_dict())
+            cpu_rng_saved = torch.get_rng_state()
+            cuda_rng_saved = torch.cuda.get_rng_state(device) if device.type == "cuda" else None
+            np_rng_saved = np.random.get_state()
+
+            loss_live_next, _, _, _ = run_step(r_b_ids, r_b_cats, step_1idx=step + 1, zero_lr=False, use_fast_lex=True)
+            loss_live_val = BH.reduce_avg_losses([loss_live_next], device, world)[0]
+
+            model.load_state_dict(model_sd_saved)
+            opt.load_rank_state_dict(opt_rsd_saved, opt_shared_saved)
+            mtp_mod.load_state_dict(mtp_sd_saved)
+            mtp_opt.load_state_dict(mtp_opt_sd_saved)
+            torch.set_rng_state(cpu_rng_saved)
+            if cuda_rng_saved is not None:
+                torch.cuda.set_rng_state(cuda_rng_saved, device)
+            np.random.set_state(np_rng_saved)
+
+            loss_resumed_next, _, _, _ = run_step(r_b_ids, r_b_cats, step_1idx=step + 1, zero_lr=False, use_fast_lex=True)
+            loss_resumed_val = BH.reduce_avg_losses([loss_resumed_next], device, world)[0]
+            resume_abs_dloss = abs(loss_live_val - loss_resumed_val)
+            assert resume_abs_dloss <= 1e-5, f"Resume step-{step+1} mismatch: {resume_abs_dloss}"
+            del r_b_ids, r_b_cats, model_sd_saved, opt_rsd_saved, opt_shared_saved, shared_bcast, mtp_sd_saved, mtp_opt_sd_saved
+
+            w_skip_130m = min(20, max(1, len(ref_losses_130m) - 1))
             ref_ms_max_130m = BH.reduce_max_step_ms(ref_ms_loc_130m, device, world)
             cand_ms_max_130m = BH.reduce_max_step_ms(cand_ms_loc_130m, device, world)
             sum_130m = BH.summarize_parity_and_timing(
-                "130M", ref_losses_130m, cand_losses_130m, ref_ms_max_130m, cand_ms_max_130m, warmup_steps=20
+                "130M", ref_losses_130m, cand_losses_130m, ref_ms_max_130m, cand_ms_max_130m, warmup_steps=w_skip_130m
             )
             sum_130m["ref_peak_gb"] = ref_peak_gb_130m
             sum_130m["cand_peak_gb"] = cand_peak_gb_130m
+            sum_130m["ref_rsv_gb"] = ref_rsv_gb_130m
+            sum_130m["cand_rsv_gb"] = cand_rsv_gb_130m
             sum_130m["ckpt_keys_match"] = True
             sum_130m["opt_keys_match"] = True
+            sum_130m["resume_step201_abs_dloss"] = round(resume_abs_dloss, 9)
 
-            # Interleaved ABBA (`zero_lr=True`, AFTER checkpoint export so `model.pt` is untouched)
-            abba_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=200, pin=True)
-            abba_batches = [abba_loader.next(device) for _ in range(8)]
+            # Interleaved ABBA (`zero_lr=True`, AFTER checkpoint export so `model.pt` is untouched; CPU-staged batches)
+            abba_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=min(200, max(0, total_steps - 8)), pin=(device.type == "cuda"))
+            abba_batches = [abba_loader.next(torch.device("cpu")) for _ in range(4)]
             abba_loader.stop()
 
             def _abba_130m(uf: bool, xb: torch.Tensor, cb: torch.Tensor, s1: int):
                 run_step(xb, cb, step_1idx=s1, zero_lr=True, use_fast_lex=uf)
 
-            abba_130m = BH.run_interleaved_abba(_abba_130m, abba_batches, slot_steps=20, rounds=2, device=device, world=world)
+            abba_slot_130m = min(20, max(1, n_parity_130m))
+            abba_130m = BH.run_interleaved_abba(_abba_130m, abba_batches, slot_steps=abba_slot_130m, rounds=2, device=device, world=world)
             sum_130m.update(abba_130m)
             if rank == 0:
                 print("A7_P2_130M_PARITY200", json.dumps(sum_130m), flush=True)
@@ -996,19 +1081,14 @@ def main():
                 }
                 print("A7_P2_130M_CURVE", json.dumps(curve_pts), flush=True)
 
-            # Free `130M` GPU tensors before running `300M`, `520M`, `1.2B` ladder benchmarks
-            abba_batches = None
-            _abba_130m = None
-            run_step = None
-            model = None
-            opt = None
-            mtp_mod = None
-            mtp_opt = None
-            mtp_ws = None
-            ce_ws = None
-            gW_acc = None
+            # Free ALL `130M` GPU tensors before running `300M`, `520M`, `1.2B` ladder benchmarks
+            abba_batches = _abba_130m = _reset_130m_state = run_step = None
+            loss = st = losses = mtp_flat_buf = mtp_flat_views = mtp_params = None
+            mtp_zero_amask = args_stats_out = head_works = None
+            model = opt = mtp_mod = mtp_opt = mtp_ws = ce_ws = gW_acc = None
             gc.collect()
-            torch.cuda.empty_cache()
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
 
             other_res = BH.run_remaining_ladder_shapes(
                 base_args=args,
@@ -1030,7 +1110,22 @@ def main():
             if rank == 0:
                 all_ladder = [sum_130m] + other_res
                 print("A7_P2_BENCH_SUMMARY", json.dumps(all_ladder), flush=True)
+
+        # Normal-exit DDP cleanup INSIDE `try:` (keep ALL collectives OUT of `finally:` per ANNOUNCEMENTS.md!)
+        if use_ddp and dist.is_initialized():
+            dist.barrier()
+        if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
+            shutil.rmtree(tmp_store_dir, ignore_errors=True)
+        if use_ddp and dist.is_initialized():
+            dist.barrier()
+            dist.destroy_process_group()
     finally:
+        if sys.exc_info()[0] is not None:
+            print(f"[rank {rank}] UNCAUGHT EXCEPTION in train.py:", file=sys.stderr, flush=True)
+            traceback.print_exc()
+            sys.stdout.flush()
+            sys.stderr.flush()
+        LEX.finish_step_embed_grad()
         if loader is not None:
             loader.stop()
         if logf is not None:
@@ -1039,13 +1134,8 @@ def main():
             stream.toks.clear()
             stream.cats.clear()
             stream = None
-        if use_ddp and dist.is_initialized():
-            dist.barrier()
-        if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
+        if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir) and not (use_ddp and dist.is_initialized()):
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
-        if use_ddp and dist.is_initialized():
-            dist.barrier()
-            dist.destroy_process_group()
 
 
 if __name__ == "__main__":

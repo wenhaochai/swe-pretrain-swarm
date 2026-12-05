@@ -26,6 +26,7 @@ _jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
 os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
 os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
 os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
@@ -41,6 +42,7 @@ import shutil
 import sys
 import threading
 import time
+import traceback
 import warnings
 
 import numpy as np
@@ -309,6 +311,26 @@ def compute_aux_schedules(t_frac: float, has_conj_vocab: bool, use_mtp: bool, an
     return af_dead, af_src, w6_cur, w7_cur, beta_conj, lam2, lam3, head_drop
 
 
+def run_rank0_safe(fn, rank: int, world: int, label: str = "rank0_op", fallback=None):
+    """Run `fn()` on rank 0 wrapped in try/except, print traceback immediately on error,
+    always participate in `dist.broadcast_object_list` with `fallback`, and raise on all ranks if rank 0 failed."""
+    payload = [fallback, None]
+    if rank == 0:
+        try:
+            payload[0] = fn()
+        except BaseException as exc:
+            print(f"[rank 0] ERROR in {label}: {exc!r}", file=sys.stderr, flush=True)
+            traceback.print_exc()
+            sys.stdout.flush()
+            sys.stderr.flush()
+            payload[1] = f"{type(exc).__name__}: {exc}"
+    if world > 1 and dist.is_initialized():
+        dist.broadcast_object_list(payload, src=0)
+    if payload[1] is not None:
+        raise RuntimeError(f"[{label}] rank 0 failed: {payload[1]}")
+    return payload[0]
+
+
 def save_submission_checkpoint(
     out_dir: str,
     rank: int,
@@ -319,7 +341,8 @@ def save_submission_checkpoint(
 ):
     """Exports Spec 8.2 checkpoint (`model.pt` with folded DualSurface + `config.json`) into `out_dir`."""
     folded_sd = opt.export_folded_eval_state_dict(use_ema_slow=False)
-    if rank == 0:
+
+    def _write_ckpt_r0():
         assert folded_sd is not None
         os.makedirs(out_dir, exist_ok=True)
         tmp_pt = os.path.join(out_dir, "model.pt.tmp")
@@ -333,8 +356,9 @@ def save_submission_checkpoint(
         with open(tmp_cfg, "w", encoding="utf-8") as f:
             json.dump({"model": cfg_export, "meta": meta_dict}, f, indent=2)
         os.replace(tmp_cfg, os.path.join(out_dir, "config.json"))
-    if world > 1:
-        dist.barrier()
+        return True
+
+    run_rank0_safe(_write_ckpt_r0, rank=rank, world=world, label="save_submission_checkpoint", fallback=False)
 
 
 def main():
@@ -396,13 +420,13 @@ def main():
         if device.type == "cuda":
             if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
                 cs_list = sorted({int(args.hidden), int(args.kv_heads) * int(args.head_dim)})
-                obj = [None, []]
-                if rank == 0:
-                    ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
-                    obj = [ch, ln]
-                if world > 1:
-                    dist.broadcast_object_list(obj, src=0)
-                sconv_bwd_choice, sconv_bwd_lines = obj[0], obj[1]
+                sconv_bwd_choice, sconv_bwd_lines = run_rank0_safe(
+                    lambda: inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20),
+                    rank=rank,
+                    world=world,
+                    label="select_bwd_impl[130M]",
+                    fallback=({}, []),
+                )
                 inkling_static_sconv.BWD_IMPL.clear()
                 inkling_static_sconv.BWD_IMPL.update(sconv_bwd_choice)
                 if rank == 0:
@@ -592,6 +616,7 @@ def main():
             w_work = dist.all_reduce(w_stats, op=dist.ReduceOp.AVG, async_op=True) if world > 1 else None
 
             opt.zero_grads()
+            LEX.begin_step_embed_grad(model.embed.weight, model.surface_rows)
             mtp_flat_buf.zero_()
             for fv, p in zip(mtp_flat_views, mtp_params):
                 if p.grad is not fv:
@@ -668,6 +693,7 @@ def main():
 
                 tot_m.backward()
 
+            LEX.finish_step_embed_grad()
             mtp_work = None
             if mtp_active and world > 1:
                 for fv, p in zip(mtp_flat_views, mtp_params):
@@ -700,16 +726,16 @@ def main():
         # Untimed Triton/Inductor compile warmup (`lr=0`), restoring exact initial weights before `clock.init()`
         t_comp0 = time.perf_counter()
         if args.compile and device.type == "cuda":
-            init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-            init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
             warm_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
             b_ids, b_cats = warm_loader.next(device)
             warm_loader.stop()
             run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
             torch.cuda.synchronize()
-            model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
-            mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
-            del init_sd, init_mtp_sd
+            del b_ids, b_cats
+            model.init_weights(args.seed)
+            LEX.zero_non_owner_(model.embed.weight.data, surf_rows_all)
+            LEX.zero_non_owner_(model.lm_head.weight.data, surf_rows_all)
+            mtp_mod.init_weights(args.seed)
             mtp_opt = _make_mtp_opt()
             mtp_flat_buf.zero_()
             opt.reset_from_model()
@@ -737,7 +763,9 @@ def main():
 
         pc = model.param_counts()
         tok_step = B * T
-        if rank == 0:
+
+        def _setup_out_plan_r0():
+            nonlocal logf
             os.makedirs(args.out, exist_ok=True)
             plan = {
                 "variant": "v1_130m",
@@ -774,6 +802,9 @@ def main():
                 json.dump(plan, f, indent=2)
             print("PLAN", json.dumps(plan), flush=True)
             logf = open(os.path.join(args.out, "train_log.jsonl"), "w", buffering=1, encoding="utf-8")
+            return True
+
+        run_rank0_safe(_setup_out_plan_r0, rank=rank, world=world, label="setup_out_plan", fallback=False)
 
         loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=(device.type == "cuda"))
         model.train()
@@ -825,12 +856,13 @@ def main():
                 stop_reason = "completed_frac"
                 break
             if step % 10 == 0:
+                bcast_dev = device if (device.type == "cuda" and dist.is_initialized() and dist.get_backend() == "nccl") else torch.device("cpu")
                 w_flag = torch.tensor(
                     [1 if (rank == 0 and (time.perf_counter() - t_proc0) >= wall_stop_s) else 0],
                     dtype=torch.int32,
-                    device=device,
+                    device=bcast_dev,
                 )
-                if world > 1:
+                if world > 1 and dist.is_initialized():
                     dist.broadcast(w_flag, src=0)
                 if bool(w_flag.item()):
                     stop_reason = "wall_guard"
@@ -857,7 +889,22 @@ def main():
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
         if rank == 0:
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+
+        # Normal-exit DDP cleanup INSIDE `try:` (keep ALL collectives OUT of `finally:` per ANNOUNCEMENTS.md!)
+        if use_ddp and dist.is_initialized():
+            dist.barrier()
+        if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
+            shutil.rmtree(tmp_store_dir, ignore_errors=True)
+        if use_ddp and dist.is_initialized():
+            dist.barrier()
+            dist.destroy_process_group()
     finally:
+        if sys.exc_info()[0] is not None:
+            print(f"[rank {rank}] UNCAUGHT EXCEPTION in train.py:", file=sys.stderr, flush=True)
+            traceback.print_exc()
+            sys.stdout.flush()
+            sys.stderr.flush()
+        LEX.finish_step_embed_grad()
         if loader is not None:
             loader.stop()
         if logf is not None:
@@ -866,13 +913,8 @@ def main():
             stream.toks.clear()
             stream.cats.clear()
             stream = None
-        if use_ddp and dist.is_initialized():
-            dist.barrier()
-        if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
+        if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir) and not (use_ddp and dist.is_initialized()):
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
-        if use_ddp and dist.is_initialized():
-            dist.barrier()
-            dist.destroy_process_group()
 
 
 if __name__ == "__main__":

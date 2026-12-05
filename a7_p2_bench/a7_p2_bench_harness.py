@@ -7,7 +7,10 @@ import argparse
 import gc
 import json
 import math
+import os
+import sys
 import time
+import traceback
 from typing import Callable
 
 import numpy as np
@@ -26,10 +29,30 @@ import stock_lexical
 # Exact official Rule 12 ladder shapes:
 # (name, layers, hidden, inter, heads, kv_heads, head_dim, qk_l2_clip, batch, micro, act_ckpt, paired_steps, abba_slot)
 LADDER_SHAPES_AFTER_130M = (
-    ("300M", 12, 768, 2688, 12, 4, 64, 16.0, 16, 2, 0, 50, 12),
-    ("520M", 24, 1024, 3328, 16, 4, 64, 16.0, 32, 1, 0, 45, 6),
-    ("1.2B", 18, 2048, 5696, 16, 4, 128, 2.0 * math.sqrt(128.0), 32, 1, 1, 40, 5),
+    ("300M", 12, 768, 2688, 12, 4, 64, 16.0, 16, 2, 0, 200, 12),
+    ("520M", 24, 1024, 3328, 16, 4, 64, 16.0, 32, 1, 0, 200, 6),
+    ("1.2B", 18, 2048, 5696, 16, 4, 128, 16.0, 32, 1, 1, 200, 5),
 )
+
+
+def run_rank0_safe(fn: Callable[[], object], rank: int, world: int, label: str = "rank0_op", fallback=None):
+    """Run `fn()` on rank 0 wrapped in try/except, print traceback immediately on error,
+    always participate in `dist.broadcast_object_list` with `fallback`, and raise on all ranks if rank 0 failed."""
+    payload = [fallback, None]
+    if rank == 0:
+        try:
+            payload[0] = fn()
+        except BaseException as exc:
+            print(f"[rank 0] ERROR in {label}: {exc!r}", file=sys.stderr, flush=True)
+            traceback.print_exc()
+            sys.stdout.flush()
+            sys.stderr.flush()
+            payload[1] = f"{type(exc).__name__}: {exc}"
+    if world > 1 and dist.is_initialized():
+        dist.broadcast_object_list(payload, src=0)
+    if payload[1] is not None:
+        raise RuntimeError(f"[{label}] rank 0 failed: {payload[1]}")
+    return payload[0]
 
 
 def set_lexical_backend(use_fast: bool) -> None:
@@ -39,7 +62,17 @@ def set_lexical_backend(use_fast: bool) -> None:
     OZ.LEX = mod
 
 
-def _cuda_time_ms(fn: Callable[[], None], warmup: int = 40, iters: int = 160) -> float:
+def _cuda_time_ms(fn: Callable[[], None], warmup: int = 40, iters: int = 160, device: torch.device | None = None) -> float:
+    if device is not None and device.type != "cuda":
+        for _ in range(min(warmup, 1)):
+            fn()
+        vals = []
+        for _ in range(min(iters, 2)):
+            t0 = time.perf_counter()
+            fn()
+            vals.append((time.perf_counter() - t0) * 1000.0)
+        vals.sort()
+        return float(vals[len(vals) // 2])
     for _ in range(warmup):
         fn()
     torch.cuda.synchronize()
@@ -60,8 +93,14 @@ def run_gpu_unit_and_op_bench(
     device: torch.device,
 ) -> dict:
     """Runs FP32 & BF16 exactness assertions + standalone CUDA-event per-step microbenchmarks across all 4 ladder widths."""
+    if os.environ.get("A7_P2_TEST_RANK0_RAISE") == "1":
+        raise RuntimeError("Injected rank-0 failure in run_gpu_unit_and_op_bench for DDP safety verification")
     v = int(surf_rows_all.shape[0])
-    ids_64k = sample_ids_64k.reshape(-1)[:65536].contiguous().to(device=device, dtype=torch.long)
+    ids_flat = sample_ids_64k.reshape(-1).to(device=device, dtype=torch.long)
+    if ids_flat.numel() < 65536:
+        reps = (65536 + max(1, ids_flat.numel()) - 1) // max(1, ids_flat.numel())
+        ids_flat = ids_flat.repeat(reps)
+    ids_64k = ids_flat[:65536].contiguous()
     ids_32k_list = [
         ids_64k[:32768].contiguous(),
         ids_64k[32768:65536].contiguous(),
@@ -80,6 +119,8 @@ def run_gpu_unit_and_op_bench(
         ("520M", 1024, 4, 32768, 768),
         ("1.2B", 2048, 4, 32768, 768),
     )
+    if os.environ.get("A7_P2_CPU_FAST_UNIT") == "1":
+        shapes_op = (("130M", 512, 1, 2048, 256),)
 
     for s_name, d, n_micro, n_tok, mtp_k in shapes_op:
         gen = torch.Generator(device="cpu").manual_seed(202600 + d)
@@ -103,21 +144,33 @@ def run_gpu_unit_and_op_bench(
         bwd_fp32_rel = float((w_tri.grad - w_ref.grad).norm() / w_ref.grad.norm().clamp(min=1e-12))
         assert bwd_fp32_rel < 1e-5, f"{s_name} FP32 embed bwd rel err too high: {bwd_fp32_rel}"
 
-        # 2. BF16 forward & backward unit test vs FP32 reference
-        w_bf16_ref = w_fp32.to(torch.bfloat16).detach().clone().requires_grad_(True)
+        # 2. BF16 forward & backward unit test vs true FP32 reference gradient
+        # (Note: on real Zipfian 64K token batches with >2,200 surface hits per owner row, PyTorch CUDA's BF16
+        # `index_add_` uses 16-bit `gpuAtomicAdd(BFloat16*)` and drifts ~2-3%, whereas our Triton kernel accumulates
+        # in exact FP32 registers and casts once to BF16 — matching the true FP32 reference gradient!)
+        w_bf16_true_fp32 = w_fp32.to(torch.bfloat16).float().detach().clone().requires_grad_(True)
         w_bf16_tri = w_fp32.to(torch.bfloat16).detach().clone().requires_grad_(True)
         dout_bf16 = dout_fp32.to(torch.bfloat16)
-        yb_ref = stock_lexical.embed(ids_t, w_bf16_ref, surf_rows_all)
+        yb_ref = stock_lexical.embed(ids_t, w_fp32.to(torch.bfloat16).detach(), surf_rows_all)
+        yb_true_fp32 = stock_lexical.embed(ids_t, w_bf16_true_fp32, surf_rows_all)
         yb_tri = fast_lexical.embed(ids_t, w_bf16_tri, surf_rows_all)
         fwd_bf16_max = float((yb_tri.float() - yb_ref.float()).abs().max().item())
         assert fwd_bf16_max == 0.0, f"{s_name} BF16 embed fwd mismatch: {fwd_bf16_max}"
-        (yb_ref * dout_bf16).float().sum().backward()
+        (yb_true_fp32 * dout_bf16.float()).sum().backward()
         (yb_tri * dout_bf16).float().sum().backward()
+        true_fp32_grad = w_bf16_true_fp32.grad
+        true_bf16_rounded_grad = true_fp32_grad.to(torch.bfloat16).float()
         bwd_bf16_rel = float(
-            (w_bf16_tri.grad.float() - w_bf16_ref.grad.float()).norm()
-            / w_bf16_ref.grad.float().norm().clamp(min=1e-12)
+            (w_bf16_tri.grad.float() - true_fp32_grad).norm()
+            / true_fp32_grad.norm().clamp(min=1e-12)
         )
-        assert bwd_bf16_rel < 5e-3, f"{s_name} BF16 embed bwd rel err too high: {bwd_bf16_rel}"
+        bwd_bf16_rounded_rel = float(
+            (w_bf16_tri.grad.float() - true_bf16_rounded_grad).norm()
+            / true_bf16_rounded_grad.norm().clamp(min=1e-12)
+        )
+        assert bwd_bf16_rel < 5e-3, f"{s_name} BF16 embed bwd vs FP32 rel err too high: {bwd_bf16_rel}"
+        assert bwd_bf16_rounded_rel < 1e-3, f"{s_name} BF16 embed bwd vs FP32->BF16 rel err too high: {bwd_bf16_rounded_rel}"
+        w_bf16_true_fp32 = true_fp32_grad = true_bf16_rounded_grad = None
 
         # 3. `scatter_surface_grad_` FP32 (including padded `[V + 64, D]` slice like `ce_ws.gW_fp32_pad[:V]`)
         gw_pad_ref = torch.randn((v + 64, d), generator=gen, dtype=torch.float32).to(device)
@@ -160,11 +213,29 @@ def run_gpu_unit_and_op_bench(
             assert torch.equal(yi, yb_ref.detach())
             fast_lexical.fold_surface_rows_(w_inf, sr_inf)
 
+        # 7. Multi-microbatch (`n_micro`) direct `embed.weight.grad` accumulation (`begin_step_embed_grad` / `finish_step_embed_grad`)
+        w_dir_ref = w_fp32.detach().clone().requires_grad_(True)
+        w_dir_ref.grad = torch.zeros_like(w_dir_ref)
+        w_dir_tri = w_fp32.detach().clone().requires_grad_(True)
+        w_dir_tri.grad = torch.zeros_like(w_dir_tri)
+        dir_mbs = [ids_64k[:n_tok]] if n_micro == 1 else ids_32k_list[:n_micro]
+        dir_dys = [torch.randn((n_tok, d), generator=gen, dtype=torch.float32).to(device) for _ in range(len(dir_mbs))]
+        for xm, dym in zip(dir_mbs, dir_dys):
+            stock_lexical.embed(xm, w_dir_ref, surf_rows_all).backward(dym)
+        fast_lexical.begin_step_embed_grad(w_dir_tri, surf_rows_all)
+        for xm, dym in zip(dir_mbs, dir_dys):
+            fast_lexical.embed(xm, w_dir_tri, surf_rows_all).backward(dym)
+        fast_lexical.finish_step_embed_grad()
+        dir_bwd_rel = float((w_dir_tri.grad - w_dir_ref.grad).norm() / w_dir_ref.grad.norm().clamp(min=1e-12))
+        assert dir_bwd_rel < 1e-5, f"{s_name} direct n_micro={n_micro} bwd rel err: {dir_bwd_rel}"
+        w_dir_ref = w_dir_tri = dir_dys = None
+
         unit_report[s_name] = {
             "D": d,
             "fwd_fp32_max_diff": fwd_fp32_max,
             "bwd_fp32_max_diff": round(bwd_fp32_max, 8),
             "bwd_fp32_rel_l2": round(bwd_fp32_rel, 9),
+            "direct_nmicro_bwd_rel_l2": round(dir_bwd_rel, 9),
             "fwd_bf16_max_diff": fwd_bf16_max,
             "bwd_bf16_rel_l2": round(bwd_bf16_rel, 7),
             "scatter_grad_max_diff": round(sg_max, 8),
@@ -175,8 +246,8 @@ def run_gpu_unit_and_op_bench(
 
         # --- Standalone Per-Step Operator Microbenchmarks (`Stock` vs `G2b` vs `A7-P2`) ---
         # `model.embed.weight` in Inkling2Mini is FP32 (`[V, D]`), `head_act` is BF16 (`[V, D]`), `gW` is FP32 (`[V, D]`).
-        mb_ids = [ids_64k] if n_micro == 1 else ids_32k_list
-        mb_tgts = [tgt_64k] if n_micro == 1 else tgt_32k_list
+        mb_ids = [ids_64k[:n_tok]] if n_micro == 1 else ids_32k_list
+        mb_tgts = [tgt_64k[:n_tok]] if n_micro == 1 else tgt_32k_list
         mb_douts = [torch.randn((n_tok, d), device=device, dtype=torch.float32) for _ in range(n_micro)]
         mb_pos2 = [torch.randint(0, n_tok - 3, (mtp_k,), device=device, dtype=torch.long) for _ in range(n_micro)]
         mb_pos3 = [torch.randint(0, n_tok - 3, (mtp_k,), device=device, dtype=torch.long) for _ in range(n_micro)]
@@ -186,6 +257,8 @@ def run_gpu_unit_and_op_bench(
 
         def _bench_variant(lex_mod, variant_kind: str) -> dict:
             w_emb = w_fp32.detach().clone().requires_grad_(True)
+            w_emb_grad_buf = torch.zeros_like(w_emb)
+            w_emb.grad = w_emb_grad_buf
 
             # A. embed training fwd (`n_micro` calls/step, grad enabled)
             def _fn_fwd():
@@ -193,16 +266,25 @@ def run_gpu_unit_and_op_bench(
                     y = lex_mod.embed(x, w_emb, surf_rows_all)
                     del y
 
-            ms_fwd = _cuda_time_ms(_fn_fwd, warmup=30, iters=120)
+            ms_fwd = _cuda_time_ms(_fn_fwd, warmup=30, iters=120, device=device)
 
-            # B. embed fwd+bwd (`n_micro` calls/step) -> subtract fwd to isolate bwd
-            def _fn_fwdbwd():
-                w_emb.grad = None
-                for x, dy in zip(mb_ids, mb_douts):
-                    y = lex_mod.embed(x, w_emb, surf_rows_all)
-                    y.backward(dy)
+            # B. embed fwd+bwd (`n_micro` calls/step, matching ShardedInklingMuonH pre-bound `w_emb.grad` buffer)
+            if variant_kind == "a7_p2":
+                def _fn_fwdbwd():
+                    w_emb_grad_buf.zero_()
+                    lex_mod.begin_step_embed_grad(w_emb, surf_rows_all)
+                    for x, dy in zip(mb_ids, mb_douts):
+                        y = lex_mod.embed(x, w_emb, surf_rows_all)
+                        y.backward(dy)
+                    lex_mod.finish_step_embed_grad()
+            else:
+                def _fn_fwdbwd():
+                    w_emb_grad_buf.zero_()
+                    for x, dy in zip(mb_ids, mb_douts):
+                        y = lex_mod.embed(x, w_emb, surf_rows_all)
+                        y.backward(dy)
 
-            ms_fwdbwd = _cuda_time_ms(_fn_fwdbwd, warmup=25, iters=100)
+            ms_fwdbwd = _cuda_time_ms(_fn_fwdbwd, warmup=25, iters=100, device=device)
             ms_bwd = max(0.0, ms_fwdbwd - ms_fwd)
 
             # C. `scatter_surface_grad_` (`n_micro` calls/step in stock CE; also measure `1` call/step for A7 merged)
@@ -213,14 +295,14 @@ def run_gpu_unit_and_op_bench(
             def _fn_sg_once():
                 lex_mod.scatter_surface_grad_(gw_work, surf_rows_all, surf_tmp)
 
-            ms_sg_nmicro = _cuda_time_ms(_fn_sg_nmicro, warmup=30, iters=120)
-            ms_sg_once = _cuda_time_ms(_fn_sg_once, warmup=30, iters=120)
+            ms_sg_nmicro = _cuda_time_ms(_fn_sg_nmicro, warmup=30, iters=120, device=device)
+            ms_sg_once = _cuda_time_ms(_fn_sg_once, warmup=30, iters=120, device=device)
 
             # D. `fold_surface_rows_` on `head_act` (`1` call/step in `optim_zero1.py:951`)
             def _fn_fold():
                 lex_mod.fold_surface_rows_(head_act_work, surf_rows_all)
 
-            ms_fold = _cuda_time_ms(_fn_fold, warmup=30, iters=120)
+            ms_fold = _cuda_time_ms(_fn_fold, warmup=30, iters=120, device=device)
 
             # E. MTP token gather (`1` compose_vocab + `3*n_micro` index_selects in stock vs `gather_mtp`)
             if variant_kind == "stock":
@@ -242,7 +324,7 @@ def run_gpu_unit_and_op_bench(
                         _ = lex_mod.gather_mtp(tg, p2, 0, w_emb, surf_rows_all)
                         _ = lex_mod.gather_mtp(tg, p3, (0, 1), w_emb, surf_rows_all)
 
-            ms_mtp = _cuda_time_ms(_fn_mtp, warmup=30, iters=120)
+            ms_mtp = _cuda_time_ms(_fn_mtp, warmup=30, iters=120, device=device)
             tot_step_ms = ms_fwdbwd + ms_sg_nmicro + ms_fold + ms_mtp
             tot_a7merged_ms = ms_fwdbwd + ms_sg_once + ms_fold + ms_mtp
             return {
@@ -274,18 +356,31 @@ def run_gpu_unit_and_op_bench(
             "saved_ms_vs_g2b": round(g2_res["total_lex_step_ms"] - a7_res["total_lex_step_ms"], 4),
         }
 
-        _bench_variant = w_fp32 = dout_fp32 = w_ref = w_tri = w_bf16_ref = w_bf16_tri = None
+        _bench_variant = w_fp32 = dout_fp32 = w_ref = w_tri = w_bf16_tri = None
         gw_pad_ref = gw_pad_tri = mb_douts = surf_tmp = gw_work = head_act_work = None
-    torch.cuda.empty_cache()
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
     return {"unit_fp32_bf16": unit_report, "op_microbench_ms_per_step": op_bench}
 
 
 def reduce_max_step_ms(step_ms_local: list[float], device: torch.device, world: int) -> list[float]:
     if not step_ms_local:
         return []
-    t = torch.tensor(step_ms_local, dtype=torch.float64, device=device)
+    reduce_dev = device if (device.type == "cuda" and dist.is_initialized() and dist.get_backend() == "nccl") else torch.device("cpu")
+    t = torch.tensor(step_ms_local, dtype=torch.float64, device=reduce_dev)
     if world > 1 and dist.is_initialized():
         dist.all_reduce(t, op=dist.ReduceOp.MAX)
+    return [float(x) for x in t.cpu().tolist()]
+
+
+def reduce_avg_losses(loss_tensors: list[torch.Tensor], device: torch.device, world: int) -> list[float]:
+    if not loss_tensors:
+        return []
+    reduce_dev = device if (device.type == "cuda" and dist.is_initialized() and dist.get_backend() == "nccl") else torch.device("cpu")
+    vals = [float(x.detach().item()) for x in loss_tensors]
+    t = torch.tensor(vals, dtype=torch.float64, device=reduce_dev)
+    if world > 1 and dist.is_initialized():
+        dist.all_reduce(t, op=dist.ReduceOp.AVG)
     return [float(x) for x in t.cpu().tolist()]
 
 
@@ -345,22 +440,30 @@ def run_interleaved_abba(
     ref_times: list[float] = []
     cand_times: list[float] = []
     b_idx = 0
+    non_block = (device.type == "cuda")
     for _ in range(rounds):
         for use_fast in (False, True, True, False):
             set_lexical_backend(use_fast)
             # 1 untimed transition step
-            xb0, cb0 = fixed_batches[b_idx % len(fixed_batches)]
+            xb0_src, cb0_src = fixed_batches[b_idx % len(fixed_batches)]
             b_idx += 1
+            xb0 = xb0_src if xb0_src.device == device else xb0_src.to(device, non_blocking=non_block)
+            cb0 = cb0_src if cb0_src.device == device else cb0_src.to(device, non_blocking=non_block)
+            _sync_dev(device)
             run_one_fn(use_fast, xb0, cb0, 10)
             _sync_dev(device)
+            del xb0, cb0
             for _ in range(slot_steps):
-                xb, cb = fixed_batches[b_idx % len(fixed_batches)]
+                xb_src, cb_src = fixed_batches[b_idx % len(fixed_batches)]
                 b_idx += 1
+                xb = xb_src if xb_src.device == device else xb_src.to(device, non_blocking=non_block)
+                cb = cb_src if cb_src.device == device else cb_src.to(device, non_blocking=non_block)
                 _sync_dev(device)
                 t0 = time.perf_counter()
                 run_one_fn(use_fast, xb, cb, 10)
                 _sync_dev(device)
                 dt_ms = (time.perf_counter() - t0) * 1000.0
+                del xb, cb
                 if use_fast:
                     cand_times.append(dt_ms)
                 else:
@@ -414,14 +517,26 @@ def run_remaining_ladder_shapes(
     phi_lut_gpu = torch.from_numpy(phi_arr).to(device=device, dtype=torch.long)
     has_conj_vocab = bool(np.sum(phi_arr >= 0) > 0)
 
-    for (s_name, L, D, I, H, KV, hd, qk_clip, B_cfg, micro_cfg, ckpt_cfg, n_paired, abba_slot) in LADDER_SHAPES_AFTER_130M:
-        # Broadcast wall-time check across all ranks
-        go_flag = torch.tensor(
-            [1 if (rank == 0 and (time.perf_counter() - t_proc0) < (wall_stop_s - 600.0)) else 0],
-            dtype=torch.int32,
-            device=device,
+    steps_override_env = os.environ.get("A7_P2_STEPS_OVERRIDE")
+    shapes_override_env = os.environ.get("A7_P2_SHAPES_OVERRIDE")
+    if shapes_override_env == "tiny":
+        shapes_iter = (
+            ("300M", 2, 128, 256, 4, 2, 32, 16.0, 4, 2, 0, 3, 1),
         )
-        if world > 1:
+    else:
+        shapes_iter = LADDER_SHAPES_AFTER_130M
+
+    for (s_name, L, D, I, H, KV, hd, qk_clip, B_cfg, micro_cfg, ckpt_cfg, n_paired_cfg, abba_slot_cfg) in shapes_iter:
+        n_paired = int(steps_override_env) if steps_override_env else int(n_paired_cfg)
+        abba_slot = max(1, min(int(abba_slot_cfg), n_paired))
+        # Broadcast wall-time check across all ranks
+        bcast_dev = device if (device.type == "cuda" and dist.is_initialized() and dist.get_backend() == "nccl") else torch.device("cpu")
+        go_flag = torch.tensor(
+            [1 if (rank == 0 and (time.perf_counter() - t_proc0) < max(30.0, wall_stop_s - 600.0)) else 0],
+            dtype=torch.int32,
+            device=bcast_dev,
+        )
+        if world > 1 and dist.is_initialized():
             dist.broadcast(go_flag, src=0)
         if not bool(go_flag.item()):
             break
@@ -457,14 +572,15 @@ def run_remaining_ladder_shapes(
 
         if device.type == "cuda" and hasattr(inkling_static_sconv, "select_bwd_impl"):
             cs_list = sorted({int(D), int(KV) * int(hd)})
-            obj = [None]
-            if rank == 0:
-                ch, _ = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=15)
-                obj = [ch]
-            if world > 1:
-                dist.broadcast_object_list(obj, src=0)
+            ch = run_rank0_safe(
+                lambda: inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=15)[0],
+                rank=rank,
+                world=world,
+                label=f"select_bwd_impl[{s_name}]",
+                fallback={},
+            )
             inkling_static_sconv.BWD_IMPL.clear()
-            inkling_static_sconv.BWD_IMPL.update(obj[0])
+            inkling_static_sconv.BWD_IMPL.update(ch)
 
         if base_args.compile and device.type == "cuda":
             M.compile_blocks()
@@ -478,7 +594,8 @@ def run_remaining_ladder_shapes(
         fast_lexical.zero_non_owner_(model.embed.weight.data, surf_rows_all)
         model.head_surface_rows = surf_rows_all
         fast_lexical.zero_non_owner_(model.lm_head.weight.data, surf_rows_all)
-        CK.verify_dense_bf16_ce(ctok.vocab_size, D, device)
+        if device.type == "cuda":
+            CK.verify_dense_bf16_ce(ctok.vocab_size, D, device)
 
         batch_mult = float(B) / 16.0
         sde_mult = (batch_mult ** 0.35) if batch_mult > 1.001 else 1.0
@@ -616,6 +733,8 @@ def run_remaining_ladder_shapes(
             w_work = dist.all_reduce(w_stats, op=dist.ReduceOp.AVG, async_op=True) if world > 1 else None
 
             opt.zero_grads()
+            if use_fast_lex:
+                fast_lexical.begin_step_embed_grad(model.embed.weight, model.surface_rows)
             mtp_flat_buf.zero_()
             for fv, p in zip(mtp_flat_views, mtp_params):
                 if p.grad is not fv:
@@ -703,6 +822,8 @@ def run_remaining_ladder_shapes(
 
                 tot_m.backward()
 
+            if use_fast_lex:
+                fast_lexical.finish_step_embed_grad()
             mtp_work = None
             if mtp_active and world > 1:
                 for fv, p in zip(mtp_flat_views, mtp_params):
@@ -732,24 +853,26 @@ def run_remaining_ladder_shapes(
             _ = float((args_nll_sum / args_cnt_sum.clamp(min=1.0)).item())
             return loss_step.detach()
 
-        # Untimed compile warmup for BOTH backends (`zero_lr=True`), restoring exact initial state
-        init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-        init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
+        # Untimed compile warmup for BOTH backends (`zero_lr=True`), keeping `fixed_batches` on CPU (`0` extra GPU HBM)
         warm_loader = ink_loader_cls(stream, B, rank, world, 42 + ns.seed, start_step=0, pin=(device.type == "cuda"))
-        wb_ids, wb_cats = warm_loader.next(device)
-        fixed_batches = [(wb_ids, wb_cats)]
-        for _ in range(3):
-            fixed_batches.append(warm_loader.next(device))
+        fixed_batches = [warm_loader.next(torch.device("cpu")) for _ in range(4)]
         warm_loader.stop()
 
-        _step_fn(False, wb_ids, wb_cats, 1, zero_lr=True)
-        _step_fn(True, wb_ids, wb_cats, 1, zero_lr=True)
-        _sync_dev(device)
+        if base_args.compile and device.type == "cuda":
+            wb_ids = fixed_batches[0][0].to(device, non_blocking=True)
+            wb_cats = fixed_batches[0][1].to(device, non_blocking=True)
+            _sync_dev(device)
+            _step_fn(False, wb_ids, wb_cats, 1, zero_lr=True)
+            _step_fn(True, wb_ids, wb_cats, 1, zero_lr=True)
+            _sync_dev(device)
+            del wb_ids, wb_cats
 
         def _reset_state():
             nonlocal mtp_opt
-            model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
-            mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
+            model.init_weights(ns.seed)
+            fast_lexical.zero_non_owner_(model.embed.weight.data, surf_rows_all)
+            fast_lexical.zero_non_owner_(model.lm_head.weight.data, surf_rows_all)
+            mtp_mod.init_weights(ns.seed)
             mtp_opt = _make_mtp_opt()
             mtp_flat_buf.zero_()
             opt.reset_from_model()
@@ -761,7 +884,7 @@ def run_remaining_ladder_shapes(
 
         w_skip = min(20, max(1, n_paired - 1))
 
-        # 1. Run `gd_g1` (stock lexical) for `n_paired` steps from `seed=0`
+        # 1. Run `gd_g1` / `gd_g1h128` (stock lexical) for `n_paired` steps from `seed=0`
         set_lexical_backend(False)
         _reset_state()
         if device.type == "cuda":
@@ -777,11 +900,14 @@ def run_remaining_ladder_shapes(
             _sync_dev(device)
             ref_ms_loc.append((time.perf_counter() - t0) * 1000.0)
             ref_loss_ts.append(lv)
+            del xb, cb
         ref_loader.stop()
-        ref_losses = [float(x) for x in torch.stack(ref_loss_ts).float().cpu().tolist()]
+        ref_losses = reduce_avg_losses(ref_loss_ts, device, world)
+        ref_loss_ts = []
         ref_peak_gb = (torch.cuda.max_memory_allocated(device) / (2 ** 30)) if device.type == "cuda" else 0.0
+        ref_rsv_gb = (torch.cuda.max_memory_reserved(device) / (2 ** 30)) if device.type == "cuda" else 0.0
 
-        # 2. Run `gd_g1 + A7-P2` (fast lexical) for `n_paired` steps from identical `seed=0`
+        # 2. Run `gd_g1` / `gd_g1h128` + `A7-P2` (fast lexical) for `n_paired` steps from identical `seed=0`
         set_lexical_backend(True)
         _reset_state()
         if device.type == "cuda":
@@ -797,9 +923,12 @@ def run_remaining_ladder_shapes(
             _sync_dev(device)
             cand_ms_loc.append((time.perf_counter() - t0) * 1000.0)
             cand_loss_ts.append(lv)
+            del xb, cb
         cand_loader.stop()
-        cand_losses = [float(x) for x in torch.stack(cand_loss_ts).float().cpu().tolist()]
+        cand_losses = reduce_avg_losses(cand_loss_ts, device, world)
+        cand_loss_ts = []
         cand_peak_gb = (torch.cuda.max_memory_allocated(device) / (2 ** 30)) if device.type == "cuda" else 0.0
+        cand_rsv_gb = (torch.cuda.max_memory_reserved(device) / (2 ** 30)) if device.type == "cuda" else 0.0
 
         ref_ms_max = reduce_max_step_ms(ref_ms_loc, device, world)
         cand_ms_max = reduce_max_step_ms(cand_ms_loc, device, world)
@@ -831,13 +960,15 @@ def run_remaining_ladder_shapes(
             "non_embed_params": pc["non_embed_params"],
             "ref_peak_mem_gb": round(ref_peak_gb, 3),
             "cand_peak_mem_gb": round(cand_peak_gb, 3),
+            "ref_rsv_mem_gb": round(ref_rsv_gb, 3),
+            "cand_rsv_mem_gb": round(cand_rsv_gb, 3),
             "saved_mem_mb": round((ref_peak_gb - cand_peak_gb) * 1024.0, 1),
         })
         if rank == 0:
             print("A7_P2_LADDER_SHAPE", json.dumps(summary), flush=True)
         results.append(summary)
 
-        init_sd = init_mtp_sd = fixed_batches = wb_ids = wb_cats = None
+        fixed_batches = mtp_flat_views = mtp_params = mtp_zero_amask = args_stats_out = head_works = None
         _step_fn = _reset_state = None
         model = opt = mtp_mod = mtp_opt = mtp_ws = ce_ws = gW_acc = mtp_flat_buf = None
         gc.collect()
