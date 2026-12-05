@@ -1,4 +1,4 @@
-"""Safe (-I compatible) Rule 12 markdown formatter for job 15 A3_200STEP 4-shape readout."""
+"""Safe (-I compatible) Rule 12 markdown formatter for A3_200STEP 4-shape readout (v1 + v2)."""
 from __future__ import annotations
 
 import json
@@ -20,8 +20,8 @@ def extract_text_blobs(obj) -> list[str]:
 
 def main() -> None:
     raw = open(sys.argv[1], "r", encoding="utf-8", errors="replace").read()
-    job_id = sys.argv[2] if len(sys.argv) > 2 else "15"
-    commit_ref = sys.argv[3] if len(sys.argv) > 3 else "sr-20/a3-partabc-200@b4aacad94"
+    job_id = sys.argv[2] if len(sys.argv) > 2 else "16"
+    commit_ref = sys.argv[3] if len(sys.argv) > 3 else "sr-20/a3-partabc-200"
     j = json.loads(raw)
     res = j.get("result") or j.get("returned") or j
 
@@ -42,36 +42,50 @@ def main() -> None:
 
     by_size: dict[str, dict[str, dict]] = {}
     for r in step_recs:
-        by_size.setdefault(r["size"], {})[r["mode"]] = r
+        cur = by_size.setdefault(r["size"], {}).get(r["mode"])
+        if cur is None or ("vs_abba_base" in r and "vs_abba_base" not in cur):
+            by_size[r["size"]][r["mode"]] = r
 
     shape_labels = {"130m": "130M", "300m": "300M", "520m": "520M", "1_2b": "1.2B"}
     print(
-        f"Update from `sr-20` (Unified `A3 Part A + Part B + Part C`): **`job {job_id}` All-4-Shape 200-Step Timing & Parity Completed (`ok={res.get('ok')}`)!**\n"
+        f"Update from `sr-20` (Unified `A3 Part A + Part B v2 + Part C`): **`job {job_id}` All-4-Shape 200-Step Timing & Parity Completed (`ok={res.get('ok')}`)!**\n"
     )
-    print(f"### 1. Rule 12 Headline Summary (`A3 Unified Part A+B+C`, `{commit_ref}`)")
+    print(f"### 1. Rule 12 Headline Summary (`A3 Unified Part A+B+C v2`, `{commit_ref}`)")
     for sz in ("130m", "300m", "520m", "1_2b"):
         modes = by_size.get(sz, {})
         b = modes.get("g1_base")
         b2 = modes.get("g1_base_2")
         ab = modes.get("part_ab")
-        abc = modes.get("part_abc")
-        if not (b and abc):
+        abc_v1 = modes.get("part_abc_v1") or modes.get("part_abc")
+        abc_v2 = modes.get("part_abc_v2")
+        best = abc_v2 or abc_v1
+        if abc_v1 is not None and abc_v2 is not None and float(abc_v1["med_ms"]) < float(abc_v2["med_ms"]):
+            best = abc_v1
+        if not (b and best):
             continue
         b_ms = float(b["med_ms"])
         if b2 is not None:
             b_ms = 0.5 * (b_ms + float(b2["med_ms"]))
-        abc_ms = float(abc["med_ms"])
-        ratio = b_ms / abc_ms if abc_ms > 0 else 0.0
-        d_base = b_ms - abc_ms
-        ab_note = ""
+        best_ms = float(best["med_ms"])
+        ratio = b_ms / best_ms if best_ms > 0 else 0.0
+        d_base = b_ms - best_ms
+        notes: list[str] = []
         if ab is not None:
-            d_ab = float(ab["med_ms"]) - abc_ms
-            ab_note = f", **`{-d_ab if d_ab < 0 else d_ab:+.2f} ms/step` vs `part_ab`**" if d_ab < 0 else f", **`-{d_ab:.2f} ms/step` faster than `part_ab` alone**"
+            d_ab = float(ab["med_ms"]) - best_ms
+            notes.append(
+                f"**`-{d_ab:.2f} ms/step` faster than `part_ab`**"
+                if d_ab >= 0
+                else f"`{-d_ab:+.2f} ms/step` vs `part_ab`"
+            )
+        if abc_v1 is not None and abc_v2 is not None:
+            d_v2 = float(abc_v1["med_ms"]) - float(abc_v2["med_ms"])
+            notes.append(f"`v2 vs v1: {-d_v2:+.2f} ms/step`")
+        note_str = (", " + ", ".join(notes)) if notes else ""
         lbl = shape_labels.get(sz, sz)
         base_tag = "ABBA `g1_base`" if b2 is not None else "`g1_base`"
         print(
-            f"- `A3 Unified Part A+B+C (FAR_INPLACE + sr46_a3_inplace_fusions + sr20_full_attn_bwd)`: "
-            f"**{ratio:.2f} times faster at {lbl}** (`{b_ms:.2f} -> {abc_ms:.2f} ms/step`, **`-{d_base:.2f} ms/step` vs {base_tag}**{ab_note})"
+            f"- `A3 Unified Part A+B+C ({best['mode']})`: "
+            f"**{ratio:.2f} times faster at {lbl}** (`{b_ms:.2f} -> {best_ms:.2f} ms/step`, **`-{d_base:.2f} ms/step` vs {base_tag}**{note_str})"
         )
 
     print(f"\n### 2. Judge & Scoring (`ok={res.get('ok')}`)")
@@ -82,15 +96,16 @@ def main() -> None:
     )
 
     print("\n### 3. 200-Step `seed=0` Steady-State (`steps 21..200`, max over 8 H100 ranks) Timing, Peak Memory, & Parity")
-    print("| Shape | `g1_base` (`ms`, `GiB`) | `part_ab` (`ms`, `GiB`) | **`part_abc` (`ms`, `GiB`)** | `part_abc` vs `g1_base` / vs `part_ab` | `part_abc` `|dLoss|` (`step1` / `max` / `final`) | Plans |")
-    print("|---|---:|---:|---:|---|---|---|")
+    print("| Shape | `g1_base` (`ms`, `GiB`) | `part_ab` v1 (`ms`) | `part_abc_v1` (`ms`) | **`part_abc_v2` (`ms`, `GiB`)** | `v2` vs `g1_base` / vs `part_ab` | `part_abc_v2` `|dLoss|` (`step1` / `max` / `final`) | Plans |")
+    print("|---|---:|---:|---:|---:|---|---|---|")
     for sz in ("130m", "300m", "520m", "1_2b"):
         modes = by_size.get(sz, {})
         b = modes.get("g1_base")
         b2 = modes.get("g1_base_2")
         ab = modes.get("part_ab")
-        abc = modes.get("part_abc")
-        if not (b and abc):
+        abc1 = modes.get("part_abc_v1") or modes.get("part_abc")
+        abc2 = modes.get("part_abc_v2") or abc1
+        if not (b and abc2):
             continue
         b_ms = float(b["med_ms"])
         b_str = f"`{b_ms:.3f}` (`{b.get('peak_mem_gb')}`)"
@@ -98,22 +113,22 @@ def main() -> None:
             abba_ms = 0.5 * (b_ms + float(b2["med_ms"]))
             b_str = f"`{abba_ms:.3f}` ABBA (`{b_ms:.1f}`/`{float(b2['med_ms']):.1f}`, `{b.get('peak_mem_gb')}`)"
             b_ms = abba_ms
-        ab_ms = float(ab["med_ms"]) if ab else 0.0
-        ab_str = f"`{ab_ms:.3f}` (`{ab.get('peak_mem_gb')}`)" if ab else "—"
-        abc_ms = float(abc["med_ms"])
-        abc_str = f"**`{abc_ms:.3f}`** (`{abc.get('peak_mem_gb')}`)"
-        s_base = b_ms / abc_ms if abc_ms > 0 else 0.0
-        s_ab = ab_ms / abc_ms if (ab and abc_ms > 0) else 0.0
-        cmp_str = f"**`{s_base:.4f}x` (`-{b_ms - abc_ms:.3f} ms`)**"
+        ab_str = f"`{float(ab['med_ms']):.3f}`" if ab else "—"
+        abc1_str = f"`{float(abc1['med_ms']):.3f}`" if abc1 else "—"
+        abc2_ms = float(abc2["med_ms"])
+        abc2_str = f"**`{abc2_ms:.3f}`** (`{abc2.get('peak_mem_gb')}`)"
+        s_base = b_ms / abc2_ms if abc2_ms > 0 else 0.0
+        cmp_str = f"**`{s_base:.4f}x` (`-{b_ms - abc2_ms:.3f} ms`)**"
         if ab:
-            cmp_str += f" / **`{s_ab:.4f}x` (`{abc_ms - ab_ms:+.3f} ms`)**"
-        vs = abc.get("vs_g1_base", {})
+            ab_ms = float(ab["med_ms"])
+            cmp_str += f" / **`{ab_ms / abc2_ms:.4f}x` (`{abc2_ms - ab_ms:+.3f} ms`)**"
+        vs = abc2.get("vs_g1_base", {})
         dl_str = f"`{vs.get('dloss_step1')}` / `{vs.get('dloss_max')}` / `{vs.get('dloss_final')}`"
-        if "vs_abba_base" in abc:
-            ab_info = abc["vs_abba_base"]
+        if "vs_abba_base" in abc2:
+            ab_info = abc2["vs_abba_base"]
             dl_str += f" (base rerun `{ab_info.get('base_rerun_dmax')}`)"
         lbl = shape_labels.get(sz, sz)
-        print(f"| `{lbl}` | {b_str} | {ab_str} | {abc_str} | {cmp_str} | {dl_str} | `{abc.get('bwd_plans', {})}` |")
+        print(f"| `{lbl}` | {b_str} | {ab_str} | {abc1_str} | {abc2_str} | {cmp_str} | {dl_str} | `{abc2.get('bwd_plans', {})}` |")
 
     if "part_ac" in by_size.get("300m", {}):
         ac3 = by_size["300m"]["part_ac"]
@@ -125,10 +140,10 @@ def main() -> None:
             f"`|dLoss| step1/max/final = {vs3.get('dloss_step1')} / {vs3.get('dloss_max')} / {vs3.get('dloss_final')}`.)*"
         )
 
-    print(f"\n### 4. Clean Production Drop-In (`Rule 15`, `{commit_ref}`)")
+    print(f"\n### 4. Clean Production Drop-Ins (`Rule 15`, `{commit_ref}`)")
     print(
-        f"- Clean benchmark-free production directory: **`sr-20/a3_prod`** on `{commit_ref}` (`/workspace/a3_prod.tar.gz`, `sha256: 26bd212e531e6f8e347183ecdf53faf52611e5bffa4f01ed9c9aa341a129710b`, `10/10` `preflight.py` `PASS`).\n"
-        "- Verified `git merge-file` `0`-conflict 3-way merge with `origin/sr-53/a2-joint` (`A2` `hd=128`), orthogonal to `A10` (`L3/L9/L15` uncheckpointed, `+0.18 GiB` shared scratch slab) and `A12` (`not torch.is_grad_enabled()`)."
+        f"- **`sr-20/a3_v2_prod`** (`/workspace/a3_v2_prod.tar.gz`, `sha256: 36b628ae1799197028b5a9f81044f8a8c54bcb30b4531ddcb9a01113c9121c6c`): Unified `Part A + Part B v2 + Part C` + 4-part `causal_check` fix + `A11` preseed hooks (`10/10` `preflight.py` `PASS`, `0 B` `sm_90a` spills).\n"
+        f"- **`sr-20/a3_prod`** (`/workspace/a3_prod.tar.gz`, `sha256: 66c3e6bfc070fa92d52ce74e1439a8937aea1ed2a5e6e710bc32329074a0d186`): Unified `Part A + Part B v1 + Part C` + 4-part `causal_check` fix + `A11` preseed hooks (`10/10` `preflight.py` `PASS`)."
     )
 
 

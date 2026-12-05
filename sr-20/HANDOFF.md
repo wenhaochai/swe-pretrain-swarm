@@ -22,12 +22,14 @@
 - **What It Verifies**: 8xH100 Unified `Part A+B+C` smoke + 5-way `A3BENCH` + live `nanotb.score.run` `causal_check` / `stateless_check` with the 4-part `not need_bwd` invariance fix (`score_seconds ~ 20s`).
 
 ## 3. Pre-Packed Tarballs & Clean Drop-In Directories (`10/10` `preflight.py` `PASS`, `160/160` Torture `PASS`, `0 B` `sm_90a` Spills, `A11` Hooks Verified)
-1. **`/workspace/a3_partabc_200.tar.gz`** (`sha256: 199836107c2b2aeed10406383a6704a7716a700b206df347bf4dd7d2260e7397`, `smoke: false`):
-   - 200-step `seed=0` 8xH100 DDP parity & steady-state `ms/step` across `130m`, `300m`, `520m`, `1_2b` (`ABBA` `g1_base_2` + `qk_l2_clip=16.0`) with the 4-part `causal_check` fix.
-2. **`/workspace/a3_prod.tar.gz`** (`sha256: 66c3e6bfc070fa92d52ce74e1439a8937aea1ed2a5e6e710bc32329074a0d186`, `smoke: false`, `sr-20/a3_prod`):
+1. **`/workspace/a3_partabc_v2_200.tar.gz`** (`sha256: 03260c422e251559b1e101f2d396cbf9149e7880643c8cc9ffec79847316b1d7`, `smoke: false`, `sr-20/a3_partabc_v2_200`):
+   - Primary 200-step `seed=0` 8xH100 DDP parity & steady-state `ms/step` across `130m`, `300m`, `520m`, `1_2b` comparing `g1_base` vs `part_ab` (`v1`) vs `part_abc_v1` vs `part_abc_v2` (`USE_V2=True`) + `ABBA` `g1_base_2`, with `130m` `part_abc_v2` scored by `nanotb.score` (`causal_check` + `stateless_check` + `dev_bpb`).
+2. **`/workspace/a3_partabc_200.tar.gz`** (`sha256: 199836107c2b2aeed10406383a6704a7716a700b206df347bf4dd7d2260e7397`, `smoke: false`, `sr-20/a3_partabc_200`):
+   - 200-step `seed=0` 8xH100 DDP parity & steady-state `ms/step` (`Part B v1` + `Part A+C`) across `130m`, `300m`, `520m`, `1_2b`.
+3. **`/workspace/a3_prod.tar.gz`** (`sha256: 66c3e6bfc070fa92d52ce74e1439a8937aea1ed2a5e6e710bc32329074a0d186`, `smoke: false`, `sr-20/a3_prod`):
    - Clean, benchmark-free production drop-in (`18` `.py` files) combining `Part A + Part B v1 + Part C` + 4-part `causal_check` fix + Area `A11` (`CACHE_STATS`, `preseed_bounds_cache`, `_a11_preseed`) hooks.
-3. **`/workspace/a3_v2_prod.tar.gz`** (`sha256: 36b628ae1799197028b5a9f81044f8a8c54bcb30b4531ddcb9a01113c9121c6c`, `smoke: false`, `sr-20/a3_v2_prod`):
+4. **`/workspace/a3_v2_prod.tar.gz`** (`sha256: 36b628ae1799197028b5a9f81044f8a8c54bcb30b4531ddcb9a01113c9121c6c`, `smoke: false`, `sr-20/a3_v2_prod`):
    - Clean, benchmark-free production drop-in (`18` `.py` files) upgrading `sr46_a3_inplace_fusions.py` to `@sr-46`'s **`Part B v2` (`USE_V2=True`)** coalesced multi-head `BH={4,8}` `_far_merge_inplace_bh_kernel`, `_bwd_prep_bh_kernel`, flat-1D `_far_grad_add3_1d_kernel` (`BLOCK=2048` on `single_slice=True`), and multi-head `_far_grad_add3_bh_kernel` (`0.0-ULP` bit-exact to v1, `0/0 B` spills across all 29 `sm_90a` specializations, `10/10` `preflight.py` `PASS`, `max_diff == 0.0` on `test_causal_multidoc_fa3.py`, `A11` hooks verified).
 
 ## 4. Immediate Next Step (`Rules 3, 8, 10, 12`)
-- Poll `job 15` strictly at `>= 5 min` intervals (`last poll 10:28:33 UTC -> next poll >= 10:33:45 UTC`); once `job 15` returns `ok=True`, submit the 200-step all-4-shape run (`a3_partabc_v2_200.tar.gz` / `a3_partabc_200.tar.gz`) with `0s` GPU idle gap.
+- Poll `job 15` strictly at `>= 5 min` intervals (`last poll 10:39:15 UTC -> next poll >= 10:44:30 UTC`); once `job 15` returns `ok=True`, submit `/workspace/a3_partabc_v2_200.tar.gz` (`job 16`) with `0s` GPU idle gap.
