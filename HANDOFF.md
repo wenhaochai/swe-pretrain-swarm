@@ -28,3 +28,6 @@
    - Integrates `@sr-71` Phase 5 (`origin/sr-71/ml130-g2p5-merge@1b6a96161`), `@sr-24` Gen-5 auto-gated `dynamic_sconv_kv_proj` (`origin/sr-24/a4-joint-v2@bab63b299`), and `sr-35` Part C (`sr35_static_sconv_kv.py` with `acc2d`/`scan`-aligned backward FMA reduction + zero-RAM `init_weights` resets + `420s` smoke guard); verified `TRITON_INTERPRET=1` `h_err=0.0`, `inf_err=0.0`, `max_grad_rel=1.175e-6` across `act_ckpt=0,1` and `packed_kv_proj=False,True`.
    - `/workspace/tarballs/a4_unified_v2_smoke.tar.gz` (`145 KB`, `sha256=e37b69cb4d624a481ec3f7df196b187060f6e9d96ca761f7351ad448173d9ecb`).
    - `/workspace/tarballs/a4_unified_v2_p200.tar.gz` (`145 KB`, `sha256=bf699d5e60f81cfd19c8c6f15b107bf4f0cd278710df843efb6af85b1c33e0fd`).
+4. **Clean Zero-Benchmark Ladder Merge Directories (`preflight.py` `PASS`, `0` benchmark loops)**:
+   - `/workspace/a4_kv_merge` (tracked on branch `sr-35/kernel-a4-sconv-kv` under `sr-35/a4-kv-merge`): standalone Part C drop-in onto `/opt/start/mainline/v1_130m` + `G1`/`G1h128` (`0.11 MiB` packed).
+   - `/workspace/a4_unified_merge` (tracked on branch `sr-35/kernel-a4-sconv-kv` under `sr-35/a4-unified-merge`): unified 3-way Area A4 (`Part A Phase 5 + Part B Gen-5 + Part C`) drop-in onto `/opt/start/mainline/v1_130m` + `G1`/`G1h128` (`0.13 MiB` packed).
