@@ -215,12 +215,13 @@ def estimate_peak_hbm_gib(
     mtp_cap_micro: int = 768,
     mtp_active: bool = True,
 ) -> float:
-    """Calibrated analytical peak HBM estimator (in GiB) anchored to `1.2B` H100 profiler & AOTAutograd byte traces.
+    """Calibrated analytical peak HBM estimator (in GiB) anchored to live 8xH100 `1.2B` (`Job 7` `33.49–34.20 GiB`)
+    and AOTAutograd min-cut saved-tensor byte measurements (`_ckpt_sconv_and_scale` enabled).
 
     At `1.2B` (`18L, D=2048, I=5696, H=16/4, hd=128`):
-      - `micro=1` (`N=32,768`): `split` `~33.95 GiB`, `mlp_only` `~51.4 GiB`, `sac10_post8` `~65.4 GiB`,
-        `sac_mm` `~72.8 GiB`, `none` (`direct`, 3x FP32 `[N, I]` saved by AOTAutograd) `~114 GiB` (`k=6 -> ~60.6 GiB`).
-      - `micro=2` (`N=65,536`): `split` `~46.8 GiB`, `m2_mlp9_sp9` `~64.3 GiB`, `m2_sac3_mlp4_sp11` `~67.5 GiB`.
+      - `micro=1` (`N=32,768`): `split` `~33.95 GiB`, `mlp_only` `~47.97 GiB`, `sac_post` `~55.12 GiB`,
+        `sac14_post4` `~61.07 GiB`, `sac_mm` (`18/18` zero-GEMM-replay) `~62.24 GiB`.
+      - `micro=2` (`N=65,536`): `split` `~47.08 GiB`, `m2_mlp11_sp7` `~65.59 GiB`, `m2_sac3_mlp5_sp10` `~66.35 GiB`.
     """
     L = int(mcfg["layers"])
     D = int(mcfg["hidden"])
@@ -253,11 +254,12 @@ def estimate_peak_hbm_gib(
     mtp_bytes = (int(mtp_cap_micro) * V * 2.0 + 24.0 * D * D * 4.0) if mtp_active else 0.0
     base_floor = static_bytes + ce_bytes + mtp_bytes + 11.08 * gib
 
-    bpt_pre_sl = 8.0 * D + 12.0 * kv_dim + 2.0 * q_dim + 64.0
-    bpt_pre_fl = bpt_pre_sl + 4.0 * D + 12.0 * kv_dim
-    bpt_sac_attn_res = 6.0 * D
+    # Net extra bytes per token OVER `split_b` (AOTAutograd min-cut + `_ckpt_sconv_and_scale` checkpointing `pa_sconv`/`pm_sconv`)
+    bpt_pre_sl = 4.0 * D + 2.0 * kv_dim + 128.0
+    bpt_pre_fl = 10.0 * D + 20.0 * kv_dim + 128.0
+    bpt_sac_attn_res = 4.0 * D
     bpt_mlp_only = 2.0 * D
-    bpt_sac_mm_mlp = 6.0 * D + 4.0 * I
+    bpt_sac_mm_mlp = 4.0 * D + 4.0 * I
     # AOTAutograd `_MLP_POST_NORMED` saves 3x FP32 `[N, I]` (`12*I`) + BF16 `act` (`2*I`) + `m_h/out/sconv` (`6*D`)
     bpt_direct_mlp = 10.0 * D + 14.0 * I
 
@@ -272,16 +274,16 @@ def estimate_peak_hbm_gib(
             sav = split_b
             spk = N * (8.0 * I + 10.0 * D)
         elif mode == "sac_post":
-            sav = split_b + 1.04 * N * (bpt_sac_attn_res + bpt_sac_mm_mlp)
+            sav = split_b + 1.03 * N * (bpt_sac_attn_res + bpt_sac_mm_mlp)
             spk = N * (3.0 * I + 8.0 * D)
         elif mode == "mlp_only":
-            sav = split_b + 1.04 * N * (b_pre + bpt_sac_attn_res + bpt_mlp_only)
+            sav = split_b + 1.03 * N * (b_pre + bpt_sac_attn_res + bpt_mlp_only)
             spk = N * (8.0 * I + 6.0 * D)
         elif mode in ("sac_mm", "sac_ctx"):
-            sav = split_b + 1.04 * N * (b_pre + bpt_sac_attn_res + bpt_sac_mm_mlp)
+            sav = split_b + 1.03 * N * (b_pre + bpt_sac_attn_res + bpt_sac_mm_mlp)
             spk = N * (3.0 * I + 5.0 * D)
         else:  # `"none"` / `"direct"`
-            sav = split_b + 1.06 * N * (b_pre + bpt_direct_mlp)
+            sav = split_b + 1.05 * N * (b_pre + bpt_direct_mlp)
             spk = N * (4.0 * I + 6.0 * D)
         layer_saved.append(sav)
         layer_spike.append(spk)
@@ -344,7 +346,7 @@ def plan_layer_modes(
 _AUTO_POLICY_CACHE: dict[tuple, tuple[str, ...]] = {}
 
 
-def install(model_mod, inkling_ckpt_mod, mem_cap_gib: float = 68.0) -> tuple[str, ...]:
+def install(model_mod, inkling_ckpt_mod, mem_cap_gib: float = 68.0, compile_helpers: bool = True) -> tuple[str, ...]:
     """One-line integration for `v1_130m/train.py` or `train_ot_ink.py` (`sr59_ckpt_policy.install(M, inkling_ckpt)`).
 
     Binds Part A (`inkling_ckpt`) + auto-discovers Part B (`sr43_sac_ckpt`) + installs a cached dynamic `POLICY_FN`
@@ -352,7 +354,7 @@ def install(model_mod, inkling_ckpt_mod, mem_cap_gib: float = 68.0) -> tuple[str
     per-layer schedule at `1.2B` while leaving `130M`/`300M`/`520M` (`checkpoint_loop=False`) 100% untouched.
     """
     bind_inkling_ckpt(model_mod, inkling_ckpt_mod)
-    avail = try_autoload_part_b_modes(model_mod)
+    avail = try_autoload_part_b_modes(model_mod, compile_cuda=compile_helpers)
 
     def _dynamic_policy(_M, blk, hidden_states: torch.Tensor, messages, L: int, is_sl: tuple[bool, ...]) -> tuple[str, ...]:
         explicit = getattr(blk, "_a10_explicit_plan", None)

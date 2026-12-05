@@ -1,0 +1,10 @@
+{
+  "submission_sha256": "3264840249956611ea33538c03a77406e6a2ab5f66991c5e0794637bdb20d1d3",
+  "dev_bpb": null,
+  "builds_on": [
+    "sr-53/v2-g1-hd128-w8@73f6591c2",
+    "sr-42/kernel-a10-selective-ckpt@251c2eadc",
+    "sr-43/kernel-a10-sac-ckpt@f23e74d79"
+  ],
+  "notes": "[KERNEL][A10] Clean zero-benchmark ladder drop-in (sr-59/a10_prod): stock v1_130m CLI default + one-line sr59_ckpt_policy.install(M, inkling_ckpt) auto-selecting 18/18 sac_mm (62.24 GiB <= 68 GiB) at 1.2B while leaving 130M/300M/520M 100% untouched"
+}

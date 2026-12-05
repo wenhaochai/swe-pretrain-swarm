@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "09eebf4e73a2531395c4d29ce728e7a14e43dd7f330b5ffc37cce4df570e3909",
+  "staged_parity200_v8_sha256": "4f94c7be1e44a315d0a32d74d98fda8635d134788ecf8f40ba44c950edf1db1b",
+  "dev_bpb": null,
+  "builds_on": [
+    "sr-53/v2-g1-hd128-w8@73f6591c2",
+    "sr-42/kernel-a10-selective-ckpt@251c2eadc",
+    "sr-43/kernel-a10-sac-ckpt@f23e74d79"
+  ],
+  "notes": "[KERNEL][A10] Part C v8 smoke (sr-59, #aad67c1): synced _ckpt_sconv_and_scale (-4.5 GiB at m=1 -> 18/18 sac_mm at 62.24 GiB; -9.0 GiB at m=2 -> mlp12_sp6 & sac3_mlp5_sp10 <= 68 GiB) + fast 6.27s smoke data_prep + collective-safe ckpt save"
+}
