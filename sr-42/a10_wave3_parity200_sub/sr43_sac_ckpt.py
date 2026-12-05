@@ -746,11 +746,16 @@ def _sac_mlp_sac_mm_exec(
     use_ckpt_epilogue: bool = False,
 ) -> torch.Tensor:
     a6 = getattr(M, "_A6_MLP", None)
-    if a6 is not None and hasattr(a6, "mlp_core"):
+    fn_a6 = (
+        (getattr(a6, "mlp_core_sac_mm", None) or getattr(a6, "mlp_core", None))
+        if (a6 is not None and getattr(M, "USE_A6_MLP", True) and getattr(M, "ACTIVE_KERNEL_SET", "") != "v2_base")
+        else None
+    )
+    if fn_a6 is not None:
         cb = getattr(blk.gate_proj.weight, "_sr27_pre_mlp_cb", None)
         if cb is not None:
             cb()
-        mlp_out = a6.mlp_core(
+        mlp_out = fn_a6(
             m_h, blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight, blk.gate_cap, blk.up_cap
         )
     else:
@@ -970,6 +975,7 @@ def estimate_plan_peak_bytes(
     hd: int,
     N: int,
     a6_saves_act: bool = False,
+    a6_slab_bytes: int = 0,
 ) -> int:
     """Calibrated peak `max_memory_allocated` estimate anchored to live 8xH100 `1.2B` 200-step measurements
     (`nanotb/747` & `nanotb/758`: `legacy_split = 33.70 GiB`, `fused_split = 33.49 GiB`, `sac_mm = 64.51 GiB`,
@@ -985,7 +991,7 @@ def estimate_plan_peak_bytes(
     """
     L = len(plan)
     p_approx = L * (D * (2 * H * hd + 2 * KV * hd + 3 * I)) + 2 * 32768 * D
-    static_and_ws = int(17.3 * p_approx) + int(5.0 * (2 ** 30))
+    static_and_ws = int(17.3 * p_approx) + int(5.0 * (2 ** 30)) + int(a6_slab_bytes)
     split_bounds = L * N * (6 * D + 2 * H * hd + 4 * KV * hd + 32 * H + 16)
     ce_transient = max(2 << 30, int(1.2 * N * 4 * D))
     base = static_and_ws + split_bounds + ce_transient
@@ -1060,6 +1066,7 @@ def auto_select_sac_plan(
     N: int,
     budget_bytes: int,
     a6_saves_act: bool = False,
+    a6_slab_bytes: int = 0,
 ) -> tuple[str, ...]:
     """Knapsack-ordered selector maximizing saved GEMM & `sconv` replay within `budget_bytes`:
     1. Try `0..L` early sliding layers on `sac_mm` and remaining top/full layers on `sac_full` (`save_sc=True`).
@@ -1068,19 +1075,19 @@ def auto_select_sac_plan(
     """
     for k_sac in range(0, L + 1):
         cand = build_hybrid_plan(L, is_sliding, "sac_full", "sac_mm", k_sac)
-        if estimate_plan_peak_bytes(cand, is_sliding, D, I, H, KV, hd, N, a6_saves_act=a6_saves_act) <= budget_bytes:
+        if estimate_plan_peak_bytes(cand, is_sliding, D, I, H, KV, hd, N, a6_saves_act, a6_slab_bytes) <= budget_bytes:
             return cand
     for k_post in range(1, L + 1):
         cand = build_hybrid_plan(L, is_sliding, "sac_mm", "sac_post", k_post)
-        if estimate_plan_peak_bytes(cand, is_sliding, D, I, H, KV, hd, N, a6_saves_act=a6_saves_act) <= budget_bytes:
+        if estimate_plan_peak_bytes(cand, is_sliding, D, I, H, KV, hd, N, a6_saves_act, a6_slab_bytes) <= budget_bytes:
             return cand
     for k_mlp in range(1, L + 1):
         cand = build_hybrid_plan(L, is_sliding, "sac_post", "mlp_only", k_mlp)
-        if estimate_plan_peak_bytes(cand, is_sliding, D, I, H, KV, hd, N, a6_saves_act=a6_saves_act) <= budget_bytes:
+        if estimate_plan_peak_bytes(cand, is_sliding, D, I, H, KV, hd, N, a6_saves_act, a6_slab_bytes) <= budget_bytes:
             return cand
     for k_sp in range(1, L + 1):
         cand = build_hybrid_plan(L, is_sliding, "mlp_only", "fused_split", k_sp)
-        if estimate_plan_peak_bytes(cand, is_sliding, D, I, H, KV, hd, N, a6_saves_act=a6_saves_act) <= budget_bytes:
+        if estimate_plan_peak_bytes(cand, is_sliding, D, I, H, KV, hd, N, a6_saves_act, a6_slab_bytes) <= budget_bytes:
             return cand
     return ("fused_split",) * L
 
@@ -1135,15 +1142,25 @@ def _sac_policy_fn(IC):
         if n_passes > 1 or messages is not None:
             return ("sac_post",) * L
         a6 = getattr(M, "_A6_MLP", None)
-        a6_saves_act = bool(a6 is not None and hasattr(a6, "mlp_core") and getattr(a6, "SAVES_ACT", True))
+        a6_active = bool(
+            a6 is not None
+            and (hasattr(a6, "mlp_core_sac_mm") or hasattr(a6, "mlp_core"))
+            and getattr(M, "USE_A6_MLP", True)
+            and getattr(M, "ACTIVE_KERNEL_SET", "") != "v2_base"
+        )
+        a6_saves_act = bool(a6_active and not hasattr(a6, "mlp_core_sac_mm") and getattr(a6, "SAVES_ACT", True))
+        a6_slab_bytes = (L * 3 * I * D * 2) if (a6_active and hasattr(a6, "refresh_model_mlp_cache")) else 0
         N = int(hidden_states.shape[0])
         total_vram = IC._device_total_vram(hidden_states.device)
-        key = (mode, IC.VRAM_UTIL_CAP, L, is_sl, D, I, int(blk.H), int(blk.KV), int(blk.hd), N, total_vram, a6_saves_act)
+        key = (
+            mode, IC.VRAM_UTIL_CAP, L, is_sl, D, I, int(blk.H), int(blk.KV), int(blk.hd),
+            N, total_vram, a6_saves_act, a6_slab_bytes,
+        )
         cached = _SAC_PLAN_CACHE.get(key)
         if cached is None:
             budget_bytes = int(IC.VRAM_UTIL_CAP * total_vram)
             cached = auto_select_sac_plan(
-                L, is_sl, D, I, int(blk.H), int(blk.KV), int(blk.hd), N, budget_bytes, a6_saves_act=a6_saves_act
+                L, is_sl, D, I, int(blk.H), int(blk.KV), int(blk.hd), N, budget_bytes, a6_saves_act, a6_slab_bytes
             )
             _SAC_PLAN_CACHE[key] = cached
         return cached
