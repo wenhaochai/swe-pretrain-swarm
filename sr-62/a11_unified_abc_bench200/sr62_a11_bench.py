@@ -439,6 +439,9 @@ def run_shape_pair(
         A11.ENABLED = use_a11
         _restore()
         IAF._BOUNDS_CACHE.clear()
+        IAF._BOUNDS_OWNER = (None, None, -1, -1)
+        if hasattr(IAF, "_BOUNDS_DOC"):
+            IAF._BOUNDS_DOC = None
         for k in IAF.CACHE_STATS:
             IAF.CACHE_STATS[k] = 0
 
@@ -656,6 +659,8 @@ def run_shape_pair(
             mtp_opt = _make_mtp_opt()
             mtp_opt.load_state_dict(copy.deepcopy(saved_mtp_opt_sd))
             mtp_flat_buf.zero_()
+            for fv, p in zip(mtp_flat_views, mtp_params):
+                p.grad = fv
             opt.reset_from_model()
             opt.load_rank_state_dict(copy.deepcopy(saved_rank_sd), copy.deepcopy(saved_shared_sd))
             opt.zero_grads()

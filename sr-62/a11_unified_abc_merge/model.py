@@ -592,6 +592,10 @@ def _build_doc_meta_ref(cu_seqlens: torch.Tensor, n_tokens: int, n_floor: int, a
 
 
 def build_doc_meta(cu_seqlens: torch.Tensor, n_tokens: int, n_floor: int, alpha: float, out_bufs=None):
+    if getattr(cu_seqlens, "_a12_single_doc", False) and out_bufs is None:
+        a12_inf = globals().get("_A12_INFER", None)
+        if a12_inf is not None and hasattr(a12_inf, "build_doc_meta_infer"):
+            return a12_inf.build_doc_meta_infer(cu_seqlens, n_tokens, n_floor, alpha)
     if _A11 is not None and _A11.ENABLED:
         return _A11.build_doc_meta_fast(cu_seqlens, n_tokens, n_floor, alpha, _build_doc_meta_ref, out_bufs=out_bufs)
     res = _build_doc_meta_ref(cu_seqlens, n_tokens, n_floor, alpha)

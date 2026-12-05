@@ -71,10 +71,11 @@ import sr63_cuda_graphs as CG
 import test_a11_fp32
 import test_sr63_cuda_graphs
 
-# 4-shape 4-arm ABBA 200-step Rule 12 + #8ed854e #13 benchmark + 450-step clocked 130m save.
+# Unified Area A11 (Part A + Part B + Part C v6) 4-shape 4-arm ABBA 200-step benchmark + live resume check.
 A11_BENCH_SHAPES_DEFAULT = os.environ.get("NANOTB_A11_BENCH_SHAPES", "130m,300m,520m,1_2b")
 A11_BENCH_STEPS_DEFAULT = int(os.environ.get("NANOTB_A11_BENCH_STEPS", "200"))
 A11_MAX_STEPS_DEFAULT = int(os.environ.get("NANOTB_MAX_STEPS", "450"))
+A11_RUN_VERIFY_DEFAULT = int(os.environ.get("NANOTB_A11_VERIFY", "1"))
 
 LADDER_SHAPES = {
     "130m": dict(layers=12, hidden=512, inter=576, heads=8, kv_heads=2, head_dim=64, batch=16, micro=2, act_ckpt=0, qk_l2_clip=16.0),
@@ -484,7 +485,7 @@ def main():
         inkling_static_sconv.patch(M)
         inkling_ckpt.patch(M)
 
-        if device.type == "cuda":
+        if device.type == "cuda" and A11_RUN_VERIFY_DEFAULT:
             def _do_verify():
                 t_ver0 = time.perf_counter()
                 test_a11_fp32.verify_gpu_quick(device)
@@ -1116,14 +1117,24 @@ def main():
             "stop_reason": stop_reason,
             "kernel_set": kernel_set,
             "cuda_graphs": int(bool(args.cuda_graphs and device.type == "cuda")),
+            "prep_s": round(float(prep_info.get("prep_total_s", 0.0)), 2),
+            "compile_s": round(float(compile_s), 2),
             "cg_capture_s": cg_capture_s,
             "cg_segments": cg_segments,
+            "start_to_clock_s": start_to_clock_s,
+            "startup_non_prep_s": startup_non_prep_s,
             "median_ms_after_20_max_ranks": median_ms_after_20,
             "ctok_path": os.path.basename(ctok_path),
         }
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
         if rank == 0:
-            SC.seed_back_to_harness_cache()
+            _a12_mod = getattr(M, "_A12_INFER", None)
+            _extra_tc = []
+            if _a12_mod is not None and hasattr(_a12_mod, "get_prewarm_triton_dirs"):
+                _extra_tc = list(_a12_mod.get_prewarm_triton_dirs())
+            elif os.environ.get("NANOTB_A12_PREWARM_DIR"):
+                _extra_tc = [os.environ["NANOTB_A12_PREWARM_DIR"]]
+            SC.seed_back_to_harness_cache(extra_src_dirs=_extra_tc or None)
             for _rb in bench_records:
                 print(
                     "A11_SUMMARY "

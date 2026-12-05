@@ -55,7 +55,14 @@ LADDER_SHAPES: dict[str, dict] = {
     ),
 }
 
-_TILE_PAIRS: tuple[tuple[int, int], ...] = ((64, 64), (32, 32), (32, 64))
+_TILE_PAIRS: tuple[tuple[int, int], ...] = (
+    (64, 64),
+    (32, 32),
+    (32, 64),
+    (16, 64),
+    (16, 128),
+    (64, 128),
+)
 
 
 def apply_shape_preset(args) -> None:
@@ -143,14 +150,31 @@ class StaticTrunkMeta:
 
         self._nb64 = _cdiv(N, 64)
         self._nb32 = _cdiv(N, 32)
-        self._sl_bounds_flat = torch.zeros(2 * self._nb64 + 3 * self._nb32, dtype=torch.int32, device=device)
-        self._kv64 = self._sl_bounds_flat[0 : self._nb64]
-        self._qh64 = self._sl_bounds_flat[self._nb64 : 2 * self._nb64]
-        self._kv32 = self._sl_bounds_flat[2 * self._nb64 : 2 * self._nb64 + self._nb32]
-        self._qh32 = self._sl_bounds_flat[2 * self._nb64 + self._nb32 : 2 * self._nb64 + 2 * self._nb32]
-        self._kv32_64 = self._sl_bounds_flat[2 * self._nb64 + 2 * self._nb32 : 2 * self._nb64 + 3 * self._nb32]
+        self._nb16 = _cdiv(N, 16)
+        self._nb128 = _cdiv(N, 128)
+        self._sl_bounds_len = 3 * self._nb64 + 3 * self._nb32 + 2 * self._nb16 + self._nb128
+        self._sl_bounds_flat = torch.zeros(self._sl_bounds_len, dtype=torch.int32, device=device)
+        p = 0
+        self._kv64 = self._sl_bounds_flat[p : p + self._nb64]
+        p += self._nb64
+        self._qh64 = self._sl_bounds_flat[p : p + self._nb64]
+        p += self._nb64
+        self._kv32 = self._sl_bounds_flat[p : p + self._nb32]
+        p += self._nb32
+        self._qh32 = self._sl_bounds_flat[p : p + self._nb32]
+        p += self._nb32
+        self._kv32_64 = self._sl_bounds_flat[p : p + self._nb32]
+        p += self._nb32
+        self._kv16_64 = self._sl_bounds_flat[p : p + self._nb16]
+        p += self._nb16
+        self._kv16_128 = self._sl_bounds_flat[p : p + self._nb16]
+        p += self._nb16
+        self._kv64_128 = self._sl_bounds_flat[p : p + self._nb64]
+        p += self._nb64
+        self._qh128 = self._sl_bounds_flat[p : p + self._nb128]
         self._qh64.fill_(N)
         self._qh32.fill_(N)
+        self._qh128.fill_(N)
 
         self.bounds_buffers: dict[tuple[int, bool, int, int, int], tuple[torch.Tensor, torch.Tensor]] = {}
         win_set = sorted({self.window, self.rel_ext})
@@ -164,8 +188,14 @@ class StaticTrunkMeta:
                             self.bounds_buffers[key] = (self._kv64, self._qh64)
                         elif (bm, bn) == (32, 32):
                             self.bounds_buffers[key] = (self._kv32, self._qh32)
-                        else:
+                        elif (bm, bn) == (32, 64):
                             self.bounds_buffers[key] = (self._kv32_64, self._qh64)
+                        elif (bm, bn) == (16, 64):
+                            self.bounds_buffers[key] = (self._kv16_64, self._qh64)
+                        elif (bm, bn) == (16, 128):
+                            self.bounds_buffers[key] = (self._kv16_128, self._qh128)
+                        elif (bm, bn) == (64, 128):
+                            self.bounds_buffers[key] = (self._kv64_128, self._qh128)
                     else:
                         kv_lo = torch.zeros(_cdiv(N, bm), dtype=torch.int32, device=device)
                         q_hi = torch.full((_cdiv(N, bn),), N, dtype=torch.int32, device=device)
@@ -196,13 +226,14 @@ class StaticTrunkMeta:
         self.same2.copy_(s2)
         self.same3.copy_(s3)
         for (_, is_sl, w, bm, bn), (kv_lo, q_hi) in self.bounds_buffers.items():
-            if is_sl and int(w) == self.window and (bm, bn) == (32, 64):
+            if is_sl and int(w) == self.window and (bm, bn) in ((32, 64), (16, 128)):
                 continue
             _compute_bounds_into(
                 self.doc_start, self.doc_end, self.idx_long,
                 self.N, is_sl, w, bm, bn, kv_lo, q_hi,
             )
         torch.bitwise_and(self._kv32, -64, out=self._kv32_64)
+        torch.bitwise_and(self._kv16_64, -128, out=self._kv16_128)
 
     def capture(self, stream: torch.cuda.Stream, pool) -> None:
         if self.device.type != "cuda":
@@ -226,6 +257,8 @@ class StaticTrunkMeta:
 
     def refresh(self, cu_seqlens: torch.Tensor, prebuilt_meta: Optional[tuple] = None) -> tuple:
         """Refresh static metadata buffers and return `meta_full` for eager full-attention calls."""
+        if isinstance(cu_seqlens, tuple):
+            cu_seqlens = cu_seqlens[0]
         if prebuilt_meta is not None:
             p_ds, p_de, p_ls, p_s1, p_s2, p_s3 = prebuilt_meta[:6]
             if (
@@ -237,8 +270,8 @@ class StaticTrunkMeta:
                 return prebuilt_meta
 
         # Zero-sync Area A11 Part A (`sr62_a11_pipeline.py`) fast-path: writes `doc_meta` directly into
-        # fixed `self.doc_start..self.same3` in 1 SM90 Triton launch, copies CPU-precomputed bounds into
-        # fixed `self._sl_bounds_flat` (12 KiB), and builds `("far", rel_ext)` on GPU with zero host syncs.
+        # fixed `self.doc_start..self.same3` in 1 SM90 Triton launch (`0.0 ULP`), copies CPU-precomputed
+        # 9-slice bounds into fixed `self._sl_bounds_flat` (`70 KiB`), and builds `("far", rel_ext)` on GPU.
         pre = getattr(cu_seqlens, "_a11_preseed", None)
         if (
             pre is not None
@@ -271,43 +304,17 @@ class StaticTrunkMeta:
                 self.same1.copy_(s1)
                 self.same2.copy_(s2)
                 self.same3.copy_(s3)
-            bdict = pre["bounds"]
-            t_kv64, t_qh64 = bdict[(self.N, True, self.window, 64, 64)]
-            t_kv32, t_qh32 = bdict[(self.N, True, self.window, 32, 32)]
-            t_kv32_64, _ = bdict.get((self.N, True, self.window, 32, 64), (None, None))
-            contig_4 = (
-                t_kv64.is_contiguous()
-                and t_qh64.is_contiguous()
-                and t_kv32.is_contiguous()
-                and t_qh32.is_contiguous()
-                and t_qh64.data_ptr() == t_kv64.data_ptr() + self._nb64 * 4
-                and t_kv32.data_ptr() == t_qh64.data_ptr() + self._nb64 * 4
-                and t_qh32.data_ptr() == t_kv32.data_ptr() + self._nb32 * 4
-                and t_kv64.untyped_storage().data_ptr() == t_qh32.untyped_storage().data_ptr()
-            )
-            if (
-                contig_4
-                and t_kv32_64 is not None
-                and t_kv32_64.is_contiguous()
-                and t_kv32_64.data_ptr() == t_qh32.data_ptr() + self._nb32 * 4
-                and t_kv64.untyped_storage().data_ptr() == t_kv32_64.untyped_storage().data_ptr()
-            ):
-                total_i32 = 2 * self._nb64 + 3 * self._nb32
-                src_flat = torch.empty(0, dtype=torch.int32, device=t_kv64.device).set_(
-                    t_kv64.untyped_storage(), t_kv64.storage_offset(), (total_i32,), (1,)
-                )
-                self._sl_bounds_flat.copy_(src_flat)
-            elif contig_4:
-                total_i32 = 2 * self._nb64 + 2 * self._nb32
-                src_flat = torch.empty(0, dtype=torch.int32, device=t_kv64.device).set_(
-                    t_kv64.untyped_storage(), t_kv64.storage_offset(), (total_i32,), (1,)
-                )
-                self._sl_bounds_flat[:total_i32].copy_(src_flat)
-                if t_kv32_64 is not None:
-                    self._kv32_64.copy_(t_kv32_64)
-                else:
-                    torch.bitwise_and(self._kv32, -64, out=self._kv32_64)
+            flat_b = pre.get("flat_bounds")
+            if flat_b is not None and flat_b.numel() == self._sl_bounds_len:
+                self._sl_bounds_flat.copy_(flat_b)
             else:
+                bdict = pre["bounds"]
+                t_kv64, t_qh64 = bdict[(self.N, True, self.window, 64, 64)]
+                t_kv32, t_qh32 = bdict[(self.N, True, self.window, 32, 32)]
+                t_kv32_64, _ = bdict.get((self.N, True, self.window, 32, 64), (None, None))
+                t_kv16_64, _ = bdict.get((self.N, True, self.window, 16, 64), (None, None))
+                t_kv16_128, _ = bdict.get((self.N, True, self.window, 16, 128), (None, None))
+                t_kv64_128, t_qh128 = bdict.get((self.N, True, self.window, 64, 128), (None, None))
                 self._kv64.copy_(t_kv64)
                 self._qh64.copy_(t_qh64)
                 self._kv32.copy_(t_kv32)
@@ -316,6 +323,25 @@ class StaticTrunkMeta:
                     self._kv32_64.copy_(t_kv32_64)
                 else:
                     torch.bitwise_and(self._kv32, -64, out=self._kv32_64)
+                if t_kv16_64 is not None:
+                    self._kv16_64.copy_(t_kv16_64)
+                else:
+                    _compute_bounds_into(
+                        self.doc_start, self.doc_end, self.idx_long,
+                        self.N, True, self.window, 16, 64, self._kv16_64, self._qh64,
+                    )
+                if t_kv16_128 is not None:
+                    self._kv16_128.copy_(t_kv16_128)
+                else:
+                    torch.bitwise_and(self._kv16_64, -128, out=self._kv16_128)
+                if t_kv64_128 is not None and t_qh128 is not None:
+                    self._kv64_128.copy_(t_kv64_128)
+                    self._qh128.copy_(t_qh128)
+                else:
+                    _compute_bounds_into(
+                        self.doc_start, self.doc_end, self.idx_long,
+                        self.N, True, self.window, 64, 128, self._kv64_128, self._qh128,
+                    )
 
             rel_ext = int(pre["rel_ext"])
             far_val = _A11_PIPE.build_far_index_from_meta(
@@ -377,6 +403,20 @@ class StaticTrunkMeta:
         )
 
 
+def _maybe_refresh_a6_mlp_cache(M_mod, model: nn.Module, is_cuda: bool) -> None:
+    """Refresh Area A6 (`sr41_mlp_packed`) in-place BF16 weight slab when present (`A6_MODE >= 2`)."""
+    _a6_mlp = getattr(M_mod, "_A6_MLP", None)
+    if (
+        _a6_mlp is not None
+        and is_cuda
+        and model.training
+        and int(getattr(M_mod, "A6_MODE", 0)) >= 2
+        and getattr(M_mod, "ACTIVE_KERNEL_SET", "") != "v2_base"
+        and not torch.is_inference_mode_enabled()
+    ):
+        _a6_mlp.refresh_model_mlp_cache(model)
+
+
 def _stem_forward(M_mod, model, ids: torch.Tensor, same1: torch.Tensor) -> torch.Tensor:
     """Exact `Inkling2Mini.hidden` embedding + RMSNorm + SmearGate stem (`emb_drop == 0.0`)."""
     eps = model.c["eps"]
@@ -385,6 +425,11 @@ def _stem_forward(M_mod, model, ids: torch.Tensor, same1: torch.Tensor) -> torch
         x_emb = M_mod.LEX.embed(ids, model.embed.weight, model.surface_rows)
     else:
         x_emb = model.embed(ids)
+    sr37 = getattr(M_mod, "_SR37", None)
+    if sr37 is not None and sr37.use_triton(x_emb, 0):
+        return sr37.embed_norm_and_smear(
+            x_emb, model.embed_norm, model.smear_proj, model.smear_bias, same1, eps, act_dt
+        )
     hidden_states = M_mod.rms_norm(x_emb, model.embed_norm, eps).to(act_dt)
     if model.smear_proj is not None:
         g_sm = 0.20 * torch.sigmoid(
@@ -410,6 +455,17 @@ def _final_norm_forward(M_mod, model, hidden_states: torch.Tensor, normed_blocks
     return M_mod.rms_norm_f32(final_h, model.norm, eps).to(act_dt)
 
 
+def _use_a5_split(M_mod, blk, hidden_states: torch.Tensor) -> bool:
+    return bool(
+        hasattr(blk, "_a5_split_pre")
+        and hasattr(blk, "_a5_split_post")
+        and getattr(M_mod, "G2_EPILOGUE", False)
+        and getattr(M_mod, "ACTIVE_KERNEL_SET", "") != "v2_base"
+        and M_mod._fused_ar(hidden_states)
+        and (getattr(M_mod, "grad_ckpt", _torch_ckpt) is not _torch_ckpt)
+    )
+
+
 def _sliding_block_step(
     M_mod,
     blk,
@@ -418,18 +474,50 @@ def _sliding_block_step(
     meta: tuple,
     use_ckpt: bool,
 ) -> tuple[torch.Tensor, list[torch.Tensor]]:
-    """Run one sliding `Block` identically to `Inkling2Mini.hidden` (`use_ckpt=False` or `split_block` `preserve_rng_state=False`)."""
-    if use_ckpt:
-        _ICKPT.STATS["split_visits"] += 1
-        q, k, v, rel_states, sinks, q_in = _torch_ckpt(
-            _ICKPT._pre, M_mod, blk, hidden_states, normed_blocks, None, meta,
-            use_reentrant=False, preserve_rng_state=False,
-        )
-        attn_out = _ICKPT._attn(M_mod, blk, q, k, v, rel_states, sinks, meta)
-        new_h, nbr = _torch_ckpt(
-            _ICKPT._post, M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, None, meta,
-            use_reentrant=False, preserve_rng_state=False,
-        )
+    """Run one sliding `Block` identically to `Inkling2Mini.hidden` (`use_ckpt=False`, `A5`, or `A10` `dispatch_block`)."""
+    eff_ckpt = use_ckpt
+    if use_ckpt and hasattr(_ICKPT, "_resolve_plan"):
+        plan = _ICKPT._resolve_plan(M_mod, blk, hidden_states, None)
+        idx = int(getattr(blk, "layer_idx", -1))
+        if 0 <= idx < len(plan) and plan[idx] == "direct":
+            eff_ckpt = False
+            if "direct_visits" in _ICKPT.STATS:
+                _ICKPT.STATS["direct_visits"] += 1
+    if eff_ckpt:
+        if hasattr(_ICKPT, "dispatch_block"):
+            new_h, nbr = _ICKPT.dispatch_block(M_mod, blk, hidden_states, normed_blocks, None, meta)
+        elif _use_a5_split(M_mod, blk, hidden_states):
+            _ICKPT.STATS["split_visits"] += 1
+            iar2 = getattr(M_mod, "_IAR2", None)
+            use_g8 = bool(
+                getattr(M_mod, "G8_ACCUM", False)
+                and iar2 is not None
+                and getattr(M_mod, "_SLIDE_PRE", None) is not getattr(M_mod, "_sliding_attn_pre", None)
+            )
+            tap_h = iar2.G8Tap() if use_g8 else None
+            tap_q = iar2.G8Tap() if use_g8 else None
+            q, k, v, rel_states, sinks, q_in = _torch_ckpt(
+                blk._a5_split_pre, hidden_states, normed_blocks, meta, tap_h, tap_q,
+                use_reentrant=False, preserve_rng_state=False,
+            )
+            attn_out = M_mod._attn_call(blk, q, k, v, rel_states, sinks, meta)
+            q_g = iar2.g8_tap(q_in, tap_q) if use_g8 else q_in
+            br_g = iar2.g8_tap(hidden_states, tap_h) if use_g8 else hidden_states
+            new_h, nbr = _torch_ckpt(
+                blk._a5_split_post, attn_out, q_g, br_g, normed_blocks, meta, use_g8,
+                use_reentrant=False, preserve_rng_state=False,
+            )
+        else:
+            _ICKPT.STATS["split_visits"] += 1
+            q, k, v, rel_states, sinks, q_in = _torch_ckpt(
+                _ICKPT._pre, M_mod, blk, hidden_states, normed_blocks, None, meta,
+                use_reentrant=False, preserve_rng_state=False,
+            )
+            attn_out = _ICKPT._attn(M_mod, blk, q, k, v, rel_states, sinks, meta)
+            new_h, nbr = _torch_ckpt(
+                _ICKPT._post, M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, None, meta,
+                use_reentrant=False, preserve_rng_state=False,
+            )
     else:
         new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
     if nbr is not None:
@@ -445,9 +533,22 @@ def _full_block_pre(
     meta: tuple,
     use_ckpt: bool,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Exact pre-attention half of a full-attention `Block` (`model.py:1094-1120` or `inkling_ckpt._pre`)."""
-    if use_ckpt:
+    """Exact pre-attention half of a full-attention `Block` (`model.py:1094-1120`, `A5`, or `inkling_ckpt._pre`)."""
+    eff_ckpt = use_ckpt
+    if use_ckpt and hasattr(_ICKPT, "_resolve_plan"):
+        plan = _ICKPT._resolve_plan(M_mod, blk, hidden_states, None)
+        idx = int(getattr(blk, "layer_idx", -1))
+        if 0 <= idx < len(plan) and plan[idx] == "direct":
+            eff_ckpt = False
+            if "direct_visits" in _ICKPT.STATS:
+                _ICKPT.STATS["direct_visits"] += 1
+    if eff_ckpt:
         _ICKPT.STATS["split_visits"] += 1
+        if _use_a5_split(M_mod, blk, hidden_states):
+            return _torch_ckpt(
+                blk._a5_split_pre, hidden_states, normed_blocks, meta, None, None,
+                use_reentrant=False, preserve_rng_state=False,
+            )
         return _torch_ckpt(
             _ICKPT._pre, M_mod, blk, hidden_states, normed_blocks, None, meta,
             use_reentrant=False, preserve_rng_state=False,
@@ -489,51 +590,94 @@ def _full_block_post(
     meta: tuple,
     use_ckpt: bool,
 ) -> tuple[torch.Tensor, list[torch.Tensor]]:
-    """Exact post-attention half of a full-attention `Block` (`model.py:1124-1159` or `inkling_ckpt._post`)."""
-    if use_ckpt:
-        new_h, nbr = _torch_ckpt(
-            _ICKPT._post, M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, None, meta,
-            use_reentrant=False, preserve_rng_state=False,
-        )
+    """Exact post-attention half of a full-attention `Block` (`model.py:1124-1159`, `A5`, or `inkling_ckpt._post`)."""
+    eff_ckpt = use_ckpt
+    if use_ckpt and hasattr(_ICKPT, "_resolve_plan"):
+        plan = _ICKPT._resolve_plan(M_mod, blk, hidden_states, None)
+        idx = int(getattr(blk, "layer_idx", -1))
+        if 0 <= idx < len(plan) and plan[idx] == "direct":
+            eff_ckpt = False
+    if eff_ckpt:
+        if _use_a5_split(M_mod, blk, hidden_states):
+            new_h, nbr = _torch_ckpt(
+                blk._a5_split_post, attn_out, q_in, hidden_states, normed_blocks, meta, False,
+                use_reentrant=False, preserve_rng_state=False,
+            )
+        else:
+            new_h, nbr = _torch_ckpt(
+                _ICKPT._post, M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, None, meta,
+                use_reentrant=False, preserve_rng_state=False,
+            )
     else:
         _, _, _, same1, same2, same3, _, _, _ = meta
         dtype = hidden_states.dtype
         block_residual = hidden_states
-        a_f32 = M_mod._ATTN_POST(
-            attn_out, q_in, blk.o_gate_proj.weight, blk.o_proj.weight,
-            blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale,
-        )
         fused = M_mod._fused_ar(hidden_states)
-        if blk.is_block_boundary:
-            if fused:
+        if fused and getattr(M_mod, "G2_EPILOGUE", False) and hasattr(M_mod, "_ATTN_POST_RES") and hasattr(M_mod, "_MLP_POST_RES"):
+            mlp_dt = torch.bfloat16 if hidden_states.is_cuda else dtype
+            g8 = bool(getattr(M_mod, "_G8_LIVE", False))
+            if blk.is_block_boundary:
+                residual = M_mod._ATTN_POST(
+                    attn_out, q_in, blk.o_gate_proj.weight, blk.o_proj.weight,
+                    blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale,
+                )
                 normed_br = M_mod._IAR2.unweighted_rms_norm_bf16(block_residual, blk.eps, dtype)
+                mlp_blocks = [*normed_blocks, normed_br]
             else:
-                normed_br = M_mod.unweighted_rms_norm_f32(block_residual, blk.eps).to(dtype)
-            mlp_blocks = [*normed_blocks, normed_br]
-            residual = a_f32
-        else:
-            normed_br = None
-            mlp_blocks = normed_blocks
-            residual = block_residual.float() + a_f32
-
-        if fused:
+                residual = M_mod._ATTN_POST_RES(
+                    attn_out, q_in, blk.o_gate_proj.weight, blk.o_proj.weight,
+                    blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale, block_residual,
+                )
+                normed_br = None
+                mlp_blocks = normed_blocks
+            tap_r = M_mod._IAR2.G8Tap() if g8 else None
             m_h = M_mod._IAR2.block_attn_res_rms_norm(
-                mlp_blocks, residual, blk.mlp_res_query, blk.post_attention_layernorm, blk.eps, torch.bfloat16
+                mlp_blocks, residual, blk.mlp_res_query, blk.post_attention_layernorm, blk.eps, mlp_dt,
+                dp_tap=tap_r,
             )
-            m_f32 = M_mod._MLP_POST_NORMED(
+            if g8:
+                residual = M_mod._IAR2.g8_tap(residual, tap_r)
+            new_h = M_mod._MLP_POST_RES(
                 m_h, blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
                 blk.post_mlp_sconv, same1, same2, same3, blk.gate_cap, blk.up_cap, blk.post_mlp_scale,
+                residual, dtype,
             )
-            new_h, nbr = (residual + m_f32).to(dtype), normed_br
+            nbr = normed_br
         else:
-            m_in = M_mod._BLOCK_AR(mlp_blocks, residual, blk.mlp_res_query, blk.eps)
-            m_f32 = M_mod._MLP_POST(
-                m_in, blk.post_attention_layernorm,
-                blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
-                blk.post_mlp_sconv, same1, same2, same3, blk.gate_cap, blk.up_cap, blk.eps,
-                blk.post_mlp_scale,
+            a_f32 = M_mod._ATTN_POST(
+                attn_out, q_in, blk.o_gate_proj.weight, blk.o_proj.weight,
+                blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale,
             )
-            new_h, nbr = (residual + m_f32).to(dtype), normed_br
+            if blk.is_block_boundary:
+                if fused:
+                    normed_br = M_mod._IAR2.unweighted_rms_norm_bf16(block_residual, blk.eps, dtype)
+                else:
+                    normed_br = M_mod.unweighted_rms_norm_f32(block_residual, blk.eps).to(dtype)
+                mlp_blocks = [*normed_blocks, normed_br]
+                residual = a_f32
+            else:
+                normed_br = None
+                mlp_blocks = normed_blocks
+                residual = block_residual.float() + a_f32
+
+            if fused:
+                m_h = M_mod._IAR2.block_attn_res_rms_norm(
+                    mlp_blocks, residual, blk.mlp_res_query, blk.post_attention_layernorm, blk.eps, torch.bfloat16
+                )
+                m_f32 = M_mod._MLP_POST_NORMED(
+                    m_h, blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
+                    blk.post_mlp_sconv, same1, same2, same3, blk.gate_cap, blk.up_cap, blk.post_mlp_scale,
+                )
+                new_h, nbr = (residual + m_f32).to(dtype), normed_br
+            else:
+                m_in = M_mod._BLOCK_AR(mlp_blocks, residual, blk.mlp_res_query, blk.eps)
+                m_f32 = M_mod._MLP_POST(
+                    m_in, blk.post_attention_layernorm,
+                    blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
+                    blk.post_mlp_sconv, same1, same2, same3, blk.gate_cap, blk.up_cap, blk.eps,
+                    blk.post_mlp_scale,
+                )
+                new_h, nbr = (residual + m_f32).to(dtype), normed_br
     if nbr is not None:
         normed_blocks = [*normed_blocks, nbr]
     return new_h, normed_blocks
@@ -646,6 +790,7 @@ class _CapturedSegment:
         self.static_grad_inputs: tuple[Optional[torch.Tensor], ...] = ()
         self.active_params: tuple[nn.Parameter, ...] = ()
         self.active_grad_views: list[torch.Tensor] = []
+        self.final_params: tuple[nn.Parameter, ...] = ()
         self.wrapped_fn: Optional[Callable] = None
 
 
@@ -657,6 +802,7 @@ def _wrap_captured_segment(seg: _CapturedSegment, clear_in_flight_cb: Optional[C
     static_outputs = seg.static_outputs
     static_grad_outputs = seg.static_grad_outputs
     static_grad_inputs = seg.static_grad_inputs
+    final_params = seg.final_params
     float_in_idx = tuple(i for i in range(n_in) if static_inputs[i].is_floating_point() and static_inputs[i].numel() > 0)
     int_in_idx = tuple(i for i in range(n_in) if not static_inputs[i].is_floating_point())
 
@@ -693,6 +839,11 @@ def _wrap_captured_segment(seg: _CapturedSegment, clear_in_flight_cb: Optional[C
                 elif dsts:
                     torch._foreach_copy_(dsts, srcs)
                 bwd_graph.replay()
+                for p in final_params:
+                    hooks = getattr(p, "_post_accumulate_grad_hooks", None)
+                    if hooks:
+                        for hook_fn in tuple(hooks.values()):
+                            hook_fn(p)
                 return tuple(gi.detach() if gi is not None else None for gi in static_grad_inputs)
             finally:
                 if clear_in_flight_cb is not None:
@@ -790,6 +941,18 @@ class GraphedTrunkEngine:
     def _clear_in_flight(self) -> None:
         self.in_flight = False
 
+    def _sync_a5_g8_flag(self) -> None:
+        if hasattr(self.M, "install_a10_g8_bridge") and callable(self.M.install_a10_g8_bridge):
+            self.M.install_a10_g8_bridge()
+        if hasattr(self.M, "_G8_LIVE"):
+            self.M._G8_LIVE = bool(
+                getattr(self.M, "G8_ACCUM", False)
+                and torch.is_grad_enabled()
+                and not self.use_ckpt
+                and getattr(self.M, "_IAR2", None) is not None
+                and getattr(self.M, "_SLIDE_PRE", None) is not getattr(self.M, "_sliding_attn_pre", None)
+            )
+
     def run_eager_segments(
         self,
         ids: torch.Tensor,
@@ -797,6 +960,8 @@ class GraphedTrunkEngine:
         prebuilt_meta: Optional[tuple] = None,
     ) -> torch.Tensor:
         """Execute the exact Super-Segment decomposition eagerly (used by CPU `fp32` unit tests & verification)."""
+        _maybe_refresh_a6_mlp_cache(self.M, self.model, ids.is_cuda)
+        self._sync_a5_g8_flag()
         meta_full = self.meta_engine.refresh(cu_seqlens, prebuilt_meta=prebuilt_meta)
         K = len(self.full_indices)
         if K == 0:
@@ -837,12 +1002,16 @@ class GraphedTrunkEngine:
         self.model.train()
 
         try:
+            _maybe_refresh_a6_mlp_cache(self.M, self.model, is_cuda or _dryrun_cpu_capture)
             if is_cuda:
                 torch.cuda.synchronize(self.device)
+            self._sync_a5_g8_flag()
             capture_stream = torch.cuda.Stream(device=self.device) if is_cuda else None
 
             if sample_cu is None:
                 sample_cu, _ = self.M.doc_boundaries(sample_ids_1d.view(1, self.captured_N), self.eos_id)
+            elif isinstance(sample_cu, tuple):
+                sample_cu = sample_cu[0]
 
             # 1. Capture `meta_prep_graph` and seed static bounds cache for segment capture
             if is_cuda:
@@ -1064,7 +1233,19 @@ class GraphedTrunkEngine:
 
             if is_cuda:
                 torch.cuda.synchronize(self.device)
+            min_seg_for_pid: dict[int, int] = {}
             for idx_seg, seg in enumerate(self.segments):
+                for p in seg.active_params:
+                    pid = id(p)
+                    if pid not in min_seg_for_pid:
+                        min_seg_for_pid[pid] = idx_seg
+            per_seg_final: list[list[nn.Parameter]] = [[] for _ in self.segments]
+            for p in reversed(candidate_params):
+                j_fin = min_seg_for_pid.get(id(p))
+                if j_fin is not None:
+                    per_seg_final[j_fin].append(p)
+            for idx_seg, seg in enumerate(self.segments):
+                seg.final_params = tuple(per_seg_final[idx_seg])
                 cb = self._clear_in_flight if idx_seg == 0 else None
                 seg.wrapped_fn = _wrap_captured_segment(seg, clear_in_flight_cb=cb)
 
@@ -1074,6 +1255,8 @@ class GraphedTrunkEngine:
             self.opt.zero_grads()
             _IAF._BOUNDS_CACHE.clear()
             _IAF._BOUNDS_OWNER = (None, None, -1, -1)
+            if hasattr(_IAF, "_BOUNDS_DOC"):
+                _IAF._BOUNDS_DOC = None
             if not was_training:
                 self.model.eval()
             torch.set_rng_state(cpu_rng)
@@ -1090,6 +1273,7 @@ class GraphedTrunkEngine:
         """Replay captured trunk Super-Segments separated only by eager varlen full-attention calls."""
         self.in_flight = True
         try:
+            _maybe_refresh_a6_mlp_cache(self.M, self.model, ids.is_cuda or (self.device.type == "cpu"))
             meta_full = self.meta_engine.refresh(cu_seqlens, prebuilt_meta=prebuilt_meta)
             K = len(self.full_indices)
             if K == 0:
@@ -1147,6 +1331,7 @@ def uninstall_graphed_trunk(model: nn.Module, opt=None) -> None:
             seg.static_grad_inputs = ()
             seg.static_inputs = ()
             seg.active_params = ()
+            seg.final_params = ()
             seg.active_grad_views.clear()
             if engine.device.type == "cuda":
                 seg.fwd_graph.reset()
@@ -1165,3 +1350,5 @@ def uninstall_graphed_trunk(model: nn.Module, opt=None) -> None:
         opt.zero_grads()
     _IAF._BOUNDS_CACHE.clear()
     _IAF._BOUNDS_OWNER = (None, None, -1, -1)
+    if hasattr(_IAF, "_BOUNDS_DOC"):
+        _IAF._BOUNDS_DOC = None

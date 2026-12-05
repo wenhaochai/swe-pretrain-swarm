@@ -162,7 +162,10 @@ def verify_cu_and_bounds(device: torch.device):
             assert torch.equal(s2_ref, s2_f), f"same2 mismatch ({B},{T},{mode})"
             assert torch.equal(s3_ref, s3_f), f"same3 mismatch ({B},{T},{mode})"
             max_ls_err = float((ls_ref - ls_f).abs().max().item())
-            assert max_ls_err <= 2e-7, f"log_scale diff {max_ls_err} > 2e-7 ({B},{T},{mode})"
+            if device.type == "cuda" and not is_interp:
+                assert torch.equal(ls_ref, ls_f), f"log_scale not 0.0-ULP bit-equal on CUDA ({B},{T},{mode}): {max_ls_err}"
+            else:
+                assert max_ls_err <= 2e-7, f"log_scale diff {max_ls_err} > 2e-7 ({B},{T},{mode})"
 
             with torch.inference_mode():
                 cu_inf = cu_ref.clone()

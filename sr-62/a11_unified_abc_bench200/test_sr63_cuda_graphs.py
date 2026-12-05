@@ -137,6 +137,20 @@ def test_static_trunk_meta_bit_exact(device: torch.device = torch.device("cpu"))
                 assert torch.equal(kv_lo, ref_kv_lo), f"kv_lo mismatch for {(is_sl, w, bm, bn)}"
                 assert torch.equal(q_hi, ref_q_hi), f"q_hi mismatch for {(is_sl, w, bm, bn)}"
 
+            # Also verify 9-slice `_a11_preseed` (`flat_bounds`) + `(cu, mx)` 2-tuple pass-through
+            import sr62_a11_pipeline as A11
+            cu_ps = cu.clone()
+            A11.attach_preseed_from_cu_np(cu.cpu().numpy(), cu_ps, N_cur, window=64, rel_ext=64)
+            out_ps = meta_eng.refresh((cu_ps, N_cur))
+            assert torch.equal(out_ps[0], ref_ds) and torch.equal(out_ps[1], ref_de)
+            assert torch.allclose(out_ps[2], ref_ls, atol=(0.0 if device.type == "cuda" and os.environ.get("TRITON_INTERPRET") != "1" else 2e-7), rtol=0.0)
+            for (n_key, is_sl, w, bm, bn), (kv_lo, q_hi) in meta_eng.bounds_buffers.items():
+                IAF._BOUNDS_CACHE.clear()
+                IAF._BOUNDS_OWNER = (None, None, -1, -1)
+                ref_kv_lo, ref_q_hi = IAF._block_bounds(ref_ds, ref_de, n_key, is_sl, w, bm, bn)
+                assert torch.equal(kv_lo, ref_kv_lo), f"preseed kv_lo mismatch for {(is_sl, w, bm, bn)}"
+                assert torch.equal(q_hi, ref_q_hi), f"preseed q_hi mismatch for {(is_sl, w, bm, bn)}"
+
 
 def test_fp32_super_segments_fwd_bwd_and_ckpt_resume() -> None:
     inkling_sconv.patch(M)
@@ -481,13 +495,223 @@ def verify_gpu_quick(device: torch.device) -> dict:
     return results
 
 
+def test_post_accumulate_hooks_and_a10_dispatch_cpu() -> None:
+    """Verify Area A8/A9 `register_post_accumulate_grad_hook` (including `p.grad = None` release) & Area A10 `dispatch_block`."""
+    inkling_sconv.patch(M)
+    inkling_static_sconv.patch(M)
+    inkling_ckpt.patch(M)
+    device = torch.device("cpu")
+
+    cfg = _make_test_cfg(layers=12, hidden=64, inter=96, heads=4, kv_heads=2, head_dim=64, act_ckpt=True, seq_len=128)
+    N_micro = 2 * 128
+    m_ref = M.Inkling2Mini(cfg).to(device=device, dtype=torch.float32)
+    m_ref.init_weights(seed=77)
+    _attach_test_surface_rows(m_ref, device)
+
+    m_cg = M.Inkling2Mini(cfg).to(device=device, dtype=torch.float32)
+    m_cg.load_state_dict({k: v.clone() for k, v in m_ref.state_dict().items()})
+    m_cg.surface_rows = m_ref.surface_rows.clone()
+    m_cg.head_surface_rows = m_ref.head_surface_rows.clone()
+
+    opt_ref = OZ.ShardedInklingMuonH(m_ref, rank=0, world=1, horizon_b2=True, mom_warm_steps=10)
+    opt_cg = OZ.ShardedInklingMuonH(m_cg, rank=0, world=1, horizon_b2=True, mom_warm_steps=10)
+
+    for li, blk in enumerate(m_ref.layers):
+        blk.layer_idx = li
+    for li, blk in enumerate(m_cg.layers):
+        blk.layer_idx = li
+
+    def _mock_plan(_M, _blk, _h, _msg):
+        return tuple("fused_split" if i < 8 else "direct" for i in range(12))
+
+    def _mock_dispatch(M_mod, blk, h, nbs, msg, meta):
+        plan = _mock_plan(M_mod, blk, h, msg)
+        if plan[blk.layer_idx] == "direct":
+            inkling_ckpt.STATS["direct_visits"] = inkling_ckpt.STATS.get("direct_visits", 0) + 1
+            return blk(h, nbs, msg, meta)
+        return inkling_ckpt.split_block(M_mod, blk, h, nbs, msg, meta)
+
+    orig_grad_ckpt = M.grad_ckpt
+    inkling_ckpt._resolve_plan = _mock_plan
+    inkling_ckpt.dispatch_block = _mock_dispatch
+    inkling_ckpt.STATS["direct_visits"] = 0
+    M.grad_ckpt = lambda fn, *a, **kw: _mock_dispatch(M, fn, *a) if isinstance(fn, M.Block) and not kw else orig_grad_ckpt(fn, *a, **kw)
+
+    handles = []
+    try:
+        s_ids, s_cu, _ = _sample_varlen_batch(2, 128, cfg["vocab"], cfg["eos_id"], seed=301, device=device)
+        CG.install_graphed_trunk(
+            M, m_cg, opt_cg, N_micro=N_micro, eos_id=cfg["eos_id"],
+            sample_ids_1d=s_ids, sample_cu=s_cu, warmup_iters=1, _dryrun_cpu_capture=True,
+        )
+
+        armed = [False]
+        hit_counts: dict[str, int] = {}
+        captured_grads: dict[str, torch.Tensor] = {}
+        fire_order: list[str] = []
+        for name, p in m_cg.named_parameters():
+            if p.requires_grad and not name.startswith("lm_head."):
+                hit_counts[name] = 0
+
+                def _mk_hook(nm: str):
+                    def _hk(param: torch.Tensor):
+                        hit_counts[nm] += 1
+                        if armed[0]:
+                            fire_order.append(nm)
+                            assert param.grad is not None, f"param.grad was None when hook fired for {nm}"
+                            captured_grads[nm] = param.grad.detach().clone()
+                            param.grad = None
+
+                    return _hk
+
+                handles.append(p.register_post_accumulate_grad_hook(_mk_hook(name)))
+
+        for step_idx in range(2):
+            opt_ref.zero_grads()
+            opt_cg.zero_grads()
+            for k in hit_counts:
+                hit_counts[k] = 0
+            captured_grads.clear()
+            fire_order.clear()
+
+            for m_i in range(2):
+                armed[0] = (m_i == 1)
+                ids_1d, cu, mx = _sample_varlen_batch(2, 128, cfg["vocab"], cfg["eos_id"], seed=400 + 10 * step_idx + m_i, device=device)
+                g_up = torch.Generator(device="cpu").manual_seed(500 + 10 * step_idx + m_i)
+                up = torch.randn((N_micro, cfg["hidden"]), generator=g_up, dtype=torch.float32) * 0.05
+
+                h_ref = m_ref.hidden(ids_1d, cu, mx)
+                h_cg = m_cg.hidden(ids_1d, cu, mx)
+                assert float((h_ref - h_cg).abs().max().item()) <= 1e-5
+
+                (h_ref * up).sum().backward()
+                (h_cg * up).sum().backward()
+
+            for nm, cnt in hit_counts.items():
+                assert cnt == 2, f"Expected 2 hook fires across 2 microbatches for {nm}, got {cnt}"
+            idx_l11 = next(i for i, nm in enumerate(fire_order) if nm.startswith("layers.11."))
+            idx_l0 = next(i for i, nm in enumerate(fire_order) if nm.startswith("layers.0."))
+            idx_emb = next(i for i, nm in enumerate(fire_order) if nm.startswith("embed."))
+            assert idx_l11 < idx_l0 < idx_emb, f"Unexpected reverse-layer hook order: l11={idx_l11}, l0={idx_l0}, emb={idx_emb}"
+
+            for nm, p_ref in m_ref.named_parameters():
+                if p_ref.requires_grad and p_ref.grad is not None:
+                    g_cap = captured_grads[nm]
+                    denom = max(1.0, float(p_ref.grad.abs().max().item()))
+                    assert float((p_ref.grad - g_cap).abs().max().item()) / denom <= 5e-5, f"Hook grad mismatch on {nm} at step {step_idx}"
+
+        assert inkling_ckpt.STATS.get("direct_visits", 0) > 0
+        CG.uninstall_graphed_trunk(m_cg, opt_cg)
+    finally:
+        for h in handles:
+            h.remove()
+        M.grad_ckpt = orig_grad_ckpt
+        for attr in ("_resolve_plan", "dispatch_block"):
+            if hasattr(inkling_ckpt, attr):
+                delattr(inkling_ckpt, attr)
+        inkling_ckpt.STATS.pop("direct_visits", None)
+
+
+def test_a5_a6_and_tuple_cu_compat_cpu() -> None:
+    """Verify Area A5 (`_SR37` / `_G8_LIVE`), Area A6 (`_A6_MLP.refresh_model_mlp_cache`), and `(cu, mx)` tuple `sample_cu`."""
+    device = torch.device("cpu")
+    cfg = _make_test_cfg(layers=6, hidden=64, inter=96, heads=4, kv_heads=2, head_dim=64, act_ckpt=False, seq_len=128)
+    N_micro = 2 * 128
+    m_cg = M.Inkling2Mini(cfg).to(device=device, dtype=torch.float32)
+    m_cg.init_weights(seed=88)
+    opt_cg = OZ.ShardedInklingMuonH(m_cg, rank=0, world=1, horizon_b2=True, mom_warm_steps=10)
+
+    refresh_calls = [0]
+    sr37_calls = [0]
+
+    class _MockA6:
+        @staticmethod
+        def refresh_model_mlp_cache(mdl):
+            assert mdl is m_cg
+            refresh_calls[0] += 1
+
+    class _MockSR37:
+        @staticmethod
+        def use_triton(_x, _flag):
+            return True
+
+        @staticmethod
+        def embed_norm_and_smear(x_emb, embed_norm, smear_proj, smear_bias, same1, eps, act_dt):
+            sr37_calls[0] += 1
+            hs = M.rms_norm(x_emb, embed_norm, eps).to(act_dt)
+            if smear_proj is not None:
+                g_sm = 0.20 * torch.sigmoid(
+                    torch.nn.functional.linear(hs, smear_proj.unsqueeze(0).to(act_dt)).float() + smear_bias.float()
+                )
+                prev_h = torch.nn.functional.pad(hs[:-1].float() * same1, (0, 0, 1, 0))
+                hs = ((1.0 - g_sm) * hs.float() + g_sm * prev_h).to(act_dt)
+            return hs
+
+    had_a6 = hasattr(M, "_A6_MLP")
+    old_a6 = getattr(M, "_A6_MLP", None)
+    had_mode = hasattr(M, "A6_MODE")
+    old_mode = getattr(M, "A6_MODE", 0)
+    had_sr37 = hasattr(M, "_SR37")
+    old_sr37 = getattr(M, "_SR37", None)
+    had_g8 = hasattr(M, "_G8_LIVE")
+    old_g8 = getattr(M, "_G8_LIVE", False)
+    had_g8_acc = hasattr(M, "G8_ACCUM")
+    old_g8_acc = getattr(M, "G8_ACCUM", False)
+
+    M._A6_MLP = _MockA6
+    M.A6_MODE = 3
+    M._SR37 = _MockSR37
+    M.G8_ACCUM = True
+    M._G8_LIVE = False
+    try:
+        s_ids, s_cu, s_mx = _sample_varlen_batch(2, 128, cfg["vocab"], cfg["eos_id"], seed=601, device=device)
+        eng = CG.install_graphed_trunk(
+            M, m_cg, opt_cg, N_micro=N_micro, eos_id=cfg["eos_id"],
+            sample_ids_1d=s_ids, sample_cu=(s_cu, s_mx), warmup_iters=1, _dryrun_cpu_capture=True,
+        )
+        assert refresh_calls[0] == 1, f"Expected 1 A6 cache refresh during capture, got {refresh_calls[0]}"
+        assert sr37_calls[0] >= 1, f"Expected _SR37.embed_norm_and_smear calls during capture, got {sr37_calls[0]}"
+        _ = eng.meta_engine.refresh((s_cu, s_mx))
+
+        opt_cg.zero_grads()
+        h = eng.run_hidden(s_ids, s_cu, s_mx)
+        assert refresh_calls[0] == 2, f"Expected A6 cache refresh on run_hidden, got {refresh_calls[0]}"
+        h.sum().backward()
+        CG.uninstall_graphed_trunk(m_cg, opt_cg)
+    finally:
+        if had_a6:
+            M._A6_MLP = old_a6
+        else:
+            delattr(M, "_A6_MLP")
+        if had_mode:
+            M.A6_MODE = old_mode
+        else:
+            delattr(M, "A6_MODE")
+        if had_sr37:
+            M._SR37 = old_sr37
+        else:
+            delattr(M, "_SR37")
+        if had_g8:
+            M._G8_LIVE = old_g8
+        else:
+            delattr(M, "_G8_LIVE")
+        if had_g8_acc:
+            M.G8_ACCUM = old_g8_acc
+        else:
+            delattr(M, "G8_ACCUM")
+
+
 if __name__ == "__main__":
     test_static_trunk_meta_bit_exact(torch.device("cpu"))
-    print("[PASS] test_static_trunk_meta_bit_exact (CPU, 0.0 ULP)")
+    print("[PASS] test_static_trunk_meta_bit_exact (CPU, 0.0 ULP + 9-slice preseed)")
     test_fp32_super_segments_fwd_bwd_and_ckpt_resume()
     print("[PASS] test_fp32_super_segments_fwd_bwd_and_ckpt_resume (K=0..4, hd=64/128, ckpt=0/1, n_micro=1/2, inference_mode, ckpt keys & resume)")
     test_compiled_donated_buffers_cpu()
     print("[PASS] test_compiled_donated_buffers_cpu (AOTAutograd donated_buffer=True, act_ckpt=0/1)")
+    test_post_accumulate_hooks_and_a10_dispatch_cpu()
+    print("[PASS] test_post_accumulate_hooks_and_a10_dispatch_cpu (Area A8/A9 post_accumulate_grad_hooks + Area A10 dispatch_block)")
+    test_a5_a6_and_tuple_cu_compat_cpu()
+    print("[PASS] test_a5_a6_and_tuple_cu_compat_cpu (Area A5 _SR37/_G8_LIVE + Area A6 _A6_MLP cache refresh + tuple sample_cu)")
     if torch.cuda.is_available():
         res = verify_gpu_quick(torch.device("cuda", 0))
         print("[PASS] verify_gpu_quick:", res)
