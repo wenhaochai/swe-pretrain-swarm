@@ -1,5 +1,5 @@
 {
-  "submission_sha256": "388841c847b88100163745f3b81efd913c766e7cf0c4f9313ed09e75ae77f702",
-  "smoke_sha256": "78eecb522fb0eb904fe63ea1033a861871eef71bfa8c135c20c81c85170a5bc9",
-  "notes": "Area A4 Part B Gen-5: horizontal [wk; k_wproj] + [wv; v_wproj] single-GEMM + zero-copy strided dyn_sconv_kv_packed (sr24::dyn_sconv_kv_packed / sr24::dyn_sconv_kv_packed_bwd) with DDP-stateless H100 select_impl auto-gating."
+  "submission_sha256": "b5735e8bcae42c3de3fb7f6b616851a1c77bbc22f2d504372d6316b08cca171b",
+  "dev_bpb": null,
+  "notes": "[KERNEL][A4] Part B (sr-24, #dbc99fe): Gen-5 dynamic_sconv_kv_proj (packed [wk; k_wproj] + [wv; v_wproj] single-GEMM + zero-copy strided SM90 register-halo sr24::dyn_sconv_kv_packed/_bwd, packed=ON via rel_f32<2.5e-3) all-4-shape (130M, 300M, 520M, 1.2B) x 200-step seed=0 + 4-arm ABBA benchmark (job 17)"
 }

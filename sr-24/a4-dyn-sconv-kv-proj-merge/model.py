@@ -9,31 +9,12 @@ SPLIT_FAR (exact Triton relative-lag band + FA3 far field, "hyb" bias gradient) 
 
 Spec 8.2 interface: load(out_dir, device) -> M with tokenize / detokenize / token_offsets / bos_id / context / logits.
 """
-import atexit as _atexit
 import base64
 import json
 import math
 import os
 import re
-import shutil as _shutil
 import sys
-import tempfile as _tempfile
-
-if os.environ.get("_NANOTB_A4_JIT_PID") != str(os.getpid()):
-    _shared_m = f"/tmp/nanotb_tmp_{os.getuid()}"
-    _jit_m = f"/tmp/nanotb_a4m_{os.getuid()}_p{os.getpid()}"
-    os.makedirs(_shared_m, mode=0o755, exist_ok=True)
-    for _sub_m in ("triton", "inductor", "torch_ext"):
-        os.makedirs(f"{_jit_m}/{_sub_m}", mode=0o755, exist_ok=True)
-    os.environ["TRITON_CACHE_DIR"] = f"{_jit_m}/triton"
-    os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_m}/inductor"
-    os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_m}/torch_ext"
-    os.environ["TMPDIR"] = _shared_m
-    os.environ["TEMP"] = _shared_m
-    os.environ["TMP"] = _shared_m
-    _tempfile.tempdir = _shared_m
-    os.environ["_NANOTB_A4_JIT_PID"] = str(os.getpid())
-    _atexit.register(_shutil.rmtree, _jit_m, True)
 
 import numpy as np
 import torch
@@ -76,11 +57,6 @@ try:
     import inkling_static_sconv
 except ImportError:
     inkling_static_sconv = None
-
-try:
-    import inkling_sconv
-except ImportError:
-    inkling_sconv = None
 
 _INKLING_SB = None   # v1's separate split-band module is replaced by SPLIT_FAR inside inkling_attn_fused
 
@@ -634,6 +610,11 @@ _static_sconv_ref = static_sconv
 if inkling_static_sconv is not None:
     static_sconv = inkling_static_sconv.static_sconv
 
+try:
+    import inkling_sconv
+except ImportError:
+    inkling_sconv = None
+
 
 def dynamic_sconv(
     x: torch.Tensor,
@@ -1053,7 +1034,6 @@ _MLP_POST_NORMED = _mlp_normed_and_sconv
 def compile_blocks(**kw):
     """Compile the fixed-shape dense projection/norm/short-conv/gate stages; Triton attention runs directly."""
     global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _MLP_POST_NORMED
-    torch._dynamo.config.cache_size_limit = max(int(getattr(torch._dynamo.config, "cache_size_limit", 8)), 64)
     _MLP_POST_NORMED = torch.compile(_mlp_normed_and_sconv, **kw)
     _SLIDE_PRE = torch.compile(_sliding_attn_pre, **kw)
     _FULL_PRE = torch.compile(_full_attn_pre, **kw)
