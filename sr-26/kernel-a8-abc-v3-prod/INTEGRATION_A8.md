@@ -1,39 +1,48 @@
 # Surgical Host Integration Guide — Unified Area A8 (`Part A + Part B_v4 + Part C_v4`)
 
-- **Self-Contained Modules (`sr-26/kernel-a8-abc-v3-prod/`)**:
-  1. `sr26_optim_elem.py` (`Part C v4`, `@sr-26`, `138,868`B, `md5 = ccb1954477e8ee558f766fb39fd9be7a`) — SM90 multi-matrix `64x64` pack/unpack, valid-prefix `sq_sum`, 1-row/CTA FP64 `RowEq-AdamH`, `fold_surface_rows_inplace_`, and `IS_VEC: tl.constexpr` flat-slab FP32 `Adam`/`AdamW`.
-  2. `sr52_muon_ns.py` (`Part B v4`, `@sr-52`, `2-CTA/SM` `split2` `PolarExpress` + fused NorMuonH tail, `0B` spill).
-  3. `a8_bwd_overlap.py` (`Part A`, `@sr-50`, reverse-layer backward `ReduceScatter` + `head_stream` / `adam_stream` / `ag_stream` overlap).
-- **Zero edits to `model.py`**, **zero import-time env-var mutations** (`#8ed854e #32` point 5), **`torch.inference_mode()` safe**, and **100% checkpoint-schema & segment-boundary hot-swap compatible** (`stock <-> A8`).
+- **Self-Contained Modules (`sr-26/kernel-a8-abc-v3-prod/`, byte-identical to `sr-50/kernel-a8-unified/prod/`)**:
+  1. `a8_bwd_overlap.py` (`Part A`, `@sr-50`, `sha256 = c9c7d0d414029e10d70044ee308ae3854cee6857efd8943984426041c1638983`) — reverse-layer backward `Reduce(AVG)` + `head_stream` / `adam_stream` / `ag_stream` overlap.
+  2. `sr52_muon_ns.py` (`Part B v4`, `@sr-52`, `sha256 = c16b455e1020fedb06720eee976b9bb7f6b12639dbc898a2311c17e4e10b0e49`) — `2-CTA/SM` `106`-reg `split2` `PolarExpress` + fused NorMuonH tail (`0 B` spill).
+  3. `sr26_optim_elem.py` (`Part C v4`, `@sr-26`, `sha256 = 5786d97d0b24da6fc0ce1d5340bc5bf645b3202da8f5eaa0d605b902ede49126`, `md5 = ccb1954477e8ee558f766fb39fd9be7a`) — SM90 multi-matrix `64x64` pack/unpack (`(d_out % 8 == 0) & (d_in % 8 == 0)` fast-run guard), valid-prefix `sq_sum`, 1-row/CTA FP64 `RowEq-AdamH`, `fold_surface_rows_inplace_`, and `IS_VEC: tl.constexpr` flat-slab FP32 `Adam`/`AdamW`.
+- **Zero edits to `model.py` or `data_prep.py`** (`0-byte diff` vs `/opt/start/mainline/v1_130m`), **zero import-time env-var mutations** (`#8ed854e #32` item 5), **`torch.inference_mode()` safe**, and **100% checkpoint-schema & segment-boundary hot-swap compatible** (`stock <-> A8`).
 
-## Minimal Ladder Wiring (Gated on `kernel_set`)
+## Minimal Ladder Wiring (Gated on `kernel_set`, called before `OZ.compile_optim_helpers()`)
 
-- **Part B + Part C only (zero changes to `optim_zero1.py` or backward hooks; works identically with or without Area A9)**:
+- **Part B + Part C only (`0-byte diff` to `optim_zero1.py` and zero backward hooks; works identically with or without Area A9)**:
   ```python
-  import sr52_muon_ns as SR52
+  import sr52_muon_ns as SR52_NS
   import sr26_optim_elem as SR26
 
   if kernel_set in ("gd_a8_bc", "gd_a8"):
+      SR52_NS.install_into_optim_zero1(OZ, enabled=True)
       SR26.install_into_optim_zero1(OZ)
-      SR52.install_sr52_muon_ns(OZ)   # call after OZ.compile_optim_helpers()
   ```
-- **Full Unified `Part A + Part B_v4 + Part C_v4` (adds reverse-layer backward RS overlap)**:
+- **Full Unified `Part A + Part B_v4 + Part C_v4` (adds `+23 / -0` lines in `optim_zero1.py` for reverse-layer backward overlap)**:
   ```python
   import a8_bwd_overlap as A8O
-  import sr52_muon_ns as SR52
+  import sr52_muon_ns as SR52_NS
   import sr26_optim_elem as SR26
 
   if kernel_set == "gd_a8_abc":
+      SR52_NS.install_into_optim_zero1(OZ, enabled=True)
       SR26.install_into_optim_zero1(OZ)
-      SR26.install_into_a8_overlap(A8O, OZ)
-      SR52.install_sr52_muon_ns(OZ)   # call after OZ.compile_optim_helpers()
+      SR26.install_into_a8_overlap(A8O)
   ```
-  and before the final microbatch backward (`if is_last:`):
+  bind `mtp_mod` / `mtp_opt` once after optimizer init:
   ```python
-  opt.begin_backward_overlap(
-      lr=lr_cur, adam_lr=adam_lr_cur, mom_cd_frac=cd_frac,
-      batch_mult=1.0, fball_radius_scale=1.0,
-      mtp_opt=mtp_opt, mtp_flat_buf=mtp_flat_buf, mtp_lr=mtp_lr_cur,
-  )
+  if getattr(opt, "_a8_overlap", None) is not None and opt._a8_overlap.enabled:
+      opt._a8_overlap.bind_mtp_module(mtp_params, mtp_flat_views, mtp_flat_buf)
+  mtp_opt._sr26_mtp_engine = SR26.make_mtp_adam_engine(mtp_opt, mtp_params, mtp_flat_buf, max_grad_norm=1.0)
   ```
-  (with `SR26.set_a8_abc_mode(opt, OZ, SR52, mtp_opt, enabled=False)` restoring 100% unmodified stock behavior at any step).
+  and arm right before the final microbatch backward (`if is_last:`):
+  ```python
+  a8_overlapped = opt.begin_backward_overlap(
+      lr=lr_cur, adam_lr=adam_lr_cur,
+      gW_full_or_pad=gW_src_for_gloo, head_works_list=head_works,
+      mom_cd_frac=mom_cd_cur, batch_mult=batch_mult, fball_radius_scale=1.0,
+      mtp_active=mtp_active, mtp_used_params=mtp_used_last,
+      mtp_opt=mtp_opt, mtp_lr=mtp_lr_cur,
+  )
+  tot_m.backward()
+  ```
+  (with `NANOTB_DISABLE_A8_OVERLAP=1` + `NANOTB_DISABLE_SR26=1` + `SR52_NS.set_sr52_enabled(OZ, False)` restoring 100% unmodified stock behavior).

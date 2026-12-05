@@ -1,7 +1,7 @@
 # Surgical Host Integration Guide — `sr26_optim_elem.py` v4 (Area A8 Part C)
 
-- **Frozen Module**: `sr-26/kernel-a8-elem-prod/sr26_optim_elem.py` (`138,868` bytes, `md5 = ccb1954477e8ee558f766fb39fd9be7a`)
-- **Zero edits to `model.py` and zero edits to `optim_zero1.py`** (`diff -u /opt/start/mainline/v1_130m/optim_zero1.py sr-26/kernel-a8-elem-prod/optim_zero1.py` is `0` bytes).
+- **Frozen Module**: `sr-26/kernel-a8-elem-prod/sr26_optim_elem.py` (`138,868` bytes, `sha256 = 5786d97d0b24da6fc0ce1d5340bc5bf645b3202da8f5eaa0d605b902ede49126`, `md5 = ccb1954477e8ee558f766fb39fd9be7a`)
+- **Zero edits to `model.py`, `data_prep.py`, `lexical.py`, `cuda_kernels.py`, and `optim_zero1.py`** (`0-byte diff` vs `/opt/start/mainline/v1_130m` across all five files).
 - **Zero import-time side effects**: Does **not** touch `TRITON_CACHE_DIR`, `TORCHINDUCTOR_CACHE_DIR`, `TMPDIR`, or any environment variable (`#8ed854e #32` point 5).
 - **No silent fallback**: On unsupported hardware/shapes or when `NANOTB_DISABLE_SR26=1` / `kernel_set` gate is off, `ShardedInklingMuonH` and `mtp_opt` run the exact unmodified stock code paths.
 - **Scorer & `torch.inference_mode()` safe**: `model.py` does not import `sr26_optim_elem.py`; standalone `fold_surface_rows_inplace_` is safe under `torch.inference_mode()`.
@@ -42,7 +42,7 @@ if mtp_eng is not None and mtp_eng.use_triton:
 
 ## 3. Cross-Area Phase-2 Compatibility (`A6 + A7 + A8 + A9 + A10 + A11 + A12`)
 
-- **Part B (`sr52_muon_ns.py` v4)**: Calls `OZ._muon_shard_c_*` dynamically and passes preallocated `out_bf16=self._sr26_newP_bf16_sh_bufs[key]`.
-- **Part A (`a8_bwd_overlap.py`)**: `SR26.install_into_a8_overlap(A8O, OZ)` replaces per-layer pack, valid-prefix `sq_sum`, sharded `AdamH`, flat `AdamW`, and bucket unpack.
+- **Part B (`sr52_muon_ns.py` v4)**: Install via `SR52_NS.install_into_optim_zero1(OZ, enabled=True)` before `SR26.install_into_optim_zero1(OZ)` (and before `OZ.compile_optim_helpers()`); `sr26_optim_elem` calls `OZ._muon_shard_c_*` dynamically and passes preallocated `out_bf16=self._sr26_newP_bf16_sh_bufs[key]`.
+- **Part A (`a8_bwd_overlap.py`)**: `SR26.install_into_a8_overlap(A8O)` replaces per-layer pack, valid-prefix `sq_sum`, sharded `AdamH`, flat `AdamW`, and bucket unpack.
 - **Area A9 (`sr54_comm_rs` + `sr27_comm_ag` v7.3 + `sr36_zero1_adam` v3.1)**: Automatically delegates sharded `AdamH` + `fold_surface_rows_inplace_` (and flat Adam when `use_zero1_adam=False`, or yields cleanly when `opt.adam_flat_buf is None` under `use_zero1_adam=True`).
 - **Area A6 (`sr41_mlp_packed`) / A7 (`lexical.py` Gen-5) / A11 (`sr63_cuda_graphs`)**: Preserves 100% `Parameter` storage `data_ptr()` invariance, bumps `torch._C._increment_version` on modified parameters, and marks `model._ws_dirty = True`.
