@@ -1,7 +1,7 @@
 """Kernel Area A7 Part 3 (`@sr-25`) — Exact FP32 Forward/Backward & State-Dict / `inference_mode` Unit Tests.
 
 Covers Rule 12(a), (d), (e) across all 4 main-line ladder widths (`D = 512, 768, 1024, 2048`):
-  1. Offline/Online SM90 NVRTC compilation + `ptxas` 0-stack / 0-spill verification across all 37 CUDA entry points.
+  1. Offline/Online SM90 NVRTC compilation + `ptxas` 0-stack / 0-spill verification across all 44 CUDA entry points.
   2. `_MTPHorizonHead` (`head2` `n_ctx_toks=1`, `head3` `n_ctx_toks=2`, and Gen-2 `horizon_heads_dual_forward`)
      exact IEEE-754 FP32, BF16, and mixed `(h_sel: bf16, e: fp32)` forward & backward (`allow_tf32=False`) both
      standalone (separate `UntypedStorage` `.grad`) and with contiguous `mtp_flat_buf` `.grad` accumulation.
@@ -99,7 +99,7 @@ def test_nvrtc_sm90_zero_spills() -> dict:
     for line in log_text.splitlines():
         if "spill stores" in line:
             assert "0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads" in line, f"Spill detected: {line}"
-    assert len(MK._KERNEL_NAMES) == 37, f"Expected 37 Gen-2 kernels, got {len(MK._KERNEL_NAMES)}"
+    assert len(MK._KERNEL_NAMES) == 44, f"Expected 44 Gen-3 kernels, got {len(MK._KERNEL_NAMES)}"
     return {"kernels": len(MK._KERNEL_NAMES), "zero_spill": True}
 
 
@@ -398,16 +398,34 @@ def test_step_prep_workspace_bit_exact(device: torch.device) -> dict:
     w_lut_gpu = torch.tensor(w_lut_9, dtype=torch.float32, device=device)
 
     max_w_stat_diff = 0.0
-    for n_micro, micro, cap in ((1, 2, 128), (4, 1, 64)):
+    configs = (
+        (1, 2, 512, 128, "normal"),
+        (4, 1, 512, 64, "normal"),
+        (2, 2, 1536, 128, "multitile_dense_and_zero_eos"),
+        (2, 1, 65, 64, "k2_neq_k3"),
+    )
+    for cfg_idx, (n_micro, micro, T, cap, mode) in enumerate(configs):
         B_loc = n_micro * micro
         N_loc = micro * T
-        g_data = torch.Generator(device="cpu").manual_seed(5000 + n_micro)
-        ids_bl = torch.randint(0, V, (B_loc, T), generator=g_data, dtype=torch.long).to(device)
+        g_data = torch.Generator(device="cpu").manual_seed(5000 + cfg_idx * 37 + n_micro)
+        ids_bl = torch.randint(4, V, (B_loc, T), generator=g_data, dtype=torch.long).to(device)
         cats_bl = torch.randint(0, 9, (B_loc, T), generator=g_data, dtype=torch.uint8).to(device)
-        # Sprinkle EOS boundaries including adjacent tokens
-        ids_bl[:, 127] = eos_id
-        ids_bl[:, 255] = eos_id
-        ids_bl[:, 256] = eos_id
+        if mode == "normal":
+            # Sprinkle EOS boundaries including adjacent tokens
+            ids_bl[:, 127] = eos_id
+            ids_bl[:, 255] = eos_id
+            ids_bl[:, 256] = eos_id
+        elif mode == "multitile_dense_and_zero_eos":
+            # Micro 0 (`rows 0..1`): ZERO `<eos>` tokens across `N_loc = 3072` (3 tiles)
+            # Micro 1 (`rows 2..3`): DENSE `<eos>` (`cnt > 4` inside a single 256-tok block) + tile-boundary `<eos>`
+            ids_bl[2, 100:114] = eos_id
+            ids_bl[2, 1023] = eos_id
+            ids_bl[2, 1024] = eos_id
+            ids_bl[3, 0] = eos_id
+            ids_bl[3, 511:520] = eos_id
+            ids_bl[3, 1535] = eos_id
+        elif mode == "k2_neq_k3":
+            ids_bl[0, 31] = eos_id
 
         ws = MK.StepMTPPrepWorkspace(
             n_micro=n_micro,
@@ -571,7 +589,10 @@ def test_fused_mtp_adamw_parity(device: torch.device) -> dict:
                 grp["lr"] = lr
             opt_ref.step()
 
-            opt_fus.clip_and_step(lr)
+            zg = (step_i == 5)
+            opt_fus.clip_and_step(lr, zero_grad_after_step=zg)
+            if zg:
+                assert float(flat_fus.abs().max().item()) == 0.0, "zero_grad_after_step failed to clear flat_fus"
 
         for pr, pf in zip(p_ref, p_fus):
             max_p_diff = max(max_p_diff, float((pr.detach() - pf.detach()).abs().max().item()))
@@ -704,9 +725,10 @@ def bench_a7_part3_subsystems(device: torch.device, warmup: int = 5, iters: int 
             flat_buf.mul_(torch.clamp(1.0 / nrm.clamp(min=1e-12), max=1.0))
             opt_stock.step()
 
+        flat_buf.zero_()
+
         def _fused_step():
             m_in, _ = ws.run_prep(ids_bl, cats_bl, w_lut_9, 0.10, 0.12, 0.06, M.doc_boundaries, defer_doc_sync=True)
-            flat_buf.zero_()
             emb_stride = int(m_in[0][13].numel())
             tok_ids_step = ws.tok_emb_ids_all.view(-1)[: n_micro * emb_stride]
             e_step_all = emb_det.index_select(0, tok_ids_step)
@@ -724,7 +746,7 @@ def bench_a7_part3_subsystems(device: torch.device, warmup: int = 5, iters: int 
                     e_all[:k2], e_all[k2 : k2 + k3], e_all[k2 + k3 : k2 + 2 * k3],
                 )
                 torch.autograd.backward([h_main, z2, z3], [gh_mains[m_i], dz2s[m_i], dz3s[m_i]])
-            opt_fus.clip_and_step(0.001)
+            opt_fus.clip_and_step(0.001, zero_grad_after_step=True)
 
         for fn_key, fn in (("stock_ms", _stock_step), ("fused_ms", _fused_step)):
             for _ in range(warmup):

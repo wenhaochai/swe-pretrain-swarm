@@ -602,10 +602,11 @@ def main():
             w_work = dist.all_reduce(w_stats, op=dist.ReduceOp.AVG, async_op=True) if world > 1 else None
 
             opt.zero_grads()
-            if mtp_active or _mtp_buf_dirty[0]:
+            if _mtp_buf_dirty[0]:
                 mtp_flat_buf.zero_()
-                _mtp_buf_dirty[0] = bool(mtp_active)
+                _mtp_buf_dirty[0] = False
             if mtp_active:
+                _mtp_buf_dirty[0] = True
                 for fv, p in zip(mtp_flat_views, mtp_params):
                     if p.grad is not fv:
                         p.grad = fv
@@ -722,7 +723,8 @@ def main():
                     mtp_work.wait()
                 if lr_cur > 0.0:
                     mtp_lr = peak_mtp_lr * (lr_cur / max(1e-12, peak_lr))
-                    fused_mtp_opt.clip_and_step(mtp_lr)
+                    fused_mtp_opt.clip_and_step(mtp_lr, zero_grad_after_step=True)
+                    _mtp_buf_dirty[0] = False
 
             args_nll_t = (args_nll_sum / args_cnt_sum.clamp(min=1.0)).detach()
             return loss_step, args_nll_t, lr_cur / max(1e-12, peak_lr), st
@@ -746,6 +748,7 @@ def main():
             mtp_opt = _make_mtp_opt()
             fused_mtp_opt = MK.FusedMTPAdamW(mtp_mod, mtp_params, mtp_flat_buf, mtp_opt)
             mtp_flat_buf.zero_()
+            _mtp_buf_dirty[0] = False
             opt.reset_from_model()
             opt.zero_grads()
         compile_s = round(time.perf_counter() - t_comp0, 2)
