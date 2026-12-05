@@ -592,7 +592,7 @@ def _gl_check(op, args):
             N, H, HD = q.shape
             if HD != 64 or r.shape[-1] % 16 or H % k.shape[1] or (H // k.shape[1]) % A.GL_HP:
                 return impls[0]
-            if op == "dkv" and A.GL_DKV64 and _DKV64 is not None:
+            if op == "dkv" and A.A1_DKV and A.GL_DKV64 and _DKV64 is not None:
                 cands = list(cands) + _DKV64.get_dkv64_candidates(H, k.shape[1], HD)
             # bias with std ~2 (the scores' scale) on these r
             rs = r[: min(N, 4096)].float().reshape(-1, r.shape[-1])
@@ -817,6 +817,7 @@ class InklingAttnFused(torch.autograd.Function):
     GL_FWD = True
     GL_DQ = True
     GL_DKV = True
+    A1_DKV = True
     GL_DKV64 = True
     GL2 = True
     GL_HP = 1       # gl2p (query heads of one KV group per CTA): off, slower than gl2 on H100 (job 9)

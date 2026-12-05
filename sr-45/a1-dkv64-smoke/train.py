@@ -804,6 +804,7 @@ def main():
 
             if run_ab_g1:
                 n_ab = int(args.step_cap) if int(args.step_cap) > 0 else 200
+                IAF.InklingAttnFused.A1_DKV = False
                 IAF.InklingAttnFused.GL_DKV64 = False
                 IAF._GL_STATE.clear()
                 IAF._GL_REPORT.clear()
@@ -857,6 +858,7 @@ def main():
                 _restore_exact_seed0()
                 torch.cuda.empty_cache()
                 torch.cuda.reset_peak_memory_stats(device)
+                IAF.InklingAttnFused.A1_DKV = True
                 IAF.InklingAttnFused.GL_DKV64 = True
                 IAF._GL_STATE.clear()
                 IAF._GL_REPORT.clear()

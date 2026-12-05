@@ -105,13 +105,13 @@ def _set_mode(mode: str) -> None:
     A = F.InklingAttnFused
     if mode == "v3":
         A.GL_FWD = A.GL_DQ = A.GL_DKV = False
-        A.GL_DKV64 = False
+        A.A1_DKV = A.GL_DKV64 = False
     elif mode == "g1":
         A.GL_FWD = A.GL_DQ = A.GL_DKV = True
-        A.GL_DKV64 = False
+        A.A1_DKV = A.GL_DKV64 = False
     elif mode == "dkv64":
         A.GL_FWD = A.GL_DQ = A.GL_DKV = True
-        A.GL_DKV64 = True
+        A.A1_DKV = A.GL_DKV64 = True
     else:
         raise ValueError(mode)
     F._GL_STATE.clear()
@@ -154,7 +154,7 @@ def _parse_gl_msg(msg: str) -> dict:
 def run_smoke_checks(device: torch.device, out_dir: str) -> None:
     t0 = time.perf_counter()
     A = F.InklingAttnFused
-    orig_reps, orig_far, orig_dkv64 = A.GL_REPS, A.FAR_BACKEND, A.GL_DKV64
+    orig_reps, orig_far, orig_dkv64, orig_a1_dkv = A.GL_REPS, A.FAR_BACKEND, A.GL_DKV64, A.A1_DKV
     prev_tf32 = torch.backends.cuda.matmul.allow_tf32
     torch.backends.cuda.matmul.allow_tf32 = False
     report: dict = {}
@@ -319,7 +319,8 @@ def run_smoke_checks(device: torch.device, out_dir: str) -> None:
         A.GL_REPS = orig_reps
         A.FAR_BACKEND = orig_far
         A.GL_DKV64 = orig_dkv64
-        _set_mode("dkv64" if orig_dkv64 else "g1")
+        A.A1_DKV = orig_a1_dkv
+        _set_mode("dkv64" if (orig_dkv64 and orig_a1_dkv) else "g1")
         F._GL_REPORT.clear()
         F._BOUNDS_CACHE.clear()
         torch.cuda.empty_cache()
