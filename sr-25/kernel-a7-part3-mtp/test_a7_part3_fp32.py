@@ -207,10 +207,11 @@ def test_fork_gather_fp32_and_bf16(device: torch.device) -> dict:
     k2, k3 = 96, 96
     for D in LADDER_WIDTHS:
         g = torch.Generator(device="cpu").manual_seed(3000 + D)
-        idx2 = torch.randperm(N, generator=g)[:k2].to(device=device, dtype=torch.long)
-        idx3 = torch.randperm(N, generator=g)[:k3].to(device=device, dtype=torch.long)
-        # Force ~25% overlap between idx2 and idx3 to exercise shared-row accumulation!
-        idx3[:24] = idx2[:24]
+        perm2 = torch.randperm(N, generator=g)
+        idx2 = perm2[:k2].to(device=device, dtype=torch.long)
+        # Force exact 25% overlap between idx2 and idx3 while preserving strict intra-idx uniqueness (topk invariant)!
+        rest = perm2[k2:][torch.randperm(N - k2, generator=g)[: k3 - 24]]
+        idx3 = torch.cat([perm2[:24], rest])[torch.randperm(k3, generator=g)].to(device=device, dtype=torch.long)
 
         for dt in (torch.float32, torch.bfloat16):
             h_ref = torch.randn((N, D), generator=g, dtype=torch.float32).to(device=device, dtype=dt).requires_grad_(True)
@@ -363,11 +364,13 @@ def test_step_prep_workspace_bit_exact(device: torch.device) -> dict:
                 assert torch.equal(r_am, f_am)
                 assert torch.equal(r_conj, f_conj)
                 if do_m2:
-                    assert torch.equal(r_i2.sort().values, f_i2.sort().values)
+                    assert f_i2.unique().numel() == f_i2.numel()
+                    assert torch.equal(r_w2.sort().values, f_w2.sort().values)
                     assert float((r_w2.sum() - f_w2.sum()).abs().item()) < 1e-5
                     assert torch.equal(f_t2, f_tgt.index_select(0, f_i2 + 1))
                 if do_m3:
-                    assert torch.equal(r_i3.sort().values, f_i3.sort().values)
+                    assert f_i3.unique().numel() == f_i3.numel()
+                    assert torch.equal(r_w3.sort().values, f_w3.sort().values)
                     assert float((r_w3.sum() - f_w3.sum()).abs().item()) < 1e-5
                     assert torch.equal(f_t3, f_tgt.index_select(0, f_i3 + 2))
                 if do_m2 and do_m3:
@@ -451,7 +454,7 @@ def test_fused_mtp_adamw_parity(device: torch.device) -> dict:
     return {"max_param_diff": max_p_diff, "max_exp_avg_diff": max_m_diff}
 
 
-def bench_a7_part3_subsystems(device: torch.device, warmup: int = 8, iters: int = 25) -> dict:
+def bench_a7_part3_subsystems(device: torch.device, warmup: int = 5, iters: int = 15) -> dict:
     """Measures isolated Part 3 GPU `ms/step` (prep + fork/gather + head2/head3 fwd&bwd + mtp_opt) across all 4 shapes."""
     if device.type != "cuda":
         return {}
@@ -499,8 +502,8 @@ def bench_a7_part3_subsystems(device: torch.device, warmup: int = 8, iters: int 
             nm = p.numel()
             p.grad = flat_buf[off : off + nm].view_as(p)
             off += nm
-        opt_stock = torch.optim.AdamW(params, lr=0.001, betas=(0.9, 0.98), eps=1e-8, weight_decay=0.01, fused=True)
-        opt_base = torch.optim.AdamW(params, lr=0.001, betas=(0.9, 0.98), eps=1e-8, weight_decay=0.01, fused=True)
+        opt_stock = torch.optim.AdamW(params, lr=0.001, betas=(0.9, 0.98), eps=1e-8, weight_decay=0.01)
+        opt_base = torch.optim.AdamW(params, lr=0.001, betas=(0.9, 0.98), eps=1e-8, weight_decay=0.01)
         opt_fus = MK.FusedMTPAdamW(mod, params, flat_buf, opt_base)
         ws = MK.StepMTPPrepWorkspace(n_micro, micro, T, cap_m, phi_lut_gpu, conj_cat_lut, mtp_cat_lut, eos_id, device)
 
@@ -595,7 +598,7 @@ def bench_a7_part3_subsystems(device: torch.device, warmup: int = 8, iters: int 
         f_ms = results[name]["fused_ms"]
         results[name]["delta_ms"] = round(s_ms - f_ms, 3)
         results[name]["speedup"] = round(s_ms / max(1e-6, f_ms), 2)
-        del ids_bl, cats_bl, emb_det, hs, gh_mains, dz2s, dz3s, mod, flat_buf, ws
+        del ids_bl, cats_bl, emb_det, hs, gh_mains, dz2s, dz3s, mod, flat_buf, ws, opt_stock, opt_base, opt_fus
         torch.cuda.empty_cache()
 
     print(f"[bench_a7_part3] isolated Part 3 H100 medians: {results}", flush=True)

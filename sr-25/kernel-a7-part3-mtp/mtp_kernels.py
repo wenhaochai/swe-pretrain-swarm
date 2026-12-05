@@ -1025,6 +1025,21 @@ class _RawCudaKernel:
     def __init__(self, func: ctypes.c_void_p, libcuda: ctypes.CDLL):
         self.func = func
         self.libcuda = libcuda
+        self._launch = libcuda.cuLaunchKernel
+        self._launch.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_uint,
+            ctypes.c_uint,
+            ctypes.c_uint,
+            ctypes.c_uint,
+            ctypes.c_uint,
+            ctypes.c_uint,
+            ctypes.c_uint,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+        ]
+        self._launch.restype = ctypes.c_int
 
     def __call__(
         self,
@@ -1055,7 +1070,7 @@ class _RawCudaKernel:
             c_ptrs[i] = ctypes.cast(ctypes.byref(v), ctypes.c_void_p)
 
         stream = torch.cuda.current_stream()
-        res = self.libcuda.cuLaunchKernel(
+        res = self._launch(
             self.func,
             int(grid[0]),
             int(grid[1]),
@@ -1064,7 +1079,7 @@ class _RawCudaKernel:
             int(block[1]),
             int(block[2]),
             int(shared_mem),
-            stream._as_parameter_,
+            ctypes.c_void_p(stream.cuda_stream),
             c_ptrs,
             None,
         )
@@ -1116,6 +1131,10 @@ def get_mtp_kernels() -> Optional[dict[str, _RawCudaKernel]]:
 
     ptx = compile_mtp_ptx_offline(arch=cc)
     libcuda = torch.cuda._utils._get_gpu_runtime_library()
+    libcuda.cuModuleLoadData.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    libcuda.cuModuleLoadData.restype = ctypes.c_int
+    libcuda.cuModuleGetFunction.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p]
+    libcuda.cuModuleGetFunction.restype = ctypes.c_int
     module = ctypes.c_void_p()
     with torch.cuda.current_stream():
         torch.cuda._utils._check_cuda(libcuda.cuModuleLoadData(ctypes.byref(module), ptx))
@@ -1461,7 +1480,7 @@ class MTPForkGather(torch.autograd.Function):
             h2_in = h_c.index_select(0, idx2_c) if k2 > 0 else None
             h3_in = h_c.index_select(0, idx3_c) if k3 > 0 else None
 
-        if not torch.is_inference_mode_enabled() and h.requires_grad:
+        if (not torch.is_inference_mode_enabled()) and bool(ctx.needs_input_grad[0]):
             ctx.n_rows = N
             ctx.d = D
             ctx.dtype = h_c.dtype
@@ -1612,20 +1631,7 @@ class FusedMTPHorizonOp(torch.autograd.Function):
         ln_h_c = ln_h if (ln_h.dtype == torch.float32 and ln_h.is_contiguous()) else ln_h.float().contiguous()
         out_ln_c = out_ln if (out_ln.dtype == torch.float32 and out_ln.is_contiguous()) else out_ln.float().contiguous()
 
-        need_bwd = (
-            (not torch.is_inference_mode_enabled())
-            and torch.is_grad_enabled()
-            and (
-                h_sel.requires_grad
-                or e1.requires_grad
-                or (e2 is not None and e2.requires_grad)
-                or ln_h.requires_grad
-                or w_gate.requires_grad
-                or w_cand.requires_grad
-                or w_proj.requires_grad
-                or out_ln.requires_grad
-            )
-        )
+        need_bwd = (not torch.is_inference_mode_enabled()) and any(ctx.needs_input_grad)
 
         cat_in = torch.empty((K, n_parts * D), dtype=dt, device=h_c.device)
         rstd_in = torch.empty((K, n_parts), dtype=torch.float32, device=h_c.device) if need_bwd else None
@@ -1804,21 +1810,36 @@ def get_horizon_head_bf16_cache(head) -> tuple[Optional[torch.Tensor], Optional[
     wp = head.w_proj.weight
     if not wg.is_cuda:
         return None, None
+    if wg.is_inference() or wc.is_inference() or wp.is_inference():
+        mid, in_d = wg.shape
+        w_gc = torch.empty((2 * mid, in_d), dtype=torch.bfloat16, device=wg.device)
+        w_gc[:mid].copy_(wg)
+        w_gc[mid:].copy_(wc)
+        w_proj = wp.to(dtype=torch.bfloat16).contiguous()
+        return w_gc, w_proj
     ver = (wg._version, wc._version, wp._version, wg.data_ptr(), wc.data_ptr(), wp.data_ptr())
     w_gc = getattr(head, "_w_gc_bf16", None)
     w_proj = getattr(head, "_w_proj_bf16", None)
-    if w_gc is None or w_proj is None or w_gc.device != wg.device or getattr(head, "_bf16_ver", None) != ver:
-        mid, in_d = wg.shape
-        if w_gc is None or w_gc.device != wg.device or w_gc.shape != (2 * mid, in_d):
-            w_gc = torch.empty((2 * mid, in_d), dtype=torch.bfloat16, device=wg.device)
-            head._w_gc_bf16 = w_gc
-        if w_proj is None or w_proj.device != wp.device or w_proj.shape != wp.shape:
-            w_proj = torch.empty(wp.shape, dtype=torch.bfloat16, device=wp.device)
-            head._w_proj_bf16 = w_proj
-        w_gc[:mid].copy_(wg)
-        w_gc[mid:].copy_(wc)
-        w_proj.copy_(wp)
-        head._bf16_ver = ver
+    if (
+        w_gc is None
+        or w_proj is None
+        or w_gc.is_inference()
+        or w_proj.is_inference()
+        or w_gc.device != wg.device
+        or getattr(head, "_bf16_ver", None) != ver
+    ):
+        with torch.inference_mode(False), torch.no_grad():
+            mid, in_d = wg.shape
+            if w_gc is None or w_gc.is_inference() or w_gc.device != wg.device or w_gc.shape != (2 * mid, in_d):
+                w_gc = torch.empty((2 * mid, in_d), dtype=torch.bfloat16, device=wg.device)
+                head._w_gc_bf16 = w_gc
+            if w_proj is None or w_proj.is_inference() or w_proj.device != wp.device or w_proj.shape != wp.shape:
+                w_proj = torch.empty(wp.shape, dtype=torch.bfloat16, device=wp.device)
+                head._w_proj_bf16 = w_proj
+            w_gc[:mid].copy_(wg.detach())
+            w_gc[mid:].copy_(wc.detach())
+            w_proj.copy_(wp.detach())
+            head._bf16_ver = ver
     return w_gc, w_proj
 
 
@@ -1966,23 +1987,25 @@ class FusedMTPAdamW:
             [self.mtp_flat_buf, self.sq_partials, self.total_numel],
         )
 
-        # Param order in `ToolCallMTPAdapter`:
-        # 0: h2.ln_h, 1: h2.w_gate, 2: h2.w_cand, 3: h2.w_proj, 4: h2.out_ln,
-        # 5: h3.ln_h, 6: h3.w_gate, 7: h3.w_cand, 8: h3.w_proj, 9: h3.out_ln
+        # Map each parameter by identity (`nn.Module.parameters()` yields `_parameters` before `_modules`)
         mid2 = self.mtp_mod.head2.w_gate.weight.shape[0]
         mid3 = self.mtp_mod.head3.w_gate.weight.shape[0]
-        bf16_targets = [
-            0,
-            h2_gc[:mid2].data_ptr(),
-            h2_gc[mid2:].data_ptr(),
-            h2_proj.data_ptr(),
-            0,
-            0,
-            h3_gc[:mid3].data_ptr(),
-            h3_gc[mid3:].data_ptr(),
-            h3_proj.data_ptr(),
-            0,
-        ]
+        target_by_param_id = {
+            id(self.mtp_mod.head2.w_gate.weight): h2_gc[:mid2],
+            id(self.mtp_mod.head2.w_cand.weight): h2_gc[mid2:],
+            id(self.mtp_mod.head2.w_proj.weight): h2_proj,
+            id(self.mtp_mod.head3.w_gate.weight): h3_gc[:mid3],
+            id(self.mtp_mod.head3.w_cand.weight): h3_gc[mid3:],
+            id(self.mtp_mod.head3.w_proj.weight): h3_proj,
+        }
+        bf16_targets = []
+        for p in self.mtp_params:
+            tgt_t = target_by_param_id.get(id(p))
+            if tgt_t is not None:
+                assert tgt_t.is_contiguous() and tgt_t.numel() == p.numel()
+                bf16_targets.append(int(tgt_t.data_ptr()))
+            else:
+                bf16_targets.append(0)
 
         ap = MTPAdamWParams()
         for idx_p, p in enumerate(self.mtp_params):

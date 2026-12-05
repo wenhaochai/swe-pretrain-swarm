@@ -1175,6 +1175,13 @@ def main():
         if rank == 0:
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
     finally:
+        exc_active = sys.exc_info()[0] is not None
+        if exc_active:
+            import traceback
+            print(f"[rank {rank}] UNCAUGHT EXCEPTION in train.py:", file=sys.stderr, flush=True)
+            traceback.print_exc()
+            sys.stdout.flush()
+            sys.stderr.flush()
         if loader is not None:
             loader.stop()
         if logf is not None:
@@ -1183,11 +1190,11 @@ def main():
             stream.toks.clear()
             stream.cats.clear()
             stream = None
-        if use_ddp and dist.is_initialized():
+        if (not exc_active) and use_ddp and dist.is_initialized():
             dist.barrier()
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
-        if use_ddp and dist.is_initialized():
+        if (not exc_active) and use_ddp and dist.is_initialized():
             dist.barrier()
             dist.destroy_process_group()
 
