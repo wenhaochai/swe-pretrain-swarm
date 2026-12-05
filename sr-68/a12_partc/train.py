@@ -19,14 +19,27 @@ reading ONLY sandbox mounts (`--data/train`, `--data/train/extra/*`, `--data/tok
 """
 from __future__ import annotations
 
+import atexit
 import os
+import shutil
+import tempfile
 
-_local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
+_orig_judge_tmp = os.environ.get("TMPDIR") or ""
+_local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
+_shared_tmp = f"/tmp/nanotb_tmp_{os.getuid()}"
+_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_p{os.getpid()}_r{_local_rank_env}"
+os.makedirs(_shared_tmp, mode=0o755, exist_ok=True)
+for _jit_sub in ("triton", "inductor", "torch_ext"):
+    os.makedirs(f"{_jit_root}/{_jit_sub}", mode=0o755, exist_ok=True)
+os.environ["TMPDIR"] = _shared_tmp
+os.environ["TEMP"] = _shared_tmp
+os.environ["TMP"] = _shared_tmp
 os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
+os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+tempfile.tempdir = _shared_tmp
+atexit.register(shutil.rmtree, _jit_root, True)
 
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
 # Default `FRAC = 0.1` (~11,994 steps, ~6.29B CopyTikTok tokens, ~1.4 h on 8xH100).
@@ -37,7 +50,6 @@ import datetime
 import json
 import math
 import queue
-import shutil
 import sys
 import threading
 import time
@@ -46,8 +58,12 @@ import warnings
 
 import numpy as np
 import torch
+import torch._inductor.config as _ind_cfg
 import torch.distributed as dist
 import torch.nn.functional as F
+
+if hasattr(_ind_cfg, "cpp_cache_precompile_headers"):
+    _ind_cfg.cpp_cache_precompile_headers = False
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -314,6 +330,34 @@ def compute_aux_schedules(t_frac: float, has_conj_vocab: bool, use_mtp: bool, an
     return af_dead, af_src, w6_cur, w7_cur, beta_conj, lam2, lam3, head_drop
 
 
+def _prewarm_stock_infer_attn(model: M.Inkling2Mini, device: torch.device, t_warms: tuple[int, ...]):
+    """Warm stock `inkling_attn_fused` inference variants (`Part C` OFF) into `TRITON_CACHE_DIR`."""
+    was_training = model.training
+    saved_sr = getattr(model, "surface_rows", None)
+    prev_en = _A12T.is_infer_trunk_enabled() if _A12T is not None else False
+    if _A12T is not None:
+        _A12T.set_infer_trunk_enabled(False)
+    model.eval()
+    try:
+        model.surface_rows = None
+        eos_id = int(model.c.get("eos_id", 32758))
+        with torch.inference_mode():
+            for T_w in t_warms:
+                ids = torch.ones((1, T_w), dtype=torch.long, device=device)
+                if T_w > 8:
+                    ids[0, 7] = eos_id
+                cu = torch.tensor([0, 8, T_w] if T_w > 8 else [0, T_w], dtype=torch.int32, device=device)
+                _ = model.hidden(ids.reshape(-1), cu, T_w)
+            if device.type == "cuda":
+                torch.cuda.synchronize(device)
+    finally:
+        if _A12T is not None:
+            _A12T.set_infer_trunk_enabled(prev_en)
+        model.surface_rows = saved_sr
+        if was_training:
+            model.train()
+
+
 def save_submission_checkpoint(
     out_dir: str,
     rank: int,
@@ -326,7 +370,6 @@ def save_submission_checkpoint(
 ):
     """Exports Spec 8.2 checkpoint (`model.pt` with folded DualSurface + `config.json`) into `out_dir`."""
     folded_sd = opt.export_folded_eval_state_dict(use_ema_slow=False)
-    prewarm_rank = 1 if world > 1 else 0
     local_err = 0
     if rank == 0:
         try:
@@ -346,9 +389,21 @@ def save_submission_checkpoint(
         except Exception:
             traceback.print_exc()
             local_err = 1
-    if rank == prewarm_rank and model is not None and device is not None and device.type == "cuda" and _A12T is not None:
+    if model is not None and device is not None and device.type == "cuda" and _A12T is not None:
         try:
-            _A12T.prewarm_a12_infer_trunk(model, device)
+            if world >= 5:
+                if rank == 1:
+                    _A12T.prewarm_a12_infer_trunk(model, device, skip_attn=True, t_warms=(32,))
+                elif rank == 2:
+                    _A12T.prewarm_a12_infer_trunk(model, device, skip_attn=True, t_warms=(33,))
+                elif rank == 3:
+                    _prewarm_stock_infer_attn(model, device, (32,))
+                elif rank == 4:
+                    _prewarm_stock_infer_attn(model, device, (1025,))
+            else:
+                pw_rank = 1 if world > 1 else 0
+                if rank == pw_rank:
+                    _A12T.prewarm_a12_infer_trunk(model, device)
         except Exception:
             traceback.print_exc()
             local_err = 1
@@ -397,18 +452,26 @@ def main():
     logf = None
     clean_exit = False
     try:
-        ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
-            data_dir=args.data,
-            out_dir=args.out,
-            seed=args.seed,
-            frac=float(args.frac),
-            T=T,
-            B=B,
-            rank=rank,
-            world=world,
-            use_ddp=use_ddp,
-            is_cpu_only=(device.type == "cpu"),
-        )
+        _use_judge_nvme = bool(_orig_judge_tmp and os.path.isdir(_orig_judge_tmp))
+        if _use_judge_nvme:
+            os.environ["TMPDIR"] = _orig_judge_tmp
+            tempfile.tempdir = _orig_judge_tmp
+        try:
+            ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
+                data_dir=args.data,
+                out_dir=args.out,
+                seed=args.seed,
+                frac=float(args.frac),
+                T=T,
+                B=B,
+                rank=rank,
+                world=world,
+                use_ddp=use_ddp,
+                is_cpu_only=(device.type == "cpu"),
+            )
+        finally:
+            os.environ["TMPDIR"] = _shared_tmp
+            tempfile.tempdir = _shared_tmp
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
 

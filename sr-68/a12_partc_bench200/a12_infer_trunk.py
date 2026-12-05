@@ -43,11 +43,16 @@ except Exception:
 _INV_SQRT5 = 1.0 / math.sqrt(5.0)
 _INV_3 = 1.0 / 3.0
 _ENABLED: bool = os.environ.get("A12_DISABLE_INFER_TRUNK") != "1"
+_PREWARM_SKIP_ATTN: bool = False
 
 
 def set_infer_trunk_enabled(enabled: bool) -> None:
     global _ENABLED
     _ENABLED = bool(enabled)
+
+
+def is_infer_trunk_enabled() -> bool:
+    return bool(_ENABLED)
 
 
 def infer_trunk_enabled(x: torch.Tensor) -> bool:
@@ -940,7 +945,7 @@ def infer_block_forward(
         )
         fused_for_gate = q_fused
 
-    attn_out = attn_call_fn(blk, q, k, v, rel_states, sinks, meta)
+    attn_out = q if _PREWARM_SKIP_ATTN else attn_call_fn(blk, q, k, v, rel_states, sinks, meta)
 
     gated = _launch_sigmoid_gate_mul(attn_out, fused_for_gate, pack["off_gate"])
     proj = F.linear(gated, pack["wo"])
@@ -971,16 +976,29 @@ def infer_block_forward(
 
 
 @torch.inference_mode()
-def prewarm_a12_infer_trunk(model, device: torch.device | None = None):
-    """Pre-compile all `Part C` Triton kernels into `TRITON_CACHE_DIR` across Dev scoring shapes."""
-    global _ENABLED
+def prewarm_a12_infer_trunk(
+    model,
+    device: torch.device | None = None,
+    *,
+    skip_attn: bool = False,
+    t_warms: tuple[int, ...] | None = None,
+):
+    """Pre-compile `Part C` Triton kernels into `TRITON_CACHE_DIR` across Dev scoring shapes.
+
+    When `skip_attn=True`, bypasses `attn_call_fn` inside `infer_block_forward` (`attn_out = q`)
+    so idle DDP ranks can shard `Part C` kernel compilation (`% 16 == 0` vs `% 16 != 0`)
+    independently of attention kernel compilation without touching `sys.modules`.
+    """
+    global _ENABLED, _PREWARM_SKIP_ATTN
     if not _HAS_TRITON:
         return
     dev = torch.device(device) if device is not None else next(model.parameters()).device
     if dev.type != "cuda":
         return
     prev_enabled = _ENABLED
+    prev_skip = _PREWARM_SKIP_ATTN
     _ENABLED = True
+    _PREWARM_SKIP_ATTN = bool(skip_attn)
     was_training = model.training
     saved_sr = getattr(model, "surface_rows", None)
     model.eval()
@@ -988,10 +1006,8 @@ def prewarm_a12_infer_trunk(model, device: torch.device | None = None):
         # Folded checkpoints in `score.py` always have `surface_rows = None` (`HAS_X_EMB=False`).
         model.surface_rows = None
         eos_id = int(model.c.get("eos_id", 32758))
-        # Warm both `% 16 == 0` (`32, 1024`) and `% 16 != 0` (`1025`, > rel_ext) specializations;
-        # all `Part C` kernels have `N` as a dynamic `i32` argument so these 3 tiny forwards compile
-        # every `.cubin` specialization used across all `T <= 32768` Dev and `causal_check` windows.
-        for T_warm in (32, 1024, 1025):
+        lengths = t_warms if t_warms is not None else ((32, 33) if skip_attn else (32, 1024, 1025))
+        for T_warm in lengths:
             ids = torch.ones((1, T_warm), dtype=torch.long, device=dev)
             if T_warm > 8:
                 ids[0, 7] = eos_id
@@ -1000,6 +1016,7 @@ def prewarm_a12_infer_trunk(model, device: torch.device | None = None):
         torch.cuda.synchronize(dev)
     finally:
         _ENABLED = prev_enabled
+        _PREWARM_SKIP_ATTN = prev_skip
         model.surface_rows = saved_sr
         for blk in getattr(model, "layers", ()):
             if hasattr(blk, "_a12_infer_pack"):

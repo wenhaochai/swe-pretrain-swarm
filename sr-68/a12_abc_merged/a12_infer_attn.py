@@ -1,30 +1,35 @@
-"""A12 Part B (sr-66): Exact-math SM90 inference attention, zero-sync single-doc metadata, and scorer Triton pre-warm.
+"""A12 Part B Wave-2 (sr-66): Exact-math SM90 GQA-packed inference attention, 4D/seqused FA3 far-field, and pre-warm.
 
 Strictly active ONLY when `not torch.is_grad_enabled()` (including `torch.inference_mode()` in `nanotb.score.run`).
 Training (`torch.is_grad_enabled() == True`) is 100% untouched (bit-identical step-1 and 200-step loss).
 
-Root causes fixed for all four main-line ladder shapes (130M, 300M, 520M, 1.2B):
-  1. `_gl_check` cold-compile + N=32 wrong-kernel lock-in across 8 spawned scorer workers:
-     - `nanotb.score.run` spawns 8 fresh workers; each worker's very first `M.logits` call is `stateless_probe_init`
-       with `x_warm` of length `N = 32` (1 CTA!), which triggered 48-96 simultaneous SM90 `ptxas` compilations +
-       ~224-450 timed GPU launches AND timed `v3`/`gl`/`gl2`/`gl2h_tf` on 1 CTA where wrapper overhead locked workers
-       onto suboptimal kernels for all subsequent 32,768-token Dev windows.
-     - Bypassed under `not torch.is_grad_enabled()` via direct dispatch to `_fwd_kernel_gl2_infer` (`HD=64` & `HD=128`,
-       2 CTAs/SM, 0 B spill), plus `id`-keyed `weakref`-finalized `PB` bf16 weight cache (zero per-layer/per-window
-       `P.float()` + `P.to(bf16)` allocations, `InferenceTensor`-safe, zero memory retained on `del M`).
-  2. `WRITE_LSE=False` & `SINGLE_DOC=True` specialization:
-     - Skips `[N, H]` fp32 `LSE` allocation, `gl.log(l_i)`, and global `LSE` store whenever `far is None` (all sliding
-       layers: 10/12, 20/24, 15/18, plus full layers when `N <= rel_ext`).
-     - On single-doc windows (~100% of `B=1` Dev trajectories), `doc_boundaries_infer` + `build_doc_meta_infer` +
-       `SINGLE_DOC=True` compute `lo` and `lim_m` in 3 scalar ALU ops inside the CTA with zero `nonzero`, zero
-       `searchsorted`, zero `_block_bounds` launches, and zero mid-forward GPU->CPU syncs.
-  3. Zero-copy contiguous slice FA3 far-field + fused Triton FP32 LSE merge:
-     - On single-doc full-32K layers (`N > rel_ext`), passes zero-copy contiguous slices `q[rel_ext:]`, `k[:N-rel_ext]`,
-       `v[:N-rel_ext]` directly to FA3 (eliminating `unique` + 2x `.item()` syncs and 3x `[31744, H, HD]` gather copies)
-       and merges `(out_b, lse_b)` with `(out_f, lse_f)` in-place via a single exact-FP32 Triton kernel.
-  4. Zero-wall-cost scorer `TRITON_CACHE_DIR` pre-warm:
-     - Compiles aligned (`N % 16 == 0`) and unaligned (`N % 16 != 0`) `.cubin`s on idle ranks `1..world-1` while rank 0
-       writes `model.pt` in `save_submission_checkpoint`, giving 100% warm cache hits across all 8 scorer workers.
+Exact-math (`0.0 ULP`) upgrades across all four main-line ladder shapes (`130M`, `300M`, `520M`, `1.2B`):
+  1. Bypass `_gl_check` cold-compile + `N=32` (`stateless_probe_init`) wrong-kernel lock-in across 8 spawned workers,
+     with `id`-keyed `weakref`-finalized `PB` bf16 weight cache (`0` per-layer `P.to(bf16)` allocations).
+  2. Wave-2 `NW=8` GQA-Packed Hopper Gluon Band Kernels (`0 B` spills, `gl.exp` + IEEE `div` `0.0 ULP` exact):
+     - `_fwd_nw8_gqa_hd64_infer` (`HD=64`, `HP=GQA in {3, 4}`, `BM=64, RM=128, NST=3`): shares a single 3-stage SMEM
+       `K, V, PB` ring across all 3 (`300M`) or 4 (`130M`, `520M`) GQA query heads, slashing BOTH HBM->L2 and L2->SMEM
+       `cp.async` traffic by `-66.7%` (`300M`) and `-75.0%` (`130M`, `520M`), overlapping Pass-0 `P0 @ V` WGMMA with
+       Pass-1 SFU `gl.exp` softmax, and skipping mask ALU on interior tiles.
+     - `_fwd_nw8_gqa4_hd128_infer` (`HD=128`, `HP=GQA=4`, `BM=32, RM=128, NST=3`): shares a single 3-stage SMEM
+       `K, V, PB` ring across all 4 GQA query heads at `1.2B` (`206 KiB <= 227 KiB` SMEM, SS-WGMMA `q_smem`), cutting
+       global/L2->SMEM `K, V, PB` traffic by `-51.5%` at matched `8 warps/SM` occupancy with finer `BM=32` causal/doc
+       pruning and interior-tile mask skip.
+     - Fallback `_fwd_kernel_gl2_infer` (`NW=4`, `_swizzle_gqa` + `ALL_BAND` + async WGMMA, `2 CTAs/SM`, `0 B` spill)
+       for any non-ladder `GQA` (`GQA in {1, 2}`).
+  3. `WRITE_LSE=False` & Zero-Sync `SINGLE_DOC=True`:
+     - Skips `[N, H]` fp32 `LSE` allocation, `gl.log(l_i)`, and global `LSE` store whenever `need_far` is `False`
+       (all sliding layers: `10/12`, `20/24`, `15/18`, plus full layers when `max_seqlen <= rel_ext`).
+     - Computes `lo`, `lo_m`, and `lo_max` in 3 scalar ALU ops inside the CTA with zero `nonzero`, zero `searchsorted`,
+       zero `_block_bounds` launches, and zero mid-forward GPU->CPU syncs on `B=1` single-doc windows.
+  4. 4D Causal-LPT Hopper FA3 (`single_doc`) + Zero-Copy Unpacked `seqused` FA3 (`multi_doc`) + 2-SFU LSE Merge:
+     - Single-doc full-32K (`N > rel_ext`): calls 4D fixed-batch Hopper FA3 (`cu_seqlens=None, num_splits=1`) directly
+       on zero-copy views `q[rel_ext:]`, `k[:T_far]`, `v[:T_far]` (enabling hardware 4D TMA + Causal LPT Persistent
+       Tile Scheduler, `0.0 ULP` bit-exact) followed by 2-SFU `_lse_merge_inplace_kernel`.
+     - Multi-doc full-32K: skips `100%` of far-field work when `max_seqlen <= rel_ext`; otherwise runs 1-CTA
+       `_far_desc_cu_kernel` + unpacked FA3 `seqused` (`0` `_far_index` `.item()` syncs, `0` `q/k/v` gather copies)
+       followed by CTA-early-exit 2-SFU `_lse_merge_multidoc_inplace_kernel`.
+  5. Zero-wall-cost scorer `TRITON_CACHE_DIR` pre-warm on idle ranks `1..world-1` during rank-0 `torch.save`.
 """
 from __future__ import annotations
 
@@ -39,7 +44,11 @@ try:
     from triton.experimental import gluon
     from triton.experimental.gluon import language as gl
     from triton.experimental.gluon.language.nvidia.ampere import async_copy as cp
-    from triton.experimental.gluon.language.nvidia.hopper import fence_async_shared, warpgroup_mma
+    from triton.experimental.gluon.language.nvidia.hopper import (
+        fence_async_shared,
+        warpgroup_mma,
+        warpgroup_mma_wait,
+    )
     from sr72_attn_gl import acc_unpaired
     from sr72_attn_gl2 import _kv_fetch
     _HAS_GLUON = True
@@ -47,6 +56,8 @@ except Exception:  # noqa: BLE001
     _HAS_GLUON = False
 
 ENABLE_A12_PARTB = os.environ.get("OTINK_DISABLE_A12_PARTB", "0") != "1"
+ENABLE_A12_GQA_PACK = os.environ.get("OTINK_DISABLE_A12_GQA_PACK", "0") != "1"
+ENABLE_A12_FA3_FAST = os.environ.get("OTINK_DISABLE_A12_FA3_FAST", "0") != "1"
 
 # ------------------------------------------------------------------------------
 # Read-only constant & weight-cast caches (zero input-token or cross-window state;
@@ -57,7 +68,7 @@ _PB_CACHE: dict[int, tuple] = {}
 _DEV_TABLES: dict[tuple[torch.device, int], dict] = {}
 _LOG_SCALE_CACHE: dict[tuple[torch.device, int, float, int], torch.Tensor] = {}
 _MULTI_KVLO_OWNER: tuple = (None, -1)
-_MULTI_KVLO_CACHE: dict[tuple[int, bool, int, int, int], torch.Tensor] = {}
+_MULTI_KVLO_CACHE: dict[tuple, object] = {}
 
 
 def get_pb_bf16(p: torch.Tensor) -> torch.Tensor:
@@ -118,9 +129,9 @@ def get_single_doc_cu(length: int, device: torch.device, tag_single: bool = Fals
         cu2[L] = base
     if not tag_single:
         return base
-    # Fresh Tensor view header so attribute tagging is per-call and never mutates shared state
     view = base[:]
     view._a12_single_doc = L  # type: ignore[attr-defined]
+    view._a12_max_seqlen = L  # type: ignore[attr-defined]
     return view
 
 
@@ -130,7 +141,6 @@ def _get_single_doc_end(tbl: dict, n_tokens: int, device: torch.device) -> torch
     buf = end_map.get(n)
     if buf is None:
         if len(end_map) >= 16:
-            # Preserve the two main scoring window sizes (32768 and causal_check 16385)
             keep = {k: end_map[k] for k in (32768, 16385) if k in end_map}
             end_map.clear()
             end_map.update(keep)
@@ -172,18 +182,19 @@ def doc_boundaries_infer(ids_2d: torch.Tensor, eos_id: int):
     pos = torch.nonzero(starts.reshape(-1)).reshape(-1).to(torch.int32)
     cu = torch.cat([pos, torch.tensor([N], dtype=torch.int32, device=dev)])
     max_len = int((cu[1:] - cu[:-1]).max())
+    cu._a12_max_seqlen = max_len  # type: ignore[attr-defined]
     return cu, max_len
 
 
 def build_doc_meta_infer(cu_seqlens: torch.Tensor, n_tokens: int, n_floor: int, alpha: float):
-    """Zero-launch, 0.0-ULP `build_doc_meta` for single-doc windows; exact stock fallback for multi-doc."""
+    """Zero-launch, 0.0-ULP `build_doc_meta` for single-doc windows; tagged multi-doc metadata otherwise."""
     N = int(n_tokens)
     dev = cu_seqlens.device
     if N > 0 and getattr(cu_seqlens, "_a12_single_doc", -1) == N:
         tbl = _get_dev_table(dev, N)
-        # Fresh slice views guarantee distinct Python Tensor identities across forwards (`_BOUNDS_OWNER`-safe)
         doc_start = tbl["zeros_i32"][:N]
         doc_start._a12_single_doc = N  # type: ignore[attr-defined]
+        doc_start._a12_max_seqlen = N  # type: ignore[attr-defined]
         doc_end = _get_single_doc_end(tbl, N, dev)
         log_scale = _get_single_log_scale(dev, N, n_floor, alpha)
         ones_col = tbl["ones_col_f32"]
@@ -201,20 +212,29 @@ def build_doc_meta_infer(cu_seqlens: torch.Tensor, n_tokens: int, n_floor: int, 
     same1 = (seg[1:] == seg[:-1]).float().unsqueeze(-1) if N > 1 else idx.new_zeros((0, 1), dtype=torch.float32)
     same2 = (seg[2:] == seg[:-2]).float().unsqueeze(-1) if N > 2 else idx.new_zeros((0, 1), dtype=torch.float32)
     same3 = (seg[3:] == seg[:-3]).float().unsqueeze(-1) if N > 3 else idx.new_zeros((0, 1), dtype=torch.float32)
+    if N > 0 and cu_seqlens.numel() >= 2:
+        doc_start._a12_cu = cu_seqlens  # type: ignore[attr-defined]
+        mxs = getattr(cu_seqlens, "_a12_max_seqlen", None)
+        if mxs is not None:
+            doc_start._a12_max_seqlen = int(mxs)  # type: ignore[attr-defined]
     return doc_start, doc_end, log_scale, same1, same2, same3
 
 
-def _kv_lo_multi_doc(doc_start: torch.Tensor, N: int, is_sliding: bool, window: int, BM: int, BN: int) -> torch.Tensor:
-    """Forward-only `kv_lo` bounds for multi-doc windows (skips unused backward `q_hi` computation)."""
+def _ensure_multi_cache_owner(doc_start: torch.Tensor) -> None:
     global _MULTI_KVLO_OWNER
     ver = -2 if doc_start.is_inference() else int(doc_start._version)
     if not (_MULTI_KVLO_OWNER[0] is doc_start and _MULTI_KVLO_OWNER[1] == ver):
         _MULTI_KVLO_CACHE.clear()
         _MULTI_KVLO_OWNER = (doc_start, ver)
-    key = (int(N), bool(is_sliding), int(window), int(BM), int(BN))
+
+
+def _kv_lo_multi_doc(doc_start: torch.Tensor, N: int, is_sliding: bool, window: int, BM: int, BN: int) -> torch.Tensor:
+    """Forward-only `kv_lo` bounds for multi-doc windows (skips unused backward `q_hi` computation)."""
+    _ensure_multi_cache_owner(doc_start)
+    key = ("kvlo", int(N), bool(is_sliding), int(window), int(BM), int(BN))
     cached = _MULTI_KVLO_CACHE.get(key)
     if cached is not None:
-        return cached
+        return cached  # type: ignore[return-value]
     nb_m = triton.cdiv(N, BM)
     lo_tok = doc_start.long()
     if is_sliding:
@@ -227,9 +247,484 @@ def _kv_lo_multi_doc(doc_start: torch.Tensor, N: int, is_sliding: bool, window: 
 
 
 # ------------------------------------------------------------------------------
-# SM90 Hopper Gluon Inference Band Attention + Fused Triton FP32 LSE Merge
+# SM90 Hopper Gluon Inference Band Attention Kernels (`NW=8` GQA-packed + `NW=4` fallback)
 # ------------------------------------------------------------------------------
 if _HAS_GLUON:
+    @gluon.jit
+    def _swizzle_gqa(GQA: gl.constexpr):
+        """Co-schedules all `GQA` query heads sharing `(pid_m, kvh)` on adjacent SMs so `K, V, PB` stay hot in L2."""
+        pid0 = gl.program_id(0)
+        pid1 = gl.program_id(1)
+        num_m = gl.num_programs(0)
+        lin = pid1 * num_m + pid0
+        kv_span = num_m * GQA
+        kvh = lin // kv_span
+        rem = lin % kv_span
+        pid_m = rem // GQA
+        pid_h = kvh * GQA + (rem % GQA)
+        return pid_m, pid_h, kvh
+
+    @gluon.jit
+    def _compute_qk_rm_exact(
+        q_desc, r_desc, kb, pwb, t_smem, lo_m, hi_m, n0, sm_scale, need_mask,
+        RM: gl.constexpr, BM: gl.constexpr, BN: gl.constexpr, LAGW: gl.constexpr, NW: gl.constexpr,
+        ALL_BAND: gl.constexpr, m0, REL: gl.constexpr,
+    ):
+        mma_s: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, BN, 16])
+        mma_t: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, LAGW, 16])
+        col_s: gl.constexpr = gl.SliceLayout(0, mma_s)
+        vw_l: gl.constexpr = gl.PaddedSharedLayout.with_identity_for(
+            [[LAGW, 1], [2 * LAGW, 4], [BM * LAGW, BM]], [RM, LAGW], [1, 0]
+        )
+        if ALL_BAND:
+            t = warpgroup_mma(r_desc, pwb.permute([1, 0]), gl.zeros([RM, LAGW], gl.float32, mma_t), use_acc=False)
+            t_smem.store(t)
+            gl.thread_barrier()
+            qk_tok = warpgroup_mma(
+                q_desc, kb.permute([1, 0]), gl.zeros([RM, BN], gl.float32, mma_s), use_acc=False, is_async=True
+            )
+            qk = warpgroup_mma_wait(num_outstanding=0, deps=(qk_tok,)) * sm_scale
+            view = t_smem._reinterpret(gl.float32, [RM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
+            qk = qk + gl.convert_layout(view.load(acc_unpaired(RM, BN, NW)), mma_s, assert_trivial=True)
+        else:
+            band = n0 + BN > m0 - REL + 1
+            if band:
+                t = warpgroup_mma(r_desc, pwb.permute([1, 0]), gl.zeros([RM, LAGW], gl.float32, mma_t), use_acc=False)
+                t_smem.store(t)
+                gl.thread_barrier()
+            qk_tok = warpgroup_mma(
+                q_desc, kb.permute([1, 0]), gl.zeros([RM, BN], gl.float32, mma_s), use_acc=False, is_async=True
+            )
+            qk = warpgroup_mma_wait(num_outstanding=0, deps=(qk_tok,)) * sm_scale
+            if band:
+                view = t_smem._reinterpret(gl.float32, [RM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
+                qk = qk + gl.convert_layout(view.load(acc_unpaired(RM, BN, NW)), mma_s, assert_trivial=True)
+        if need_mask:
+            offs_n = n0 + gl.arange(0, BN, layout=col_s)
+            valid = (offs_n[None, :] >= lo_m[:, None]) & (offs_n[None, :] <= hi_m[:, None])
+            qk = gl.where(valid, qk, -float("inf"))
+        return qk
+
+    @gluon.jit
+    def _softmax_prep_exact(qk, acc, m_i, l_i, HD: gl.constexpr, NW: gl.constexpr):
+        mma_o: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, HD, 16])
+        a_o: gl.constexpr = gl.DotOperandLayout(0, mma_o, 2)
+        m_ij = gl.maximum(m_i, gl.max(qk, 1))
+        alpha = gl.exp(m_i - m_ij)
+        p = gl.exp(qk - m_ij[:, None])
+        l_i = l_i * alpha + gl.sum(p, 1)
+        acc = acc * gl.convert_layout(alpha, gl.SliceLayout(1, mma_o))[:, None]
+        p_bf16 = gl.convert_layout(p.to(gl.bfloat16), a_o)
+        return p_bf16, acc, m_ij, l_i
+
+    @gluon.jit
+    def _fwd_nw8_gqa_hd64_infer(
+        Q, K, V, R, PB, SINK, DS, KVLO, OUT, LSE,
+        sqn, sqh, skn, skh, srn, srh, ssn, N, sm_scale,
+        H: gl.constexpr, GQA: gl.constexpr, HP: gl.constexpr, HD: gl.constexpr, DR: gl.constexpr,
+        REL: gl.constexpr, WINDOW: gl.constexpr, IS_SLIDING: gl.constexpr,
+        BM: gl.constexpr, BN: gl.constexpr, LAGW: gl.constexpr,
+        NW: gl.constexpr, NST: gl.constexpr, WRITE_LSE: gl.constexpr, SINGLE_DOC: gl.constexpr,
+    ):
+        """GQA-packed 2-pass `NW=8` Hopper forward (`HD=64`, `HP=GQA in {3, 4}`, `0.0 ULP` exact, `0 B` spill)."""
+        gl.static_assert(BM == 64 and NW == 8 and (HP == 3 or HP == 4) and HP == GQA)
+        RM: gl.constexpr = 2 * BM
+        ALL_BAND: gl.constexpr = IS_SLIDING and (WINDOW <= REL)
+        mma_s: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, BN, 16])
+        mma_o: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, HD, 16])
+        kv_l: gl.constexpr = gl.BlockedLayout([1, 8], [32 * 8 // HD, HD // 8], [NW, 1], [1, 0])
+        pl: gl.constexpr = gl.BlockedLayout([1, 8], [32 * 8 // DR, DR // 8], [NW, 1], [1, 0])
+        ql: gl.constexpr = gl.BlockedLayout([1, 8], [32 * 8 // HD, HD // 8], [NW, 1], [1, 0])
+        rl: gl.constexpr = gl.BlockedLayout([1, 8], [32 * 8 // DR, DR // 8], [NW, 1], [1, 0])
+        row_s: gl.constexpr = gl.SliceLayout(1, mma_s)
+        st_l: gl.constexpr = gl.PaddedSharedLayout.with_identity_for([[LAGW, 2], [2 * LAGW, 4]], [RM, LAGW], [1, 0])
+
+        pid_m = gl.program_id(0)
+        kvh = gl.program_id(1)
+        h_base = kvh * HP
+        m0 = pid_m * BM
+
+        q_smem = gl.allocate_shared_memory(gl.bfloat16, [2, RM, HD], gl.NVMMASharedLayout(128, 16))
+        r_smem = gl.allocate_shared_memory(gl.bfloat16, [2, RM, DR], gl.NVMMASharedLayout(32, 16))
+        k_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, BN, HD], gl.NVMMASharedLayout(128, 16))
+        v_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, BN, HD], gl.NVMMASharedLayout(128, 16))
+        pw_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, LAGW, DR], gl.NVMMASharedLayout(32, 16))
+        t_smem = gl.allocate_shared_memory(gl.float32, [RM, LAGW], st_l)
+
+        qa = gl.arange(0, RM, layout=gl.SliceLayout(1, ql))
+        qm = m0 + qa % BM
+        qh_sub = qa // BM
+        qd = gl.arange(0, HD, layout=gl.SliceLayout(0, ql))
+        q_mask0 = (qm < N)[:, None]
+        cp.async_copy_global_to_shared(
+            q_smem.index(0),
+            Q + (qm[:, None].to(gl.int64) * sqn + (h_base + qh_sub)[:, None] * sqh + qd[None, :]),
+            mask=q_mask0,
+        )
+        if HP == 4:
+            cp.async_copy_global_to_shared(
+                q_smem.index(1),
+                Q + (qm[:, None].to(gl.int64) * sqn + (h_base + 2 + qh_sub)[:, None] * sqh + qd[None, :]),
+                mask=q_mask0,
+            )
+        else:
+            q_mask1 = ((qm < N) & (qh_sub == 0))[:, None]
+            cp.async_copy_global_to_shared(
+                q_smem.index(1),
+                Q + (qm[:, None].to(gl.int64) * sqn + (h_base + 2) * sqh + qd[None, :]),
+                mask=q_mask1,
+            )
+
+        ra = gl.arange(0, RM, layout=gl.SliceLayout(1, rl))
+        rm = m0 + ra % BM
+        rh_sub = ra // BM
+        rd = gl.arange(0, DR, layout=gl.SliceLayout(0, rl))
+        r_mask0 = (rm < N)[:, None]
+        cp.async_copy_global_to_shared(
+            r_smem.index(0),
+            R + (rm[:, None].to(gl.int64) * srn + (h_base + rh_sub)[:, None] * srh + rd[None, :]),
+            mask=r_mask0,
+        )
+        if HP == 4:
+            cp.async_copy_global_to_shared(
+                r_smem.index(1),
+                R + (rm[:, None].to(gl.int64) * srn + (h_base + 2 + rh_sub)[:, None] * srh + rd[None, :]),
+                mask=r_mask0,
+            )
+        else:
+            r_mask1 = ((rm < N) & (rh_sub == 0))[:, None]
+            cp.async_copy_global_to_shared(
+                r_smem.index(1),
+                R + (rm[:, None].to(gl.int64) * srn + (h_base + 2) * srh + rd[None, :]),
+                mask=r_mask1,
+            )
+
+        sa0 = gl.arange(0, RM, layout=row_s)
+        offs_m0 = m0 + sa0 % BM
+        sh_sub0 = sa0 // BM
+        mask_m0 = offs_m0 < N
+        if SINGLE_DOC:
+            if IS_SLIDING:
+                lo_m = gl.maximum(0, offs_m0 - (WINDOW - 1))
+                lo_max = gl.maximum(0, m0 + BM - 1 - (WINDOW - 1))
+                lo = (gl.maximum(0, m0 - (WINDOW - 1)) // BN) * BN
+            else:
+                lo_m = gl.zeros([RM], gl.int32, row_s)
+                lo_max = 0
+                lo = 0
+        else:
+            ds_m = gl.load(DS + offs_m0, mask=mask_m0, other=N)
+            lo_m = gl.maximum(ds_m, offs_m0 - (WINDOW - 1)) if IS_SLIDING else ds_m
+            lo_max = gl.max(lo_m, 0)
+            lo = gl.load(KVLO + pid_m)
+
+        hi_m0 = gl.where(mask_m0, offs_m0, -1)
+        hi_lim = gl.where(m0 + BM <= N, m0 - BN, -BN - 1)
+        hi = gl.minimum(N, m0 + BM)
+
+        m0_i = gl.load(SINK + (offs_m0.to(gl.int64) * ssn + (h_base + sh_sub0)), mask=mask_m0, other=0.0).to(gl.float32)
+        if HP == 3:
+            m1_i = gl.load(
+                SINK + (offs_m0.to(gl.int64) * ssn + (h_base + 2)),
+                mask=mask_m0 & (sh_sub0 == 0),
+                other=0.0,
+            ).to(gl.float32)
+        else:
+            m1_i = gl.load(
+                SINK + (offs_m0.to(gl.int64) * ssn + (h_base + 2 + sh_sub0)),
+                mask=mask_m0,
+                other=0.0,
+            ).to(gl.float32)
+        l0_i = gl.full([RM], 1.0, gl.float32, row_s)
+        l1_i = gl.full([RM], 1.0, gl.float32, row_s)
+        acc0 = gl.zeros([RM, HD], gl.float32, mma_o)
+        acc1 = gl.zeros([RM, HD], gl.float32, mma_o)
+
+        for s in gl.static_range(NST - 1):
+            ns = lo + s * BN
+            kn = ns + gl.arange(0, BN, layout=gl.SliceLayout(1, kv_l))
+            kd = gl.arange(0, HD, layout=gl.SliceLayout(0, kv_l))
+            off_kv = kn[:, None].to(gl.int64) * skn + kvh * skh + kd[None, :]
+            cp.async_copy_global_to_shared(k_smem.index(s), K + off_kv, mask=(kn < hi)[:, None])
+            cp.async_copy_global_to_shared(v_smem.index(s), V + off_kv, mask=(kn < hi)[:, None])
+            pj = gl.arange(0, LAGW, layout=gl.SliceLayout(1, pl))
+            pc = gl.arange(0, DR, layout=gl.SliceLayout(0, pl))
+            lag = m0 - ns + BN - pj
+            cp.async_copy_global_to_shared(
+                pw_smem.index(s),
+                PB + (lag[:, None] * DR + pc[None, :]),
+                mask=((lag >= 0) & (lag < REL) & (ns < hi))[:, None],
+            )
+            cp.commit_group()
+
+        for n0 in range(lo, hi, BN):
+            step_idx = (n0 - lo) // BN
+            buf = step_idx % NST
+            nn = n0 + (NST - 1) * BN
+            nxt = (step_idx + NST - 1) % NST
+            kn = nn + gl.arange(0, BN, layout=gl.SliceLayout(1, kv_l))
+            kd = gl.arange(0, HD, layout=gl.SliceLayout(0, kv_l))
+            off_kv = kn[:, None].to(gl.int64) * skn + kvh * skh + kd[None, :]
+            cp.async_copy_global_to_shared(k_smem.index(nxt), K + off_kv, mask=(kn < hi)[:, None])
+            cp.async_copy_global_to_shared(v_smem.index(nxt), V + off_kv, mask=(kn < hi)[:, None])
+            pj = gl.arange(0, LAGW, layout=gl.SliceLayout(1, pl))
+            pc = gl.arange(0, DR, layout=gl.SliceLayout(0, pl))
+            lag = m0 - nn + BN - pj
+            cp.async_copy_global_to_shared(
+                pw_smem.index(nxt),
+                PB + (lag[:, None] * DR + pc[None, :]),
+                mask=((lag >= 0) & (lag < REL) & (nn < hi))[:, None],
+            )
+            cp.commit_group()
+            cp.wait_group(NST - 1)
+            fence_async_shared()
+            gl.thread_barrier()
+
+            kb = k_smem.index(buf)
+            vb = v_smem.index(buf)
+            pwb = pw_smem.index(buf)
+            need_mask0 = (n0 < lo_max) | (n0 > hi_lim)
+
+            qk0 = _compute_qk_rm_exact(
+                q_smem.index(0), r_smem.index(0), kb, pwb, t_smem, lo_m, hi_m0,
+                n0, sm_scale, need_mask0, RM, BM, BN, LAGW, NW, ALL_BAND, m0, REL,
+            )
+            p0_bf16, acc0, m0_i, l0_i = _softmax_prep_exact(qk0, acc0, m0_i, l0_i, HD, NW)
+            gl.thread_barrier()
+
+            qk1 = _compute_qk_rm_exact(
+                q_smem.index(1), r_smem.index(1), kb, pwb, t_smem, lo_m, hi_m0,
+                n0, sm_scale, need_mask0, RM, BM, BN, LAGW, NW, ALL_BAND, m0, REL,
+            )
+            acc0_tok = warpgroup_mma(p0_bf16, vb, acc0, is_async=True)
+            p1_bf16, acc1, m1_i, l1_i = _softmax_prep_exact(qk1, acc1, m1_i, l1_i, HD, NW)
+            acc1_tok = warpgroup_mma(p1_bf16, vb, acc1, is_async=True)
+            acc0, _, acc1, _ = warpgroup_mma_wait(num_outstanding=0, deps=(acc0_tok, p0_bf16, acc1_tok, p1_bf16))
+            gl.thread_barrier()
+
+        cp.wait_group(0)
+        oa = gl.arange(0, RM, layout=gl.SliceLayout(1, mma_o))
+        om = m0 + oa % BM
+        oh_sub = oa // BM
+        od = gl.arange(0, HD, layout=gl.SliceLayout(0, mma_o))
+        om_mask0 = (om < N)[:, None]
+        out0 = acc0 / gl.convert_layout(l0_i, gl.SliceLayout(1, mma_o))[:, None]
+        gl.store(
+            OUT + (om[:, None].to(gl.int64) * sqn + (h_base + oh_sub)[:, None] * sqh + od[None, :]),
+            out0.to(gl.bfloat16),
+            mask=om_mask0,
+        )
+        out1 = acc1 / gl.convert_layout(l1_i, gl.SliceLayout(1, mma_o))[:, None]
+        if HP == 4:
+            gl.store(
+                OUT + (om[:, None].to(gl.int64) * sqn + (h_base + 2 + oh_sub)[:, None] * sqh + od[None, :]),
+                out1.to(gl.bfloat16),
+                mask=om_mask0,
+            )
+        else:
+            om_mask1 = ((om < N) & (oh_sub == 0))[:, None]
+            gl.store(
+                OUT + (om[:, None].to(gl.int64) * sqn + (h_base + 2) * sqh + od[None, :]),
+                out1.to(gl.bfloat16),
+                mask=om_mask1,
+            )
+
+        if WRITE_LSE:
+            sa_e = gl.arange(0, RM, layout=row_s)
+            offs_me = m0 + sa_e % BM
+            sh_sube = sa_e // BM
+            mask_me0 = offs_me < N
+            gl.store(LSE + (offs_me.to(gl.int64) * ssn + (h_base + sh_sube)), m0_i + gl.log(l0_i), mask=mask_me0)
+            if HP == 4:
+                gl.store(LSE + (offs_me.to(gl.int64) * ssn + (h_base + 2 + sh_sube)), m1_i + gl.log(l1_i), mask=mask_me0)
+            else:
+                gl.store(
+                    LSE + (offs_me.to(gl.int64) * ssn + (h_base + 2)),
+                    m1_i + gl.log(l1_i),
+                    mask=mask_me0 & (sh_sube == 0),
+                )
+
+    @gluon.jit
+    def _fwd_nw8_gqa4_hd128_infer(
+        Q, K, V, R, PB, SINK, DS, KVLO, OUT, LSE,
+        sqn, sqh, skn, skh, srn, srh, ssn, N, sm_scale,
+        GQA: gl.constexpr, HP: gl.constexpr, HD: gl.constexpr, DR: gl.constexpr,
+        REL: gl.constexpr, WINDOW: gl.constexpr, IS_SLIDING: gl.constexpr,
+        BM: gl.constexpr, BN: gl.constexpr, LAGW: gl.constexpr,
+        NW: gl.constexpr, NST: gl.constexpr, WRITE_LSE: gl.constexpr, SINGLE_DOC: gl.constexpr,
+    ):
+        """GQA-4 packed `NW=8, BM=32, RM=128` SS-WGMMA Hopper forward (`HD=128`, `NST=3`, `0.0 ULP` exact, `0 B` spill)."""
+        RM: gl.constexpr = HP * BM
+        gl.static_assert(BM == 32 and HP == 4 and GQA == 4 and NW == 8 and RM == 128 and HD == 128)
+        ALL_BAND: gl.constexpr = IS_SLIDING and (WINDOW <= REL)
+        mma_s: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, BN, 16])
+        mma_o: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, HD, 16])
+        mma_t: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, LAGW, 16])
+        a_o: gl.constexpr = gl.DotOperandLayout(0, mma_o, 2)
+        a_t: gl.constexpr = gl.DotOperandLayout(0, mma_t, 2)
+        ql: gl.constexpr = gl.BlockedLayout([1, 8], [32 * 8 // HD, HD // 8], [NW, 1], [1, 0])
+        kv_l: gl.constexpr = gl.BlockedLayout([1, 8], [32 * 8 // HD, HD // 8], [NW, 1], [1, 0])
+        pl: gl.constexpr = gl.BlockedLayout([1, 8], [32 * 8 // DR, DR // 8], [NW, 1], [1, 0])
+        row_s: gl.constexpr = gl.SliceLayout(1, mma_s)
+        col_s: gl.constexpr = gl.SliceLayout(0, mma_s)
+        st_l: gl.constexpr = gl.PaddedSharedLayout.with_identity_for([[LAGW, 2], [2 * LAGW, 4]], [RM, LAGW], [1, 0])
+        vw_l: gl.constexpr = gl.PaddedSharedLayout.with_identity_for(
+            [[LAGW, 1], [2 * LAGW, 4], [BM * LAGW, BM]], [RM, LAGW], [1, 0]
+        )
+
+        pid_m = gl.program_id(0)
+        kvh = gl.program_id(1)
+        m0 = pid_m * BM
+        h0 = kvh * HP
+
+        q_smem = gl.allocate_shared_memory(gl.bfloat16, [RM, HD], gl.NVMMASharedLayout(128, 16))
+        k_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, BN, HD], gl.NVMMASharedLayout(128, 16))
+        v_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, BN, HD], gl.NVMMASharedLayout(128, 16))
+        pw_smem = gl.allocate_shared_memory(gl.bfloat16, [NST, LAGW, DR], gl.NVMMASharedLayout(32, 16))
+        t_smem = gl.allocate_shared_memory(gl.float32, [RM, LAGW], st_l)
+
+        qa = gl.arange(0, RM, layout=gl.SliceLayout(1, ql))
+        qd = gl.arange(0, HD, layout=gl.SliceLayout(0, ql))
+        qm = m0 + qa % BM
+        cp.async_copy_global_to_shared(
+            q_smem,
+            Q + (qm[:, None].to(gl.int64) * sqn + (h0 + qa // BM)[:, None] * sqh + qd[None, :]),
+            mask=(qm < N)[:, None],
+        )
+
+        ra = gl.arange(0, RM, layout=row_s)
+        offs_m = m0 + ra % BM
+        head_m = h0 + ra // BM
+        mask_m = offs_m < N
+        if SINGLE_DOC:
+            if IS_SLIDING:
+                lo_m = gl.maximum(0, offs_m - (WINDOW - 1))
+                lo_max = gl.maximum(0, m0 + BM - 1 - (WINDOW - 1))
+                lo = (gl.maximum(0, m0 - (WINDOW - 1)) // BN) * BN
+            else:
+                lo_m = gl.zeros([RM], gl.int32, row_s)
+                lo_max = 0
+                lo = 0
+        else:
+            ds_m = gl.load(DS + offs_m, mask=mask_m, other=N)
+            lo_m = gl.maximum(ds_m, offs_m - (WINDOW - 1)) if IS_SLIDING else ds_m
+            lo_max = gl.max(lo_m, 0)
+            lo = gl.load(KVLO + pid_m)
+
+        hi_m = gl.where(mask_m, offs_m, -1)
+        hi_lim = gl.where(m0 + BM <= N, m0 - BN, -BN - 1)
+        hi = gl.minimum(N, m0 + BM)
+
+        ta = gl.arange(0, RM, layout=gl.SliceLayout(1, a_t))
+        rm = m0 + ta % BM
+        r = gl.load(
+            R + rm[:, None].to(gl.int64) * srn + (h0 + ta // BM)[:, None] * srh + gl.arange(0, DR, layout=gl.SliceLayout(0, a_t))[None, :],
+            mask=(rm < N)[:, None],
+            other=0.0,
+        )
+        m_i = gl.load(SINK + offs_m.to(gl.int64) * ssn + head_m, mask=mask_m, other=0.0).to(gl.float32)
+        l_i = gl.full([RM], 1.0, gl.float32, row_s)
+        acc = gl.zeros([RM, HD], gl.float32, mma_o)
+
+        kv_col = kvh * skh
+        kn_base = gl.arange(0, BN, layout=gl.SliceLayout(1, kv_l))
+        kd = gl.arange(0, HD, layout=gl.SliceLayout(0, kv_l))
+        pj = gl.arange(0, LAGW, layout=gl.SliceLayout(1, pl))
+        pc = gl.arange(0, DR, layout=gl.SliceLayout(0, pl))
+
+        for s in gl.static_range(NST - 1):
+            ns = lo + s * BN
+            kn = ns + kn_base
+            off_kv = kn[:, None].to(gl.int64) * skn + kv_col + kd[None, :]
+            cp.async_copy_global_to_shared(k_smem.index(s), K + off_kv, mask=(kn < hi)[:, None])
+            cp.async_copy_global_to_shared(v_smem.index(s), V + off_kv, mask=(kn < hi)[:, None])
+            lag = m0 - ns + BN - pj
+            cp.async_copy_global_to_shared(
+                pw_smem.index(s),
+                PB + (lag[:, None] * DR + pc[None, :]),
+                mask=((lag >= 0) & (lag < REL) & (ns < hi))[:, None],
+            )
+            cp.commit_group()
+
+        for n0 in range(lo, hi, BN):
+            step_idx = (n0 - lo) // BN
+            buf = step_idx % NST
+            nn = n0 + (NST - 1) * BN
+            nxt = (step_idx + NST - 1) % NST
+            kn = nn + kn_base
+            off_kv = kn[:, None].to(gl.int64) * skn + kv_col + kd[None, :]
+            cp.async_copy_global_to_shared(k_smem.index(nxt), K + off_kv, mask=(kn < hi)[:, None])
+            cp.async_copy_global_to_shared(v_smem.index(nxt), V + off_kv, mask=(kn < hi)[:, None])
+            lag = m0 - nn + BN - pj
+            cp.async_copy_global_to_shared(
+                pw_smem.index(nxt),
+                PB + (lag[:, None] * DR + pc[None, :]),
+                mask=((lag >= 0) & (lag < REL) & (nn < hi))[:, None],
+            )
+            cp.commit_group()
+            cp.wait_group(NST - 1)
+            fence_async_shared()
+            gl.thread_barrier()
+
+            need_mask = (n0 < lo_max) | (n0 > hi_lim)
+            if ALL_BAND:
+                t = warpgroup_mma(
+                    r, pw_smem.index(buf).permute([1, 0]), gl.zeros([RM, LAGW], gl.float32, mma_t), use_acc=False
+                )
+                t_smem.store(t)
+                gl.thread_barrier()
+                qk_tok = warpgroup_mma(
+                    q_smem, k_smem.index(buf).permute([1, 0]), gl.zeros([RM, BN], gl.float32, mma_s),
+                    use_acc=False, is_async=True,
+                )
+                view = t_smem._reinterpret(gl.float32, [RM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
+                bias = gl.convert_layout(view.load(acc_unpaired(RM, BN, NW)), mma_s, assert_trivial=True)
+                qk = warpgroup_mma_wait(num_outstanding=0, deps=(qk_tok,)) * sm_scale + bias
+            else:
+                band = n0 + BN > m0 - REL + 1
+                if band:
+                    t = warpgroup_mma(
+                        r, pw_smem.index(buf).permute([1, 0]), gl.zeros([RM, LAGW], gl.float32, mma_t), use_acc=False
+                    )
+                    t_smem.store(t)
+                    gl.thread_barrier()
+                qk_tok = warpgroup_mma(
+                    q_smem, k_smem.index(buf).permute([1, 0]), gl.zeros([RM, BN], gl.float32, mma_s),
+                    use_acc=False, is_async=True,
+                )
+                qk = warpgroup_mma_wait(num_outstanding=0, deps=(qk_tok,)) * sm_scale
+                if band:
+                    view = t_smem._reinterpret(gl.float32, [RM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
+                    qk = qk + gl.convert_layout(view.load(acc_unpaired(RM, BN, NW)), mma_s, assert_trivial=True)
+
+            if need_mask:
+                offs_n = n0 + gl.arange(0, BN, layout=col_s)
+                valid = (offs_n[None, :] >= lo_m[:, None]) & (offs_n[None, :] <= hi_m[:, None])
+                qk = gl.where(valid, qk, -float("inf"))
+
+            m_ij = gl.maximum(m_i, gl.max(qk, 1))
+            alpha = gl.exp(m_i - m_ij)
+            p = gl.exp(qk - m_ij[:, None])
+            l_i = l_i * alpha + gl.sum(p, 1)
+            acc = acc * gl.convert_layout(alpha, gl.SliceLayout(1, mma_o))[:, None]
+            pv_tok = warpgroup_mma(gl.convert_layout(p.to(gl.bfloat16), a_o), v_smem.index(buf), acc, is_async=True)
+            m_i = m_ij
+            acc = warpgroup_mma_wait(num_outstanding=0, deps=(pv_tok,))
+            gl.thread_barrier()
+
+        cp.wait_group(0)
+        out = acc / gl.convert_layout(l_i, gl.SliceLayout(1, mma_o))[:, None]
+        oa = gl.arange(0, RM, layout=gl.SliceLayout(1, mma_o))
+        om = m0 + oa % BM
+        od = gl.arange(0, HD, layout=gl.SliceLayout(0, mma_o))
+        gl.store(
+            OUT + om[:, None].to(gl.int64) * sqn + (h0 + oa // BM)[:, None] * sqh + od[None, :],
+            out.to(gl.bfloat16),
+            mask=(om < N)[:, None],
+        )
+        if WRITE_LSE:
+            gl.store(LSE + offs_m.to(gl.int64) * ssn + head_m, m_i + gl.log(l_i), mask=mask_m)
+
     @gluon.jit
     def _fwd_kernel_gl2_infer(
         Q, K, V, R, PB, SINK, DS, KVLO, OUT, LSE,
@@ -240,6 +735,7 @@ if _HAS_GLUON:
     ):
         gl.static_assert(BM == 16 * NW)
         T_FIRST: gl.constexpr = HD == 128
+        ALL_BAND: gl.constexpr = IS_SLIDING and (WINDOW <= REL)
         mma_s: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, BN, 16])
         mma_o: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, HD, 16])
         mma_t: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, LAGW, 16])
@@ -253,9 +749,7 @@ if _HAS_GLUON:
         st_l: gl.constexpr = gl.PaddedSharedLayout.with_identity_for([[LAGW, 2], [2 * LAGW, 4]], [BM, LAGW], [1, 0])
         vw_l: gl.constexpr = gl.PaddedSharedLayout.with_identity_for([[LAGW, 1], [2 * LAGW, 4]], [BM, LAGW], [1, 0])
 
-        pid_m = gl.program_id(0)
-        pid_h = gl.program_id(1)
-        kvh = pid_h // GQA
+        pid_m, pid_h, kvh = _swizzle_gqa(GQA)
         m0 = pid_m * BM
 
         k_smem = gl.allocate_shared_memory(gl.bfloat16, [2, BN, HD], gl.NVMMASharedLayout(128, 16))
@@ -317,38 +811,68 @@ if _HAS_GLUON:
             cp.wait_group(1)
             fence_async_shared()
             gl.thread_barrier()
-            band = n0 + BN > m0 - REL + 1
-            if T_FIRST:
-                if band:
-                    t = warpgroup_mma(
-                        r, pw_smem.index(buf).permute([1, 0]), gl.zeros([BM, LAGW], gl.float32, mma_t), use_acc=False
-                    )
-                    t_smem.store(t)
-                    gl.thread_barrier()
-                qk = warpgroup_mma(
-                    q, k_smem.index(buf).permute([1, 0]), gl.zeros([BM, BN], gl.float32, mma_s), use_acc=False
-                )
-                qk = qk * sm_scale
-                if band:
-                    view = t_smem._reinterpret(gl.float32, [BM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
-                    qk = qk + gl.convert_layout(view.load(acc_unpaired(BM, BN, NW)), mma_s, assert_trivial=True)
-            else:
-                qk = warpgroup_mma(
-                    q, k_smem.index(buf).permute([1, 0]), gl.zeros([BM, BN], gl.float32, mma_s), use_acc=False
-                )
-                qk = qk * sm_scale
-                if band:
-                    t = warpgroup_mma(
-                        r, pw_smem.index(buf).permute([1, 0]), gl.zeros([BM, LAGW], gl.float32, mma_t), use_acc=False
-                    )
-                    t_smem.store(t)
-                    gl.thread_barrier()
-                    view = t_smem._reinterpret(gl.float32, [BM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
-                    qk = qk + gl.convert_layout(view.load(acc_unpaired(BM, BN, NW)), mma_s, assert_trivial=True)
-
             offs_n = n0 + gl.arange(0, BN, layout=col_s)
             dist = offs_m[:, None] - offs_n[None, :]
             valid = (offs_n < hi)[None, :] & (dist >= 0) & (dist <= lim_m[:, None])
+            if ALL_BAND:
+                if T_FIRST:
+                    t = warpgroup_mma(
+                        r, pw_smem.index(buf).permute([1, 0]), gl.zeros([BM, LAGW], gl.float32, mma_t), use_acc=False
+                    )
+                    t_smem.store(t)
+                    gl.thread_barrier()
+                    qk_tok = warpgroup_mma(
+                        q, k_smem.index(buf).permute([1, 0]), gl.zeros([BM, BN], gl.float32, mma_s),
+                        use_acc=False, is_async=True,
+                    )
+                    view = t_smem._reinterpret(gl.float32, [BM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
+                    bias = gl.convert_layout(view.load(acc_unpaired(BM, BN, NW)), mma_s, assert_trivial=True)
+                    qk = warpgroup_mma_wait(num_outstanding=0, deps=(qk_tok,)) * sm_scale + bias
+                else:
+                    qk_tok = warpgroup_mma(
+                        q, k_smem.index(buf).permute([1, 0]), gl.zeros([BM, BN], gl.float32, mma_s),
+                        use_acc=False, is_async=True,
+                    )
+                    qk = warpgroup_mma_wait(num_outstanding=0, deps=(qk_tok,)) * sm_scale
+                    t = warpgroup_mma(
+                        r, pw_smem.index(buf).permute([1, 0]), gl.zeros([BM, LAGW], gl.float32, mma_t), use_acc=False
+                    )
+                    t_smem.store(t)
+                    gl.thread_barrier()
+                    view = t_smem._reinterpret(gl.float32, [BM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
+                    qk = qk + gl.convert_layout(view.load(acc_unpaired(BM, BN, NW)), mma_s, assert_trivial=True)
+            else:
+                band = n0 + BN > m0 - REL + 1
+                if T_FIRST:
+                    if band:
+                        t = warpgroup_mma(
+                            r, pw_smem.index(buf).permute([1, 0]), gl.zeros([BM, LAGW], gl.float32, mma_t), use_acc=False
+                        )
+                        t_smem.store(t)
+                        gl.thread_barrier()
+                    qk_tok = warpgroup_mma(
+                        q, k_smem.index(buf).permute([1, 0]), gl.zeros([BM, BN], gl.float32, mma_s),
+                        use_acc=False, is_async=True,
+                    )
+                    qk = warpgroup_mma_wait(num_outstanding=0, deps=(qk_tok,)) * sm_scale
+                    if band:
+                        view = t_smem._reinterpret(gl.float32, [BM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
+                        qk = qk + gl.convert_layout(view.load(acc_unpaired(BM, BN, NW)), mma_s, assert_trivial=True)
+                else:
+                    qk_tok = warpgroup_mma(
+                        q, k_smem.index(buf).permute([1, 0]), gl.zeros([BM, BN], gl.float32, mma_s),
+                        use_acc=False, is_async=True,
+                    )
+                    qk = warpgroup_mma_wait(num_outstanding=0, deps=(qk_tok,)) * sm_scale
+                    if band:
+                        t = warpgroup_mma(
+                            r, pw_smem.index(buf).permute([1, 0]), gl.zeros([BM, LAGW], gl.float32, mma_t), use_acc=False
+                        )
+                        t_smem.store(t)
+                        gl.thread_barrier()
+                        view = t_smem._reinterpret(gl.float32, [BM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
+                        qk = qk + gl.convert_layout(view.load(acc_unpaired(BM, BN, NW)), mma_s, assert_trivial=True)
+
             qk = gl.where(valid, qk, -float("inf"))
             m_ij = gl.maximum(m_i, gl.max(qk, 1))
             alpha = gl.exp(m_i - m_ij)
@@ -371,7 +895,56 @@ if _HAS_GLUON:
         if WRITE_LSE:
             gl.store(LSE + offs_m.to(gl.int64) * ssn + pid_h, m_i + gl.log(l_i), mask=mask_m)
 else:
+    _fwd_nw8_gqa_hd64_infer = None
+    _fwd_nw8_gqa4_hd128_infer = None
     _fwd_kernel_gl2_infer = None
+
+
+# ------------------------------------------------------------------------------
+# Fused Triton Far-Field Metadata & 2-SFU Cancellation-Free FP32 LSE Merge
+# ------------------------------------------------------------------------------
+@triton.jit
+def _far_desc_cu_kernel(
+    CU, CU_Q, CU_K, USED,
+    scu, M, N, REL: tl.constexpr, BLOCK: tl.constexpr,
+):
+    pid = tl.program_id(0)
+    offs = pid * BLOCK + tl.arange(0, BLOCK)
+    m0 = offs < M
+    c0 = tl.load(CU + offs * scu, mask=m0, other=N).to(tl.int32)
+    ck0 = tl.minimum(c0, N)
+    cq0 = tl.minimum(ck0 + REL, N)
+    tl.store(CU_K + offs, ck0, mask=m0)
+    tl.store(CU_Q + offs, cq0, mask=m0)
+    m1 = offs < (M - 1)
+    c1 = tl.load(CU + (offs + 1) * scu, mask=m1, other=N).to(tl.int32)
+    ck1 = tl.minimum(c1, N)
+    u = tl.maximum(ck1 - ck0 - REL, 0)
+    tl.store(USED + offs, u, mask=m1)
+
+
+def _get_far_seqused_desc(doc_start: torch.Tensor, cu_seqlens: torch.Tensor, N: int, rel_ext: int):
+    _ensure_multi_cache_owner(doc_start)
+    key = ("far_seq", int(N), int(rel_ext))
+    cached = _MULTI_KVLO_CACHE.get(key)
+    if cached is not None:
+        return cached  # type: ignore[return-value]
+    dev = doc_start.device
+    with torch.inference_mode(False), torch.no_grad():
+        src = cu_seqlens.clone() if cu_seqlens.is_inference() else cu_seqlens
+        cu = src if (src.device == dev and src.dtype == torch.int32) else src.to(device=dev, dtype=torch.int32)
+        M = int(cu.numel())
+        cu_q = torch.empty((M,), dtype=torch.int32, device=dev)
+        cu_k = torch.empty((M,), dtype=torch.int32, device=dev)
+        used = torch.empty((max(0, M - 1),), dtype=torch.int32, device=dev)
+        BLOCK = 256
+        _far_desc_cu_kernel[(triton.cdiv(M, BLOCK),)](
+            cu, cu_q, cu_k, used,
+            cu.stride(0), M, int(N), REL=int(rel_ext), BLOCK=BLOCK, num_warps=4,
+        )
+    res = (cu_q, cu_k, used)
+    _MULTI_KVLO_CACHE[key] = res
+    return res
 
 
 @triton.jit
@@ -405,6 +978,43 @@ def _lse_merge_inplace_kernel(
     of = tl.load(f_ptrs, mask=mask_t[:, None], other=0.0).to(tl.float32)
     om = ob * wb[:, None] + of * wf[:, None]
     tl.store(b_ptrs, om.to(OUT_B.dtype.element_ty), mask=mask_t[:, None])
+
+
+@triton.jit
+def _lse_merge_multidoc_inplace_kernel(
+    OUT_B, OUT_F, LSE_B, LSE_F, DOC_START,
+    sqn, sqh, sfn, sfh, slbn, slfh, slfn, sds, N,
+    REL: tl.constexpr, HD: tl.constexpr, BM: tl.constexpr,
+):
+    """CTA-early-exiting 2-SFU merge for unpacked FA3 `seqused` (`0` reads of uninitialized short-doc rows)."""
+    pid_m = tl.program_id(0)
+    pid_h = tl.program_id(1)
+    offs_m = pid_m * BM + tl.arange(0, BM)
+    mask_m = offs_m < N
+    ds = tl.load(DOC_START + offs_m.to(tl.int64) * sds, mask=mask_m, other=N).to(tl.int32)
+    far_m = mask_m & ((offs_m - ds) >= REL)
+    if tl.sum(far_m.to(tl.int32), axis=0) == 0:
+        return
+
+    lb = tl.load(LSE_B + offs_m.to(tl.int64) * slbn + pid_h, mask=far_m, other=-float("inf"))
+    lf = tl.load(LSE_F + pid_h.to(tl.int64) * slfh + offs_m.to(tl.int64) * slfn, mask=far_m, other=-float("inf"))
+    mx = tl.maximum(lb, lf)
+    neg_inf = tl.full([], -float("inf"), tl.float32)
+    is_ni = mx == neg_inf
+    mx_safe = tl.where(is_ni, 0.0, mx)
+    eb = tl.where(is_ni, 0.0, tl.exp(lb - mx_safe))
+    ef = tl.where(is_ni, 0.0, tl.exp(lf - mx_safe))
+    denom = tl.where(is_ni, 1.0, eb + ef)
+    wb = eb / denom
+    wf = ef / denom
+
+    offs_d = tl.arange(0, HD)
+    b_ptrs = OUT_B + offs_m[:, None].to(tl.int64) * sqn + pid_h * sqh + offs_d[None, :]
+    f_ptrs = OUT_F + offs_m[:, None].to(tl.int64) * sfn + pid_h * sfh + offs_d[None, :]
+    ob = tl.load(b_ptrs, mask=far_m[:, None], other=0.0).to(tl.float32)
+    of = tl.load(f_ptrs, mask=far_m[:, None], other=0.0).to(tl.float32)
+    om = ob * wb[:, None] + of * wf[:, None]
+    tl.store(b_ptrs, om.to(OUT_B.dtype.element_ty), mask=far_m[:, None])
 
 
 @triton.jit
@@ -454,6 +1064,22 @@ def lse_merge_inplace(out_b: torch.Tensor, out_f: torch.Tensor, lse_b: torch.Ten
     return out_b
 
 
+def lse_merge_multidoc_inplace(
+    out_b: torch.Tensor, out_f: torch.Tensor, lse_b: torch.Tensor, lse_f: torch.Tensor, doc_start: torch.Tensor, rel_ext: int
+):
+    N, H, HD = out_b.shape
+    if N == 0:
+        return out_b
+    BM = 16
+    _lse_merge_multidoc_inplace_kernel[(triton.cdiv(N, BM), H)](
+        out_b, out_f, lse_b, lse_f, doc_start,
+        out_b.stride(0), out_b.stride(1), out_f.stride(0), out_f.stride(1),
+        lse_b.stride(0), lse_f.stride(0), lse_f.stride(1), doc_start.stride(0), int(N),
+        REL=int(rel_ext), HD=HD, BM=BM, num_warps=4,
+    )
+    return out_b
+
+
 def lse_merge_indexed(
     out_b: torch.Tensor, out_f: torch.Tensor, lse_b: torch.Tensor, lse_f: torch.Tensor, idx_q: torch.Tensor
 ):
@@ -468,6 +1094,15 @@ def lse_merge_indexed(
         HD=HD, BM=BM, num_warps=4,
     )
     return out_b
+
+
+def _get_fa3_iface(attn_cls):
+    mod_name = getattr(attn_cls, "__module__", "")
+    import sys
+    iaf = sys.modules.get(mod_name)
+    if iaf is not None and hasattr(iaf, "_fa3_iface"):
+        return iaf._fa3_iface()
+    return None
 
 
 def inkling_attn_infer_fwd(
@@ -518,22 +1153,49 @@ def inkling_attn_infer_fwd(
     sinks_f = sinks if (sinks.dtype == torch.float32 and sinks.is_contiguous()) else sinks.float().contiguous()
     pb = get_pb_bf16(rel_proj_w)
 
+    GQA = H // KV
     single_doc = getattr(doc_start, "_a12_single_doc", -1) == N
     split_far = bool(A.SPLIT_FAR and (not is_sliding or window > rel_ext))
     b_sliding = True if split_far else bool(is_sliding)
     b_window = int(rel_ext) if split_far else int(window)
 
     far_multi = None
+    far_seqused = None
+    fa_iface = None
     if split_far:
         if single_doc:
             need_far = N > rel_ext
         else:
-            far_multi = far_index_fn(doc_start, doc_end, rel_ext)
-            need_far = far_multi is not None
+            cu_tag = getattr(doc_start, "_a12_cu", None)
+            mxs_tag = getattr(doc_start, "_a12_max_seqlen", None)
+            if ENABLE_A12_FA3_FAST and cu_tag is not None and mxs_tag is not None:
+                if int(mxs_tag) <= int(rel_ext) or N <= int(rel_ext):
+                    need_far = False
+                else:
+                    fa_iface = _get_fa3_iface(A)
+                    if fa_iface is not None and hasattr(fa_iface, "_flash_attn_forward"):
+                        cu_q, cu_k, used = _get_far_seqused_desc(doc_start, cu_tag, N, int(rel_ext))
+                        mx = max(min(int(mxs_tag), int(N)) - int(rel_ext), 1)
+                        far_seqused = (cu_q, cu_k, used, mx)
+                        need_far = True
+                    else:
+                        far_multi = far_index_fn(doc_start, doc_end, rel_ext)
+                        need_far = far_multi is not None
+            else:
+                far_multi = far_index_fn(doc_start, doc_end, rel_ext)
+                need_far = far_multi is not None
     else:
         need_far = False
 
-    BM, BN, NW = A.GL_TILE
+    use_gqa_hd64 = bool(ENABLE_A12_GQA_PACK and HD == 64 and DR == 16 and GQA in (3, 4))
+    use_gqa_hd128 = bool(ENABLE_A12_GQA_PACK and HD == 128 and DR == 16 and GQA == 4)
+    if use_gqa_hd64:
+        BM, BN = 64, 64
+    elif use_gqa_hd128:
+        BM, BN = 32, 64
+    else:
+        BM, BN, _ = A.GL_TILE
+
     tbl = _get_dev_table(q.device, max(1, N))
     if single_doc:
         ds_arg = tbl["zeros_i32"]
@@ -550,24 +1212,78 @@ def inkling_attn_infer_fwd(
         lse = None
         lse_arg = tbl["dummy_f32"]
 
-    _fwd_kernel_gl2_infer[(triton.cdiv(N, BM), H)](
-        q, k, v, r, pb, sinks_f, ds_arg, kvlo_arg, out, lse_arg,
-        q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), sinks_f.stride(0),
-        N, HD ** -0.5,
-        GQA=H // KV, HD=HD, DR=DR, REL=int(rel_ext), WINDOW=b_window, IS_SLIDING=b_sliding,
-        BM=BM, BN=BN, LAGW=2 * BN, NW=NW, WRITE_LSE=need_far, SINGLE_DOC=single_doc,
-        num_warps=NW,
-    )
+    sm_scale = HD ** -0.5
+    if use_gqa_hd64:
+        _fwd_nw8_gqa_hd64_infer[(triton.cdiv(N, BM), KV)](
+            q, k, v, r, pb, sinks_f, ds_arg, kvlo_arg, out, lse_arg,
+            q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), sinks_f.stride(0),
+            N, sm_scale,
+            H=H, GQA=GQA, HP=GQA, HD=HD, DR=DR, REL=int(rel_ext), WINDOW=b_window, IS_SLIDING=b_sliding,
+            BM=BM, BN=BN, LAGW=2 * BN, NW=8, NST=3, WRITE_LSE=need_far, SINGLE_DOC=single_doc,
+            num_warps=8,
+        )
+    elif use_gqa_hd128:
+        _fwd_nw8_gqa4_hd128_infer[(triton.cdiv(N, BM), KV)](
+            q, k, v, r, pb, sinks_f, ds_arg, kvlo_arg, out, lse_arg,
+            q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), sinks_f.stride(0),
+            N, sm_scale,
+            GQA=GQA, HP=GQA, HD=HD, DR=DR, REL=int(rel_ext), WINDOW=b_window, IS_SLIDING=b_sliding,
+            BM=BM, BN=BN, LAGW=2 * BN, NW=8, NST=3, WRITE_LSE=need_far, SINGLE_DOC=single_doc,
+            num_warps=8,
+        )
+    else:
+        _, _, NW = A.GL_TILE
+        _fwd_kernel_gl2_infer[(triton.cdiv(N, BM), H)](
+            q, k, v, r, pb, sinks_f, ds_arg, kvlo_arg, out, lse_arg,
+            q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), sinks_f.stride(0),
+            N, sm_scale,
+            GQA=GQA, HD=HD, DR=DR, REL=int(rel_ext), WINDOW=b_window, IS_SLIDING=b_sliding,
+            BM=BM, BN=BN, LAGW=2 * BN, NW=NW, WRITE_LSE=need_far, SINGLE_DOC=single_doc,
+            num_warps=NW,
+        )
 
     if need_far:
         win_left = -1 if not is_sliding else int(window) - int(rel_ext) - 1
+        pack_gqa = getattr(A, "FAR_PACK_GQA", None)
         if single_doc:
             T_far = N - int(rel_ext)
-            cu_f = get_single_doc_cu(T_far, q.device, tag_single=False)
-            o_f, lse_f = far_fwd_fn(q[rel_ext:], k[:T_far], v[:T_far], cu_f, T_far, win_left)
+            q_f = q[rel_ext:]
+            k_f = k[:T_far]
+            v_f = v[:T_far]
+            ran_4d = False
+            if ENABLE_A12_FA3_FAST:
+                fa_iface = _get_fa3_iface(A)
+                if fa_iface is not None and hasattr(fa_iface, "_flash_attn_forward"):
+                    try:
+                        o4, lse3 = fa_iface._flash_attn_forward(
+                            q_f.view(1, T_far, H, HD),
+                            k_f.view(1, T_far, KV, HD),
+                            v_f.view(1, T_far, KV, HD),
+                            None, None, None, None, None, None, None, None, None, T_far, T_far,
+                            None, None, None, None, None, None, None, None, None, sm_scale,
+                            causal=True, window_size_left=win_left, window_size_right=0,
+                            attention_chunk=0, softcap=0.0, num_splits=1, pack_gqa=pack_gqa, sm_margin=0,
+                        )[:2]
+                        o_f = o4.view(T_far, H, HD)
+                        lse_f = lse3.view(H, T_far)
+                        ran_4d = True
+                    except Exception:  # noqa: BLE001
+                        ran_4d = False
+            if not ran_4d:
+                cu_f = get_single_doc_cu(T_far, q.device, tag_single=False)
+                o_f, lse_f = far_fwd_fn(q_f, k_f, v_f, cu_f, T_far, win_left)
             lse_merge_inplace(out, o_f, lse, lse_f, int(rel_ext))
+        elif far_seqused is not None and fa_iface is not None:
+            cu_q, cu_k, used, mx = far_seqused
+            o_f, lse_f = fa_iface._flash_attn_forward(
+                q, k, v, None, None, None, None, cu_q, cu_k, None, used, used, mx, mx,
+                None, None, None, None, None, None, None, None, None, sm_scale,
+                causal=True, window_size_left=win_left, window_size_right=0,
+                attention_chunk=0, softcap=0.0, num_splits=1, pack_gqa=pack_gqa, sm_margin=0,
+            )[:2]
+            lse_merge_multidoc_inplace(out, o_f, lse, lse_f[:, :N], doc_start, int(rel_ext))
         else:
-            idx_q, idx_k, cu_f, mx = far_multi
+            idx_q, idx_k, cu_f, mx = far_multi  # type: ignore[misc]
             o_f, lse_f = far_fwd_fn(q[idx_q], k[idx_k], v[idx_k], cu_f, mx, win_left)
             lse_merge_indexed(out, o_f, lse, lse_f, idx_q)
 
@@ -597,21 +1313,21 @@ def prewarm_scorer_attn_kernels(mcfg: dict, rank: int, world: int, device: torch
         if HD not in (64, 128) or DR % 16 != 0 or H % KV != 0:
             return
 
-        # 8 lightweight specialization tasks:
-        # (single_doc, is_sliding_layer, N) covering both WRITE_LSE in {False, True} and N%16 in {0, !=0}
+        # Note: for multi-doc full (`is_sl=False`), use `N = rel + 192` / `rel + 193` with `cu = [0, 64, N]`
+        # so the second doc has length `N - 64 >= rel + 128 > rel` and triggers `far_seqused` + `_lse_merge_multidoc_inplace`!
         tasks = [
             (True, True, rel + 128),    # single-doc, sliding (WRITE_LSE=False), N%16==0
             (True, True, rel + 129),    # single-doc, sliding (WRITE_LSE=False), N%16!=0
             (True, False, rel + 128),   # single-doc, full (WRITE_LSE=True + inplace LSE merge), N%16==0
             (True, False, rel + 129),   # single-doc, full (WRITE_LSE=True + inplace LSE merge), N%16!=0
-            (False, True, rel + 128),   # multi-doc, sliding, N%16==0
-            (False, True, rel + 129),   # multi-doc, sliding, N%16!=0
-            (False, False, rel + 128),  # multi-doc, full (+ indexed LSE merge), N%16==0
-            (False, False, rel + 129),  # multi-doc, full (+ indexed LSE merge), N%16!=0
+            (False, True, rel + 192),   # multi-doc, sliding, N%16==0
+            (False, True, rel + 193),   # multi-doc, sliding, N%16!=0
+            (False, False, rel + 192),  # multi-doc, full (+ far_seqused + multidoc LSE merge), N%16==0
+            (False, False, rel + 193),  # multi-doc, full (+ far_seqused + multidoc LSE merge), N%16!=0
         ]
         if world > 1:
             if rank == 0:
-                return  # rank 0 is busy saving model.pt to disk!
+                return
             workers = world - 1
             my_idx = rank - 1
             my_tasks = [t for i, t in enumerate(tasks) if i % workers == my_idx]
@@ -633,6 +1349,7 @@ def prewarm_scorer_attn_kernels(mcfg: dict, rank: int, world: int, device: torch
                     cu = get_single_doc_cu(N, device, tag_single=True)
                 else:
                     cu = torch.tensor([0, 64, N], dtype=torch.int32, device=device)
+                    cu._a12_max_seqlen = N - 64  # type: ignore[attr-defined]
                 ds, de, _, _, _, _ = build_doc_meta_infer(cu, N, n_floor, alpha)
                 _ = inkling_attn_infer_fwd(
                     q, k, v, rs, pw, sk, ds, de, is_sl, win if is_sl else 32768, rel,

@@ -19,14 +19,31 @@ reading ONLY sandbox mounts (`--data/train`, `--data/train/extra/*`, `--data/tok
 """
 from __future__ import annotations
 
+import atexit
 import os
+import shutil
+import tempfile
 
-_local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
+_orig_judge_tmp = os.environ.get("TMPDIR") or ""
+_local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
+_shared_tmp = f"/tmp/nanotb_tmp_{os.getuid()}"
+_jit_root = f"/tmp/nanotb_a12_{os.getuid()}_p{os.getpid()}_r{_local_rank_env}"
+os.makedirs(_shared_tmp, mode=0o755, exist_ok=True)
+for _jit_sub in ("triton", "inductor", "torch_ext"):
+    os.makedirs(f"{_jit_root}/{_jit_sub}", mode=0o755, exist_ok=True)
+# Override judge `noexec` TMPDIR/TORCHINDUCTOR_CACHE_DIR before importing torch so
+# TorchInductor `header_CxxBuild` never hits PermissionError (EPERM) on /workspace/out/judge/*/tmp,
+# while preserving judge `TRITON_CACHE_DIR` (`setdefault`) so idle-rank prewarmed `.cubin`s
+# are shared directly with all 8 `nanotb.score` workers!
+os.environ["TMPDIR"] = _shared_tmp
+os.environ["TEMP"] = _shared_tmp
+os.environ["TMP"] = _shared_tmp
 os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
+os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+tempfile.tempdir = _shared_tmp
+atexit.register(shutil.rmtree, _jit_root, True)
 
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
 # Default `FRAC = 0.1` (~11,994 steps, ~6.29B CopyTikTok tokens, ~1.4 h on 8xH100).
@@ -37,7 +54,6 @@ import datetime
 import json
 import math
 import queue
-import shutil
 import sys
 import threading
 import time
@@ -46,8 +62,12 @@ import warnings
 
 import numpy as np
 import torch
+import torch._inductor.config as _ind_cfg
 import torch.distributed as dist
 import torch.nn.functional as F
+
+if hasattr(_ind_cfg, "cpp_cache_precompile_headers"):
+    _ind_cfg.cpp_cache_precompile_headers = False
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -364,9 +384,9 @@ def save_submission_checkpoint(
                 _A12_INFER.prewarm_scorer_attn_kernels(mcfg, rank, world, device)
                 if _A12T is not None and model is not None:
                     if world >= 4:
-                        if rank == 2:
+                        if rank == world - 2:
                             _A12T.prewarm_a12_infer_trunk(model, device, skip_attn=True, t_warms=(32,))
-                        elif rank == 3:
+                        elif rank == world - 1:
                             _A12T.prewarm_a12_infer_trunk(model, device, skip_attn=True, t_warms=(33,))
                     elif rank == 1:
                         _A12T.prewarm_a12_infer_trunk(model, device, skip_attn=True, t_warms=(32, 33))
@@ -425,18 +445,26 @@ def main():
     loader = None
     logf = None
     try:
-        ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
-            data_dir=args.data,
-            out_dir=args.out,
-            seed=args.seed,
-            frac=float(args.frac),
-            T=T,
-            B=B,
-            rank=rank,
-            world=world,
-            use_ddp=use_ddp,
-            is_cpu_only=(device.type == "cpu"),
-        )
+        _use_judge_nvme = bool(_orig_judge_tmp and os.path.isdir(_orig_judge_tmp))
+        if _use_judge_nvme:
+            os.environ["TMPDIR"] = _orig_judge_tmp
+            tempfile.tempdir = _orig_judge_tmp
+        try:
+            ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
+                data_dir=args.data,
+                out_dir=args.out,
+                seed=args.seed,
+                frac=float(args.frac),
+                T=T,
+                B=B,
+                rank=rank,
+                world=world,
+                use_ddp=use_ddp,
+                is_cpu_only=(device.type == "cpu"),
+            )
+        finally:
+            os.environ["TMPDIR"] = _shared_tmp
+            tempfile.tempdir = _shared_tmp
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
 

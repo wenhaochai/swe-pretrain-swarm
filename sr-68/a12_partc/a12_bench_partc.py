@@ -58,7 +58,8 @@ _BF16_PRECAST_SUFFIXES = (
 
 
 def _is_bf16_precast_key(k: str) -> bool:
-    if k in ("smear_proj", "lm_head.weight"):
+    # Matches Part A v2 (`smear_proj` kept in fp32 for exact `0.0` checkpoint parity)
+    if k == "lm_head.weight":
         return True
     if k.startswith("layers.") and k.count(".") == 3 and k.endswith(_BF16_PRECAST_SUFFIXES):
         return True
@@ -245,7 +246,7 @@ def bench_ladder_shape_ab(M_MOD, shape_name: str, dev: torch.device, seq_len: in
         heads=int(spec["heads"]),
         kv_heads=int(spec["kv_heads"]),
         head_dim=hd,
-        qk_l2_clip_threshold=2.0 * math.sqrt(float(hd)),
+        qk_l2_clip_threshold=16.0 if shape_name == "1.2b" else 2.0 * math.sqrt(float(hd)),
         seq_len=seq_len,
         sliding_window_size=min(1024, seq_len),
         d_rel=16,
@@ -444,7 +445,14 @@ def run_post_ddp_suite(out_dir: str | None, device: str = "cuda:0", seq_len: int
     t0 = time.perf_counter()
 
     # 1. SM90 CUDA unit & 4-shape parity suite (`test_a12_parity.py`)
-    parity_stats = test_a12_parity.run_kernel_and_block_parity(dev)
+    parity_err: Exception | None = None
+    try:
+        parity_stats = test_a12_parity.run_kernel_and_block_parity(dev)
+    except Exception as exc:
+        import traceback
+        traceback.print_exc()
+        parity_err = exc
+        parity_stats = {"error": repr(exc)}
     gc.collect()
     if dev.type == "cuda":
         torch.cuda.empty_cache()
@@ -469,6 +477,8 @@ def run_post_ddp_suite(out_dir: str | None, device: str = "cuda:0", seq_len: int
         "results": results,
     }
     print("A12_PARTC_SUMMARY " + json.dumps(summary), flush=True)
+    if parity_err is not None:
+        raise parity_err
     return summary
 
 
