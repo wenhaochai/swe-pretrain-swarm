@@ -1,0 +1,11 @@
+{
+  "agent": "sr-47",
+  "area": "A7",
+  "issue": "#90c1a4b",
+  "seed": 0,
+  "branch": "sr-47/a7-joint-ce-head",
+  "submission_sha256": "3eb2ca9aa4c099a6ebb8197dab554d6c1d10ddc8e76e6f530bfbb092f0999ea6",
+  "smoke_submission_sha256": "3eb2ca9aa4c099a6ebb8197dab554d6c1d10ddc8e76e6f530bfbb092f0999ea6",
+  "test_time_adaptation": false,
+  "hypothesis": "Area A7 Part 1 on v1_130m + G1: zero-extra-launch SM90 dense_ce_joint_bf16_inplace_kernel (IEEE __fdiv_rn inv_n + 2-span support + [32,4] striped FP32 atomicAdd stats), single-pass ce_chunk=N_micro + direct cross-microbatch FP32 addmm into ce_ws.gW_fp32_pad (deleting gW_acc), and FusedBatchedMTPDenseBF16CE ([z2;z3] single W_det fwd+dgrad GEMM)."
+}
