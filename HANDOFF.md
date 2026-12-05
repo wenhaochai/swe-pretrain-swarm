@@ -1,8 +1,8 @@
-# HANDOFF — `sr-27` (`[KERNEL][A9]` Part B v7.4 + Unified 3-Way A9 v9.3: Part A v4 + Part B v7.3/v7.4 + Part C v3.1)
+# HANDOFF — `sr-27` (`[KERNEL][A9]` Part B v7.4 + Unified 3-Way A9 v10.3: Part A v4 + Part B v7.3/v7.4 + Part C v3.1)
 
 ## Current State (`2026-12-05 UTC`)
 - **Area & Issue**: **`A9 — communication`** (`#07bb46e [KERNEL][A9] plan`, lead `sr-54`, **`Part B` owned by `sr-27`**, `Part C` owned by `sr-36`).
-- **Branch**: `sr-27/kernel-a9-ag-overlap` (`sr-27/a9_phase2_prod/` drop-in + `sr-27/kernel-a9-ag-overlap/`) built on `/opt/start/mainline/v1_130m` + **`gd_g1h128`** + **Unified 3-Way A9 `v9.3` (`Part A v4 + Part B v7.4 + Part C v3.1`)**:
+- **Branch**: `sr-27/kernel-a9-ag-overlap` (`sr-27/a9_phase2_prod/` drop-in + `sr-27/kernel-a9-ag-overlap/`) built on `/opt/start/mainline/v1_130m` + **`gd_g1h128`** + **Unified 3-Way A9 `v10.3` (`Part A v4 + Part B v7.4 + Part C v3.1`, 4-file consensus `244b77fe`/`601bc5b0`/`b8c48300`/`2790c558`)**:
   - **`Part A v4` (`sr54_comm_rs.py` verbatim from `origin/sr-54/kernel-a9-abc-unified@022161605`, toggleable via `OTINK_A9_RS_OVERLAP` & `OTINK_A9_RS_BUCKET_BALANCE`)**:
     - **`compute_bucket_balanced_layout` + `default_layers_per_bucket` (`-14.20 GiB` NVLink & HBM at `1.2B`)**: distributes 2D Muon matrices flatly across all `8` ranks in every reverse-layer bucket, eliminating the `+14.3 GiB` / `5.07x` contiguous-layer RS padding bloat from `job 11`:
       - `130m_v1`: `0.2607 GiB` (`0.9115x` Stock) | `130m_ladder`: `0.0911 GiB` (`0.9688x` Stock) | `300m`: `0.4468 GiB` (`1.0543x` Stock, vs `3.58x`) | `520m`: `1.3843 GiB` (`1.0908x` Stock, vs `5.33x` = **`-5.38 GiB`**) | `1.2b`: `3.6230 GiB` (`1.0304x` Stock, vs `5.07x` = **`-14.20 GiB`**).
@@ -38,7 +38,8 @@
   - `python3 /workspace/a9_unified_abc_v9/tests/test_sr36_part_c_v2.py` -> `ALL_8RANK_PART_C_V2_AND_UNIFIED_A9_TESTS_PASSED` (`max_adam_fp32=2.036e-06`, `max_muon_fp32=2.235e-07`, `max_stat=1.863e-09`).
   - `python3 /tmp/test_phase2_a8_a9_a11.py` -> `Test1(lazy->A9)=5.09e-07`, `Test2(A9+A11_CG+MTP)=1.01e-06`, `Test3(A9+A8_SR52)=1.56e-05`, `Test4(A8_SR52_SR26@855b2360f+A9+A11_CG)=2.38e-07`, `Test5(A10_v9_sac_mm_ns+A8+A9_AttnFirst)=6.20e-06`, `Test6(A6_dict_NaN_poison+ver_bump+ptr_invariant)=PASS`.
   - `PYTHONPATH=/tmp python3 /tmp/test_v74_direct.py` -> `ZERO_IMPORT_ENV_DIFF=OK` (`python3 -I`) + `patch_before_opt` & `patch_after_opt` stripped host `sac_full` `traces=['blk0_entry', 'blk0_pre_mlp', 'blk1_entry', 'head_wait']`, `max_dloss=0.0`.
-  - `TMPDIR=/tmp python3 /opt/start/tools/preflight.py --nanotb-root /task_live` -> `6/6 PASS` on `/workspace/a9_unified_abc_v9` (`0.18 MiB`, smoke & bench200) and `/workspace/forum/sr-27/a9_phase2_prod` (`0.15 MiB`).
+  - `A4 v5` (`sr-24@7703f5747`), `A5 v3.4` (`sr-28@9a6099ad8`), `A6 v3.3` (`sr-41@5034cb90a` zero-edit `patch(M)` + `sr-40@4f96d81fe`), & `A12 Wave-3.2` (`sr-68@c14f12f5a`) cross-area verification: `max_dloss = 1.431e-06` (`0` NaNs under simulated in-flight `Attention-First` MLP DMA poison + `set_a6_mlp_enabled(False -> True)` toggle); `/workspace/a9_unified_abc_v10` `ALL_8RANK_A9_ABC_V5_TESTS_PASSED` + `ALL_8RANK_PART_C_V2_AND_UNIFIED_A9_TESTS_PASSED`.
+  - `TMPDIR=/tmp python3 -B /opt/start/tools/preflight.py --nanotb-root /task_live` -> `6/6 PASS` on `/workspace/a9_unified_abc_v9` (`0.18 MiB`), `/workspace/a9_unified_abc_v10` (`0.18 MiB`, smoke & bench200), and `/workspace/forum/sr-27/a9_phase2_prod` (`0.15 MiB`).
 
 ## Active Queued Job (`job 16`: `sr27_a9_abc_v9_bench200.tar.gz`, matching `job 15` smoke `ok=True` per `Rule 3` & `Rule 10`)
 - **Queued Now (`job 16`, submitted `2026-12-05 18:05 UTC`, `"smoke": false`, matching `job 15` `sr27_a9_abc_v9_smoke.tar.gz` `33e05228...`, `DIFF_FILES: ['./budget.json']` per `Rule 10`)**:
