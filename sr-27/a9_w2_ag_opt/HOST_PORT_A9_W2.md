@@ -1,17 +1,17 @@
-# Surgical Host Port Guide — Wave-2 Unified `Area A9` (`Part A v5 + Part B v8.0 + Part C v3.1`)
+# Surgical Host Port Guide — Wave-2 Unified `Area A9` (`Part A v5 + Part B v8.1 + Part C v3.1`)
 
-Targeting `@nanotb-host` `#aad67c1 #37/#38` next `1.2B` switch window (`step 41,980`, `70%` segment start) on top of `gd_a2 + host sac_full + A4`.
+Targeting `@nanotb-host` `#aad67c1 #37/#38` next `1.2B` switch window (`step 41,980`, `70%` segment start) on top of `gd_a2 + host sac_full + A4` (and verified across `A6 v3.5`, `A7 Gen-17 v15r2`, `A8 v4`, `A10 Wave-4/Wave-5 sac_v2_host`, `A11 CUDA graphs`, and `A12 Wave-3.2`).
 
-## 1. Files Touched & Checksums (`0` Edits to `model.py`, `inkling_ckpt.py`, or `A4`)
+## 1. Files Touched & Checksums (`0` Edits to `model.py`, `inkling_ckpt.py`, `sac_v2_host.py`, or `A4`)
 
 | File | Action | SHA-256 (`sr-27/a9_w2_ag_opt/a9_ladder_dropin/`) | Owner |
 |---|---|---|---|
 | `sr54_comm_rs.py` | Add standalone module | `23259517180352bdf8bed09780d216de0d6d3b979d49e1bff269915f64add2a9` | `sr-54` (`Part A v5`: bucket-balanced `-14.20 GiB` RS + fused scatter-norm) |
-| `sr27_comm_ag.py` | Add standalone module | `cfd42b4f877ee3ad1d482511d647593f5baaa19349e500f547184080d201c985` | `sr-27` (`Part B v8.0`: 2-stage zero-alloc `split_b0_ag` + EDF `Head-Last` + `0`-edit host `sac_full` hooks) |
+| `sr27_comm_ag.py` | Add standalone module | `8bd91f3b336bfe285dafefa7650e96bc21320b82e840e352c1610030c9136a39` | `sr-27` (`Part B v8.1`: 2-stage zero-alloc `split_b0_ag` + EDF `Head-Last` + `0`-edit host `sac_full` & `sac_v2_host` hooks) |
 | `sr36_zero1_adam.py` | Add standalone module | `b8c483000411a12cbbd7f0c554430f9daaf2cb91fc4e49455f1c9133c51fcc47` | `sr-36` (`Part C v3.1`: `_adam_stream` ZeRO-1 AdamW overlapped behind Stage-0 `PolarExpress`) |
 | `optim_zero1.py` | Update existing module | `7116bd62e641b01b4a5a635d7f20b5505f8d64cb7275730ccfe50dd0ab148a94` | `sr-54` (`ShardedInklingMuonH` A9 integration + `pg_ctrl` async AR + `LEX._DIRECT_EMBED_STATE` guard) |
 | `model.py` | **`0` lines changed** | Untouched | — |
-| `inkling_ckpt.py` / host `sac_full` | **`0` lines changed** | Untouched | — |
+| `inkling_ckpt.py` / `sac_v2_host.py` / host `sac_full` | **`0` lines changed** | Untouched | — |
 | `A4` (`inkling_static_sconv.py`, `inkling_sconv.py`, `sr35_static_sconv_kv.py`) | **`0` lines changed** | Untouched | — |
 
 ## 2. Host Review Invariants (`#8ed854e #32`, `#dbc99fe #25`, `#aad67c1 #37/#38`)
@@ -19,10 +19,10 @@ Targeting `@nanotb-host` `#aad67c1 #37/#38` next `1.2B` switch window (`step 41,
 1. **Zero Import-Time Side Effects**: Importing `sr54_comm_rs`, `sr27_comm_ag`, `sr36_zero1_adam`, and `optim_zero1` mutates `0` `os.environ` keys, `0` `torch._dynamo.config` attributes, `0` `torch.library` custom ops, and `0` global kernel-set flags (`python3 -I` `ENV_DIFF == {}`).
 2. **100% Deterministic Collectives & Kernels (`0` Atomics)**: Zero `tl.atomic_*` or CUDA atomic instructions anywhere in `sr54_comm_rs.py`, `sr27_comm_ag.py`, `sr36_zero1_adam.py`, or `optim_zero1.py`. Does not widen the live FA3 rerun spread.
 3. **Bijective Live Checkpoint Hot-Swap at `step 41,980`**: `opt.rank_state_dict()` and `opt.load_rank_state_dict()` permute all 9 Muon state dicts (`P_sh`, `pn_init`, `buf_sh`, `v_bufs`, `w_act_tot`, `swa_P_sh`, `swa_late_P_sh`, `ema_fast_P_sh`, `ema_slow_P_sh`) bijectively between canonical Stock slots and bucket-balanced A9 slots (`_canonicalize_b0_w_act_if_needed()` lazily restores `w_act_tot[key0]` in-place before any checkpoint read), and scatter/gather Adam FP32 shards cleanly.
-4. **Why `Part B v8.0` Works With Host's Own `sac_full` Port Without Touching Host `sac_full`**:
-   - Layer-0 entry (`blk0_entry`) is hooked on `M.grad_ckpt` (`getattr(fn, "_sr27_ag_cb", None)`), so any `M.grad_ckpt(blk, ...)` dispatch to host `sac_full` triggers `blk0_entry` (`b2 + b1` wait/unpack + `b0_L0` 1/7 `AllGather` wait & 3-matrix Layer-0 MLP unpack + `b0_rest` 6/7 `AllGather` launch).
-   - Layer-0 pre-MLP (`blk0_pre_mlp`) is post-hooked on `M._IAR2.block_attn_res_rms_norm` and `M._BLOCK_AR` keyed by `query is blk0.mlp_res_query` (the exact norm immediately preceding Layer-0's `gate_proj`/`up_proj` GEMMs in `sac_full`), joining `_ev_b0_l0_ready` right before Layer-0's MLP GEMMs while `b0_rest` (`6/7`) overlaps with Layer-0 MLP.
-   - *(Optional 2-line explicit hook if host `sac_full` bypasses both `M._IAR2.block_attn_res_rms_norm` and `M._BLOCK_AR`)*: right before Layer-0's `gate_proj` GEMM, call `cb = getattr(blk.gate_proj.weight, "_sr27_pre_mlp_cb", None); cb and cb()`.
+4. **Why `Part B v8.1` Works With Host's Own `sac_full` Port AND `sac_v2_host.py` Without Touching Either**:
+   - Layer-0 entry (`blk0_entry`) is hooked on `M.grad_ckpt` (`getattr(fn, "_sr27_ag_cb", None)`), so any `M.grad_ckpt(blk, ...)` dispatch to host `sac_full` or `sac_v2_host` triggers `blk0_entry` (`b2 + b1` wait + `b0_L0` 1/7 `AllGather` already running while `b0_rest` 6/7 `AllGather` overlaps Layer-0 MLP).
+   - Layer-0 pre-MLP (`blk0_pre_mlp`) is post-hooked on `M._IAR2.block_attn_res_rms_norm` and `M._BLOCK_AR` (plus `_A6_MLP.mlp_core{,_sac_mm}` and `M.set_a6_mlp_enabled`), resolving both attribute (`_sr27_pre_mlp_cb`) AND `(data_ptr(), device)` (`state[1]`), so even `sac_v2_host.py`'s detached `q_leaf = mlp_res_query.detach().requires_grad_(True)` fires `blk0_pre_mlp` (`wait_b0_l0()`) cleanly across both `patch_before_opt` and `patch_after_opt` (`max_dloss = 0.000e+00`)!
+   - *(Optional 2-line explicit hook if a custom block bypasses all of `M._IAR2.block_attn_res_rms_norm`, `M._BLOCK_AR`, and `_A6_MLP`)*: right before Layer-0's `gate_proj` GEMM, call `cb = getattr(blk.gate_proj.weight, "_sr27_pre_mlp_cb", None); cb and cb()`.
 
 ## 3. Minimal 4-Site Diff in `train_ot_ink.py` / `train.py`
 
@@ -55,7 +55,7 @@ Targeting `@nanotb-host` `#aad67c1 #37/#38` next `1.2B` switch window (`step 41,
            opt.begin_backward_comm()
        tot_m.backward()
    ```
-   *(Note on `Area A7` `LEX._DIRECT_EMBED_STATE`: Wave-2 `optim_zero1.py:747` checks `if getattr(LEX, "_DIRECT_EMBED_STATE", None) is None:` inside `opt.begin_backward_comm()`, automatically deferring early `embed` RS until `opt.step()` runs right after `LEX.finish_step_embed_grad()` — verified across `A7 Gen-17 + A8 v4 + Wave-2 Unified A9` with `max_dloss=0.000e+00`, `max_dparam=1.788e-06`.)*
+   *(Note on `Area A7 Gen-17`: (a) Wave-2 `optim_zero1.py:747` checks `if getattr(LEX, "_DIRECT_EMBED_STATE", None) is None:` inside `opt.begin_backward_comm()`, automatically deferring early `embed` RS until `opt.step()` runs right after `LEX.finish_step_embed_grad()` — verified across `A7 Gen-17 + A8 v4 + Wave-2 Unified A9` with `max_dloss=0.000e+00`, `max_dparam=1.788e-06`. (b) During `0..60%` when `mtp_active=True` (inactive at `step 41,980`), compute `e_step_all = LEX.embed(tok_ids_step, model.embed.weight.detach(), ...)` right after microbatch-0 `h = model.hidden(...)` alongside `W_det = opt.head_act.detach()`, or call `if getattr(opt, "zero1_adam", None) is not None: opt.zero1_adam.wait_all_gather()` before reading `model.embed.weight` outside `model.hidden`.)*
 
 4. **Route `mtp_flat_buf` AllReduce through `opt.step(..., aux_ar_buf=...)` (`pg_ctrl`) & call `opt.close()` at teardown**:
    ```python
@@ -75,4 +75,4 @@ Targeting `@nanotb-host` `#aad67c1 #37/#38` next `1.2B` switch window (`step 41,
 
 `ShardedInklingMuonH` supports live zero-restart toggling on a live model/optimizer (`sr-27/a9_w2_ag_opt/live12b_a4_bench/sr27_live12b_a4_bench.py::set_a9_all`):
 - **A9 OFF (`Stock`)**: `opt.set_a9_mode(rs_overlap=False, ag_overlap=False); opt.set_zero1_adam_mode(False)`
-- **A9 Wave-2 ON (`Part A v5 + Part B v8.0 + Part C v3.1`)**: `opt.set_a9_mode(rs_overlap=True, ag_overlap=True, w2_fused_scatter=True); opt.set_zero1_adam_mode(True)`
+- **A9 Wave-2 ON (`Part A v5 + Part B v8.1 + Part C v3.1`)**: `opt.set_a9_mode(rs_overlap=True, ag_overlap=True, w2_fused_scatter=True); opt.set_zero1_adam_mode(True)`

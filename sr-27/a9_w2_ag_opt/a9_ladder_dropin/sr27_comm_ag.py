@@ -1,7 +1,7 @@
-"""Area A9 Part B v8.0 (`sr-27`): Earliest-Deadline-First `lm_head` Overlap + Shape-Adaptive
+"""Area A9 Part B v8.1 (`sr-27`): Earliest-Deadline-First `lm_head` Overlap + Shape-Adaptive
 `Largest-First` / `Attention-First` Muon `AllGather` + Split `b0_L0`/`b0_rest` `AllGather` & Unpack +
 Pre-`_MLP_POST` Wait & SM90 `v4.b32` Multi-Tile Coarsened Unpack (`+0.00 GiB` HBM, `0.0 ULP` Exact Math,
-`TensorImpl::_version`-Safe, Stripped-`sac_full` Live Ladder Ready).
+`TensorImpl::_version`-Safe, Stripped-`sac_full` & `A10 Wave-5 sac_v2_host` Live Ladder Ready).
 
 Eliminates exposed `all_gather_into_tensor`, `LEX.fold_surface_rows_`, and the `136..362` serial
 mixed-dtype/transposed `torch._foreach_copy_` launches in `ShardedInklingMuonH.step()` across both
@@ -733,6 +733,17 @@ def _try_hook_sr63_cuda_graphs() -> bool:
     return True
 
 
+def _resolve_pre_mlp_cb(t, state: list):
+    if t is None:
+        return None
+    cb = getattr(t, "_sr27_pre_mlp_cb", None)
+    if cb is not None:
+        return cb
+    if len(state) > 1 and state[1] and isinstance(t, torch.Tensor):
+        return state[1].get((int(t.data_ptr()), t.device))
+    return None
+
+
 def _wrap_sac_mm_on_mod(mod, state: list) -> bool:
     fn = getattr(mod, "sac_mm_linear_swiglu", None)
     if not callable(fn):
@@ -743,7 +754,7 @@ def _wrap_sac_mm_on_mod(mod, state: list) -> bool:
     def _wrapped_sac_mm(*args, **kwargs):
         if state[0]:
             wg = args[1] if len(args) > 1 else kwargs.get("wg")
-            cb = getattr(wg, "_sr27_pre_mlp_cb", None) if wg is not None else None
+            cb = _resolve_pre_mlp_cb(wg, state)
             if cb is not None:
                 cb()
         return fn(*args, **kwargs)
@@ -771,29 +782,32 @@ def _try_hook_sr43_sac(state: list | None) -> bool:
     return any_hooked
 
 
-def _ensure_a6_mlp_hooked(g: dict) -> None:
-    """Idempotently wrap `_A6_MLP.refresh_model_mlp_cache` (`Area A6` `sr41_mlp_packed`) so microbatch-0
-    `hidden()` entry never packs stale `b0` weights before `_unpack_stream` finishes, while keeping full
-    `Attention-First` split `b0_L0` / `b0_rest` overlap!
+def _ensure_a6_mlp_hooked(g: dict, wrap_mlp_fn=None) -> None:
+    """Idempotently wrap `_A6_MLP.refresh_model_mlp_cache` and `mlp_core{,_sac_mm}` (`Area A6` `sr41_mlp_packed`)
+    so microbatch-0 `hidden()` entry never packs stale `b0` weights before `_unpack_stream` finishes, while keeping
+    full `Attention-First` split `b0_L0` / `b0_rest` overlap!
     """
     a6_mod = g.get("_A6_MLP")
     if a6_mod is None:
         return
     orig_refresh = getattr(a6_mod, "refresh_model_mlp_cache", None)
-    if not callable(orig_refresh) or getattr(orig_refresh, "_sr27_a6_wrapped", False):
-        return
+    if callable(orig_refresh) and not getattr(orig_refresh, "_sr27_a6_wrapped", False):
+        def _wrapped_a6_refresh(mdl):
+            ref = getattr(mdl, "_sr27_eng_ref", None)
+            eng = ref() if ref is not None else None
+            if eng is not None and (eng._pending_b0 or eng._pending_b0_l0 or eng._pending_b0_rest):
+                eng._defer_a6_mlp_refresh(mdl, orig_refresh, a6_mod)
+                return
+            return orig_refresh(mdl)
 
-    def _wrapped_a6_refresh(mdl):
-        ref = getattr(mdl, "_sr27_eng_ref", None)
-        eng = ref() if ref is not None else None
-        if eng is not None and (eng._pending_b0 or eng._pending_b0_l0 or eng._pending_b0_rest):
-            eng._defer_a6_mlp_refresh(mdl, orig_refresh, a6_mod)
-            return
-        return orig_refresh(mdl)
-
-    _wrapped_a6_refresh._sr27_a6_wrapped = True
-    _wrapped_a6_refresh._sr27_inner_fn = orig_refresh
-    a6_mod.refresh_model_mlp_cache = _wrapped_a6_refresh
+        _wrapped_a6_refresh._sr27_a6_wrapped = True
+        _wrapped_a6_refresh._sr27_inner_fn = orig_refresh
+        a6_mod.refresh_model_mlp_cache = _wrapped_a6_refresh
+    if callable(wrap_mlp_fn):
+        for _fn_name in ("mlp_core", "mlp_core_sac_mm"):
+            _fn = getattr(a6_mod, _fn_name, None)
+            if callable(_fn) and not getattr(_fn, "_sr27_is_mlp_wrapper", False):
+                setattr(a6_mod, _fn_name, wrap_mlp_fn(_fn, 1))
 
 
 def _ensure_inkling_ckpt_hooked(mlp_hook_state: list | None = None):
@@ -856,13 +870,15 @@ def _install_mlp_hooks_into_globals(blk0) -> list | None:
     _ensure_a6_mlp_hooked(g)
     reapply_fn = g.get("_sr27_reapply_mlp_wrappers")
     state = g.get("_sr27_mlp_hook_state")
-    if isinstance(state, list) and len(state) == 1:
+    if isinstance(state, list) and len(state) >= 1:
+        if len(state) == 1:
+            state.append({})
         if callable(reapply_fn):
             reapply_fn()
         _try_hook_sr43_sac(state)
         return state
 
-    state = [0]  # active armed count across live SR27AsyncAllGatherEngine instances
+    state = [0, {}]  # [armed_count, {(data_ptr, device): cb}] — handles detached q_leaf/wg in sac_v2_host
 
     def _wrap_mlp_fn(fn, wg_arg_idx: int):
         if getattr(fn, "_sr27_is_mlp_wrapper", False):
@@ -871,7 +887,7 @@ def _install_mlp_hooks_into_globals(blk0) -> list | None:
         def _wrapped(*args, **kwargs):
             if state[0]:
                 wg = args[wg_arg_idx] if len(args) > wg_arg_idx else kwargs.get("wg")
-                cb = getattr(wg, "_sr27_pre_mlp_cb", None) if wg is not None else None
+                cb = _resolve_pre_mlp_cb(wg, state)
                 if cb is not None:
                     cb()
             return fn(*args, **kwargs)
@@ -888,7 +904,7 @@ def _install_mlp_hooks_into_globals(blk0) -> list | None:
             res = fn(*args, **kwargs)
             if state[0]:
                 q = args[2] if len(args) > 2 else kwargs.get("query")
-                cb = getattr(q, "_sr27_pre_mlp_cb", None) if q is not None else None
+                cb = _resolve_pre_mlp_cb(q, state)
                 if cb is not None:
                     cb()
             return res
@@ -898,7 +914,7 @@ def _install_mlp_hooks_into_globals(blk0) -> list | None:
         return _wrapped_ar
 
     def _reapply_mlp_wrappers():
-        _ensure_a6_mlp_hooked(g)
+        _ensure_a6_mlp_hooked(g, _wrap_mlp_fn)
         for fn_name, wg_idx in (
             ("_MLP_POST", 2),
             ("_MLP_POST_NORMED", 1),
@@ -926,29 +942,22 @@ def _install_mlp_hooks_into_globals(blk0) -> list | None:
                 return _wrapped_gckpt
 
             g["grad_ckpt"] = _make_gckpt(_gckpt)
+        for _setter_name in ("set_a6_mode", "set_a6_mlp_enabled", "compile_blocks"):
+            _orig_s = g.get(_setter_name)
+            if callable(_orig_s) and not getattr(_orig_s, "_sr27_setter_wrapped", False):
+                def _make_swrap(_sfn):
+                    def _wrapped_setter(*args, **kwargs):
+                        res = _sfn(*args, **kwargs)
+                        _reapply_mlp_wrappers()
+                        return res
+
+                    _wrapped_setter._sr27_setter_wrapped = True
+                    return _wrapped_setter
+
+                g[_setter_name] = _make_swrap(_orig_s)
 
     g["_sr27_reapply_mlp_wrappers"] = _reapply_mlp_wrappers
     _reapply_mlp_wrappers()
-
-    orig_set_a6 = g.get("set_a6_mode")
-    if callable(orig_set_a6) and not getattr(orig_set_a6, "_sr27_set_a6_wrapped", False):
-        def _wrapped_set_a6_mode(*args, **kwargs):
-            res = orig_set_a6(*args, **kwargs)
-            _reapply_mlp_wrappers()
-            return res
-
-        _wrapped_set_a6_mode._sr27_set_a6_wrapped = True
-        g["set_a6_mode"] = _wrapped_set_a6_mode
-
-    orig_compile = g.get("compile_blocks")
-    if callable(orig_compile) and not getattr(orig_compile, "_sr27_compile_wrapped", False):
-        def _wrapped_compile_blocks(*args, **kwargs):
-            res = orig_compile(*args, **kwargs)
-            _reapply_mlp_wrappers()
-            return res
-
-        _wrapped_compile_blocks._sr27_compile_wrapped = True
-        g["compile_blocks"] = _wrapped_compile_blocks
 
     g["_sr27_mlp_hook_state"] = state
     _try_hook_sr43_sac(state)
@@ -1514,9 +1523,15 @@ class SR27AsyncAllGatherEngine:
     def _arm_pre_mlp_hook(self):
         if self._pre_mlp_armed or self._mlp_hook_state is None or self._blk0_gate_w is None:
             return
-        self._blk0_gate_w._sr27_pre_mlp_cb = self._on_layer0_pre_mlp
+        cb = self._on_layer0_pre_mlp
+        self._blk0_gate_w._sr27_pre_mlp_cb = cb
         if self._blk0_mlp_res_q is not None:
-            self._blk0_mlp_res_q._sr27_pre_mlp_cb = self._on_layer0_pre_mlp
+            self._blk0_mlp_res_q._sr27_pre_mlp_cb = cb
+        if len(self._mlp_hook_state) > 1 and isinstance(self._mlp_hook_state[1], dict):
+            ptr_cbs = self._mlp_hook_state[1]
+            ptr_cbs[(int(self._blk0_gate_w.data_ptr()), self._blk0_gate_w.device)] = cb
+            if self._blk0_mlp_res_q is not None:
+                ptr_cbs[(int(self._blk0_mlp_res_q.data_ptr()), self._blk0_mlp_res_q.device)] = cb
         self._mlp_hook_state[0] += 1
         self._pre_mlp_armed = True
 
@@ -1524,6 +1539,12 @@ class SR27AsyncAllGatherEngine:
         if not self._pre_mlp_armed:
             return
         self._pre_mlp_armed = False
+        if self._mlp_hook_state is not None and len(self._mlp_hook_state) > 1 and isinstance(self._mlp_hook_state[1], dict):
+            ptr_cbs = self._mlp_hook_state[1]
+            if self._blk0_gate_w is not None:
+                ptr_cbs.pop((int(self._blk0_gate_w.data_ptr()), self._blk0_gate_w.device), None)
+            if self._blk0_mlp_res_q is not None:
+                ptr_cbs.pop((int(self._blk0_mlp_res_q.data_ptr()), self._blk0_mlp_res_q.device), None)
         if self._blk0_gate_w is not None:
             self._blk0_gate_w._sr27_pre_mlp_cb = None
         if self._blk0_mlp_res_q is not None:
@@ -1756,7 +1777,8 @@ class SR27AsyncAllGatherEngine:
         if getattr(model, "_sr27_hooks_installed", False):
             return
 
-        orig_hidden = model.hidden
+        _inst_hidden = model.__dict__.get("hidden") if hasattr(model, "__dict__") else model.hidden
+        _mdl_cls = type(model)
 
         def _wrapped_hidden(*args, **kwargs):
             eng = _get_eng()
@@ -1764,7 +1786,17 @@ class SR27AsyncAllGatherEngine:
                 if eng.has_trunk_pending() and isinstance(eng._model_globals, dict):
                     _g = eng._model_globals
                     _gc = _g.get("grad_ckpt")
-                    if callable(_gc) and not getattr(_gc, "_sr27_gckpt_wrapped", False):
+                    _mp = _g.get("_MLP_POST")
+                    _a6 = _g.get("_A6_MLP")
+                    if (
+                        (callable(_gc) and not getattr(_gc, "_sr27_gckpt_wrapped", False))
+                        or (callable(_mp) and not getattr(_mp, "_sr27_is_mlp_wrapper", False))
+                        or (
+                            _a6 is not None
+                            and callable(getattr(_a6, "refresh_model_mlp_cache", None))
+                            and not getattr(_a6.refresh_model_mlp_cache, "_sr27_a6_wrapped", False)
+                        )
+                    ):
                         _re = _g.get("_sr27_reapply_mlp_wrappers")
                         if callable(_re):
                             _re()
@@ -1773,7 +1805,7 @@ class SR27AsyncAllGatherEngine:
                     args[3] if len(args) > 3 else kwargs.get("num_passes"),
                 ):
                     eng._on_cudagraph_trunk_entry()
-            out = orig_hidden(*args, **kwargs)
+            out = _inst_hidden(*args, **kwargs) if _inst_hidden is not None else _mdl_cls.hidden(model, *args, **kwargs)
             eng = _get_eng()
             if eng is not None and eng.has_pending() and not (eng.use_cuda and torch.cuda.is_current_stream_capturing()):
                 eng.finish_all()
