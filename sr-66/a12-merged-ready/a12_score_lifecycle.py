@@ -19,7 +19,9 @@ and Part C (`@sr-68`) on `v1_130m + gd_g1h128`:
 """
 from __future__ import annotations
 
+import json
 import os
+import shutil
 import torch
 import torch.nn.functional as F
 
@@ -264,3 +266,91 @@ def linear_logits_epilogue(h: torch.Tensor, W: torch.Tensor, B: int, T: int, chu
         j = min(i + chunk_rows, N)
         torch.mm(h[i:j], Wt, out=out[i:j])
     return out.view(B, T, V)
+
+
+def publish_prewarm_triton_cache(
+    src_dirs: list[str],
+    dst_dir: str,
+    so_only_dirs: list[str] | tuple[str, ...] = (),
+) -> int:
+    """Single-writer publish of per-rank `/tmp` prewarmed Triton cache entries into shared `dst_dir`.
+
+    Eliminates 8-rank `fuse-overlayfs` concurrent `os.replace`/`os.removedirs` races during `train.py`
+    while rewriting `__grp__*.json` `child_paths` to `dst_dir` so all 8 `nanotb.score` workers get a
+    100% read-only warm Triton cache hit (`0` cold compiles, `0` multi-writer races).
+    """
+    if not dst_dir:
+        return 0
+    dst_abs = os.path.abspath(dst_dir)
+    if any(os.path.abspath(s) == dst_abs for s in src_dirs if s):
+        return 0
+    os.makedirs(dst_abs, mode=0o755, exist_ok=True)
+    pid = os.getpid()
+    published = 0
+
+    def _copy_key_dir(src_kdir: str, key: str) -> bool:
+        try:
+            entries = os.listdir(src_kdir)
+        except OSError:
+            return False
+        dst_kdir = os.path.join(dst_abs, key)
+        os.makedirs(dst_kdir, mode=0o755, exist_ok=True)
+        grp_files = []
+        copied_any = False
+        for fn in entries:
+            if fn == "lock" or fn.startswith("tmp.pid_"):
+                continue
+            if fn.startswith("__grp__"):
+                grp_files.append(fn)
+                continue
+            src_f = os.path.join(src_kdir, fn)
+            dst_f = os.path.join(dst_kdir, fn)
+            if os.path.isfile(src_f) and not os.path.exists(dst_f):
+                tmp_f = f"{dst_f}.pw_{pid}"
+                shutil.copyfile(src_f, tmp_f)
+                os.replace(tmp_f, dst_f)
+                copied_any = True
+        for fn in grp_files:
+            src_f = os.path.join(src_kdir, fn)
+            dst_f = os.path.join(dst_kdir, fn)
+            if not os.path.isfile(src_f) or os.path.exists(dst_f):
+                continue
+            with open(src_f, "r", encoding="utf-8") as f:
+                grp = json.load(f)
+            cpaths = grp.get("child_paths")
+            if isinstance(cpaths, dict):
+                grp["child_paths"] = {
+                    c: os.path.join(dst_kdir, os.path.basename(p))
+                    for c, p in cpaths.items()
+                }
+            tmp_f = f"{dst_f}.pw_{pid}"
+            with open(tmp_f, "w", encoding="utf-8") as f:
+                json.dump(grp, f)
+            os.replace(tmp_f, dst_f)
+            copied_any = True
+        return copied_any
+
+    for sdir in src_dirs:
+        if not sdir or not os.path.isdir(sdir):
+            continue
+        for key in os.listdir(sdir):
+            sk = os.path.join(sdir, key)
+            if os.path.isdir(sk) and _copy_key_dir(sk, key):
+                published += 1
+
+    for sdir in so_only_dirs:
+        if not sdir or not os.path.isdir(sdir) or os.path.abspath(sdir) == dst_abs:
+            continue
+        for key in os.listdir(sdir):
+            sk = os.path.join(sdir, key)
+            if not os.path.isdir(sk):
+                continue
+            try:
+                has_so = any(fn.endswith(".so") for fn in os.listdir(sk))
+            except OSError:
+                has_so = False
+            if has_so and _copy_key_dir(sk, key):
+                published += 1
+
+    return published
+

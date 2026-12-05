@@ -219,10 +219,20 @@ def run_smoke_checks(
 ) -> dict:
     M_MOD = _load_fresh_score_model_module()
     saved_state = (A12A.ENABLE_A12_PARTA, A12B.ENABLE_A12_PARTB, A12C._ENABLED)
+    saved_b_sub = (
+        getattr(A12B, "ENABLE_A12_GQA_PACK", True),
+        getattr(A12B, "ENABLE_A12_FA3_FAST", True),
+    )
     t_start = time.perf_counter()
     parity_summary = {}
     bench_32k = {}
     try:
+        # Measure 130m lifecycle FIRST so `first_logits_1024_ms` reflects the exact relocated
+        # `publish_prewarm_triton_cache` state before any benchmark compile runs!
+        lifecycle_130m = _bench_lifecycle_130m(M_MOD, device, ctok, sub_dir, out_dir=out_dir)
+        gc.collect()
+        torch.cuda.empty_cache()
+
         for shape_name, shape_ov in LADDER_SHAPES:
             if t_proc0 is not None and (time.perf_counter() - t_proc0) > 435.0:
                 break
@@ -241,20 +251,18 @@ def run_smoke_checks(
             A12B.prewarm_scorer_attn_kernels(cfg, 0, 1, device)
             A12C.prewarm_a12_infer_trunk(mdl, device, skip_attn=True)
 
-            # 1) Parity across aligned (1152) and unaligned (1153 > rel_ext=1024), single-doc & multi-doc
+            # 1) Parity across aligned (1152), unaligned (1153 > rel_ext=1024), & mixed short+long multi-doc (1601)
             max_abs_shape = 0.0
             mean_abs_shape = 0.0
-            for T_test in (1152, 1153):
-                for multi_doc in (False, True):
+            for T_test, md_modes in ((1152, (False, True)), (1153, (False, True)), (1601, (True,))):
+                for multi_doc in md_modes:
                     g = torch.Generator(device="cpu").manual_seed(100 + T_test + int(multi_doc))
                     ids = torch.randint(4, 8192, (1, T_test), generator=g, dtype=torch.long)
                     ids[ids == eos_id] = 5
                     if multi_doc:
-                        if T_test == 1152:
-                            ids[0, 300] = eos_id
-                            ids[0, 900] = eos_id  # max_seqlen = 600 <= rel_ext (tests 100% far skip)
-                        else:
-                            ids[0, 80] = eos_id  # doc1 len = 1072 > rel_ext (tests seqused FA3 + multidoc LSE merge)
+                        ids[0, 300] = eos_id
+                        if T_test < 1600:
+                            ids[0, 900] = eos_id
                     ids_gpu = ids.to(device)
 
                     _reset_worker_attn_state()
@@ -359,13 +367,23 @@ def run_smoke_checks(
             ms_pa = _time_cuda_infer_ms(lambda: w1.logits(ids_32k), device)
             del w1
 
-            # Arm 2: + Part A + Part B
+            # Arm 2a: + Part A + Part B v2 (NW=4 Gluon + 3D varlen FA3)
+            _set_arms(True, True, False)
+            A12B.ENABLE_A12_GQA_PACK = False
+            A12B.ENABLE_A12_FA3_FAST = False
+            w2_v2 = M_MOD._M(mdl, ctok, device, context=32768)
+            ms_pab_v2 = _time_cuda_infer_ms(lambda: w2_v2.logits(ids_32k), device)
+            del w2_v2
+            A12B.ENABLE_A12_GQA_PACK = True
+            A12B.ENABLE_A12_FA3_FAST = True
+
+            # Arm 2b: + Part A + Part B Wave-2 (NW=8 GQA-packed Gluon + 4D/seqused FA3)
             _set_arms(True, True, False)
             w2 = M_MOD._M(mdl, ctok, device, context=32768)
             ms_pab = _time_cuda_infer_ms(lambda: w2.logits(ids_32k), device)
             del w2
 
-            # Arm 3: Full A12 (Part A + Part B + Part C)
+            # Arm 3: Full A12 (Part A + Part B Wave-2 + Part C)
             _set_arms(True, True, True)
             w3 = M_MOD._M(mdl, ctok, device, context=32768)
             with torch.inference_mode():
@@ -389,6 +407,7 @@ def run_smoke_checks(
             bench_32k[shape_name] = {
                 "stock_ms": ms_stock,
                 "part_a_ms": ms_pa,
+                "part_ab_v2_ms": ms_pab_v2,
                 "part_ab_ms": ms_pab,
                 "full_a12_ms": ms_pabc,
                 "speedup_x": round(ms_stock / max(1e-6, ms_pabc), 3),
@@ -400,7 +419,6 @@ def run_smoke_checks(
             gc.collect()
             torch.cuda.empty_cache()
 
-        lifecycle_130m = _bench_lifecycle_130m(M_MOD, device, ctok, sub_dir, out_dir=out_dir)
         torch.cuda.empty_cache()
         torch.cuda.reset_peak_memory_stats(device)
         out = {
@@ -415,6 +433,7 @@ def run_smoke_checks(
         return out
     finally:
         _set_arms(*saved_state)
+        A12B.ENABLE_A12_GQA_PACK, A12B.ENABLE_A12_FA3_FAST = saved_b_sub
         gc.collect()
         if device.type == "cuda":
             torch.cuda.empty_cache()
