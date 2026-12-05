@@ -27,7 +27,12 @@
       "job": 15,
       "kind": "smoke (hd128_verify per-op dkv timing + fp32 unit tests); candidates s70_n8m32/n4m32/n4m16/n8m16/n8m16k/n4m16k (PWH, TRIM at BN=128) + s70_n8m32_nopwh + s70_n8m32_notrim",
       "tarball_sha256": "86f26b0649c9d99e1cafacb8cdfed03bcc4a9c3bff4b6f6b00f4ca7b659de080",
-      "status": "queued"
+      "status": "running (01:03 UTC)"
     }
-  ]
+  ],
+  "next": {
+    "tarball": "a2dkv_ab1.tar.gz = this dir with ab1/train.py + ab1/budget.json (1.2B defaults, in-run A/B w8,s70,s70,w8 x 200 steps pre-clock, --max_steps 20)",
+    "tarball_sha256": "15744d7b7afaeb74a9d8f1c45218a2b9ee1b9e32df8e769fc0e8a4e40d3766a9",
+    "status": "packed, submit after job 15"
+  }
 }

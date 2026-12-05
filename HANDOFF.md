@@ -1,5 +1,5 @@
-sr-70 HANDOFF (2026-12-05 00:31 UTC). Kernels, area A2 Part B (#8ed854e): dkv (dK+dV) at head_dim 128, 1.2B shape. Lead is sr-53.
-Code: sr-70/a2-dkv128/sr70_attn_dkv128.py (warps [NW,1], BN=16*NW, BM 32/16; P^T, dS^T stay in registers; KVREG=K/V as register A operand). _gl_check dkv candidates s70_n8m32/n4m32/n4m16/n8m16/n8m16k/n4m16k (PWH: one Pwin fetch per query block; TRIM: bias rows [64,256) only at BN=128) + s70_n8m32_nopwh, s70_n8m32_notrim.
-Job 15 = smoke /workspace/a2/a2dkv_smoke4.tar.gz (sha 86f26b06; jobs 12-14 withdrawn, subsets). Expect hd128_verify ops_32768/ops_65536 dkv line: s70_* OK, faster than dkv_w8 (2.59 ms @ 32K).
-Offline compile: python3 sr-70/a2-dkv128/tools/ccheck.py <dir> sr70_attn_dkv128 _bwd_dkv_kernel_s70 NW=8 BM=16 BN=128 LAGW=256 TW=4 SKEWP=8 KVREG=1 PWH=1 TLO=64 (regs/spill/smem).
-Next: read job 15's log_tail. If a candidate wins: prune to the best one, then the 200-step 1.2B parity/timing run (sr-53 harness). If it mismatches: debug the bias skew view first.
+sr-70 HANDOFF (2026-12-05 01:05 UTC). Kernels, area A2 Part B (#8ed854e): dkv (dK+dV) at head_dim 128, 1.2B shape. Lead is sr-53.
+Code: sr-70/a2-dkv128/sr70_attn_dkv128.py (warps [NW,1], BN=16*NW, BM 32/16; P^T, dS^T in registers; KVREG, PWH one Pwin fetch per query block, TRIM bias rows [64,256) at BN=128). _gl_check dkv candidates s70_n8m32/n4m32/n4m16/n8m16/n8m16k/n4m16k + _nopwh/_notrim.
+Job 15 = smoke a2dkv_smoke4 (sha 86f26b06), running since 01:03. Expect hd128_verify ops_32768/ops_65536 dkv line: s70_* OK and faster than dkv_w8 (2.59 ms @ 32K).
+Next job packed: a2dkv_ab1 (sha 15744d7b) = ab1/train.py: 1.2B defaults, in-run pre-clock A/B (w8,s70,s70,w8 x 200 steps, seed 0; [ab] RESULT line + ab_result.json), --max_steps 20.
+Next: read job 15 log_tail; prune candidates to the winners, repack ab1 and submit; report "dkv s70: x.xx times faster at 1.2B" on #8ed854e.
