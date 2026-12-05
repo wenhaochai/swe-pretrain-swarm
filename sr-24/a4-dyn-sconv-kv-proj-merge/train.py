@@ -448,26 +448,28 @@ def main():
                 if rank == 0:
                     for line in sconv_bwd_lines:
                         print(line, flush=True)
+                inkling_sconv.set_mode(1)
+                if hasattr(inkling_sconv, "select_impl"):
+                    cur_dyn_shape = (int(N_micro), int(args.kv_heads), int(args.head_dim), int(args.hidden))
+                    d_obj = [{}, {}, []]
+                    if rank == 0:
+                        try:
+                            f_ch, b_ch, d_ln = inkling_sconv.select_impl(device, [cur_dyn_shape], N=N_micro, iters=25)
+                            d_obj = [f_ch, b_ch, d_ln]
+                        except Exception:
+                            traceback.print_exc()
+                    if world > 1:
+                        dist.broadcast_object_list(d_obj, src=0)
+                    inkling_sconv.FWD_IMPL.clear()
+                    inkling_sconv.FWD_IMPL.update(d_obj[0])
+                    inkling_sconv.BWD_IMPL.clear()
+                    inkling_sconv.BWD_IMPL.update(d_obj[1])
+                    if rank == 0:
+                        for line in d_obj[2]:
+                            print(line, flush=True)
             else:
                 inkling_static_sconv.BWD_IMPL.clear()
-            if hasattr(inkling_sconv, "select_impl"):
-                cur_dyn_shape = (int(N_micro), int(args.kv_heads), int(args.head_dim), int(args.hidden))
-                d_obj = [{}, {}, []]
-                if rank == 0:
-                    try:
-                        f_ch, b_ch, d_ln = inkling_sconv.select_impl(device, [cur_dyn_shape], N=N_micro, iters=25)
-                        d_obj = [f_ch, b_ch, d_ln]
-                    except Exception:
-                        traceback.print_exc()
-                if world > 1:
-                    dist.broadcast_object_list(d_obj, src=0)
-                inkling_sconv.FWD_IMPL.clear()
-                inkling_sconv.FWD_IMPL.update(d_obj[0])
-                inkling_sconv.BWD_IMPL.clear()
-                inkling_sconv.BWD_IMPL.update(d_obj[1])
-                if rank == 0:
-                    for line in d_obj[2]:
-                        print(line, flush=True)
+                inkling_sconv.set_mode(0)
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats(device)
         if args.compile and device.type == "cuda":
