@@ -1,0 +1,3 @@
+[ladder] hidden fwd+bwd ms (median of ABC-CBA x2) per (g2,g8); g2 = (2,0)-(0,0) phase 1, p2 = (3,0)-(2,0), p3 = (4,0)-(3,0); check = grads vs a first (0,0) pass: differing params (max |d|/max|g|); the (0,0) repeat is the noise floor
+[ladder] r0 t1 L4 D64 I128 H4/2 hd16 ckpt=0 rows=128 params=0.3M ms={'00': 20488.5, '20': 20163.76, '30': 27918.68, '40': 24126.45} g2=-324.73 p2=7754.92 p3=-3792.23 check[(0, 0):0 (2, 0):0 (3, 0):99(max rel 1.1e-02 layers.3.mlp_res_query)] peak=0.0GiB rounds=1 wall=632.4s [res_bwd] C=64 N=256 pick=NONE (phase 1) | r64_c256w2=1783.575(BAD dx#8599 dw=4e-03 dsc=2e-07) r32_c128w1=1988.849(BAD dx#8599 dw=4e-03 dsc=2e-07) [res3_bwd] C=64 N=256 pick=r64_c256w2 | r64_c256w2=2499.783 r32_c128w1=3308.722
+

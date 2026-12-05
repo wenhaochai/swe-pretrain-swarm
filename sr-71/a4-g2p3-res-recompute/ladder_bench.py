@@ -109,12 +109,12 @@ def _bench_one(M, args, ctok, build_model_config, surf_rows, ids_all, eos_id, de
         loss.backward()
         return None
 
-    # bitwise grad check: (0,0) ref, (0,0) again, (2,0), (2,1)
+    # bitwise grad check: (0,0) ref, (0,0) again (noise floor), then every other mode
     try:
         chk = []
         ref = None
         rng = torch.cuda.get_rng_state(device)
-        for mi in (0, 0, 1, 2):
+        for mi in (0, *range(len(MODES))):
             set_mode(*MODES[mi])
             torch.cuda.set_rng_state(rng, device)
             gs = fwd_bwd(grad=True)
