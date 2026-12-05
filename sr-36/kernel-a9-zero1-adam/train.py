@@ -1154,60 +1154,77 @@ def main():
                 aux_sched_fn=compute_aux_schedules,
             )
             if rank == 0:
-                full_report = {
-                    "unit_ckpt": unit_ckpt_res,
-                    "parity_200_130m": parity_200_summary,
-                    "ladder": ladder_results,
-                }
-                with open(os.path.join(args.out, "sr36_a9_report.json"), "w", encoding="utf-8") as rf:
-                    json.dump(full_report, rf, indent=2)
-                # Print compact tail summary right before `TRAIN_DONE` so `log_tail` captures every metric
-                print("SR36_UNIT_CKPT", json.dumps(unit_ckpt_res), flush=True)
-                print("SR36_PARITY_200", json.dumps(parity_200_summary), flush=True)
-                for lr_row in ladder_results:
-                    ms_d = lr_row["ms_per_step_post20"]
-                    sp_d = lr_row["deltas_and_speedups"]
-                    pk_d = lr_row["peak_hbm_gb"]
-                    p3_d = lr_row["parity_first3"]
-                    bkt_map = {
-                        f"lpb{b['lpb']}_t{int(b['tail_l0'])}": b["summary"]["median"]
-                        for b in lr_row["rs_bucket_sweep"]
+                try:
+                    full_report = {
+                        "unit_ckpt": unit_ckpt_res,
+                        "parity_200_130m": parity_200_summary,
+                        "ladder": ladder_results,
                     }
-                    compact_row = {
-                        "shape": lr_row["shape"],
-                        "off_ms": ms_d["off_gd_g1h128"]["median"],
-                        "c_v1_ms": ms_d["part_c_v1"]["median"],
-                        "c_v2_ms": ms_d["part_c_v2"]["median"],
-                        "abc_v1_ms": ms_d["unified_abc_v1"]["median"],
-                        "abc_v2_ms": ms_d["unified_abc_v2_auto"]["median"],
-                        "abc_best_ms": ms_d["unified_abc_v2_best_bucket"]["median"],
-                        "c_v2_d_ms": sp_d["part_c_v2_vs_off_ms"],
-                        "c_v2_x": sp_d["part_c_v2_vs_off_x"],
-                        "c_v2_vs_v1_ms": sp_d["part_c_v2_vs_c_v1_ms"],
-                        "abc_v2_vs_v1_ms": sp_d["unified_c_v2_vs_c_v1_ms"],
-                        "abc_auto_x": sp_d["unified_abc_v2_auto_vs_off_x"],
-                        "abc_best_x": sp_d["unified_abc_v2_best_vs_off_x"],
-                        "best_bkt": sp_d["best_bucket_cfg"],
-                        "bkt_ms": bkt_map,
-                        "pk_off": pk_d["off_gd_g1h128"],
-                        "pk_c2": pk_d["part_c_v2"],
-                        "pk_abc2": pk_d["unified_abc_v2"],
-                        "d_gb_c2": pk_d["part_c_v2_delta_gb"],
-                        "d_gb_abc2": pk_d["unified_abc_v2_delta_gb"],
-                        "dL1_c2": p3_d["part_c_v2_step1_abs_dloss"],
-                        "dL1_abc2": p3_d["unified_abc_v2_step1_abs_dloss"],
-                        "dL3_abc2": p3_d["unified_abc_v2_max3_abs_dloss"],
-                        "wall_s": lr_row["wall_s"],
-                    }
-                    print(f"SR36_SUMMARY_{lr_row['shape']}", json.dumps(compact_row), flush=True)
+                    with open(os.path.join(args.out, "sr36_a9_report.json"), "w", encoding="utf-8") as rf:
+                        json.dump(full_report, rf, indent=2)
+                    # Print compact tail summary right before `TRAIN_DONE` so `log_tail` captures every metric
+                    print("SR36_UNIT_CKPT", json.dumps(unit_ckpt_res), flush=True)
+                    print("SR36_PARITY_200", json.dumps(parity_200_summary), flush=True)
+                    for lr_row in ladder_results:
+                        ms_d = lr_row["ms_per_step_post20"]
+                        sp_d = lr_row["deltas_and_speedups"]
+                        pk_d = lr_row["peak_hbm_gb"]
+                        p3_d = lr_row["parity_first3"]
+                        bkt_map = {
+                            f"lpb{b['lpb']}_t{int(b['tail_l0'])}": b["summary"]["median"]
+                            for b in lr_row["rs_bucket_sweep"]
+                        }
+                        compact_row = {
+                            "shape": lr_row["shape"],
+                            "off_ms": ms_d["off_gd_g1h128"]["median"],
+                            "c_v1_ms": ms_d["part_c_v1"]["median"],
+                            "c_v2_ms": ms_d["part_c_v2"]["median"],
+                            "abc_v1_ms": ms_d["unified_abc_v1"]["median"],
+                            "abc_v2_ms": ms_d["unified_abc_v2_auto"]["median"],
+                            "abc_best_ms": ms_d["unified_abc_v2_best_bucket"]["median"],
+                            "c_v2_d_ms": sp_d["part_c_v2_vs_off_ms"],
+                            "c_v2_x": sp_d["part_c_v2_vs_off_x"],
+                            "c_v2_vs_v1_ms": sp_d["part_c_v2_vs_c_v1_ms"],
+                            "abc_v2_vs_v1_ms": sp_d["unified_c_v2_vs_c_v1_ms"],
+                            "abc_auto_x": sp_d["unified_abc_v2_auto_vs_off_x"],
+                            "abc_best_x": sp_d["unified_abc_v2_best_vs_off_x"],
+                            "best_bkt": sp_d["best_bucket_cfg"],
+                            "bkt_ms": bkt_map,
+                            "pk_off": pk_d["off_gd_g1h128"],
+                            "pk_c2": pk_d["part_c_v2"],
+                            "pk_abc2": pk_d["unified_abc_v2"],
+                            "d_gb_c2": pk_d["part_c_v2_delta_gb"],
+                            "d_gb_abc2": pk_d["unified_abc_v2_delta_gb"],
+                            "dL1_c2": p3_d["part_c_v2_step1_abs_dloss"],
+                            "dL1_abc2": p3_d["unified_abc_v2_step1_abs_dloss"],
+                            "dL3_abc2": p3_d["unified_abc_v2_max3_abs_dloss"],
+                            "wall_s": lr_row["wall_s"],
+                        }
+                        print(f"SR36_SUMMARY_{lr_row['shape']}", json.dumps(compact_row), flush=True)
+                except Exception:
+                    traceback.print_exc()
+                    sys.stderr.flush()
 
         if rank == 0:
-            print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+            try:
+                print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+            except Exception:
+                traceback.print_exc()
+                sys.stderr.flush()
+        # Close loader & memmap handles across all ranks BEFORE rank 0 deletes `tmp_store_dir`
+        if loader is not None:
+            loader.stop()
+            loader = None
+        if stream is not None:
+            stream.toks.clear()
+            stream.cats.clear()
+            stream = None
         # Synchronized DDP teardown ONLY on clean completion (never put collectives in finally!)
         if use_ddp and dist.is_initialized():
             dist.barrier()
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
+            tmp_store_dir = None
         if use_ddp and dist.is_initialized():
             dist.barrier()
             dist.destroy_process_group()
