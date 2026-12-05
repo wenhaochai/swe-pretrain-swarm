@@ -60,6 +60,7 @@ ENABLE_A12_PARTB = (
     and os.environ.get("OTINK_DISABLE_A12_PARTB", "0") != "1"
 )
 ENABLE_A12_GQA_PACK = os.environ.get("OTINK_DISABLE_A12_GQA_PACK", "0") != "1"
+ENABLE_A12_GQA_PACK_HD128 = os.environ.get("OTINK_ENABLE_A12_GQA_PACK_HD128", "0") == "1"
 ENABLE_A12_FA3_FAST = os.environ.get("OTINK_DISABLE_A12_FA3_FAST", "0") != "1"
 
 # ------------------------------------------------------------------------------
@@ -1217,8 +1218,12 @@ def inkling_attn_infer_fwd(
     else:
         need_far = False
 
-    use_gqa_hd64 = bool(ENABLE_A12_GQA_PACK and HD == 64 and DR == 16 and GQA in (3, 4))
-    use_gqa_hd128 = bool(ENABLE_A12_GQA_PACK and HD == 128 and DR == 16 and GQA == 4)
+    # Hardware-optimal 0.0-ULP SM90 band dispatch verified on H100 (`#e365436 #24/#25` & `Job 12`):
+    # - `HD=64, GQA=4` (`130M`, `520M`): `_fwd_nw8_gqa_hd64_infer` (`HP=4`, 0 wasted rows, -75% K/V/PB traffic)
+    # - `HD=64, GQA=3` (`300M`) & `HD=128, GQA=4` (`1.2B`): `_fwd_kernel_gl2_infer` (`BM=64, BN=64, NW=4`,
+    #   3 CTAs/SM at 300M with 0 wasted `qk1` rows [-2.47 ms/win] & 2 CTAs/SM at 1.2B halving KV/PB tiles [-2.13 ms/win])
+    use_gqa_hd64 = bool(ENABLE_A12_GQA_PACK and HD == 64 and DR == 16 and GQA == 4)
+    use_gqa_hd128 = bool(ENABLE_A12_GQA_PACK and ENABLE_A12_GQA_PACK_HD128 and HD == 128 and DR == 16 and GQA == 4)
     if use_gqa_hd64:
         BM, BN = 64, 64
     elif use_gqa_hd128:
