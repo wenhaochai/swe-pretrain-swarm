@@ -709,9 +709,9 @@ class _ScatterPlan(NamedTuple):
 
 
 class _RowsMeta:
-    """Cached CSR + idempotence + `non_self_rows` metadata keyed by `(rows_ptr, version, device, V)`."""
+    """Cached CSR + idempotence + `non_self_rows` metadata with storage keepalive (ABA-proof)."""
 
-    __slots__ = ("r_i32", "is_idempotent", "non_self_rows", "all_members", "col_csr", "plan_by_d")
+    __slots__ = ("r_i32", "is_idempotent", "non_self_rows", "all_members", "col_csr", "plan_by_d", "_storage_pin")
 
     def __init__(
         self,
@@ -720,6 +720,7 @@ class _RowsMeta:
         non_self_rows: torch.Tensor,
         all_members: torch.Tensor,
         col_csr: tuple[tuple[torch.Tensor, torch.Tensor, torch.Tensor], ...],
+        storage_pin: object,
     ):
         self.r_i32 = r_i32
         self.is_idempotent = is_idempotent
@@ -727,15 +728,24 @@ class _RowsMeta:
         self.all_members = all_members
         self.col_csr = col_csr
         self.plan_by_d: dict[int, _ScatterPlan] = {}
+        self._storage_pin = storage_pin
 
 
-_META_CACHE: dict[tuple[int, int, torch.device, int], _RowsMeta] = {}
+_META_CACHE: dict[tuple[int, int, torch.device, int, int, int, int], _RowsMeta] = {}
 
 
 def _get_rows_meta(rows: torch.Tensor) -> _RowsMeta:
     v = int(rows.shape[0])
     ver = -1 if rows.is_inference() else int(rows._version)
-    key = (int(rows.data_ptr()), ver, rows.device, v)
+    key = (
+        int(rows.data_ptr()),
+        ver,
+        rows.device,
+        v,
+        int(rows.stride(0)),
+        int(rows.stride(1)),
+        int(rows.element_size()),
+    )
     cached = _META_CACHE.get(key)
     if cached is not None:
         return cached
@@ -794,9 +804,10 @@ def _get_rows_meta(rows: torch.Tensor) -> _RowsMeta:
             non_self_rows=non_self_rows,
             all_members=all_members,
             col_csr=tuple(col_csr_list),
+            storage_pin=rows.untyped_storage(),
         )
-        if len(_META_CACHE) >= 16:
-            _META_CACHE.clear()
+        while len(_META_CACHE) >= 8:
+            _META_CACHE.pop(next(iter(_META_CACHE)))
         _META_CACHE[key] = meta
         return meta
 
