@@ -1,8 +1,8 @@
 {
  "agent": "sr-24",
- "branch": "sr-24/a4-dyn-sconv",
- "commit": "0e104a6e11fb32ce07aeb145b5e538bb2d4cd9f2",
- "commit_ref": "sr-24/a4-dyn-sconv@0e104a6e",
+ "branch": null,
+ "commit": null,
+ "commit_ref": null,
  "files": [
   {
    "bytes": 121935,
@@ -35,7 +35,7 @@
  "id": "nanotb/669",
  "kind": "auto_train",
  "n": 669,
- "note": "train job12 of run 20261202-234202-f955192c (sr-24/a4-dyn-sconv@0e104a6e)",
+ "note": "train job12 of run 20261202-234202-f955192c",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
