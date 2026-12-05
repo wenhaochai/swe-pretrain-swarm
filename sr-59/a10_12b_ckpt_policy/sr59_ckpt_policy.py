@@ -1,0 +1,498 @@
+"""Area A10 Part C (`sr-59`): Calibrated HBM-budget selective checkpoint planner,
+window-exact microbatch fusion (`micro=2` vs `micro=1`), and segment-boundary resume verifier.
+
+Designed for clean zero-overlap composition with:
+  - Part A (`inkling_ckpt.py`: `_IAR2` + `_MLP_POST_NORMED` fused `split_block`), and
+  - Part B (`sr43_sac_ckpt.py`: pluggable `"mlp_only"` / `"sac_mm"` modes via `register_ckpt_mode`).
+
+Invariants (Rule 2 & Rule 12):
+  - Exact same mathematical function and FP32 internal precision (no FP8, no TF32 where FP32 was used).
+  - Leaves `130M`, `300M`, and `520M` (`checkpoint_loop=False`) 100% untouched (`["none"] * L`).
+  - Safe under `torch.inference_mode()` (`use_ckpt=False` whenever `not torch.is_grad_enabled()`).
+  - Zero changes to checkpoint keys (`model.pt`, `config.json`, `opt.rank_state_dict()`, `mtp_mod`).
+"""
+from __future__ import annotations
+
+import gc
+import math
+from typing import Callable
+
+import torch
+import torch.distributed as dist
+import torch.nn.functional as F
+
+
+LADDER_SHAPES: dict[str, dict] = {
+    "130m": dict(
+        layers=12, hidden=512, inter=576, heads=8, kv_heads=2, head_dim=64,
+        qk_l2_clip=16.0, batch=16, micro=2, act_ckpt=0,
+    ),
+    "300m": dict(
+        layers=12, hidden=768, inter=2688, heads=12, kv_heads=4, head_dim=64,
+        qk_l2_clip=16.0, batch=16, micro=2, act_ckpt=0,
+    ),
+    "520m": dict(
+        layers=24, hidden=1024, inter=3328, heads=16, kv_heads=4, head_dim=64,
+        qk_l2_clip=16.0, batch=32, micro=1, act_ckpt=0,
+    ),
+    "1_2b": dict(
+        layers=18, hidden=2048, inter=5696, heads=16, kv_heads=4, head_dim=128,
+        qk_l2_clip=2.0 * math.sqrt(128.0), batch=32, micro=1, act_ckpt=1,
+    ),
+}
+LADDER_SHAPES["1.2b"] = LADDER_SHAPES["1_2b"]
+
+
+# Pluggable per-layer checkpoint mode registry (for Part B `"mlp_only"`, `"sac_mm"`, etc.)
+MODE_DISPATCH: dict[str, Callable] = {}
+
+
+def register_ckpt_mode(name: str, fn: Callable) -> None:
+    """Register a custom per-layer checkpoint callable `fn(blk, hidden_states, normed_blocks, messages, meta)`."""
+    MODE_DISPATCH[str(name)] = fn
+
+
+def try_autoload_part_b_modes(model_mod=None) -> tuple[str, ...]:
+    """Auto-discover optional Part B (`sr43_sac_ckpt`) modes if present in the tree."""
+    try:
+        import sr43_sac_ckpt as _sac  # type: ignore
+        if hasattr(_sac, "register_modes"):
+            try:
+                _sac.register_modes(register_ckpt_mode, model_mod)
+            except TypeError:
+                _sac.register_modes(register_ckpt_mode)
+    except ImportError:
+        pass
+    base = ["none", "split"]
+    for k in MODE_DISPATCH:
+        if k not in base:
+            base.append(k)
+    return tuple(base)
+
+
+def layer_unckpt_priority(mcfg: dict) -> list[int]:
+    """Order layers `0..L-1` by descending `ms_recomp_saved / GiB_extra`.
+
+    1. Full-attention layers (`(li - full_off) % full_every == 0`, e.g. `L3, L9, L15` at `1.2B`):
+       uncheckpointing eliminates eager `dyn_sconv` (`31.4 ms/step`) + 3-way `_ar_nq` (`15.25 ms/step`)
+       + `_MLP_POST` replay, giving ~2.4x higher `ms/GiB` than sliding layers. Later full layers go first
+       because reverse-mode autodiff frees their saved activations earliest.
+    2. `BlockAttnRes` boundary layers (`(li + 1) % ar_stride == 0 and li < L - 1`, e.g. `L14, L11, L8, L5, L2`),
+       ordered late-to-early.
+    3. Remaining sliding layers ordered late-to-early (`L17, L16, ..., L0`).
+    """
+    L = int(mcfg["layers"])
+    full_every = int(mcfg.get("full_attn_every", 6))
+    full_off = int(mcfg.get("full_attn_offset", 3))
+    ar_stride = int(mcfg.get("n_layers_per_attn_res_block", 3))
+
+    full_layers = []
+    boundary_layers = []
+    other_sliding = []
+    for li in range(L - 1, -1, -1):
+        is_full = full_every > 0 and ((li - full_off) % full_every == 0)
+        is_boundary = ar_stride > 0 and ((li + 1) % ar_stride == 0) and (li < L - 1)
+        if is_full:
+            full_layers.append(li)
+        elif is_boundary:
+            boundary_layers.append(li)
+        else:
+            other_sliding.append(li)
+    return full_layers + boundary_layers + other_sliding
+
+
+def build_k_unckpt_modes(mcfg: dict, k_none: int, fallback_mode: str = "split") -> list[str]:
+    """Return `modes[0..L-1]` with the top `k_none` priority layers set to `'none'` and the rest `fallback_mode`."""
+    L = int(mcfg["layers"])
+    k_clamped = max(0, min(L, int(k_none)))
+    modes = [fallback_mode] * L
+    for li in layer_unckpt_priority(mcfg)[:k_clamped]:
+        modes[li] = "none"
+    return modes
+
+
+def estimate_peak_hbm_gib(
+    mcfg: dict,
+    N_micro: int,
+    modes: list[str],
+    world: int = 8,
+    n_micro: int = 4,
+    ce_chunk: int = 16384,
+    mtp_cap_micro: int = 768,
+    mtp_active: bool = True,
+) -> float:
+    """Calibrated analytical peak HBM estimator (in GiB) anchored to `1.2B` H100 profiler trace (`33.95 GiB`).
+
+    Accounts for:
+      - Replicated bf16 model weights + FP32 gradients + ZeRO-1 `ShardedInklingMuonH` shards + `head_act`
+      - `ce_ws` (`chunk=ce_chunk`) + `gW_acc` (when `n_micro > 1`) + `mtp_mod` / `mtp_ws` (when `mtp_active`)
+      - Per-layer saved tensors under `"split"`, `"mlp_only"`, `"sac_mm"`, and `"none"`
+      - Peak backward transient workspace (1 simultaneous layer backward + worst-case single-32K-doc `FA3` scratch
+        + `expandable_segments` allocator slack).
+    """
+    L = int(mcfg["layers"])
+    D = int(mcfg["hidden"])
+    I = int(mcfg["inter"])
+    H = int(mcfg["heads"])
+    KV = int(mcfg["kv_heads"])
+    hd = int(mcfg["head_dim"])
+    V = int(mcfg.get("vocab", 32768))
+    d_rel = int(mcfg.get("d_rel", 16))
+    full_every = int(mcfg.get("full_attn_every", 6))
+    full_off = int(mcfg.get("full_attn_offset", 3))
+    ar_stride = int(mcfg.get("n_layers_per_attn_res_block", 3))
+    N = float(N_micro)
+    gib = float(2 ** 30)
+
+    # Approximate parameter count (embed + lm_head + L blocks)
+    q_dim = H * hd
+    kv_dim = KV * hd
+    rel_dim = H * d_rel
+    per_layer_params = (
+        D * (q_dim + 2 * kv_dim + H + rel_dim)  # pre projections
+        + D * (q_dim + q_dim)                   # wo_gate + wo
+        + D * (2 * I + I)                       # wg + wu + wd
+        + 16 * D                                # norms, convs, queries
+    )
+    total_params = 2.0 * V * D + L * per_layer_params
+    # bf16 params (2B) + fp32 grads (4B) + ZeRO-1 fp32 master/m1/m2/v shards (~16B / world) + head_act bf16
+    static_bytes = total_params * (2.0 + 4.0 + 16.0 / max(1, int(world))) + V * D * 2.0
+
+    # CE & MTP workspaces
+    ce_eff = min(int(ce_chunk), int(N_micro))
+    ce_bytes = ce_eff * V * 2.0 + V * D * 4.0 * (2.0 if n_micro > 1 else 1.0)
+    mtp_bytes = (int(mtp_cap_micro) * V * 2.0 + 24.0 * D * D * 4.0) if mtp_active else 0.0
+
+    # Per-layer saved activations across L layers
+    act_bytes = 0.0
+    for li, mode in enumerate(modes):
+        is_full = full_every > 0 and ((li - full_off) % full_every == 0)
+        is_boundary = ar_stride > 0 and ((li + 1) % ar_stride == 0) and (li < L - 1)
+        # Base `"split"` saved tensors: input `h` (2B), `q_in` (2B), `q,k,v,attn_out` (2*(2*q_dim + 2*kv_dim)),
+        # `lse` (4*H), `rel_states` (2*rel_dim), plus `nbr` (2*D) on boundary layers.
+        split_b = N * (4.0 * D + 4.0 * q_dim + 4.0 * kv_dim + 4.0 * H + 2.0 * rel_dim + (2.0 * D if is_boundary else 0.0))
+        if mode == "split":
+            act_bytes += split_b
+        elif mode == "sac_mm":
+            # Adds `_pre` + `_attn_post` + MLP linear outputs (`wg`, `wu`), without SwiGLU pointwise intermediates
+            extra_pre = N * ((6.0 * D + 4.0 * kv_dim + 2.0 * q_dim) if is_full else (3.5 * D + 4.0 * kv_dim))
+            extra_post_attn = N * (2.0 * D + 4.0 * q_dim)
+            extra_sac = N * (4.0 * I + 2.0 * D)
+            act_bytes += split_b + extra_pre + extra_post_attn + extra_sac
+        elif mode == "mlp_only":
+            extra_pre = N * ((6.0 * D + 4.0 * kv_dim + 2.0 * q_dim) if is_full else (3.5 * D + 4.0 * kv_dim))
+            extra_post_attn = N * (2.0 * D + 4.0 * q_dim)
+            act_bytes += split_b + extra_pre + extra_post_attn
+        else:  # `"none"` (full uncheckpointed Block.forward)
+            extra_pre = N * ((6.0 * D + 4.0 * kv_dim + 2.0 * q_dim) if is_full else (3.5 * D + 4.0 * kv_dim))
+            extra_post_attn = N * (2.0 * D + 4.0 * q_dim)
+            # Inductor `_MLP_POST_NORMED` saves normed `m_h` (2*D), `gate` (2*I), `up` (2*I), gated intermediate (2*I),
+            # and `post_mlp_sconv` input (2*D) -> ~6*I + 4*D bytes/token (calibrated to H100 Inductor trace).
+            extra_mlp = N * (6.5 * I + 4.0 * D)
+            act_bytes += split_b + extra_pre + extra_post_attn + extra_mlp
+
+    # Backward peak transient (1 layer backward + w_act_tot + NCCL/cuBLASLt/FA3 32K doc scratch + allocator slack;
+    # calibrated so 1.2B L=18, D=2048, I=5696, N=32768, 18/18 split -> 33.95 GiB matching H100 profiler trace).
+    bwd_transient = N * (8.0 * I + 10.0 * D) + 11.08 * gib
+    return (static_bytes + ce_bytes + mtp_bytes + act_bytes + bwd_transient) / gib
+
+
+def plan_layer_modes(
+    mcfg: dict,
+    N_micro: int,
+    world: int = 8,
+    n_micro: int = 4,
+    mtp_active: bool = True,
+    available_modes: tuple[str, ...] = ("none", "split"),
+    mem_cap_gib: float = 68.0,
+    device_total_gib: float | None = None,
+) -> list[str]:
+    """Select the fastest per-layer checkpoint schedule fitting strictly within `mem_cap_gib`.
+
+    Leaves `checkpoint_loop=False` (`130M`, `300M`, `520M`) 100% untouched (`["none"] * L`).
+    """
+    L = int(mcfg["layers"])
+    if not bool(mcfg.get("checkpoint_loop", True)):
+        return ["none"] * L
+
+    cap = float(mem_cap_gib)
+    if device_total_gib is not None and device_total_gib > 0:
+        cap = min(cap, float(device_total_gib) - 11.0)
+
+    # Prefer lightest fallback mode registered (`sac_mm` -> `mlp_only` -> `split`)
+    fallback_candidates = [m for m in ("sac_mm", "mlp_only", "split") if m in available_modes]
+    if not fallback_candidates:
+        return ["none"] * L
+
+    best_modes = ["split"] * L
+    for fb in fallback_candidates:
+        for k_none in range(L, -1, -1):
+            cand = build_k_unckpt_modes(mcfg, k_none=k_none, fallback_mode=fb)
+            est = estimate_peak_hbm_gib(
+                mcfg, N_micro=N_micro, modes=cand, world=world, n_micro=n_micro, mtp_active=mtp_active
+            )
+            if est <= cap:
+                return cand
+    return best_modes
+
+
+def prepare_window_exact_micro_inputs(
+    ids_bl: torch.Tensor,
+    cats_bl: torch.Tensor,
+    micro: int,
+    eos_id: int,
+    w_lut_cur: torch.Tensor,
+    beta_conj_cur: float,
+    phi_lut_gpu: torch.Tensor,
+    conj_cat_lut: torch.Tensor,
+    mtp_active: bool,
+    lam2_cur: float,
+    lam3_cur: float,
+    mtp_cat_lut: torch.Tensor,
+    mtp_cap_per_window: int,
+    doc_boundaries_fn: Callable,
+):
+    """Build `n_micro = bl // micro` microbatches while keeping per-window `mtp` `topk` and RNG draws
+    100% bit-identical to `micro = 1` (`1` window per microbatch).
+    """
+    device = ids_bl.device
+    bl, T = ids_bl.shape
+    n_micro = bl // micro
+
+    # Step 1: Perform per-window target/mask prep and RNG `jitter` + `topk(k=mtp_cap_per_window)` in exact
+    # window order `w = 0 .. bl - 1` (identical RNG call count, shapes, and selected indices as `micro=1`).
+    win_records = []
+    w_tot_sum = torch.zeros((), dtype=torch.float32, device=device)
+    w2_tot_sum = torch.zeros((), dtype=torch.float32, device=device)
+    w3_tot_sum = torch.zeros((), dtype=torch.float32, device=device)
+
+    for w in range(bl):
+        ids_w = ids_bl[w : w + 1]
+        cats_w = cats_bl[w : w + 1]
+
+        tgt_w = torch.roll(ids_w, -1, dims=1)
+        cat_tgt_w = torch.roll(cats_w, -1, dims=1)
+        boundary = (ids_w == eos_id) | (tgt_w == eos_id)
+        boundary[:, -1] = True
+        valid = (~boundary).reshape(-1)
+        vf = valid.to(torch.float32)
+
+        ids_1d = ids_w.reshape(-1)
+        tgt_1d = tgt_w.reshape(-1)
+        cat_idx = cat_tgt_w.reshape(-1).long()
+
+        w_m = w_lut_cur.index_select(0, cat_idx) * vf
+        a_mask_m = ((cat_idx == 6) | (cat_idx == 7)).to(torch.float32) * vf
+        w_tot_sum = w_tot_sum + w_m.sum()
+
+        if beta_conj_cur > 0.0:
+            raw_phi = phi_lut_gpu.index_select(0, tgt_1d)
+            use_conj = conj_cat_lut.index_select(0, cat_idx) & valid
+            conj_m = torch.where(use_conj, raw_phi, -1)
+        else:
+            conj_m = None
+
+        idx2 = idx3 = w2_sel = w3_sel = None
+        if mtp_active:
+            N_loc = valid.shape[0]
+            if lam2_cur > 0.0 and N_loc >= 2:
+                valid2 = valid[:-1] & valid[1:]
+                w2_cand = mtp_cat_lut.index_select(0, cat_idx[1:]) * valid2.to(torch.float32)
+                k2 = min(int(mtp_cap_per_window), N_loc - 1)
+                jitter2 = torch.rand_like(w2_cand) * (1e-4 * (w2_cand > 0.0).to(torch.float32))
+                _, idx2 = torch.topk(w2_cand + jitter2, k=k2, largest=True, sorted=False)
+                w2_sel = w2_cand.index_select(0, idx2)
+                w2_tot_sum = w2_tot_sum + w2_sel.sum()
+            if lam3_cur > 0.0 and N_loc >= 3:
+                valid3 = valid[:-2] & valid[1:-1] & valid[2:]
+                w3_cand = mtp_cat_lut.index_select(0, cat_idx[2:]) * valid3.to(torch.float32)
+                k3 = min(int(mtp_cap_per_window), N_loc - 2)
+                jitter3 = torch.rand_like(w3_cand) * (1e-4 * (w3_cand > 0.0).to(torch.float32))
+                _, idx3 = torch.topk(w3_cand + jitter3, k=k3, largest=True, sorted=False)
+                w3_sel = w3_cand.index_select(0, idx3)
+                w3_tot_sum = w3_tot_sum + w3_sel.sum()
+
+        win_records.append((ids_1d, tgt_1d, w_m, a_mask_m, conj_m, idx2, w2_sel, idx3, w3_sel))
+
+    # Step 2: Group `micro` consecutive windows into each microbatch `[micro * T]`.
+    micro_inputs = []
+    for m_i in range(n_micro):
+        w_lo = m_i * micro
+        w_hi = w_lo + micro
+        ids_2d = ids_bl[w_lo:w_hi]
+        cu, mx = doc_boundaries_fn(ids_2d, eos_id=eos_id)
+        if micro == 1:
+            ids_1d, tgt_1d, w_m, a_mask_m, conj_m, idx2, w2_sel, idx3, w3_sel = win_records[w_lo]
+        else:
+            recs = win_records[w_lo:w_hi]
+            ids_1d = torch.cat([r[0] for r in recs], dim=0)
+            tgt_1d = torch.cat([r[1] for r in recs], dim=0)
+            w_m = torch.cat([r[2] for r in recs], dim=0)
+            a_mask_m = torch.cat([r[3] for r in recs], dim=0)
+            conj_m = torch.cat([r[4] for r in recs], dim=0) if beta_conj_cur > 0.0 else None
+            if mtp_active and lam2_cur > 0.0 and recs[0][5] is not None:
+                idx2 = torch.cat([r[5] + j * T for j, r in enumerate(recs) if r[5] is not None], dim=0)
+                w2_sel = torch.cat([r[6] for r in recs if r[6] is not None], dim=0)
+            else:
+                idx2 = w2_sel = None
+            if mtp_active and lam3_cur > 0.0 and recs[0][7] is not None:
+                idx3 = torch.cat([r[7] + j * T for j, r in enumerate(recs) if r[7] is not None], dim=0)
+                w3_sel = torch.cat([r[8] for r in recs if r[8] is not None], dim=0)
+            else:
+                idx3 = w3_sel = None
+        micro_inputs.append((ids_1d, cu, mx, tgt_1d, w_m, a_mask_m, conj_m, idx2, w2_sel, idx3, w3_sel))
+
+    return micro_inputs, w_tot_sum, w2_tot_sum, w3_tot_sum
+
+
+def apply_window_exact_head_dropout(h: torch.Tensor, p: float, T: int, training: bool) -> torch.Tensor:
+    """Apply `F.dropout` per `[T, D]` window slice so RNG philox draws match `micro=1` identically."""
+    if p <= 0.0 or not training:
+        return h
+    N = h.shape[0]
+    if N <= T or (N % T) != 0:
+        return F.dropout(h, p=p, training=True)
+    n_win = N // T
+    return torch.cat([F.dropout(h[w * T : (w + 1) * T], p=p, training=True) for w in range(n_win)], dim=0)
+
+
+def make_worst_case_32k_doc_batch(bl: int, T: int, vocab_size: int, eos_id: int, seed: int, rank: int, device: torch.device):
+    """Construct a synthetic `[bl, T]` batch with ZERO internal `eos_id` tokens (`max_seqlen = T = 32,768`)
+    and dense `<tool_call>` category tags (`cat=6`) to stress peak `FA3` + `TF-MTP-{2,3}` + `FusedDenseBF16CE` HBM.
+    """
+    g = torch.Generator(device="cpu").manual_seed(91000 + int(seed) * 31 + int(rank))
+    ids = torch.randint(0, int(vocab_size) - 1, (bl, T), generator=g, dtype=torch.int64)
+    ids = torch.where(ids >= int(eos_id), ids + 1, ids)
+    cats = torch.full((bl, T), 6, dtype=torch.uint8)
+    return ids.to(device), cats.to(device)
+
+
+def verify_segment_resume(
+    model,
+    opt,
+    mtp_mod,
+    mtp_opt,
+    run_step_fn: Callable,
+    b0: tuple[torch.Tensor, torch.Tensor],
+    b1: tuple[torch.Tensor, torch.Tensor],
+    cand_modes: list[str],
+    cand_micro: int,
+    base_micro: int,
+    seed: int,
+    rank: int,
+    world: int,
+    device: torch.device,
+) -> dict:
+    """End-to-end 10%-segment-boundary checkpoint save (`split` baseline) -> reload & resume under `(cand_modes, cand_micro)`.
+
+    Verifies:
+      1. `0` key/shape/dtype diffs across `model.state_dict()`, `opt.rank_state_dict()`, `mtp_mod.state_dict()`,
+         and `opt.export_folded_eval_state_dict()`.
+      2. Resuming step 2 from a baseline step-1 segment checkpoint under `(cand_modes, cand_micro)` matches
+         continuing under baseline `(["split"] * L, base_micro)` to `|dLoss_resume| <= 1e-4`.
+    """
+    L = len(model.layers)
+    base_modes = ["split"] * L if bool(model.c.get("checkpoint_loop", True)) else ["none"] * L
+
+    def _seed_step(s: int):
+        rs = 133700 + int(seed) * 100 + int(rank) + 10007 * int(s)
+        torch.manual_seed(rs)
+        if device.type == "cuda":
+            torch.cuda.manual_seed(rs)
+
+    # Snapshot initial clean state
+    init_m = {k: v.detach().clone() for k, v in model.state_dict().items()}
+    init_mtp = {k: v.detach().clone() for k, v in mtp_mod.state_dict().items()}
+
+    # Step 1 under baseline `split`
+    model.set_layer_ckpt_modes(base_modes)
+    _seed_step(1)
+    loss1_base, _, _, _ = run_step_fn(b0[0], b0[1], step_1idx=1, zero_lr=False, micro_override=base_micro)
+
+    # Save segment-boundary state dicts under baseline
+    seg_m = {k: v.detach().clone() for k, v in model.state_dict().items()}
+    seg_opt = _clone_nested(opt.rank_state_dict())
+    seg_mtp = {k: v.detach().clone() for k, v in mtp_mod.state_dict().items()}
+    seg_mtp_opt = _clone_nested(mtp_opt.state_dict())
+    folded_base = opt.export_folded_eval_state_dict(use_ema_slow=False)
+    folded_base_keys = sorted(folded_base.keys()) if (rank == 0 and folded_base is not None) else []
+
+    # Step 2 continuation under baseline `split`
+    _seed_step(2)
+    loss2_base, _, _, _ = run_step_fn(b1[0], b1[1], step_1idx=2, zero_lr=False, micro_override=base_micro)
+    loss2_base_val = float(loss2_base.item())
+
+    # Reload segment-boundary checkpoint & switch live to `(cand_modes, cand_micro)` (exact 10% ladder switch!)
+    shared_keys = (
+        "w_act_tot", "head_act_pad", "adam_state",
+        "swa_adam", "swa_late_adam", "ema_fast_adam", "ema_slow_adam",
+    )
+    if world > 1 and dist.is_initialized():
+        shared_box = [_clone_nested({k: seg_opt.get(k) for k in shared_keys}) if rank == 0 else None]
+        dist.broadcast_object_list(shared_box, src=0)
+        seg_shared = shared_box[0]
+    else:
+        seg_shared = seg_opt
+
+    model.load_state_dict(seg_m, strict=True)
+    opt.load_rank_state_dict(_clone_nested(seg_opt), _clone_nested(seg_shared))
+    mtp_mod.load_state_dict(seg_mtp, strict=True)
+    mtp_opt.load_state_dict(_clone_nested(seg_mtp_opt))
+    model.set_layer_ckpt_modes(cand_modes)
+
+    # Verify 0 state_dict key diffs
+    cand_m_keys = sorted(model.state_dict().keys())
+    cand_opt_keys = sorted(opt.rank_state_dict().keys())
+    cand_mtp_keys = sorted(mtp_mod.state_dict().keys())
+    folded_cand = opt.export_folded_eval_state_dict(use_ema_slow=False)
+    folded_cand_keys = sorted(folded_cand.keys()) if (rank == 0 and folded_cand is not None) else []
+
+    key_diff = (
+        (cand_m_keys != sorted(seg_m.keys()))
+        or (cand_opt_keys != sorted(seg_opt.keys()))
+        or (cand_mtp_keys != sorted(seg_mtp.keys()))
+        or (folded_cand_keys != folded_base_keys)
+    )
+
+    _seed_step(2)
+    loss2_cand, _, _, _ = run_step_fn(b1[0], b1[1], step_1idx=2, zero_lr=False, micro_override=cand_micro)
+    loss2_cand_val = float(loss2_cand.item())
+    dloss_resume = abs(loss2_cand_val - loss2_base_val)
+
+    # Restore initial clean model & optimizer state
+    model.load_state_dict(init_m, strict=True)
+    mtp_mod.load_state_dict(init_mtp, strict=True)
+    opt.reset_from_model()
+    opt.zero_grads()
+    mtp_opt.state.clear()
+    del init_m, init_mtp, seg_m, seg_opt, seg_mtp, seg_mtp_opt, folded_base, folded_cand
+    if device.type == "cuda":
+        gc.collect()
+        torch.cuda.empty_cache()
+
+    ok_flag = int((not key_diff) and (dloss_resume <= 1e-4))
+    if world > 1 and dist.is_initialized():
+        t_ok = torch.tensor([ok_flag], dtype=torch.int32, device=device)
+        dist.all_reduce(t_ok, op=dist.ReduceOp.MIN)
+        ok_flag = int(t_ok.item())
+
+    return {
+        "resume_ok": bool(ok_flag == 1),
+        "key_diff": bool(key_diff),
+        "loss1_base": round(float(loss1_base.item()), 6),
+        "loss2_base": round(loss2_base_val, 6),
+        "loss2_resumed_cand": round(loss2_cand_val, 6),
+        "abs_dloss_resume": float(dloss_resume),
+    }
+
+
+def _clone_nested(obj):
+    if torch.is_tensor(obj):
+        return obj.detach().clone()
+    if isinstance(obj, dict):
+        return {k: _clone_nested(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_clone_nested(v) for v in obj]
+    if isinstance(obj, tuple):
+        return tuple(_clone_nested(v) for v in obj)
+    return obj

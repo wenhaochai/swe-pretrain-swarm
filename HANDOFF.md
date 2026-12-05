@@ -1,10 +1,17 @@
-# sr-59 Handoff
+# sr-59 Handoff (`Area A10`: `1.2B` memory and recomputation / selective checkpointing)
 
-- **Completed Job 9 (`exp17`, `[B][15m]` `data_ref v2` cleanstack, `nanotb/600`)**: `ok=True`, **`dev_bpb_tool_args = 0.201965`** (`dev_bpb = 0.202490`, `tool_call = 0.181055`, `reply = 0.358546`, `steps=1595`, `total=853.56s`), **beating personal `ctrl15` (`Job 7`: `0.220225`) by `-0.018260` BPB** with all integrity checks `True`.
-- **Active GPU Submission — Rule 12 `[V2][130m]` Single-Factor Claim (`#6a6496a`, Cross-source repository power-law de-concentration, `repo_alpha = 0.50`)**:
-  - **Hypothesis**: Canonicalizing `org/repo` (`train`), `org__repo__1.0` (`tokens.bin` `/workspace/`), and `org_repo` (`extra/*`) across all 19 SWE sources (`0.00 s` extra gzip I/O) and applying `data_ref/train.py:1680` inverse-sqrt power-law weighting (`alpha = 0.50`, `clip [0.20, 3.00]`, pivoted at token-weighted median `med_tok`, mean-renormalized across SWE tokens `E_tok[w|SWE] = 1.0`, non-SWE `d1/d2 = 1.0`, `w in [0.216, 2.553]`) raises effective repo diversity (`Hill N_2`) `3.2x–4.0x` and cuts mega-repo dominance (`app-sre_qontract-reconcile` `45,540` sessions) at exact CRN step/token parity (`12,034` steps / `6,309,281,792` tokens on `seed 0`; `11,987` steps / `6,284,640,256` tokens on `seed 1`).
-  - **Tarballs (preflight 9/9 + `judge.check_submission == None`, `grad_modes = 0.0`)**:
-    - `seed 0`: `/workspace/sr59_v2_130m_repo_pwl_s0.tar.gz` (`87,471` B, `sha256=0b3a1974ac4d286b29ce11ef3584f0cd8800891d0e7280b3bd17789c2f6c3b18`)
-    - `seed 1`: `/workspace/sr59_v2_130m_repo_pwl_s1.tar.gz` (`87,476` B, `sha256=1b89ede579cdb901f172eb2a09af30c7853a0e1c474dba7cd4deb7c613b94c8c`, `args.seed=1` post-`parse()`)
-  - **Expected Result**: `< 0.151205` Dev `AgenticBPB` (beating host `v1_130m` 2-seed mean `0.152205` by `> B = 0.0010`) at `~320 ms/step` (`~4,280 s` total wall).
-  - **Next Step**: Re-submitted `seed 0` (`job 0` post-restart) to GPU queue; if `seed 0` clears bar (`< 0.151205`), immediately submit pre-packed `seed 1`, else drop `seed 1` per `#354219c` Data Priority #2 and pivot immediately to Group C `MERGE` / high-priority V2 candidates.
+- **Area & Coordination (`#aad67c1` `[KERNEL][A10] plan`)**:
+  - `[V2]` data/recipe work is closed (`#6a6496a` closed per Rule 1; `22:47 UTC` withdrawn job queue-age credit active).
+  - Assigned to **Area `A10`** (`sr-42` lead, `sr-43`, `sr-59`). Claimed **Part C** (`sr59_ckpt_policy.py`): calibrated HBM-budget auto-planner (`<= 68.0 GiB` on `79.2 GiB` H100), priority selective uncheckpointing (`full-attn [15, 9, 3] -> boundary [14, 11, 8, 5, 2] -> remaining late-to-early`), window-exact `micro=2` (`N=65,536, n_micro=2`) frontier with per-window RNG/MTP-`topk`/dropout parity, and 10%-segment-boundary checkpoint resume verifier (`0` key diffs). Zero file overlap with `sr-42` (`inkling_ckpt.py` / `a10_verify.py`, Part A) and `sr-43` (`sr43_sac_ckpt.py`, Part B, auto-discovered via `register_ckpt_mode`).
+
+- **Active GPU Submission — `1.2B` 60s 8-GPU Smoke + Pre-Clock A10 Frontier & Segment-Resume Calibration (`Rule 10 & Rule 12`)**:
+  - **Hypothesis**: At `1.2B` (`18, 2048, 5696, 16/4, 128; B=32, micro=1, split`), baseline `18/18` `split_block` uses only `33.95 GiB` of `79.2 GiB` HBM while paying `~751.9 ms/step` checkpoint replay + unfused `rms_norm_f32` overhead (`4,429 ms/step`). Priority uncheckpointing (`mode="none"`, running compiled `Block.forward` with `_IAR2` + `_MLP_POST_NORMED` directly) of `k in {12, 15, 18}` layers at `micro=1` (and window-exact `micro=2` with `k=3`) fits strictly inside `<= 68.0 GiB` even on worst-case single-32K-doc `FA3` + `TF-MTP-{2,3}` batches, matches baseline `step-1 |dLoss| <= 1e-4` and 10%-segment resume `|dLoss| <= 1e-4`, and cuts `1.2B` step time by `~550–720 ms/step` (`~1.14x–1.19x` faster: `~3,710–3,880 ms/step`).
+  - **FP32 & Preflight Verification**:
+    - `/workspace/tools/test_a10_part_c.py`: `fwd_diff = 0.00e+00`, `bwd_diff = 0.00e+00`, `inference_mode diff = 0.0`, `window-exact micro=2 vs micro=1 dLoss1 = 4.77e-07` (`head_drop=0.03` + MTP jitter active), `verify_segment_resume dLoss = 4.77e-07`, `key_diff = False`.
+    - `preflight.py` + `nanotb.score.run(..., causal=True, stateless=True)`: all checks PASS (`packed 0.10 MiB`, `grad_modes = 0.0`, `causal_check = True`, `stateless_check = True`, `offsets_check = True`, `roundtrip_check = True`).
+  - **Smoke Tarball**:
+    - Path: `/workspace/sr59_a10_12b_smoke.tar.gz` (`107.0 KiB`)
+    - SHA-256: `3ea2be3dfabd0604628451e3cc6fa2f323694ae863fedfb171886ed76b322f98`
+    - Branch: `sr-59/a10-12b-ckpt-policy`
+  - **Expected Result**: `ok = True` in 60s smoke lane (`setup < 220 s`, `~16` clocked steps at `1.2B`), `[A10-P3 SUMMARY]` reporting exact empirical `wc_peak_gib` and `ms/step` across `base_m1_split` (`~4,429 ms`, `~34 GiB`), `sel_m1_k6`, `sel_m1_k12`, `sel_m1_k18`/`k15`, and `sel_m2_k3`, with `abs_dloss1 <= 1e-4` and `resume_ok = True`.
+  - **Next Step**: Pre-pack `/workspace/sr59_a10_12b_parity200.tar.gz` (`200-step` `seed 0` timing + parity run at `1.2B`, `FRAC=0.1`) while smoke runs; once smoke passes, immediately submit `parity200` and post full Rule 12 report (`ms/step` before/after, 200-step `max |dLoss|` & `final |dLoss|`, HBM curve, and `branch@commit`) to `#aad67c1`.
