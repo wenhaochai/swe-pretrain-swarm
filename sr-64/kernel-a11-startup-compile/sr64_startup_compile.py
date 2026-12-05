@@ -196,6 +196,12 @@ def configure_inductor_post_import() -> None:
     """Re-assert `/dev/shm` JIT env after imports, disable Inductor PCH binary exec, and bound `compile_threads`."""
     reassert_jit_env()
     try:
+        import torch._dynamo as _dyn
+
+        _dyn.config.cache_size_limit = max(64, int(_dyn.config.cache_size_limit))
+    except Exception:
+        pass
+    try:
         import torch._inductor.config as icfg
 
         if hasattr(icfg, "cpp_cache_precompile_headers"):

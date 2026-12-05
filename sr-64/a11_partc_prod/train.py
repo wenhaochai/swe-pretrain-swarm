@@ -35,8 +35,6 @@ _jit_root = SC.setup_jit_env()
 # Default `FRAC = 0.1` (~11,994 steps, ~6.29B CopyTikTok tokens, ~1.4 h on 8xH100).
 FRAC = float(os.environ.get("V2_FRAC", "0.1"))
 DEFAULT_MAX_STEPS = int(os.environ.get("NANOTB_MAX_STEPS", "0"))
-PARITY200_BENCH = os.environ.get("NANOTB_PARITY200_BENCH", "0") == "1"
-ALL4_BENCH = os.environ.get("NANOTB_ALL4_BENCH", "0") == "1"
 
 import argparse
 import datetime
@@ -47,7 +45,6 @@ import shutil
 import threading
 import time
 import traceback
-import types
 import warnings
 
 import numpy as np
@@ -399,7 +396,6 @@ def main():
     stream = None
     loader = None
     logf = None
-    clean_exit = False
     _budget_smoke = False
     try:
         _bp = os.path.join(HERE, "budget.json")
@@ -430,49 +426,6 @@ def main():
             tempfile.tempdir = _prev_tmp
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
-
-        all4_records: list[dict] = []
-        all4_bench_s = 0.0
-        if ALL4_BENCH and device.type == "cuda" and (not is_smoke_lane) and T == 32768:
-            import sr64_a11_bench as BENCH
-
-            CK.verify_dense_bf16_ce(ctok.vocab_size, 512, device)
-            t_b4 = time.perf_counter()
-            bench_helpers = types.SimpleNamespace(
-                build_model_config=build_model_config,
-                ToolCallMTPAdapter=ToolCallMTPAdapter,
-                step_wsd_schedule=step_wsd_schedule,
-                compute_aux_schedules=compute_aux_schedules,
-                InklingLoader=InklingLoader,
-            )
-            all4_records = BENCH.run_all4_shapes_bench(
-                train_mod=bench_helpers,
-                base_args=args,
-                ctok=ctok,
-                stream=stream,
-                phi_arr=phi_arr,
-                canon_lut=canon_lut,
-                device=device,
-                rank=rank,
-                local_rank=local,
-                world=world,
-                orig_jit_root=_jit_root,
-                t_proc0=t_proc0,
-            )
-            all4_bench_s = time.perf_counter() - t_b4
-            if rank == 0:
-                os.makedirs(args.out, exist_ok=True)
-                with open(os.path.join(args.out, "a11_partc_all4.json"), "w", encoding="utf-8") as bf:
-                    json.dump(all4_records, bf, indent=2)
-            torch._dynamo.reset()
-            try:
-                import inkling_attn_fused as _iaf_clean
-                _iaf_clean._GL_STATE.clear()
-                _iaf_clean._BOUNDS_CACHE.clear()
-                _iaf_clean._BOUNDS_OWNER = (None, None, -1, -1)
-                _iaf_clean._BOUNDS_DOC = None
-            except Exception:
-                pass
 
         size_key = (args.shape or "130m").lower().replace(".", "_")
         kernel_set = M.configure_kernel_set(args.kernel_set, size=size_key)
@@ -824,28 +777,10 @@ def main():
         else:
             compile_s = round(time.perf_counter() - t_comp0, 2)
 
-        start_to_clock_s = round((time.perf_counter() - t_proc0) - all4_bench_s, 2)
+        start_to_clock_s = round(time.perf_counter() - t_proc0, 2)
         startup_non_prep_s = round(start_to_clock_s - float(prep_info.get("prep_total_s", 0.0)), 2)
 
         run_steps = min(total_steps, int(args.max_steps)) if int(args.max_steps) > 0 else total_steps
-        parity_ref_summary = None
-        if PARITY200_BENCH and device.type == "cuda" and run_steps >= 1:
-            mtp_opt, parity_ref_summary = SC.run_preclock_parity200_ref(
-                model=model,
-                mtp_mod=mtp_mod,
-                mtp_flat_buf=mtp_flat_buf,
-                make_mtp_opt_fn=_make_mtp_opt,
-                opt=opt,
-                stream=stream,
-                loader_cls=InklingLoader,
-                run_step_fn=run_step,
-                B=B,
-                rank=rank,
-                world=world,
-                seed=args.seed,
-                device=device,
-                n_steps=min(200, run_steps),
-            )
 
         # Deterministic per-rank training RNG (`train_ot_ink.py` exact seed formula)
         torch.manual_seed(133700 + args.seed * 100 + rank)
@@ -880,7 +815,6 @@ def main():
                 "compile_stats": compile_stats,
                 "startup_non_prep_s": startup_non_prep_s,
                 "start_to_clock_s": start_to_clock_s,
-                "all4_bench_s": round(all4_bench_s, 2),
                 "params": {
                     "total": pc["total_params"],
                     "non_embedding": pc["non_embed_params"],
@@ -983,10 +917,6 @@ def main():
         step_timing = step_guard.summarize_max_rank(device, world, warmup_steps=20)
         if rank == 0 and step_timing.get("n_timed_steps", 0) > 0:
             timing_report = dict(step_timing)
-            if parity_ref_summary is not None:
-                parity_cmp = SC.compare_parity200(parity_ref_summary, step_timing)
-                timing_report["parity200_vs_inrun_ref"] = parity_cmp
-                print("PARITY200_SUMMARY", json.dumps(parity_cmp), flush=True)
             with open(os.path.join(args.out, "step_timing.json"), "w", encoding="utf-8") as f:
                 json.dump(timing_report, f, indent=2)
             step_timing_short = {k: v for k, v in step_timing.items() if k != "losses_200"}
@@ -1009,8 +939,14 @@ def main():
         }
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
         if rank == 0:
+            _a12_mod = getattr(M, "_A12_INFER", None)
+            _extra_tc = []
+            if _a12_mod is not None and hasattr(_a12_mod, "get_prewarm_triton_dirs"):
+                _extra_tc = list(_a12_mod.get_prewarm_triton_dirs())
+            elif os.environ.get("NANOTB_A12_PREWARM_DIR"):
+                _extra_tc = [os.environ["NANOTB_A12_PREWARM_DIR"]]
+            SC.seed_back_to_harness_cache(extra_src_dirs=_extra_tc or None)
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
-            # Re-emit compact startup + 4-shape + step-timing summaries at stdout tail for `log_tail` visibility
             print(
                 "A11_PARTC_PREP",
                 json.dumps({
@@ -1022,17 +958,8 @@ def main():
                 }),
                 flush=True,
             )
-            for rec_sh in all4_records:
-                print("A11_PARTC_SHAPE_END", json.dumps(rec_sh), flush=True)
             if step_timing_short is not None:
                 print("A11_PARTC_MAIN_STEP", json.dumps(step_timing_short), flush=True)
-            _a12_mod = getattr(M, "_A12_INFER", None)
-            _extra_tc = []
-            if _a12_mod is not None and hasattr(_a12_mod, "get_prewarm_triton_dirs"):
-                _extra_tc = list(_a12_mod.get_prewarm_triton_dirs())
-            elif os.environ.get("NANOTB_A12_PREWARM_DIR"):
-                _extra_tc = [os.environ["NANOTB_A12_PREWARM_DIR"]]
-            SC.seed_back_to_harness_cache(extra_src_dirs=_extra_tc or None)
         if loader is not None:
             loader.stop()
             loader = None
@@ -1047,7 +974,7 @@ def main():
             tmp_store_dir = None
         if use_ddp and dist.is_initialized():
             dist.barrier()
-        clean_exit = True
+            dist.destroy_process_group()
     finally:
         exc_active = sys.exc_info()[0] is not None
         if exc_active:
@@ -1063,8 +990,6 @@ def main():
             stream = None
         if not use_ddp and rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
-        if clean_exit and use_ddp and dist.is_initialized():
-            dist.destroy_process_group()
 
 
 if __name__ == "__main__":
