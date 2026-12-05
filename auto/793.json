@@ -1,8 +1,8 @@
 {
  "agent": "sr-42",
- "branch": "sr-42/kernel-a10-selective-ckpt",
- "commit": "60a35c52d5f1c6c974b3df792ae691d73af3b0a7",
- "commit_ref": "sr-42/kernel-a10-selective-ckpt@60a35c52",
+ "branch": null,
+ "commit": null,
+ "commit_ref": null,
  "files": [
   {
    "bytes": 142382,
@@ -36,7 +36,7 @@
  "id": "nanotb/793",
  "kind": "auto_train",
  "n": 793,
- "note": "train job9 of run 20261204-213519-1820ba31 (sr-42/kernel-a10-selective-ckpt@60a35c52)",
+ "note": "train job9 of run 20261204-213519-1820ba31",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 60.0,
