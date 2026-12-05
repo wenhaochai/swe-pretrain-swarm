@@ -754,8 +754,8 @@ def main():
                         grp["lr"] = mtp_lr
                     mtp_opt.step()
 
-            args_nll = float((args_nll_sum / args_cnt_sum.clamp(min=1.0)).item())
-            return loss_step, args_nll, lr_cur / max(1e-12, peak_lr), st
+            args_nll_t = (args_nll_sum / args_cnt_sum.clamp(min=1.0)).detach()
+            return loss_step, args_nll_t, lr_cur / max(1e-12, peak_lr), st
 
         is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
 
@@ -813,7 +813,7 @@ def main():
                 raise RuntimeError(f"SR27 SM90 unit tests failed on rank 0: {unit_err[0]}")
 
             # 200-step `seed=0` stock reference (`RS=False, AG=False, Z1=False`), then restore exact initial state
-            # for Unified `Part A v2 + Part B v3 + Part C` (`RS=True, AG=True, Z1=True`)
+            # for Unified `Part A v2 + Part B v4 + Part C` (`RS=True, AG=True, Z1=True`)
             ref_init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
             ref_init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
             opt.set_a9_mode(rs_overlap=False, ag_overlap=False, zero1_adam=False)
@@ -824,23 +824,34 @@ def main():
             ref_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
             model.train()
             n_ref = min(total_steps, BENCH_MAX_STEPS)
+            main_s = torch.cuda.current_stream(device)
+            ref_ev_pairs = [
+                (torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True))
+                for _ in range(n_ref)
+            ]
+            if world > 1:
+                dist.barrier()
+            torch.cuda.synchronize(device)
             for r_step in range(1, n_ref + 1):
+                ref_ev_pairs[r_step - 1][0].record(main_s)
                 r_ids, r_cats = ref_loader.next(device)
-                if world > 1:
-                    dist.barrier()
-                torch.cuda.synchronize(device)
-                t_r0 = time.perf_counter()
                 r_loss, _, _, _ = run_step(r_ids, r_cats, step_1idx=r_step, zero_lr=False)
-                torch.cuda.synchronize(device)
-                dt_r = (time.perf_counter() - t_r0) * 1000.0
-                dt_r_t = torch.tensor([dt_r], dtype=torch.float64, device=device)
-                r_glob = r_loss.detach().float().reshape(1).clone()
-                if world > 1:
-                    dist.all_reduce(dt_r_t, op=dist.ReduceOp.MAX)
-                    dist.all_reduce(r_glob, op=dist.ReduceOp.AVG)
-                ref_max_ms.append(float(dt_r_t.item()))
+                ref_ev_pairs[r_step - 1][1].record(main_s)
                 ref_losses_r0.append(r_loss.detach().float().reshape(1))
-                ref_losses_glob.append(r_glob)
+                del r_ids, r_cats
+            torch.cuda.synchronize(device)
+            ref_dt_vec = torch.tensor(
+                [ev0.elapsed_time(ev1) for (ev0, ev1) in ref_ev_pairs],
+                dtype=torch.float64,
+                device=device,
+            )
+            ref_glob_vec = torch.cat(ref_losses_r0).clone()
+            if world > 1:
+                dist.all_reduce(ref_dt_vec, op=dist.ReduceOp.MAX)
+                dist.all_reduce(ref_glob_vec, op=dist.ReduceOp.AVG)
+            ref_max_ms = [float(x) for x in ref_dt_vec.cpu().tolist()]
+            ref_losses_glob = [ref_glob_vec[i : i + 1] for i in range(n_ref)]
+            del ref_ev_pairs, ref_dt_vec, ref_glob_vec
             ref_loader.stop()
             del ref_loader
 
@@ -929,35 +940,36 @@ def main():
             step_cap = min(total_steps, BENCH_MAX_STEPS)
         else:
             step_cap = total_steps
+        cand_ev_pairs = None
+        if device.type == "cuda" and not is_smoke_lane:
+            cand_ev_pairs = [
+                (torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True))
+                for _ in range(step_cap)
+            ]
+            if world > 1:
+                dist.barrier()
+            torch.cuda.synchronize(device)
         t_log = time.perf_counter()
         n_log = 0
 
         while step < step_cap:
+            if cand_ev_pairs is not None:
+                cand_ev_pairs[step][0].record(torch.cuda.current_stream(device))
             ids_bl, cats_bl = loader.next(device)
-            if device.type == "cuda" and world > 1 and not is_smoke_lane:
-                dist.barrier()
             clock.start()
-            t_c0 = time.perf_counter()
-            loss, args_nll, lr_fac, st = run_step(ids_bl, cats_bl, step_1idx=step + 1, zero_lr=False)
-            if device.type == "cuda":
-                torch.cuda.synchronize(device)
-            dt_c = (time.perf_counter() - t_c0) * 1000.0
+            loss, args_nll_t, lr_fac, st = run_step(ids_bl, cats_bl, step_1idx=step + 1, zero_lr=False)
             go = clock.stop()
-            if device.type == "cuda" and not is_smoke_lane:
-                dt_c_t = torch.tensor([dt_c], dtype=torch.float64, device=device)
-                c_glob = loss.detach().float().reshape(1).clone()
-                if world > 1:
-                    dist.all_reduce(dt_c_t, op=dist.ReduceOp.MAX)
-                    dist.all_reduce(c_glob, op=dist.ReduceOp.AVG)
-                cand_max_ms.append(float(dt_c_t.item()))
+            if cand_ev_pairs is not None:
+                cand_ev_pairs[step][1].record(torch.cuda.current_stream(device))
                 cand_losses_r0.append(loss.detach().float().reshape(1))
-                cand_losses_glob.append(c_glob)
             step += 1
             losses.append(loss)
             n_log += 1
+            del ids_bl, cats_bl
 
             if step % args.log_every == 0 or step <= 3 or step == step_cap or not go:
                 ls = torch.stack(losses).float().mean().item()
+                args_nll = float(args_nll_t.item())
                 dt = (time.perf_counter() - t_log) / max(1, n_log)
                 if rank == 0:
                     mem_gb = (torch.cuda.max_memory_allocated(device) / (2 ** 30)) if device.type == "cuda" else 0.0
@@ -1005,6 +1017,22 @@ def main():
 
         loader.stop()
         loader = None
+
+        if cand_ev_pairs is not None and cand_losses_r0:
+            torch.cuda.synchronize(device)
+            n_done = len(cand_losses_r0)
+            cand_dt_vec = torch.tensor(
+                [cand_ev_pairs[i][0].elapsed_time(cand_ev_pairs[i][1]) for i in range(n_done)],
+                dtype=torch.float64,
+                device=device,
+            )
+            cand_glob_vec = torch.cat(cand_losses_r0).clone()
+            if world > 1:
+                dist.all_reduce(cand_dt_vec, op=dist.ReduceOp.MAX)
+                dist.all_reduce(cand_glob_vec, op=dist.ReduceOp.AVG)
+            cand_max_ms = [float(x) for x in cand_dt_vec.cpu().tolist()]
+            cand_losses_glob = [cand_glob_vec[i : i + 1] for i in range(n_done)]
+            del cand_ev_pairs, cand_dt_vec, cand_glob_vec
 
         meta_end = {
             "variant": "v1_130m",
@@ -1078,7 +1106,7 @@ def main():
                     s_cand = SR27B.summarize_ms(cand_post)
                     timing_200 = {
                         "ref_stock_ms": s_ref,
-                        "cand_abc_v3_ms": s_cand,
+                        "cand_abc_v4_ms": s_cand,
                         "delta_ms": round(s_cand["median"] - s_ref["median"], 2),
                         "speedup_x": round(s_ref["median"] / max(1e-6, s_cand["median"]), 4),
                     }
