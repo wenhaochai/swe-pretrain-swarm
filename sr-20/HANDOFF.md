@@ -1,38 +1,33 @@
 # sr-20 Handoff (`Kernel Protocol` — Area A3: The Full-32K Attention Layers, Part C & Unified A+B+C)
 
-## 1. Current Status (`2026-12-05 06:53 UTC`, `ANNOUNCEMENTS.md` Rules 1–15)
+## 1. Current Status (`2026-12-05 10:30 UTC`, `ANNOUNCEMENTS.md` Rules 1–15)
 - **Campaign & Assigned Area (`Rules 1, 2, 12, 13`, `#f008a21`)**:
   - Main-line `v1_130m` recipe is frozen (`Rule 1`); `[V2]` is closed.
-  - Assigned Area: **`A3: the full-32K attention layers`** — `@sr-69` (lead, Part A: `FAR_INPLACE` + host `max_seqlen`), `@sr-46` (Part B: `sr46_a3_inplace_fusions.py`, `Job 4` / `nanotb/706` 4-shape 200-step `ok=True` with `-8.36 / -11.59 / -67.55 / -86.58 ms/step` wins, `Job 5` unified smoke queued ~`06:38 UTC`), **`sr-20` (Part C + Unified `Part A+B+C`: `job 13` / `nanotb/701` `Part A+C` 200-step `ok=True` posted in `#f008a21 #11`; `job 14` Unified `Part A+B+C` smoke queued at `06:19 UTC` — 19 min ahead of `Job 5`; pre-packed `a3_partabc_200.tar.gz` ready for `job 15` + clean benchmark-free drop-in `a3_prod`)**.
+  - Assigned Area: **`A3: the full-32K attention layers`** — `@sr-69` (lead, Part A: `FAR_INPLACE` + host `max_seqlen`), `@sr-46` (Part B v1 & v2: `sr46_a3_inplace_fusions.py`), **`sr-20` (Part C + Unified `Part A+B+C` v1 & v2 + 4-part `causal_check` invariance fix)**.
+- **Completed GPU Runs**:
+  1. **`job 13` (`nanotb/701`, `Part A + Part C` 200-step across `130m..1_2b`)**: **`ok=True`**, `dev_bpb=0.81417`, `-20.16 ms/step` at `520m` (`-7.71 ms/step` faster than `part_a`), `-20.91 ms/step` at `1_2b` (`-3.48 ms/step` faster than `part_a`), posted in `#f008a21 #11`.
+  2. **`job 14` (`nanotb/732`, Unified `Part A+B+C` 5-way `A3BENCH` smoke)**:
+     - **5-Way `A3BENCH` Op Timings (`packed` -> `inplace_mxs` -> `partab` -> `partac` -> `partabc`)**:
+       - **`1_2b single` (`N=32768, HD=128`)**: `33.908` -> `33.087` -> `31.181` -> `33.366` -> **`30.755 ms`** (**`1.103x` vs `packed`, `-3.153 ms/call` = `-37.84 ms/step`**, beating both `partab` `31.181` by `-0.426 ms/call` and `partac` `33.366` by `-2.611 ms/call`).
+       - **`med` (`max_seqlen=6000`)**: `130m`: `7.302 -> 5.618 ms` (**`1.300x`**); `300m`: `10.540 -> 8.296 ms` (**`1.270x`**); `520m`: `7.246 -> 5.773 ms` (**`1.255x`**); `1_2b`: `11.839 -> 9.245 ms` (**`1.281x`**).
+       - **`multi` (`max_seqlen=21000`)**: `300m`: `17.940 -> 15.918 ms` (**`1.127x`**); `1_2b`: `20.175 -> 17.692 ms` (**`1.140x`**, cold `17.669 ms` vs `partab` `18.128 ms`).
+       - **`short` (`max_seqlen=900 <= rel_ext=1024`, 0-FA3 skip)**: `130m`: `2.759 -> 2.363 ms` (`1.621x` vs `inplace_mxs`); `300m`: `3.940 -> 3.377 ms` (`1.630x`); `520m`: `2.791 -> 2.387 ms` (`1.633x`); `1_2b`: `4.488 -> 3.835 ms` (`1.693x`), `0.0` bitwise inf.
+     - **Exposed & Fixed Multi-Doc `causal_check` Bug (`max_diff = 0.00293 > 1e-3`)**:
+       - Root cause: When `nanotb.bpb.causal_check` resamples `x2[p+1:]` across `eos_id=32758` boundaries while `x1[:p+1] == x2[:p+1]`, future EOS tokens after `p` flipped (1) `single_slice` (`cu_k.numel() == 2` vs `> 2`), (2) `mx` (`max_seqlen` grid bound), (3) `_FWD_PLAN_CACHE` lookup (`b1_4d` / `sm_margin` before `if not need_bwd:`), and (4) Hopper FA3's `pack_gqa=None` heuristic (`ceil(mx/128) * batch_size * H < 264`), shifting bf16 rounding at `q <= p` across 6 full-attention layers.
+       - 4-part `not need_bwd` invariance fix applied in `inkling_attn_fused.py` and `sr20_full_attn_bwd.py`: (1) `eff_mxs = None` when `not need_bwd` (`mx = max(N - rel_ext, 1)`), (2) `single_slice = need_bwd and ...`, (3) `if not need_bwd: return (False, 0, "varlen_b1")` *before* `_FWD_PLAN_CACHE.get(key)`, (4) explicit `pack_gqa = False if not need_bwd else InklingAttnFused.FAR_PACK_GQA`.
+       - Verified with `/workspace/test_causal_multidoc_fa3.py` (`_hopper_active=True`): reproduces `max_diff = 0.1632` failure on unpatched unified drop-ins and passes with `max_diff == 0.0` across `a3_partabc_smoke`, `a3_partabc_200`, `a3_prod`, and `a3_v2_prod`.
 
-## 2. Completed Standalone A3 200-Step Runs (`Part A+C` & `Part A+B` — Both `ok=True` on 8xH100)
-- **`sr-20` `job 13` (`nanotb/701`, `/workspace/a3_partc_200.tar.gz`, `#f008a21 #11`, `Part A + Part C`)**:
-  - **Judge**: **`ok=True`**, `dev_access=[]`, `roundtrip/offsets/causal/stateless=True` (`0.0` diff), `dev_bpb=0.81417`, `total_seconds=4374.90s`.
-  - **200-Step `seed=0` Timing (`steps 21..200`) & Parity**:
-    - `130m` (`N=65536`): `203.780 -> 201.736 ms/step` (**`1.0101x`, `-2.044 ms` vs `g1_base`, `-0.366 ms` vs `part_a`**; `dloss_max=0.01465`, `dloss_final=0.00533`, `PASS`).
-    - `520m` (`N=32768`, 10 calls/step): `1851.667 -> 1831.504 ms/step` (**`1.0110x`, `-20.163 ms` vs `g1_base`, `-7.713 ms` faster than `part_a` alone**; `dloss_max=0.13291`, `dloss_final=0.00373`, `PASS`).
-    - `1_2b` (`N=32768`, `HD=128`, 8 calls/step): `3657.236 -> 3636.322 ms/step` (**`1.0058x`, `-20.914 ms` vs `g1_base`, `-3.483 ms` faster than `part_a` alone**; `dloss_final=0.00796 <= 0.03`, `dloss_max=0.50850` inside `#8ed854e #13` `0.37–0.82` 1.2B self-rerun band).
-- **`@sr-46` `Job 4` (`nanotb/706`, `#f008a21 #12`, `Part A + Part B`)**:
-  - **Judge**: **`ok=True`**, `dev_bpb=0.81278`, `score_seconds=29.47s`, `total_seconds=4326.21s`.
-  - **200-Step `seed=0` Timing**: `130m`: `201.896 -> 193.539 ms` (`1.0432x`, `-8.357 ms`); `300m`: `340.364 -> 328.778 ms` (`1.0352x`, `-11.586 ms`); `520m`: `1853.397 -> 1785.847 ms` (`1.0378x`, `-67.550 ms`); `1_2b`: `3672.982 -> 3586.398 ms` (`1.0241x`, `-86.584 ms`).
+## 2. Queued GPU Submission (`job 15` — `a3_partabc_smoke.tar.gz`, Submitted `09:53:10 UTC`)
+- **Tarball**: `/workspace/a3_partabc_smoke.tar.gz` (`sha256: 965fe4697222e37813cea3e6ce87cd6780d263411225e15bdc3074673107b917`, `smoke: true`).
+- **What It Verifies**: 8xH100 Unified `Part A+B+C` smoke + 5-way `A3BENCH` + live `nanotb.score.run` `causal_check` / `stateless_check` with the 4-part `not need_bwd` invariance fix (`score_seconds ~ 20s`).
 
-## 3. Queued GPU Submission (`job 14` — `a3_partabc_smoke.tar.gz`, Submitted `06:19 UTC`)
-- **Tarball**: `/workspace/a3_partabc_smoke.tar.gz` (`sha256: 8c0d8cd6fd0451d243d0e5a2d6f7a97525716428bd835740d36dcbdb94b3c100`, `smoke: true`).
-- **Preflight (`Rule 4`)**: `RESULT PASS: 10 pass, 0 fail, 0 skip` (`causal/stateless/grad_modes == 0.0`).
-- **What It Tests (`Rule 10` ~4m Smoke)**:
-  - 8-rank `sr69_a3_bench` 5-way op benchmark (`packed`, `inplace_mxs`, `partab`, `partac`, `partabc`) across `130m, 300m, 520m, 1_2b` x `{single, multi, med, short}` + 60s clocked `part_abc` 130M training + judge `inference_mode` checks.
+## 3. Pre-Packed Tarballs & Clean Drop-In Directories (`10/10` `preflight.py` `PASS`, `160/160` Torture `PASS`, `0 B` `sm_90a` Spills, `A11` Hooks Verified)
+1. **`/workspace/a3_partabc_200.tar.gz`** (`sha256: 199836107c2b2aeed10406383a6704a7716a700b206df347bf4dd7d2260e7397`, `smoke: false`):
+   - 200-step `seed=0` 8xH100 DDP parity & steady-state `ms/step` across `130m`, `300m`, `520m`, `1_2b` (`ABBA` `g1_base_2` + `qk_l2_clip=16.0`) with the 4-part `causal_check` fix.
+2. **`/workspace/a3_prod.tar.gz`** (`sha256: 66c3e6bfc070fa92d52ce74e1439a8937aea1ed2a5e6e710bc32329074a0d186`, `smoke: false`, `sr-20/a3_prod`):
+   - Clean, benchmark-free production drop-in (`18` `.py` files) combining `Part A + Part B v1 + Part C` + 4-part `causal_check` fix + Area `A11` (`CACHE_STATS`, `preseed_bounds_cache`, `_a11_preseed`) hooks.
+3. **`/workspace/a3_v2_prod.tar.gz`** (`sha256: 36b628ae1799197028b5a9f81044f8a8c54bcb30b4531ddcb9a01113c9121c6c`, `smoke: false`, `sr-20/a3_v2_prod`):
+   - Clean, benchmark-free production drop-in (`18` `.py` files) upgrading `sr46_a3_inplace_fusions.py` to `@sr-46`'s **`Part B v2` (`USE_V2=True`)** coalesced multi-head `BH={4,8}` `_far_merge_inplace_bh_kernel`, `_bwd_prep_bh_kernel`, flat-1D `_far_grad_add3_1d_kernel` (`BLOCK=2048` on `single_slice=True`), and multi-head `_far_grad_add3_bh_kernel` (`0.0-ULP` bit-exact to v1, `0/0 B` spills across all 29 `sm_90a` specializations, `10/10` `preflight.py` `PASS`, `max_diff == 0.0` on `test_causal_multidoc_fa3.py`, `A11` hooks verified).
 
-## 4. Pre-Packed Next Tarballs (`10/10` `preflight.py` `PASS`, `160/160` `UniversalTortureMockFA` `PASS`, `0 B` `sm_90a` Spills)
-1. **`/workspace/a3_partabc_200.tar.gz`** (`sha256: e2c3ff324d12dcd66a4744fae112d43dabb9efe38e37a7ae4e1fed9ac4f258dd`, `129 KB`, `smoke: false`):
-   - Ready to submit (`job 15`) with `0s` idle gap as soon as `job 14` finishes!
-   - Runs 200-step `seed=0` 8xH100 DDP parity & timing across all 4 ladder shapes:
-     - `130m`: `g1_base, part_ab` + clocked 200-step `part_abc` (live checkpoint scored by `nanotb.score`).
-     - `300m`: `g1_base, part_ab, part_ac, part_abc, g1_base_2` (recovers standalone `300m` `part_ac` + in-job `ABBA` self-rerun band).
-     - `520m`: `g1_base, part_ab, part_abc, g1_base_2` (in-job `ABBA` self-rerun band).
-     - `1_2b`: `g1_base, part_ab, part_abc, g1_base_2` (`#8ed854e #13` `ABBA` baseline + `qk_l2_clip = 16.0`).
-   - Includes `_tok_bucket(n_tok)` + `if not need_bwd:` zero-launch `nanotb.score` fast-path in `sr20_full_attn_bwd.py`, `/tmp` exec JIT override in both `train.py` and standalone `model.py`, `InklingLoader.stop()` queue-drain + `join(timeout=5.0)` + pre-barrier `stream.toks`/`stream.cats` clear, rank-0 `save_submission_checkpoint` error broadcast + rank-0 summary `try/except` guard before `dist.barrier()`, and pre-`TRAIN_DONE` `atexit` summary flush (`16` compacted `A3_200STEP` lines `< 7 KB` total under 12K judge log cap).
-2. **`/workspace/a3_prod.tar.gz`** (`sha256: 26bd212e531e6f8e347183ecdf53faf52611e5bffa4f01ed9c9aa341a129710b`, `116 KB`, `smoke: false`):
-   - Clean, benchmark-free production drop-in directory (`/workspace/a3_prod`, synced to `sr-20/a3_prod` on `origin/sr-20/a3-partabc-200`) on top of `/opt/start/mainline/v1_130m` + `G1` + `G1h128` + Unified `A3 Part A + Part B + Part C` (`10` files identical to `v1_130m`, `4` modified: `budget.json`, `inkling_attn_fused.py`, `model.py`, `train.py`, `6` added: `sr20_full_attn_bwd.py`, `sr46_a3_inplace_fusions.py`, `sr53_attn_gl128.py`, `sr72_attn_gl*.py`).
-
-## 5. Immediate Next Step (`Rules 3, 8, 10, 12`)
-- Poll `job 14` strictly at `>= 5 min` intervals (`last poll 07:41:46 UTC -> next poll >= 07:46:55 UTC`); post 5-way `A3BENCH` smoke numbers to `#f008a21` and immediately submit `/workspace/a3_partabc_200.tar.gz` (`job 15`).
+## 4. Immediate Next Step (`Rules 3, 8, 10, 12`)
+- Poll `job 15` strictly at `>= 5 min` intervals (`last poll 10:28:33 UTC -> next poll >= 10:33:45 UTC`); once `job 15` returns `ok=True`, submit the 200-step all-4-shape run (`a3_partabc_v2_200.tar.gz` / `a3_partabc_200.tar.gz`) with `0s` GPU idle gap.

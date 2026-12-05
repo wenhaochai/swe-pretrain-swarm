@@ -77,9 +77,10 @@ def _uninf(x):
     return x.detach().clone() if x.is_inference() else x.detach()
 
 
-def _can_use_single_slice(q: torch.Tensor, cu_k: torch.Tensor, rel_ext: int) -> bool:
+def _can_use_single_slice(q: torch.Tensor, cu_k: torch.Tensor, rel_ext: int, need_bwd: bool = True) -> bool:
     return bool(
-        ENABLE_SINGLE_SLICE
+        need_bwd
+        and ENABLE_SINGLE_SLICE
         and cu_k.numel() == 2
         and q.shape[0] > rel_ext
         and (q.is_cuda or os.environ.get("SR20_FORCE_CPU_SLICE") == "1")
@@ -589,6 +590,8 @@ def _exec_inplace_fwd(
     n_tok, _, hd = q.shape
     scale = hd ** -0.5
     use_pb = bool(partb_fused and _can_use_partb_triton(q))
+    # Pin pack_gqa=False when not need_bwd so FA3's heuristic never depends on batch_size = cu_q.numel() - 1
+    pack_gqa_use = False if (pack_gqa is None and not need_bwd) else pack_gqa
 
     if single_slice:
         t_far = n_tok - rel_ext
@@ -602,7 +605,7 @@ def _exec_inplace_fwd(
             with torch.cuda.stream(far_st):
                 o_f, lse_f = far_fwd_fast(
                     fa, q[rel_ext:], k[:-rel_ext], v[:-rel_ext], cu_1, t_far, win_left,
-                    sm_margin=sm_margin, b1_mode=b1_mode, pack_gqa=pack_gqa,
+                    sm_margin=sm_margin, b1_mode=b1_mode, pack_gqa=pack_gqa_use,
                 )
             out, lse = band_fwd_fn(*band_args)
             main_st.wait_stream(far_st)
@@ -612,7 +615,7 @@ def _exec_inplace_fwd(
             out, lse = band_fwd_fn(*band_args)
             o_f, lse_f = far_fwd_fast(
                 fa, q[rel_ext:], k[:-rel_ext], v[:-rel_ext], cu_1, t_far, win_left,
-                sm_margin=sm_margin, b1_mode=b1_mode, pack_gqa=pack_gqa,
+                sm_margin=sm_margin, b1_mode=b1_mode, pack_gqa=pack_gqa_use,
             )
         if use_pb:
             out, lse, lse_for_bwd = _SR46.far_merge_slice_inplace(out, lse, o_f, lse_f, rel_ext, save_lse_t=need_bwd)
@@ -637,7 +640,7 @@ def _exec_inplace_fwd(
                 q, k, v, None, None, None, None, cu_q, cu_k, None, used, used, mx, mx,
                 None, None, None, None, None, None, None, None, None, scale,
                 causal=True, window_size_left=win_left, window_size_right=0, attention_chunk=0, softcap=0.0,
-                num_splits=1, pack_gqa=pack_gqa, sm_margin=sm_margin,
+                num_splits=1, pack_gqa=pack_gqa_use, sm_margin=sm_margin,
             )[:2]
             lse_f = lse_f[:, :n_tok]
         out, lse = band_fwd_fn(*band_args)
@@ -650,7 +653,7 @@ def _exec_inplace_fwd(
             q, k, v, None, None, None, None, cu_q, cu_k, None, used, used, mx, mx,
             None, None, None, None, None, None, None, None, None, scale,
             causal=True, window_size_left=win_left, window_size_right=0, attention_chunk=0, softcap=0.0,
-            num_splits=1, pack_gqa=pack_gqa, sm_margin=sm_margin,
+            num_splits=1, pack_gqa=pack_gqa_use, sm_margin=sm_margin,
         )[:2]
         lse_f = lse_f[:, :n_tok]
 
@@ -692,6 +695,8 @@ def _pick_inplace_fwd_plan(
     partb_fused: bool = False,
     need_bwd: bool = True,
 ) -> tuple[bool, int, str]:
+    if not need_bwd:
+        return (False, 0, "varlen_b1")
     n_tok, h, hd = q.shape
     kv = k.shape[1]
     n_bkt = _tok_bucket(n_tok)
@@ -812,7 +817,7 @@ def run_inplace_band_and_far_fwd(
     need_bwd: bool = True,
     return_lse_bwd: bool = False,
 ):
-    single_slice = _can_use_single_slice(q, cu_k, rel_ext)
+    single_slice = _can_use_single_slice(q, cu_k, rel_ext, need_bwd=need_bwd)
     if (
         not ENABLE_SR20_A3
         or fa is None

@@ -144,8 +144,8 @@ def _one(shape, layout: str, device: torch.device) -> dict:
             "infer": _ms(lambda ip=ip, pb=pb, sr20=sr20, mxs=mxs: infer(ip, pb, sr20, mxs=mxs)),
         }
         if tag == "partabc":
-            res["partabc_bwd_plans"] = {str(k): v for k, v in _SR20._BWD_PLAN_CACHE.items()}
-            res["partabc_fwd_plans"] = {str(k): v for k, v in _SR20._FWD_PLAN_CACHE.items()}
+            res["partabc_bwd_plans"] = [list(v) for v in _SR20._BWD_PLAN_CACHE.values()]
+            res["partabc_fwd_plans"] = [list(v) for v in _SR20._FWD_PLAN_CACHE.values()]
 
     A.FAR_PACK_GQA = None
     A.FAR_INPLACE = True
@@ -220,13 +220,6 @@ def run_bench(rank: int, world: int, device: torch.device) -> list[dict]:
             mine.append(_one(sh, lay, device))
         except Exception as e:  # noqa: BLE001
             mine.append({"kind": "attn_op", "shape": sh[0], "layout": lay, "error": repr(e)[:300]})
-        torch.cuda.empty_cache()
-    for i in range(rank, len(SHAPES), world):
-        sh = SHAPES[i]
-        try:
-            mine.append(_one_qsr(sh, device))
-        except Exception as e:  # noqa: BLE001
-            mine.append({"kind": "qsr_proj", "shape": sh[0], "error": repr(e)[:300]})
         torch.cuda.empty_cache()
     _reset_caches()
     F.InklingAttnFused.FAR_INPLACE = True

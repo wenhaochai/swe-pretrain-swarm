@@ -226,7 +226,7 @@ class InklingLoader:
             except queue.Empty:
                 break
         if self._thr.is_alive():
-            self._thr.join(timeout=2.0)
+            self._thr.join(timeout=5.0)
 
 
 class _MTPHorizonHead(torch.nn.Module):
@@ -963,8 +963,15 @@ def main():
                 dist.all_reduce(mem_vec, op=dist.ReduceOp.MAX)
             bwd_plans_130 = {
                 f"s{int(k[6])}m{k[7]}": [int(v[0]), int(v[1]), str(v[2])]
-                for k, v in a3_parity_200._SR20._BWD_PLAN_CACHE.items()
-                if len(k) >= 8 and int(k[2]) == int(args.heads) and int(k[4]) == int(args.head_dim)
+                for k, v in sorted(
+                    (
+                        kv
+                        for kv in a3_parity_200._SR20._BWD_PLAN_CACHE.items()
+                        if len(kv[0]) >= 8 and int(kv[0][2]) == int(args.heads) and int(kv[0][4]) == int(args.head_dim)
+                    ),
+                    key=lambda kv: (int(kv[0][6]), int(kv[0][7])),
+                    reverse=True,
+                )[:4]
             }
             summ_130 = a3_parity_200.summarize_steps(losses_130_avg, ms_130_max, warmup=20)
             summ_130.update({
@@ -1008,13 +1015,20 @@ def main():
         }
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
         if rank == 0:
-            M.inkling_attn_fused._gl_atexit()
-            a3_parity_200._SR20._sr20_atexit()
-            for line in sr69_a3_bench.lines(a3_bench):
-                print(line, flush=True)
-            for line in a3_parity_200.lines(a3_200_records):
-                print(line, flush=True)
+            try:
+                M.inkling_attn_fused._gl_atexit()
+                a3_parity_200._SR20._sr20_atexit()
+                for line in sr69_a3_bench.lines(a3_bench):
+                    print(line, flush=True)
+                for line in a3_parity_200.lines(a3_200_records):
+                    print(line, flush=True)
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+        if stream is not None:
+            stream.toks.clear()
+            stream.cats.clear()
+            stream = None
         if use_ddp and dist.is_initialized():
             dist.barrier()
         if rank == 0:
