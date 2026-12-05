@@ -529,8 +529,7 @@ def main():
 
             if sh_idx > 0:
                 torch._dynamo.reset()
-                sr40_mlp_bwd_gl._COMPILED_SWIGLU_SPLIT_TO_PACKED = None
-                sr40_mlp_bwd_gl._COMPILED_SWIGLU_PACKED = None
+                sr40_mlp_bwd_gl.reset_compiled_fallbacks()
                 if hasattr(M, "inkling_attn_fused") and hasattr(M.inkling_attn_fused, "_GL_STATE"):
                     M.inkling_attn_fused._GL_STATE.clear()
                 gc.collect()
