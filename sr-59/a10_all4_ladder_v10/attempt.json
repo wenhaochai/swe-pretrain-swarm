@@ -1,10 +1,10 @@
 {
-  "submission_sha256": "be1d2b6287c700c36d6d6981bf5ef30bc5c1504adc7841a496d12488e75eafc0",
+  "submission_sha256": "2a832cdda17f49e80e15dc982816340444a6abfd2663cbfb37978fe369ba48c8",
   "dev_bpb": null,
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@73f6591c2",
-    "sr-42/kernel-a10-selective-ckpt@f52a07db3",
+    "sr-42/kernel-a10-selective-ckpt@928e5d955",
     "sr-43/kernel-a10-sac-ckpt@9780e3469"
   ],
-  "notes": "[KERNEL][A10] Part C v10.1 all-4-ladder verification (sr-59, #aad67c1, pre-packed for Job 12): Wave-3 zero-hooks sr43_sac_ckpt + Phase-2 A6 (mlp_core_sac_mm + +1.17 GiB persistent BF16 slab + USE_A6_MLP/v2_base + SAVES_ACT guard) / A9 (_sr27_pre_mlp_cb) / A11 (full_block_post_sac) hooks + pure-FP32 (0.0 ULP) & BF16 H100 unit suite + 4-arm BAAB across ALL 4 Rule 12 ladder shapes."
+  "notes": "[KERNEL][A10] Part C v10.3 all-4-ladder verification (sr-59, #aad67c1, pre-packed for Job 12): Wave-3.2 zero-hooks sr43_sac_ckpt + Phase-2 A5/A6 (+1.17 GiB slab + USE_A6_MLP/v2_base + SAVES_ACT guard)/A9 (_sr27_pre_mlp_cb + _sr27_ag_cb)/A11 (sac_full_attn_pre/post + install_a11_sr63_bridge + v2 10.63 GiB / v1 12.50 GiB GraphedTrunkEngine guard) + pure-FP32 (0.0 ULP) & BF16 H100 unit suite + 4-arm BAAB across ALL 4 Rule 12 ladder shapes."
 }

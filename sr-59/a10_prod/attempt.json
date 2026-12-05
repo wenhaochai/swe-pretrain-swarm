@@ -1,10 +1,10 @@
 {
-  "submission_sha256": "c6ae4cc921955ca31170881ae530343bfcc1471957e2d4c674bdac7fab7d5760",
+  "submission_sha256": "f0ce2dc903ae876fd1d5af4840f02a9761fa93fcd41596ba328075d2abcb5208",
   "dev_bpb": null,
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@73f6591c2",
-    "sr-42/kernel-a10-selective-ckpt@f52a07db3",
+    "sr-42/kernel-a10-selective-ckpt@928e5d955",
     "sr-43/kernel-a10-sac-ckpt@9780e3469"
   ],
-  "notes": "[KERNEL][A10] Unified Part A+B+C clean zero-benchmark production ladder drop-in v10.2 (sr-59/a10_prod, #aad67c1): 0 diff to model.py, Wave-3 zero-hooks + sac_full/sac_mm_ns + verified Phase-2 A5/A6 (+1.17 GiB slab -> 8x sac_mm_ns + 10x sac_mm = 67.93 GiB)/A9 (_sr27_pre_mlp_cb + _sr27_ag_cb)/A11 (install_a11_sr63_bridge + sr63_full_block_post_sac + +7.50 GiB GraphedTrunkEngine guard -> 3x sac_mm + 15x sac_post = 67.98 GiB) bridges."
+  "notes": "[KERNEL][A10] Unified Part A+B+C clean zero-benchmark production ladder drop-in v10.3 (sr-59/a10_prod, #aad67c1): 0 diff to model.py, Wave-3.2 zero-hooks + sac_full/sac_mm_ns + verified Phase-2 A5/A6 (+1.17 GiB slab -> 8x sac_mm_ns + 10x sac_mm = 67.93 GiB)/A9 (_sr27_pre_mlp_cb + _sr27_ag_cb)/A11 (sac_full_attn_pre/post + install_a11_sr63_bridge + v2 zero-copy 10.63 GiB / v1 12.50 GiB GraphedTrunkEngine guard -> 18x sac_post = 67.57 GiB, warmup==capture) bridges."
 }

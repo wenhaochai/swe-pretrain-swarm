@@ -825,38 +825,75 @@ def sac_full_block(M, blk, hidden_states, normed_blocks, messages, meta):
 sac_mm_ns_block = sac_full_block
 
 
+def sac_full_attn_pre(M, blk, hidden_states, normed_blocks, messages, meta, mode: str = "sac_mm"):
+    """Phase-2 A11 (`sr63_cuda_graphs._full_block_pre`) helper for full-attention layers (`L3, L9, L15`):
+    runs uncheckpointed `IC._pre` under `sac_full`/`sac_mm_ns`/`sac_mm`/`mlp_only`/`direct` (zero QKV GEMM replay)
+    and `_torch_ckpt(IC._pre)` under `sac_post`/`fused_split`/`legacy_split`."""
+    import inkling_ckpt as IC
+    if torch.is_grad_enabled() and mode in ("sac_post", "fused_split", "legacy_split"):
+        return _torch_ckpt(
+            IC._pre, M, blk, hidden_states, normed_blocks, messages, meta,
+            use_reentrant=False, preserve_rng_state=False,
+        )
+    return IC._pre(M, blk, hidden_states, normed_blocks, messages, meta)
+
+
+def sac_full_attn_post(
+    M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta, mode: str = "sac_mm"
+):
+    """Phase-2 A11 (`sr63_cuda_graphs._full_block_post`) helper for full-attention layers (`L3, L9, L15`)
+    after dynamic varlen FA3 `_attn` ran between CUDAGraph Super-Segments."""
+    import inkling_ckpt as IC
+    if not torch.is_grad_enabled() or mode in ("fused_split", "legacy_split"):
+        if torch.is_grad_enabled() and mode in ("fused_split", "legacy_split"):
+            return _torch_ckpt(
+                IC._post, M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta,
+                use_reentrant=False, preserve_rng_state=False,
+            )
+        return IC._post(M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta)
+    _, _, _, same1, same2, same3, _, _, _ = meta
+    dtype = hidden_states.dtype
+    fused = M._fused_ar(hidden_states)
+    save_sc = mode in ("sac_full", "sac_mm_ns")
+    residual, mlp_blocks, normed_br = _sac_attn_post_and_residual(
+        M, blk, attn_out, q_in, hidden_states, normed_blocks, same1, same2, same3, dtype, fused, save_sc=save_sc
+    )
+    m_h = _sac_mlp_norm(M, blk, mlp_blocks, residual, messages, dtype, fused)
+    if mode == "mlp_only":
+        m_f32 = _torch_ckpt(
+            M._MLP_POST_NORMED,
+            m_h, blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
+            blk.post_mlp_sconv, same1, same2, same3, blk.gate_cap, blk.up_cap, blk.post_mlp_scale,
+            use_reentrant=False, preserve_rng_state=False,
+        )
+        return (residual + m_f32).to(dtype), normed_br
+    out = _sac_mlp_sac_mm_exec(M, blk, m_h, residual, same1, same2, same3, dtype, save_sc=save_sc)
+    return out, normed_br
+
+
 def full_block_post_sac(
     M, blk, q, k, v, rel_states, sinks, q_in, hidden_states, normed_blocks, messages, meta, save_sc: bool = False
 ):
     """Phase-2 A11 (`sr63_cuda_graphs`) helper: executes full-attention `_attn` + SAC post/MLP (`L3, L9, L15`)
     with zero GEMM replay when `_pre` ran inside a graph segment."""
     import inkling_ckpt as IC
-    doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_sl, _far_or_fl = meta
-    dtype = hidden_states.dtype
-    fused = M._fused_ar(hidden_states)
     attn_out = IC._attn(M, blk, q, k, v, rel_states, sinks, meta)
-    residual, mlp_blocks, normed_br = _sac_attn_post_and_residual(
-        M, blk, attn_out, q_in, hidden_states, normed_blocks, same1, same2, same3, dtype, fused, save_sc=save_sc
+    return sac_full_attn_post(
+        M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta,
+        mode=("sac_full" if save_sc else "sac_mm"),
     )
-    m_h = _sac_mlp_norm(M, blk, mlp_blocks, residual, messages, dtype, fused)
-    out = _sac_mlp_sac_mm_exec(M, blk, m_h, residual, same1, same2, same3, dtype, save_sc=save_sc)
-    return out, normed_br
 
 
 def sr63_full_block_post_sac(
-    M, blk, attn_out, q_in, hidden_states, normed_blocks: list, meta: tuple, save_sc: bool = False
+    M, blk, attn_out, q_in, hidden_states, normed_blocks: list, meta: tuple, save_sc: bool = False, mode: str | None = None
 ):
-    """Exact `sr63_cuda_graphs._full_block_post` replacement for `sac_mm` / `sac_full` / `sac_post` layers:
+    """Exact `sr63_cuda_graphs._full_block_post` replacement for `sac_mm` / `sac_full` / `sac_post` / `mlp_only` layers:
     takes precomputed `attn_out` from eager varlen attention and returns `(out, updated_normed_blocks)` with
     zero `_torch_ckpt` frames and zero GEMM replay inside `seg_mid` / `seg_last` `CUDAGraph` capture."""
-    _, _, _, same1, same2, same3, _, _, _ = meta
-    dtype = hidden_states.dtype
-    fused = M._fused_ar(hidden_states)
-    residual, mlp_blocks, normed_br = _sac_attn_post_and_residual(
-        M, blk, attn_out, q_in, hidden_states, normed_blocks, same1, same2, same3, dtype, fused, save_sc=save_sc
+    eff_mode = mode if mode is not None else ("sac_full" if save_sc else "sac_mm")
+    out, normed_br = sac_full_attn_post(
+        M, blk, attn_out, q_in, hidden_states, normed_blocks, None, meta, mode=eff_mode
     )
-    m_h = _sac_mlp_norm(M, blk, mlp_blocks, residual, None, dtype, fused)
-    out = _sac_mlp_sac_mm_exec(M, blk, m_h, residual, same1, same2, same3, dtype, save_sc=save_sc)
     if normed_br is not None:
         normed_blocks = [*normed_blocks, normed_br]
     return out, normed_blocks

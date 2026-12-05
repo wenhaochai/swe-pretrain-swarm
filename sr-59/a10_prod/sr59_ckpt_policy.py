@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import gc
 import math
+import os
+import sys
 from typing import Callable
 
 import torch
@@ -215,6 +217,67 @@ def build_k_unckpt_modes(mcfg: dict, k_none: int, fallback_mode: str = "split") 
     return build_hybrid_sac_modes(mcfg, k_primary=k_none, primary_mode="none", secondary_mode=fallback_mode)
 
 
+def _is_sr63_cudagraph_active(model_mod) -> bool:
+    """Detect whether `sr63_cuda_graphs.GraphedTrunkEngine` is active or configured for checkpointed `1.2B`.
+
+    - Explicit `model_mod._SR63_GRAPHED_ACTIVE` (`True` on `GraphedTrunkEngine.__init__`, `False` on `uninstall_graphed_trunk`)
+      takes precedence.
+    - Before `GraphedTrunkEngine.__init__` (e.g., during `A11 Part C` `run_parallel_compile_warmup`), checks whether
+      `sr63_cuda_graphs` is loaded and `--cuda_graphs` / `NANOTB_CUDA_GRAPHS` / `NANOTB_CUDA_GRAPHS_CKPT` are enabled.
+    """
+    if model_mod is None:
+        return False
+    explicit = getattr(model_mod, "_SR63_GRAPHED_ACTIVE", None)
+    if explicit is not None:
+        return bool(explicit)
+    flag = getattr(model_mod, "USE_CUDA_GRAPHS", None)
+    if flag is not None:
+        return bool(flag)
+    if "sr63_cuda_graphs" not in sys.modules:
+        return False
+    if os.environ.get("NANOTB_CUDA_GRAPHS", "1") in ("0", "false", "False"):
+        return False
+    if os.environ.get("NANOTB_CUDA_GRAPHS_CKPT", "1") in ("0", "false", "False"):
+        return False
+    argv = sys.argv
+    for idx in range(len(argv) - 1, -1, -1):
+        arg = argv[idx]
+        if arg in ("--cuda_graphs", "--cuda_graphs_ckpt") and idx + 1 < len(argv):
+            if argv[idx + 1] in ("0", "false", "False"):
+                return False
+        elif arg.startswith("--cuda_graphs=") or arg.startswith("--cuda_graphs_ckpt="):
+            if arg.split("=", 1)[1] in ("0", "false", "False"):
+                return False
+    return True
+
+
+def _estimate_sr63_cudagraph_bytes(
+    L: int, full_every: int, full_off: int, D: int, H: int, KV: int, hd: int, N_micro: int
+) -> float:
+    """Non-shared HBM overhead when `sr63_cuda_graphs` captures `K + 1` Super-Segments into a private
+    `torch.cuda.graph_pool_handle()` alongside the default PyTorch caching allocator:
+      - `sr63 v2` (`4e77c6093`, zero-copy inter-segment `static_inputs` sharing): `~10.63 GiB` at `1.2B` (`N=32,768`).
+      - `sr63 v1` (`069f389bf`, cloned `static_inputs`): `~12.50 GiB` at `1.2B` (`N=32,768`).
+    """
+    K = sum(1 for li in range(L) if full_every > 0 and ((li - full_off) % full_every == 0))
+    N = float(N_micro)
+    q_dim = float(H * hd)
+    kv_dim = float(KV * hd)
+    d_f = float(D)
+    sr63 = sys.modules.get("sr63_cuda_graphs")
+    zero_copy_v2 = False
+    if sr63 is not None:
+        eng_cls = getattr(sr63, "GraphedTrunkEngine", None)
+        cap_fn = getattr(eng_cls, "capture", None) if eng_cls is not None else None
+        if cap_fn is not None and hasattr(cap_fn, "__code__"):
+            zero_copy_v2 = "captured_all_nbs" in cap_fn.__code__.co_varnames
+    static_in_default = (float(K) * N * q_dim * 2.0) if zero_copy_v2 else (float(K * (3 + K)) * N * d_f * 2.0)
+    static_go_default = (float(K) * (q_dim + 2.0 * kv_dim + 4.0 * d_f) + d_f) * N * 2.0
+    mempool_io_pin = (2.0 * float(K) * (q_dim + kv_dim + 4.0 * d_f) + 2.0 * d_f) * N * 2.0
+    pool_isolation_ws = 26.0 * N * d_f * 2.0
+    return static_in_default + static_go_default + mempool_io_pin + pool_isolation_ws
+
+
 def estimate_peak_hbm_gib(
     mcfg: dict,
     N_micro: int,
@@ -270,9 +333,11 @@ def estimate_peak_hbm_gib(
     )
     # `refresh_model_mlp_cache` allocates `L * 3 * I * D * 2` bytes (`+1.17 GiB` at `1.2B`) of packed BF16 weights
     a6_slab_bytes = (float(L) * 3.0 * float(I) * float(D) * 2.0) if a6_active else 0.0
-    # `sr63_cuda_graphs.GraphedTrunkEngine` holds static `seg_in/out/grad` across 4 super-segments + dual graph mempool
-    sr63_active = bool(_BOUND_MODEL_MOD is not None and getattr(_BOUND_MODEL_MOD, "_SR63_GRAPHED_ACTIVE", False))
-    sr63_graphed_bytes = (7.50 * gib) if sr63_active else 0.0
+    # `sr63_cuda_graphs.GraphedTrunkEngine` holds static segment I/O + private `graph_pool_handle()`
+    sr63_active = bool(mcfg.get("checkpoint_loop", True)) and _is_sr63_cudagraph_active(_BOUND_MODEL_MOD)
+    sr63_graphed_bytes = (
+        _estimate_sr63_cudagraph_bytes(L, full_every, full_off, D, H, KV, hd, N_micro) if sr63_active else 0.0
+    )
     base_floor = static_bytes + ce_bytes + mtp_bytes + a6_slab_bytes + sr63_graphed_bytes + 11.08 * gib
 
     # Net extra bytes per token OVER `split_b` (AOTAutograd min-cut + Wave-3 `_SacSconv*Fn`)
@@ -428,7 +493,15 @@ def install_a11_sr63_bridge(model_mod, inkling_ckpt_mod) -> bool:
 
     orig_fpre = getattr(sr63, "_full_block_pre", None)
     orig_fpost = getattr(sr63, "_full_block_post", None)
-    if callable(orig_fpre) and callable(orig_fpost):
+    already_sac_aware = (
+        callable(orig_fpost)
+        and hasattr(orig_fpost, "__code__")
+        and (
+            "sac_full_attn_post" in orig_fpost.__code__.co_names
+            or "sr63_full_block_post_sac" in orig_fpost.__code__.co_names
+        )
+    )
+    if callable(orig_fpre) and callable(orig_fpost) and not already_sac_aware:
         def _bridged_full_block_pre(M_mod, blk, hidden_states, normed_blocks, meta, use_ckpt):
             if use_ckpt and hasattr(inkling_ckpt_mod, "_resolve_plan"):
                 plan = inkling_ckpt_mod._resolve_plan(M_mod, blk, hidden_states, None)
@@ -444,10 +517,10 @@ def install_a11_sr63_bridge(model_mod, inkling_ckpt_mod) -> bool:
                 idx = int(getattr(blk, "layer_idx", -1))
                 lmode = plan[idx] if 0 <= idx < len(plan) else "fused_split"
                 sac = sys.modules.get("sr43_sac_ckpt")
-                if sac is not None and lmode in ("sac_full", "sac_mm_ns", "sac_mm", "sac_post"):
-                    save_sc = lmode in ("sac_full", "sac_mm_ns")
+                if sac is not None and lmode in ("sac_full", "sac_mm_ns", "sac_mm", "sac_post", "mlp_only"):
                     return sac.sr63_full_block_post_sac(
-                        M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, meta, save_sc=save_sc
+                        M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, meta,
+                        save_sc=(lmode in ("sac_full", "sac_mm_ns")), mode=lmode,
                     )
                 if lmode == "direct":
                     return orig_fpost(M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, meta, False)
@@ -508,7 +581,7 @@ def install(
             and (not hasattr(a6_m, "mlp_core_sac_mm"))
             and getattr(a6_m, "SAVES_ACT", True)
         )
-        sr63_on = bool(getattr(_M, "_SR63_GRAPHED_ACTIVE", False))
+        sr63_on = _is_sr63_cudagraph_active(_M)
         key = (L, is_sl, D, I, H, KV, hd, N, world, total_gib, round(float(mem_cap_gib), 2), avail, a6_on, a6_saves, sr63_on)
         cached = _AUTO_POLICY_CACHE.get(key)
         if cached is not None:
