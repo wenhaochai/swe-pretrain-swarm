@@ -15,7 +15,7 @@
   - `preflight.py`: `files` (`0.13 MiB`), `budget_json`, `budget_stop`, `lint` (`18 .py`), `paths`, `nanotb_api`, `model_import`, `train`, `grad_modes = 0.0` all PASS.
 
 - **Active Smoke & Pre-Packed Next Tarball (`Rules 3, 5, 7, 9, 10, 14`)**:
-  - **Smoke v3 Tarball**: `/workspace/sr59_a10_12b_smoke_v3.tar.gz` (`130 KiB`, SHA-256 `3b0f2054b6bccdebc938f90626f8d8f4c68e647f087db45e5004d22e01f3f15e`)
+  - **Active GPU Job**: `Job 3` (`sr59_a10_12b_smoke_v3.tar.gz`, swapped from queued `Job 2` via `withdraw.sh` preserving queue age; `130 KiB`, SHA-256 `3b0f2054b6bccdebc938f90626f8d8f4c68e647f087db45e5004d22e01f3f15e`)
   - **Pre-packed 200-step Parity/Timing Tarball (ready on deck)**: `/workspace/sr59_a10_12b_parity200.tar.gz` (`130 KiB`, SHA-256 `adf1f7f6949a61a9385027855f54d5897a6699a8bc28e4f3df7185245028e0f9`)
   - **Branch**: `origin/sr-59/a10-12b-ckpt-policy`
 
