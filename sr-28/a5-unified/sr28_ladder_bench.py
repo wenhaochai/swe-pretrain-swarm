@@ -54,10 +54,10 @@ except Exception:
 # Official 4 ladder shapes:
 # (name, layers, hidden, inter, heads, kv_heads, head_dim, batch, micro, act_ckpt, qk_l2_clip, warmup_steps, leg_steps)
 OFFICIAL_LADDER = (
-    ("130M", 12,  512,  576,  8, 2,  64, 16, 2, 0, 16.0,      20, 15),
-    ("300M", 12,  768, 2688, 12, 4,  64, 16, 2, 0, 16.0,      20, 15),
-    ("520M", 24, 1024, 3328, 16, 4,  64, 32, 1, 0, 16.0,      20, 10),
-    ("1.2B", 18, 2048, 5696, 16, 4, 128, 32, 1, 1, 22.627417, 20,  8),
+    ("130M", 12,  512,  576,  8, 2,  64, 16, 2, 0, 16.0, 20, 15),
+    ("300M", 12,  768, 2688, 12, 4,  64, 16, 2, 0, 16.0, 20, 15),
+    ("520M", 24, 1024, 3328, 16, 4,  64, 32, 1, 0, 16.0, 20, 10),
+    ("1.2B", 18, 2048, 5696, 16, 4, 128, 32, 1, 1, 16.0, 20,  8),
 )
 
 
@@ -656,10 +656,22 @@ def verify_gpu_resume_roundtrip(model: M.Inkling2Mini, opt: OZ.ShardedInklingMuo
 
     snap_params = {k: p.detach().clone() for k, p in opt.model.named_parameters()}
     snap_head = opt.head_act.detach().clone()
-    shared_list = [copy.deepcopy(rsd_on) if rank == 0 else None]
+
+    def _to_cpu_tree(obj):
+        if torch.is_tensor(obj):
+            return obj.detach().cpu().clone()
+        if isinstance(obj, dict):
+            return {k: _to_cpu_tree(v) for k, v in obj.items()}
+        if isinstance(obj, list):
+            return [_to_cpu_tree(v) for v in obj]
+        if isinstance(obj, tuple):
+            return tuple(_to_cpu_tree(v) for v in obj)
+        return copy.deepcopy(obj)
+
+    shared_list = [_to_cpu_tree(rsd_on) if rank == 0 else None]
     if world > 1:
         dist.broadcast_object_list(shared_list, src=0)
-    opt.load_rank_state_dict(copy.deepcopy(rsd_on), shared_list[0])
+    opt.load_rank_state_dict(_to_cpu_tree(rsd_on), shared_list[0])
     torch.cuda.synchronize(device)
 
     max_p_diff = 0.0

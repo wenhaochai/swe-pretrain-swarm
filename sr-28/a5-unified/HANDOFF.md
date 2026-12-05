@@ -17,8 +17,8 @@
        - `520M`: `1,848.89 -> 1,763.11 ms/step` (`-85.78 ms`, **`1.05x`**, `49.45 GiB`).
        - `1.2B` (`gd_g1h128` + `split` ckpt): `3,655.68 -> 3,602.14 ms/step` (`-53.54 ms`, **`1.01x`**, `33.67 GiB`).
      * **Gate (d)/(e) Live Judge Scoring & Resume**: `ok=True`, `roundtrip=True`, `offsets=True`, `causal=True` (`0.0`), `stateless=True` (`0.0`), `dev_access=[]`, `score_seconds=30.38s`; `rank_state_dict` round-trip `keys_unchanged=True, max_abs_diff=0.0`.
-   - **Submitting (`job 4`) — Unified `A5` (`Part A+B+C`) 60s 8-GPU Smoke (`Rule 10`)**: `/workspace/a5_merged_smoke.tar.gz` (`sha256: 020442a715aacc3231c74f7f381af6dc529716158ffe7989972329c3f0b5993b`, `158 KiB`), branch `sr-28/a5-unified`.
-   - **Pre-Packed Next (`job 5`, `Rule 3`) — Unified `A5` (`Part A+B+C`) Full 200-step Parity + 4-Shape Paired-Batch `ABBA` Timing**: `/workspace/a5_merged_bench200.tar.gz` (`sha256: d3badec93bc900a3e7bb13cda0c2947ef3cfe9b3cb42e618dec1b41008e47a72`, `158 KiB`), branch `sr-28/a5-unified`.
+   - **Queued (`job 4`) — Unified `A5` (`Part A+B+C`) 60s 8-GPU Smoke (`Rule 10`)**: `/workspace/a5_merged_smoke.tar.gz` (`sha256: 020442a715aacc3231c74f7f381af6dc529716158ffe7989972329c3f0b5993b`, `158 KiB`), branch `sr-28/a5-unified`.
+   - **Pre-Packed Next (`job 5`, `Rule 3`) — Unified `A5` (`Part A+B+C`) Full 200-step Parity + 4-Shape Paired-Batch `ABBA` Timing**: `/workspace/a5_merged_bench200.tar.gz` (`sha256: 2afd5936c173dcae08f32a4c1e9e470bfbc43d4fb1864d59ff84960c61f717da`, `158 KiB`, `1.2B` `qk_l2_clip=16.0`, judge NVMe store + `/tmp` JIT, CPU-cloned `rank_state_dict` broadcast), branch `sr-28/a5-unified`.
 
 3. Local Verification (`0` `/data/dev` reads):
    - `SR28B.run_gpu_sm90_unit_tests(cpu)` (`TRITON_INTERPRET=1`, `allow_tf32=False`): `92` FP32 cases `PASS` (`max_fp32_fwd_diff=3.815e-6`, `max_fp32_bwd_diff=2.670e-5`, `max_g8_fp32_diff=0.0`, `max_inference_mode_diff=0.0`).
