@@ -1,8 +1,8 @@
 {
   "agent": "sr-66",
   "slug": "epoch-runs",
-  "active_arm": "staging_stage_B_or_swap",
-  "active_job": null,
+  "active_arm": "A1_s1",
+  "active_job": 8,
   "lead_source": "sr-72/wip@d7babd78e",
   "completed_arms": {
     "A4_s0": {
@@ -38,21 +38,24 @@
       "args_nll_last200": 0.471479,
       "train_wall_seconds": 5362.860148333944,
       "total_seconds": 5392.770525407977,
-      "ok": true
+      "ok": true,
+      "host_verified": "#2153d44 #31"
     }
   },
   "verified_tarballs": {
+    "A1_s1": "f06ecd6a918391bb7fe821c01bcc291f8fa7376425a060a8b6e6327990025934",
     "A4_s0": "c2e0abbbd583356c6f9bc0f49624498bdf0868343422c2c29c79a2afe3f01c5c",
     "A4_s1": "1ecb194fdf4340250b75a5edc5d5cd38844a0bda0233b9b61c01c287413c4065",
     "B1_s0": "5bf335f0bbfc678e6a46da7a43fcd3b313f343ec96b5099bb9bd9a8662e17f83",
     "B2_s0": "e30e52c57e3a9143990a00b1e6db5a3d15990ecabd86afde5f0050ed1e49c52d",
     "B4_s0": "bd8a84ca7dc7c176a29559f2fc446188fbe6c6e64c352382ab010166055f5bdf"
   },
-  "hypothesis": "[EPOCH] Stage B arms B1 s0 (U=0.05, 1 pass, ~6,020 steps), B2 s0 (U=0.05, 2 passes scratch, ~12,040 steps), and B4 s0 (U=0.4, 1 pass, ~48,140 steps, 6.5h slot) quantify repeated-vs-fresh data recovery r = (1ep(U) - 2ep(U)) / (1ep(U) - 1ep(2U)) across U = 0.05 and U = 0.2 alongside completed 2-seed A4 (mean dev_bpb_tool_args = 0.143769: s0=0.142779, s1=0.144760).",
+  "hypothesis": "[EPOCH] Arm A1 s1 (U=0.1, 1 pass scratch, seed=1, ~11,987 steps) provides the exact G1 (_band_fwd_gl2/_dq_gl2/_dkv_gl2) seed-1 1-pass baseline pairing with A3 s1 (0.147263), A2 s1, and A4 s1 (0.144760); followed immediately by Stage-B arms B1 s0 (U=0.05, 1 pass), B4 s0 (U=0.4, 1 pass, 6.5h slot), and B2 s0 (U=0.05, 2 passes scratch, post-smk_scr).",
   "builds_on": [
     "sr-72/wip@d7babd78e",
     "dff5a8da1",
-    "ac5a61aec"
+    "ac5a61aec",
+    "034d94659"
   ],
-  "notes": "Both assigned Stage-A arms completed cleanly: A4 s0 (nanotb/809, 0.142779, host PASS #27) and A4 s1 (nanotb/821, 0.144760, readout posted to #2153d44), giving 2-seed A4 mean = 0.143769. Holding verified Stage-B tarballs (B1 s0, B2 s0, B4 s0) per #16 item 2 until Stage-A seed-0 results (A3 s0, A2 s0) complete, or ready immediately for any host/lead Stage-A lane-swap or early Stage-B GO."
+  "notes": "Per host decision #31 item 2, verified and submitted /shared/epoch/epoch_A1_s1.tar.gz (sha256: f06ecd6a918391bb7fe821c01bcc291f8fa7376425a060a8b6e6327990025934) unchanged as sr-66 job 8 at 2026-12-05T19:44:38Z (3h pool, /shared/long_run/sr-66 absent). Both A4 seeds host-verified PASS (#27, #31; mean = 0.143769). Next in sr-66 queue upon Job 8 completion: unqueued Stage-B 1-pass arms (B1 s0, B4 s0 per #31 item 4) and B2 s0 after smk_scr PASS."
 }
