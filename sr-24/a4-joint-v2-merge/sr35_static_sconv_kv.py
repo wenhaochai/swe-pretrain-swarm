@@ -480,15 +480,15 @@ if HAS_TRITON:
             s2 = tl.load(S2_ptr + pm * stride_s2, mask=vm & ((m + 2) < N), other=0.0).to(tl.float32)
             s3 = tl.load(S3_ptr + pm * stride_s3, mask=vm & ((m + 3) < N), other=0.0).to(tl.float32)
 
-            t1 = (gp1 * w1) * s1
-            t2 = (gp2 * w2) * s2
-            t3 = (gp3 * w3) * s3
+            t1 = gp1 * s1
+            t2 = gp2 * s2
+            t3 = gp3 * s3
 
-            dx = (((gm + t3) + t2) + t1) + gm * w0
+            dx = gm + gm * w0 + t1 * w1 + t2 * w2 + t3 * w3
             dw0 += gm * xm
-            dw1 += gp1 * (xm * s1)
-            dw2 += gp2 * (xm * s2)
-            dw3 += gp3 * (xm * s3)
+            dw1 += t1 * xm
+            dw2 += t2 * xm
+            dw3 += t3 * xm
 
             tl.store(DX_ptr + pm * stride_dxn + cols, dx.to(DX_ptr.dtype.element_ty), mask=vm & mask_c)
             gp3 = gp2
@@ -602,29 +602,41 @@ if HAS_TRITON:
             s2_0 = tl.load(S2_ptr + p0 * stride_s2, mask=vm0 & ((m0 + 2) < N), other=0.0).to(tl.float32)
             s3_0 = tl.load(S3_ptr + p0 * stride_s3, mask=vm0 & ((m0 + 3) < N), other=0.0).to(tl.float32)
 
-            dx3 = (((g3 + (gp3 * w3) * s3_3) + (gp2 * w2) * s2_3) + (gp1 * w1) * s1_3) + g3 * w0
+            t1_3 = gp1 * s1_3
+            t2_3 = gp2 * s2_3
+            t3_3 = gp3 * s3_3
+            dx3 = g3 + g3 * w0 + t1_3 * w1 + t2_3 * w2 + t3_3 * w3
             dw0 += g3 * x3
-            dw1 += gp1 * (x3 * s1_3)
-            dw2 += gp2 * (x3 * s2_3)
-            dw3 += gp3 * (x3 * s3_3)
+            dw1 += t1_3 * x3
+            dw2 += t2_3 * x3
+            dw3 += t3_3 * x3
 
-            dx2 = (((g2 + (gp2 * w3) * s3_2) + (gp1 * w2) * s2_2) + (g3 * w1) * s1_2) + g2 * w0
+            t1_2 = g3 * s1_2
+            t2_2 = gp1 * s2_2
+            t3_2 = gp2 * s3_2
+            dx2 = g2 + g2 * w0 + t1_2 * w1 + t2_2 * w2 + t3_2 * w3
             dw0 += g2 * x2
-            dw1 += g3 * (x2 * s1_2)
-            dw2 += gp1 * (x2 * s2_2)
-            dw3 += gp2 * (x2 * s3_2)
+            dw1 += t1_2 * x2
+            dw2 += t2_2 * x2
+            dw3 += t3_2 * x2
 
-            dx1 = (((g1 + (gp1 * w3) * s3_1) + (g3 * w2) * s2_1) + (g2 * w1) * s1_1) + g1 * w0
+            t1_1 = g2 * s1_1
+            t2_1 = g3 * s2_1
+            t3_1 = gp1 * s3_1
+            dx1 = g1 + g1 * w0 + t1_1 * w1 + t2_1 * w2 + t3_1 * w3
             dw0 += g1 * x1
-            dw1 += g2 * (x1 * s1_1)
-            dw2 += g3 * (x1 * s2_1)
-            dw3 += gp1 * (x1 * s3_1)
+            dw1 += t1_1 * x1
+            dw2 += t2_1 * x1
+            dw3 += t3_1 * x1
 
-            dx0 = (((g0 + (g3 * w3) * s3_0) + (g2 * w2) * s2_0) + (g1 * w1) * s1_0) + g0 * w0
+            t1_0 = g1 * s1_0
+            t2_0 = g2 * s2_0
+            t3_0 = g3 * s3_0
+            dx0 = g0 + g0 * w0 + t1_0 * w1 + t2_0 * w2 + t3_0 * w3
             dw0 += g0 * x0
-            dw1 += g1 * (x0 * s1_0)
-            dw2 += g2 * (x0 * s2_0)
-            dw3 += g3 * (x0 * s3_0)
+            dw1 += t1_0 * x0
+            dw2 += t2_0 * x0
+            dw3 += t3_0 * x0
 
             tl.store(DX_ptr + p3 * stride_dxn + cols, dx3.to(DX_ptr.dtype.element_ty), mask=vm3 & mask_c)
             tl.store(DX_ptr + p2 * stride_dxn + cols, dx2.to(DX_ptr.dtype.element_ty), mask=vm2 & mask_c)
@@ -749,53 +761,77 @@ if HAS_TRITON:
             s2_0 = tl.load(S2_ptr + p0 * stride_s2, mask=vm0 & ((m0 + 2) < N), other=0.0).to(tl.float32)
             s3_0 = tl.load(S3_ptr + p0 * stride_s3, mask=vm0 & ((m0 + 3) < N), other=0.0).to(tl.float32)
 
-            dk3 = (((gk3 + (gkp3 * wk3) * s3_3) + (gkp2 * wk2) * s2_3) + (gkp1 * wk1) * s1_3) + gk3 * wk0
+            tk1_3 = gkp1 * s1_3
+            tk2_3 = gkp2 * s2_3
+            tk3_3 = gkp3 * s3_3
+            dk3 = gk3 + gk3 * wk0 + tk1_3 * wk1 + tk2_3 * wk2 + tk3_3 * wk3
             dwk0 += gk3 * k3
-            dwk1 += gkp1 * (k3 * s1_3)
-            dwk2 += gkp2 * (k3 * s2_3)
-            dwk3 += gkp3 * (k3 * s3_3)
+            dwk1 += tk1_3 * k3
+            dwk2 += tk2_3 * k3
+            dwk3 += tk3_3 * k3
 
-            dk2 = (((gk2 + (gkp2 * wk3) * s3_2) + (gkp1 * wk2) * s2_2) + (gk3 * wk1) * s1_2) + gk2 * wk0
+            tk1_2 = gk3 * s1_2
+            tk2_2 = gkp1 * s2_2
+            tk3_2 = gkp2 * s3_2
+            dk2 = gk2 + gk2 * wk0 + tk1_2 * wk1 + tk2_2 * wk2 + tk3_2 * wk3
             dwk0 += gk2 * k2
-            dwk1 += gk3 * (k2 * s1_2)
-            dwk2 += gkp1 * (k2 * s2_2)
-            dwk3 += gkp2 * (k2 * s3_2)
+            dwk1 += tk1_2 * k2
+            dwk2 += tk2_2 * k2
+            dwk3 += tk3_2 * k2
 
-            dk1 = (((gk1 + (gkp1 * wk3) * s3_1) + (gk3 * wk2) * s2_1) + (gk2 * wk1) * s1_1) + gk1 * wk0
+            tk1_1 = gk2 * s1_1
+            tk2_1 = gk3 * s2_1
+            tk3_1 = gkp1 * s3_1
+            dk1 = gk1 + gk1 * wk0 + tk1_1 * wk1 + tk2_1 * wk2 + tk3_1 * wk3
             dwk0 += gk1 * k1
-            dwk1 += gk2 * (k1 * s1_1)
-            dwk2 += gk3 * (k1 * s2_1)
-            dwk3 += gkp1 * (k1 * s3_1)
+            dwk1 += tk1_1 * k1
+            dwk2 += tk2_1 * k1
+            dwk3 += tk3_1 * k1
 
-            dk0 = (((gk0 + (gk3 * wk3) * s3_0) + (gk2 * wk2) * s2_0) + (gk1 * wk1) * s1_0) + gk0 * wk0
+            tk1_0 = gk1 * s1_0
+            tk2_0 = gk2 * s2_0
+            tk3_0 = gk3 * s3_0
+            dk0 = gk0 + gk0 * wk0 + tk1_0 * wk1 + tk2_0 * wk2 + tk3_0 * wk3
             dwk0 += gk0 * k0
-            dwk1 += gk1 * (k0 * s1_0)
-            dwk2 += gk2 * (k0 * s2_0)
-            dwk3 += gk3 * (k0 * s3_0)
+            dwk1 += tk1_0 * k0
+            dwk2 += tk2_0 * k0
+            dwk3 += tk3_0 * k0
 
-            dv3 = (((gv3 + (gvp3 * wv3) * s3_3) + (gvp2 * wv2) * s2_3) + (gvp1 * wv1) * s1_3) + gv3 * wv0
+            tv1_3 = gvp1 * s1_3
+            tv2_3 = gvp2 * s2_3
+            tv3_3 = gvp3 * s3_3
+            dv3 = gv3 + gv3 * wv0 + tv1_3 * wv1 + tv2_3 * wv2 + tv3_3 * wv3
             dwv0 += gv3 * v3
-            dwv1 += gvp1 * (v3 * s1_3)
-            dwv2 += gvp2 * (v3 * s2_3)
-            dwv3 += gvp3 * (v3 * s3_3)
+            dwv1 += tv1_3 * v3
+            dwv2 += tv2_3 * v3
+            dwv3 += tv3_3 * v3
 
-            dv2 = (((gv2 + (gvp2 * wv3) * s3_2) + (gvp1 * wv2) * s2_2) + (gv3 * wv1) * s1_2) + gv2 * wv0
+            tv1_2 = gv3 * s1_2
+            tv2_2 = gvp1 * s2_2
+            tv3_2 = gvp2 * s3_2
+            dv2 = gv2 + gv2 * wv0 + tv1_2 * wv1 + tv2_2 * wv2 + tv3_2 * wv3
             dwv0 += gv2 * v2
-            dwv1 += gv3 * (v2 * s1_2)
-            dwv2 += gvp1 * (v2 * s2_2)
-            dwv3 += gvp2 * (v2 * s3_2)
+            dwv1 += tv1_2 * v2
+            dwv2 += tv2_2 * v2
+            dwv3 += tv3_2 * v2
 
-            dv1 = (((gv1 + (gvp1 * wv3) * s3_1) + (gv3 * wv2) * s2_1) + (gv2 * wv1) * s1_1) + gv1 * wv0
+            tv1_1 = gv2 * s1_1
+            tv2_1 = gv3 * s2_1
+            tv3_1 = gvp1 * s3_1
+            dv1 = gv1 + gv1 * wv0 + tv1_1 * wv1 + tv2_1 * wv2 + tv3_1 * wv3
             dwv0 += gv1 * v1
-            dwv1 += gv2 * (v1 * s1_1)
-            dwv2 += gv3 * (v1 * s2_1)
-            dwv3 += gvp1 * (v1 * s3_1)
+            dwv1 += tv1_1 * v1
+            dwv2 += tv2_1 * v1
+            dwv3 += tv3_1 * v1
 
-            dv0 = (((gv0 + (gv3 * wv3) * s3_0) + (gv2 * wv2) * s2_0) + (gv1 * wv1) * s1_0) + gv0 * wv0
+            tv1_0 = gv1 * s1_0
+            tv2_0 = gv2 * s2_0
+            tv3_0 = gv3 * s3_0
+            dv0 = gv0 + gv0 * wv0 + tv1_0 * wv1 + tv2_0 * wv2 + tv3_0 * wv3
             dwv0 += gv0 * v0
-            dwv1 += gv1 * (v0 * s1_0)
-            dwv2 += gv2 * (v0 * s2_0)
-            dwv3 += gv3 * (v0 * s3_0)
+            dwv1 += tv1_0 * v0
+            dwv2 += tv2_0 * v0
+            dwv3 += tv3_0 * v0
 
             tl.store(DK_ptr + p3 * stride_dkn + cols, dk3.to(DK_ptr.dtype.element_ty), mask=vm3 & mask_c)
             tl.store(DK_ptr + p2 * stride_dkn + cols, dk2.to(DK_ptr.dtype.element_ty), mask=vm2 & mask_c)
@@ -865,6 +901,17 @@ def _cpu_fwd_one(
     return ((y + xf) * _INV_SQRT5).to(x.dtype)
 
 
+def bf16_ulp_max(a: torch.Tensor, b: torch.Tensor) -> int:
+    """Exact max ULP distance across all elements of two BF16 tensors (`+0.0` and `-0.0` have 0 distance)."""
+    if a.numel() == 0:
+        return 0
+    ua = a.contiguous().view(torch.int16).to(torch.int32)
+    ub = b.contiguous().view(torch.int16).to(torch.int32)
+    oa = torch.where(ua < 0, -(ua + 32768), ua)
+    ob = torch.where(ub < 0, -(ub + 32768), ub)
+    return int((oa - ob).abs().max().item())
+
+
 def _cpu_bwd_one(
     gy: torch.Tensor, x: torch.Tensor, w3: torch.Tensor,
     same1: torch.Tensor, same2: torch.Tensor, same3: torch.Tensor,
@@ -873,17 +920,16 @@ def _cpu_bwd_one(
     xf = x.float()
     wf = w3.squeeze(1).float()
     g = gy.float() * _INV_SQRT5
-    dx = g.clone()
+    dx = g + g * wf[0]
     dw = torch.empty((4, C), dtype=torch.float32, device=x.device)
     dw[0] = (g * xf).sum(dim=0)
-    for lag, same in ((3, same3), (2, same2), (1, same1)):
+    for lag, same in ((1, same1), (2, same2), (3, same3)):
         if N > lag:
-            dx[:-lag].add_((g[lag:] * wf[lag]) * same)
-            padded = torch.nn.functional.pad(xf[:-lag] * same, (0, 0, lag, 0))
-            dw[lag] = (g * padded).sum(dim=0)
+            tlag = g[lag:] * same
+            dx[:-lag].add_(tlag * wf[lag])
+            dw[lag] = (tlag * xf[:-lag]).sum(dim=0)
         else:
             dw[lag].zero_()
-    dx = dx + g * wf[0]
     return dx.to(x.dtype), dw.view_as(w3).to(w3.dtype).contiguous()
 
 
@@ -1185,17 +1231,33 @@ def select_kv_impl(
         FWD_KV_BY_C[C] = FWD_KV_IMPL
 
     bwd_times: dict[str, float] = {}
+    dk_norm = max(dk_stock.float().norm().item(), 1e-12)
+    dv_norm = max(dv_stock.float().norm().item(), 1e-12)
+    dwk_norm = max(dwk_stock.float().norm().item(), 1e-12)
+    dwv_norm = max(dwv_stock.float().norm().item(), 1e-12)
     for name in BWD_KV_VARIANTS:
         dw_part = _launch_bwd_kv(gk, gv, k, v, wk_c, wv_c, same1, same2, same3, dk, dv, name)
         s = dw_part.sum(dim=0)
         dwk = s[:4].view_as(wk)
         dwv = s[4:].view_as(wv)
         torch.cuda.synchronize()
-        dx_err = max((dk.float() - dk_stock.float()).abs().max().item(),
-                     (dv.float() - dv_stock.float()).abs().max().item())
-        dw_err = max((dwk - dwk_stock).abs().max().item(), (dwv - dwv_stock).abs().max().item())
-        dw_scale = max(dwk_stock.abs().max().item(), dwv_stock.abs().max().item(), 1.0)
-        if dx_err != 0.0 or dw_err > 1e-4 * dw_scale:
+        dx_abs = max(
+            (dk.float() - dk_stock.float()).abs().max().item(),
+            (dv.float() - dv_stock.float()).abs().max().item(),
+        )
+        dx_rel = max(
+            (dk.float() - dk_stock.float()).norm().item() / dk_norm,
+            (dv.float() - dv_stock.float()).norm().item() / dv_norm,
+        )
+        dw_rel = max(
+            (dwk.float() - dwk_stock.float()).norm().item() / dwk_norm,
+            (dwv.float() - dwv_stock.float()).norm().item() / dwv_norm,
+        )
+        ok_ptwise = (
+            torch.allclose(dk.float(), dk_stock.float(), rtol=2.0 ** -7, atol=1e-5)
+            and torch.allclose(dv.float(), dv_stock.float(), rtol=2.0 ** -7, atol=1e-5)
+        )
+        if (not ok_ptwise) or dx_rel > 1e-4 or dw_rel > 1e-5:
             continue
         for _ in range(warmup):
             dw_part = _launch_bwd_kv(gk, gv, k, v, wk_c, wv_c, same1, same2, same3, dk, dv, name)

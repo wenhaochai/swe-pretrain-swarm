@@ -1055,22 +1055,18 @@ def main():
             if device.type == "cuda":
                 torch.cuda.manual_seed(s)
 
-        def _reset_to_init(sd_cpu: dict, mtp_sd_cpu: dict):
+        def _reset_to_init():
             nonlocal mtp_opt
-            model.load_state_dict(sd_cpu)
-            mtp_mod.load_state_dict(mtp_sd_cpu)
+            model.init_weights(args.seed)
+            LEX.zero_non_owner_(model.embed.weight.data, surf_rows_all)
+            LEX.zero_non_owner_(model.lm_head.weight.data, surf_rows_all)
+            mtp_mod.init_weights(args.seed)
             mtp_opt = _make_mtp_opt()
             mtp_flat_buf.zero_()
             if gW_acc is not None:
                 gW_acc.zero_()
             opt.reset_from_model()
             opt.zero_grads()
-
-        init_sd = None
-        init_mtp_sd = None
-        if (args.compile and device.type == "cuda") or eff_ref_steps > 0:
-            init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-            init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
 
         # Untimed Triton/Inductor compile warmup (`lr=0`), restoring exact initial weights before `clock.init()`
         t_comp0 = time.perf_counter()
@@ -1082,7 +1078,7 @@ def main():
                 _set_a4_joint_mode(0, g2_level_main)
                 run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
                 torch.cuda.synchronize()
-                _reset_to_init(init_sd, init_mtp_sd)
+                _reset_to_init()
             _set_a4_joint_mode(1, g2_level_main)
             run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
             torch.cuda.synchronize()
@@ -1093,7 +1089,7 @@ def main():
                     print(gc_line, flush=True)
                     KP.note(gc_line)
                     _record_a4_line(gc_line)
-            _reset_to_init(init_sd, init_mtp_sd)
+            _reset_to_init()
         compile_s = round(time.perf_counter() - t_comp0, 2)
 
         ref_step_max_ms = None
@@ -1101,7 +1097,6 @@ def main():
         ref_losses_global = None
         ref_peak_gb = None
         if eff_ref_steps > 0:
-            assert init_sd is not None and init_mtp_sd is not None
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats(device)
             _seed_train_rng()
@@ -1167,12 +1162,9 @@ def main():
             ref_losses_global = ref_loss_t.cpu().tolist()
             ref_peak_gb = float(ref_mem_t.item())
 
-            _reset_to_init(init_sd, init_mtp_sd)
+            _reset_to_init()
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats(device)
-
-        if init_sd is not None:
-            del init_sd, init_mtp_sd
 
         _set_a4_joint_mode(1, g2_level_main)
 
@@ -1794,19 +1786,18 @@ def main():
                     args_nll = float((args_nll_sum / args_cnt_sum.clamp(min=1.0)).item())
                     return loss_step, args_nll, lr_cur / max(1e-12, peak_lr_s)
 
-                def _reset_s(sd_cpu: dict, mtp_sd_cpu: dict):
+                def _reset_s():
                     nonlocal mtp_opt_s
-                    model_s.load_state_dict(sd_cpu)
-                    mtp_mod_s.load_state_dict(mtp_sd_cpu)
+                    model_s.init_weights(args.seed)
+                    LEX.zero_non_owner_(model_s.embed.weight.data, surf_rows_all)
+                    LEX.zero_non_owner_(model_s.lm_head.weight.data, surf_rows_all)
+                    mtp_mod_s.init_weights(args.seed)
                     mtp_opt_s = _make_mtp_opt_s()
                     mtp_flat_buf_s.zero_()
                     if gW_acc_s is not None:
                         gW_acc_s.zero_()
                     opt_s.reset_from_model()
                     opt_s.zero_grads()
-
-                init_sd_s = {k: v.detach().cpu().clone() for k, v in model_s.state_dict().items()}
-                init_mtp_sd_s = {k: v.detach().cpu().clone() for k, v in mtp_mod_s.state_dict().items()}
 
                 if args.compile:
                     wl_s = InklingLoader(stream, B_s, rank, world, 42 + args.seed, start_step=0, pin=True)
@@ -1815,7 +1806,7 @@ def main():
                     _set_a4_joint_mode(0, g2_level_s)
                     _run_step_s(b_ids_s, b_cats_s, step_1idx=1, zero_lr=True)
                     torch.cuda.synchronize()
-                    _reset_s(init_sd_s, init_mtp_sd_s)
+                    _reset_s()
                     _set_a4_joint_mode(1, g2_level_s)
                     _run_step_s(b_ids_s, b_cats_s, step_1idx=1, zero_lr=True)
                     torch.cuda.synchronize()
@@ -1825,7 +1816,7 @@ def main():
                         print(gc_ln_s, flush=True)
                         KP.note(gc_ln_s)
                         _record_a4_line(gc_ln_s)
-                    _reset_s(init_sd_s, init_mtp_sd_s)
+                    _reset_s()
 
                 def _run_pass_s(mode_val: int, max_s: int):
                     torch.cuda.empty_cache()
@@ -1895,7 +1886,7 @@ def main():
 
                 n_target_s = min(total_steps_s, eff_ref_steps)
                 r_ms_s, r_rmed_s, r_ls_s, r_mem_s = _run_pass_s(0, n_target_s)
-                _reset_s(init_sd_s, init_mtp_sd_s)
+                _reset_s()
                 c_ms_s, c_rmed_s, c_ls_s, c_mem_s = _run_pass_s(1, len(r_ls_s))
                 n_cmp_s = min(len(r_ls_s), len(c_ls_s))
 
@@ -1915,11 +1906,10 @@ def main():
                 r2_ms_s = c2_ms_s = r2_ls_s = c2_ls_s = None
                 r2_rmed_s = c2_rmed_s = None
                 if bool(abba_flag.item()):
-                    _reset_s(init_sd_s, init_mtp_sd_s)
+                    _reset_s()
                     c2_ms_s, c2_rmed_s, c2_ls_s, _ = _run_pass_s(1, n_cmp_s)
-                    _reset_s(init_sd_s, init_mtp_sd_s)
+                    _reset_s()
                     r2_ms_s, r2_rmed_s, r2_ls_s, _ = _run_pass_s(0, n_cmp_s)
-                del init_sd_s, init_mtp_sd_s
                 gc.collect()
                 _set_a4_joint_mode(1, g2_level_s)
 
