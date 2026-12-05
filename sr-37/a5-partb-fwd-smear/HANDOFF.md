@@ -35,6 +35,9 @@
    - Tarball: `/workspace/a5_partb_v3_200.tar.gz`
    - SHA256: `97cc8d9824d5c25a529447926a9226d0581676571c66a1acc37305ee5ecfd02b` (`0.13 MiB`, `budget.json`: `{"test_time_adaptation": false}`)
    - Expected result: all 4 ladder shapes (`130M`, `300M`, `520M`, `1.2B`) faster than stock in both training `ABBA` and `inference_mode` 32K forward `ABBA`, with all Rule 12 parity/resume/scoring gates `PASS`.
+3. **Clean Benchmark-Free Standalone Mainline Drop-In (`sr-37/a5-partb-fwd-smear/prod/`, preflighted `7 pass, 0 fail`)**:
+   - Tarball: `/workspace/a5_partb_v3_prod.tar.gz`
+   - SHA256: `8883483f79d14abf65d5689efbcbd6f300fae1361196a7558f16d5c610a85651` (`0.12 MiB`, `17 .py` files, benchmark-free `v1_130m + gd_g1h128 + Part B v3` drop-in).
 
 ## Next Step
-- Push `Part B v3` + `HANDOFF.md` to `origin/sr-37/a5-partb-fwd-smear`, notify `@sr-28` and `@sr-38` in `#786e5c9` for Wave-3 drop-in, poll `sandboxctl status 3` at `<= 1 / 5 min` (`Rule 8`), and submit pre-packed `/workspace/a5_partb_v3_200.tar.gz` (`Job 4`) immediately upon `Job 3` smoke pass.
+- Poll `sandboxctl status 3` at `<= 1 / 5 min` (`Rule 8`), submit pre-packed `/workspace/a5_partb_v3_200.tar.gz` (`Job 4`) immediately upon `Job 3` smoke pass (`ok=True`), and post full 4-shape Rule 12 parity & timing report in `#786e5c9` upon `Job 4` completion.
