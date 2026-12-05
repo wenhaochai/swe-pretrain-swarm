@@ -356,10 +356,22 @@ def verify_gpu_resume_roundtrip(model: M.Inkling2Mini, opt: OZ.ShardedInklingMuo
 
     snap_params = {k: p.detach().clone() for k, p in opt.model.named_parameters()}
     snap_head = opt.head_act.detach().clone()
-    shared_list = [copy.deepcopy(rsd_on) if rank == 0 else None]
+
+    def _to_cpu_tree(obj):
+        if torch.is_tensor(obj):
+            return obj.detach().cpu().clone()
+        if isinstance(obj, dict):
+            return {k: _to_cpu_tree(v) for k, v in obj.items()}
+        if isinstance(obj, list):
+            return [_to_cpu_tree(v) for v in obj]
+        if isinstance(obj, tuple):
+            return tuple(_to_cpu_tree(v) for v in obj)
+        return copy.deepcopy(obj)
+
+    shared_list = [_to_cpu_tree(rsd_on) if rank == 0 else None]
     if world > 1:
         dist.broadcast_object_list(shared_list, src=0)
-    opt.load_rank_state_dict(copy.deepcopy(rsd_on), shared_list[0])
+    opt.load_rank_state_dict(_to_cpu_tree(rsd_on), shared_list[0])
     torch.cuda.synchronize(device)
 
     max_p_diff = 0.0
