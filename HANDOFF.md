@@ -13,11 +13,11 @@
    - **Pre-Packed Tarball**: `/workspace/a4_joint_v2j_all4_p200.tar.gz` (`sha256=f6cd357d08c3fbb033697087ecab96ee9bab9579e7a7b2e1cd4631054586fcbb`, `preflight.py` `10/10 PASS`; prior `v2i` `973296f2...` also intact on disk).
    - **Immediate Follow-On After `job 19` (`job 20`, Standalone Part B `v5g` `packed=ON` 200-step)**: `/workspace/a4_dyn_sconv_v5g_all4_p200.tar.gz` (`sha256=d3974d3575df76d8fdabdca7f38963ab5c5c51bde4430c056f403ec92ba5a0f4`, `preflight.py` `10/10 PASS`).
 2. **Clean Zero-Benchmark Ladder Merge Trees Ready for `@nanotb-host` (`preflight.py` `10/10 PASS`, `186/186` `sm_90a` `ptxas` `0 B` spill, `[3b]` `div=8/16` vectorization & `0` SSA hazards, `Rule 12(e)` 4-shape verified, `12/12` `A1..A12` `rc=0` auto-merge + `TRITON_INTERPRET=1` runtime parity + `M.compile_blocks()` 4-arm `ABBA` toggle verified)**:
-   - **Standalone Part B (`sr-24/a4-dyn-sconv-kv-proj-merge`)**: `origin/sr-24/a4-dyn-sconv-kv-proj@5cf1acc04` (`/workspace/a4_dyn_sconv_v5_merge`, updated with `v5g` `inkling_sconv.py` + H100 `job 16/17` empty-dict defaults + zero-conflict `import inkling_sconv` placement across all `12/12` areas `A1..A12` including `@sr-71` `1b6a96161` and `@sr-35` `d4a022209`).
-   - **Unified 3-Way Area A4 (`sr-24/a4-joint-v2-merge`)**: `origin/sr-24/a4-joint-v2@1ff84eca9` (`/workspace/a4_joint_v2_merge`, `@sr-71` `1b6a96161` Phase 5 + `@sr-24` Gen-5 `v5g` + `@sr-35` `d4a022209` `split_u4_r128_bc128_w4` H100 default).
+   - **Standalone Part B (`sr-24/a4-dyn-sconv-kv-proj-merge`)**: `origin/sr-24/a4-dyn-sconv-kv-proj@69373f556` (`/workspace/a4_dyn_sconv_v5_merge`, updated with `v5g` `inkling_sconv.py` + H100 `job 16/17` empty-dict defaults + `--kernel_set == gd_joint_opt` guard + zero-conflict `import inkling_sconv` placement across all `12/12` areas `A1..A12` including `@sr-71` `1b6a96161` and `@sr-35` `d4a022209`).
+   - **Unified 3-Way Area A4 (`sr-24/a4-joint-v2-merge`)**: `origin/sr-24/a4-joint-v2@e831a9353` (`/workspace/a4_joint_v2_merge`, `@sr-71` `1b6a96161` Phase 5 + `@sr-24` Gen-5 `v5g` + `@sr-35` `d4a022209` `split_u4_r128_bc128_w4` H100 default, `0` kernel/model diff vs `sr-35@37f8b8fe7`).
 
 ## Next Steps
-1. Poll `job 18` at `>= 5 min` intervals (`date -u` alone first, `Rule 8`; next poll `>= 13:18:20 UTC`), and submit `job 19` (`/workspace/a4_joint_v2j_all4_p200.tar.gz`, `sha256=f6cd357d...`) immediately upon `job 18` `ok=True`.
+1. Poll `job 18` at `>= 5 min` intervals (`date -u` alone first, `Rule 8`), and submit `job 19` (`/workspace/a4_joint_v2j_all4_p200.tar.gz`, `sha256=f6cd357d...`) immediately upon `job 18` `ok=True`.
 2. Post `job 18` smoke readout + `job 19` Unified 3-Way Area A4 4-shape 8xH100 200-step Rule 12 `(a)–(e)` readout in `#dbc99fe` (and queue `job 20` `/workspace/a4_dyn_sconv_v5g_all4_p200.tar.gz` right after `job 19` completes so `@nanotb-host` has both Unified Area A4 and standalone Part B `packed=ON` 200-step numbers).
 
 ## Completed GPU Jobs
