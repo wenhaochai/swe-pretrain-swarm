@@ -300,8 +300,10 @@ def _worker(rank: int, world: int, init_file: str):
         opt_abc.close()
         assert ob_abc._rs_mgr is None and ob_abc.zero1_adam is None and mb_abc.embed.weight.grad is None
 
-        # 5. Real `Inkling2Mini` + `inkling_ckpt.split_block` verification of Attention-First (`b2 -> b1 -> b0`)
-        #    + Split `blk0` entry (`wait_b1 + wait_b2`) / post-`_attn_call` (`wait_b0`) hook timeline!
+        # 5. Real `Inkling2Mini` + `inkling_ckpt.split_block` verification of Part B v7:
+        #    - Shape-adaptive `Largest-First + Head-Last` (`< 384 MiB`)
+        #    - `Attention-First` (`b2 -> b1 -> b0_L0/b0_rest -> head`) + pre-`_MLP_POST` wait + `blk1` `b0_rest` wait
+        #    - `compile_blocks` post-init re-wrap + `step_has_sync_barrier=True` `Head-First + Largest-First`!
         import model as M_REAL
         import inkling_ckpt as ICKPT
 
@@ -309,7 +311,7 @@ def _worker(rank: int, world: int, init_file: str):
             vocab=64,
             hidden=128,
             inter=192,
-            layers=2,
+            layers=3,
             heads=4,
             kv_heads=2,
             head_dim=32,
@@ -324,28 +326,40 @@ def _worker(rank: int, world: int, init_file: str):
         )
         m_real_ref = M_REAL.Inkling2Mini(tiny_cfg)
         m_real_ref.init_weights(seed=2026)
+        m_real_ab = copy.deepcopy(m_real_ref)
+        m_real_c_ref = copy.deepcopy(m_real_ref)
         m_real_abc = copy.deepcopy(m_real_ref)
 
         os.environ.pop("NANOTB_CPU_BF16_TEST", None)
         or_ref = OZ_V1.ShardedInklingMuonH(m_real_ref, rank=rank, world=world, emb_wd=0.04, head_row_eq=0.15)
+        or_ab = OZ_ABC.ShardedInklingMuonH(
+            m_real_ab, rank=rank, world=world, rs_overlap=True, ag_overlap=True, zero1_adam=False, emb_wd=0.04, head_row_eq=0.15
+        )
+        or_c_ref = OZ_ABC.ShardedInklingMuonH(
+            m_real_c_ref, rank=rank, world=world, rs_overlap=False, ag_overlap=False, zero1_adam=True, emb_wd=0.04, head_row_eq=0.15
+        )
         or_abc = OZ_ABC.ShardedInklingMuonH(
-            m_real_abc, rank=rank, world=world, rs_overlap=True, zero1_adam=True, emb_wd=0.04, head_row_eq=0.15
+            m_real_abc, rank=rank, world=world, rs_overlap=True, ag_overlap=True, zero1_adam=True, emb_wd=0.04, head_row_eq=0.15
         )
         eng_r = or_abc._ag_engine
         assert eng_r._b0_is_pure_mlp is True and eng_r._defer_mlp_ag is True, (
             f"Expected pure-MLP deferred AG on real Inkling2Mini, got {eng_r._b0_is_pure_mlp}, {eng_r._defer_mlp_ag}"
         )
-        assert eng_r.bucket0.all_aligned_64 is True and eng_r.bucket0.any_trans is True, (
-            f"Expected aligned 2D b0 on (128, 192), got {eng_r.bucket0.all_aligned_64}, {eng_r.bucket0.any_trans}"
+        assert eng_r._shape_prefers_attn_first is False, "Tiny model (<384 MiB) must default to Largest-First!"
+        assert eng_r._has_split_b0 is True, "Expected split b0_l0 (3 mats) + b0_rest (6 mats) on 3-layer Inkling2Mini!"
+        assert eng_r.bucket0_l0.n_mats == 3 and eng_r.bucket0_rest.n_mats == 6, (
+            f"Expected (3, 6) split b0 mats, got ({eng_r.bucket0_l0.n_mats}, {eng_r.bucket0_rest.n_mats})"
         )
-        assert eng_r.bucket1.all_aligned_64 is True and eng_r.bucket1.any_trans is False, (
-            f"Expected aligned 1D b1 on (128, 128), got {eng_r.bucket1.all_aligned_64}, {eng_r.bucket1.any_trans}"
-        )
+        assert eng_r.bucket0.all_aligned_64 is True and eng_r.bucket0.any_trans is True
+        assert eng_r.bucket0_l0.all_aligned_64 is True and eng_r.bucket0_l0.any_trans is True
+        assert eng_r.bucket0_rest.all_aligned_64 is True and eng_r.bucket0_rest.any_trans is True
+        assert eng_r.bucket1.all_aligned_64 is True and eng_r.bucket1.any_trans is False
         assert eng_r.bucket2._subplans is not None, "Expected b2 fast+tail subplan split on real Inkling2Mini"
         assert eng_r.bucket2._subplans[0].all_aligned_64 is True and eng_r.bucket2._subplans[0].any_trans is False
         assert eng_r.bucket2._subplans[1].block_m == 16 and eng_r.bucket2._subplans[1].block_n == 64
 
-        # Verify split wait timeline on BOTH uncheckpointed `Block.forward` AND `inkling_ckpt.split_block`!
+        # Verify Part B v7 4-stage wait timeline (`blk0_entry -> blk0_pre_mlp -> blk1_entry -> head_wait`)
+        # on BOTH uncheckpointed `Block.forward` AND `inkling_ckpt.split_block`!
         cu_r = torch.tensor([0, 8, 16], dtype=torch.int32)
         for use_split in (False, True):
             if use_split:
@@ -355,77 +369,184 @@ def _worker(rank: int, world: int, init_file: str):
                 m_real_abc.c["grad_ckpt"] = False
 
             seen_states = []
-            raw_ac = M_REAL._sr27_orig_attn_call
-            orig_mlp = M_REAL._MLP_POST
+            orig_attn_post = M_REAL._ATTN_POST
+            orig_mlp_wrapper = M_REAL._MLP_POST
+            orig_mlp_normed_wrapper = M_REAL._MLP_POST_NORMED
+            inner_mlp = getattr(orig_mlp_wrapper, "_sr27_inner_fn", orig_mlp_wrapper)
+            inner_mlp_normed = getattr(orig_mlp_normed_wrapper, "_sr27_inner_fn", orig_mlp_normed_wrapper)
+            call_layer_attn = [0]
+            call_layer_mlp = [0]
 
-            def _spy_attn_call(blk, *a, **kw):
-                if blk.layer_idx == 0:
-                    seen_states.append(("during_attn0", eng_r._pending_b2, eng_r._pending_b1, eng_r._pending_b0))
-                return raw_ac(blk, *a, **kw)
+            def _spy_attn_post(*a, **kw):
+                li = call_layer_attn[0]
+                call_layer_attn[0] += 1
+                if li in (0, 1):
+                    seen_states.append(
+                        (
+                            f"attn_post_L{li}",
+                            eng_r._pending_b2,
+                            eng_r._pending_b1,
+                            eng_r._pending_b0_l0,
+                            eng_r._pending_b0_rest,
+                            eng_r._pending_head,
+                        )
+                    )
+                return orig_attn_post(*a, **kw)
 
-            def _spy_mlp_post(*a, **kw):
-                seen_states.append(("at_mlp_post", eng_r._pending_b2, eng_r._pending_b1, eng_r._pending_b0))
-                return orig_mlp(*a, **kw)
+            def _spy_inner_mlp(*a, **kw):
+                li = call_layer_mlp[0]
+                call_layer_mlp[0] += 1
+                if li == 0:
+                    seen_states.append(
+                        (
+                            "inside_mlp_L0",
+                            eng_r._pending_b2,
+                            eng_r._pending_b1,
+                            eng_r._pending_b0_l0,
+                            eng_r._pending_b0_rest,
+                            eng_r._pending_head,
+                        )
+                    )
+                return inner_mlp(*a, **kw)
 
-            # Re-install `_spy_attn_call` underneath `_sr27_post_attn_cb` wrapper
-            M_REAL._MLP_POST = _spy_mlp_post
-            M_REAL._sr27_orig_attn_call = _spy_attn_call
-            M_REAL._sr27_attn_call_hooked = False
-            from sr27_comm_ag import _ensure_model_attn_hooked
-            assert _ensure_model_attn_hooked(m_real_abc.layers[0]) is True
+            # Test that calling `compile_blocks()` (or replacing `_MLP_POST` inside `compile_blocks`)
+            # automatically re-wraps `_MLP_POST` & `_MLP_POST_NORMED` around the SAME shared `_sr27_mlp_hook_state`!
+            M_REAL._ATTN_POST = _spy_attn_post
+            orig_cb_fn = M_REAL.compile_blocks
+            shared_state = M_REAL._sr27_mlp_hook_state
+            assert eng_r._mlp_hook_state is shared_state and or_ab._ag_engine._mlp_hook_state is shared_state
+            M_REAL._MLP_POST = _spy_inner_mlp
+            from sr27_comm_ag import _install_mlp_hooks_into_globals
+            # Simulate `compile_blocks()` overwriting `_MLP_POST` and `_wrapped_compile_blocks` re-wrapping it:
+            M_REAL.__dict__.pop("_sr27_mlp_hook_state", None)
+            def _fake_compile_blocks(**_kw):
+                M_REAL._MLP_POST = _spy_inner_mlp
+                M_REAL._MLP_POST_NORMED = inner_mlp_normed
+            M_REAL.compile_blocks = _fake_compile_blocks
+            M_REAL._MLP_POST = inner_mlp
+            M_REAL._MLP_POST_NORMED = inner_mlp_normed
+            M_REAL._sr27_mlp_hook_state = shared_state
+            # Re-bind `_MLP_POST` / `compile_blocks` onto `shared_state` via `_install_mlp_hooks_into_globals`:
+            M_REAL.__dict__.pop("_sr27_mlp_hook_state", None)
+            new_state = _install_mlp_hooks_into_globals(m_real_abc.layers[0])
+            eng_r._mlp_hook_state = new_state
+            or_ab._ag_engine._mlp_hook_state = new_state
+            M_REAL.compile_blocks()  # Must preserve `_sr27` pre-MLP wrapper around `_spy_inner_mlp`!
+            assert getattr(M_REAL._MLP_POST, "_sr27_is_mlp_wrapper", False) is True
+            assert getattr(M_REAL._MLP_POST_NORMED, "_sr27_is_mlp_wrapper", False) is True
 
             try:
+                eng_r.last_hook_trace.clear()
+                eng_r._active_attn_first = True
                 eng_r._pending_b2 = True
                 eng_r._pending_b1 = True
-                eng_r._pending_b0 = True
+                eng_r._pending_b0 = False
+                eng_r._pending_b0_l0 = True
+                eng_r._pending_b0_rest = True
                 eng_r._pending_head = True
+                eng_r._arm_pre_mlp_hook()
                 ids_spy = torch.randint(0, 64, (16,), generator=torch.Generator().manual_seed(99 + int(use_split)))
                 m_real_abc.train(True)
                 h_spy = m_real_abc.hidden(ids_spy, cu_r, max_seqlen=8)
                 (h_spy.square().mean()).backward()
                 m_real_abc.zero_grad(set_to_none=True)
             finally:
-                M_REAL._MLP_POST = orig_mlp
-                M_REAL._sr27_orig_attn_call = raw_ac
-                M_REAL._sr27_attn_call_hooked = False
-                _ensure_model_attn_hooked(m_real_abc.layers[0])
+                M_REAL._ATTN_POST = orig_attn_post
+                M_REAL.__dict__.pop("_sr27_mlp_hook_state", None)
+                M_REAL._MLP_POST = inner_mlp
+                M_REAL._MLP_POST_NORMED = inner_mlp_normed
+                M_REAL.compile_blocks = getattr(orig_cb_fn, "_sr27_orig_compile_blocks", orig_cb_fn)
+                restored_state = _install_mlp_hooks_into_globals(m_real_abc.layers[0])
+                eng_r._mlp_hook_state = restored_state
+                or_ab._ag_engine._mlp_hook_state = restored_state
 
-            assert seen_states[0] == ("during_attn0", False, False, True), (
-                f"use_split={use_split}: expected b2/b1 waited & b0 still pending during attn0, got {seen_states}"
+            # 1) During Layer-0 `_ATTN_POST` (AFTER `_attn_call`!): `b2/b1` waited, `b0_l0`, `b0_rest`, AND `head` still overlapping!
+            assert seen_states[0] == ("attn_post_L0", False, False, True, True, True), (
+                f"use_split={use_split}: expected b0_l0/b0_rest/head still pending during _ATTN_POST L0, got {seen_states}"
             )
-            assert seen_states[1] == ("at_mlp_post", False, False, False), (
-                f"use_split={use_split}: expected b0 waited before MLP_POST, got {seen_states}"
+            # 2) Inside Layer-0 `_MLP_POST`: `b0_l0` waited right before MLP0, `b0_rest` AND `head` STILL overlapping!
+            assert seen_states[1] == ("inside_mlp_L0", False, False, False, True, True), (
+                f"use_split={use_split}: expected b0_l0 waited & b0_rest+head pending inside _MLP_POST L0, got {seen_states}"
             )
-            assert not eng_r.has_pending()
+            # 3) During Layer-1 `_ATTN_POST`: `b0_rest` waited at `blk1` entry, `head` STILL overlapping!
+            assert seen_states[2] == ("attn_post_L1", False, False, False, False, True), (
+                f"use_split={use_split}: expected b0_rest waited at blk1 & head pending, got {seen_states}"
+            )
+            assert eng_r.last_hook_trace == ["blk0_entry", "blk0_pre_mlp", "blk1_entry", "head_wait"], (
+                f"use_split={use_split}: unexpected hook trace {eng_r.last_hook_trace}"
+            )
+            assert not eng_r.has_pending() and eng_r._mlp_hook_state[0] == 0
 
         m_real_abc.c["grad_ckpt"] = False
-        for step_r in range(1, 4):
+        eng_ab = or_ab._ag_engine
+        for step_r in range(1, 6):
+            # Steps 1-2: default Largest-First + Head-Last; Steps 3-4: Attention-First + Split b0 + Head-Last;
+            # Step 5: `step_has_sync_barrier=True` (`Head-First + Largest-First`)!
+            for e_cur in (eng_ab, eng_r):
+                if step_r in (1, 2):
+                    e_cur._shape_prefers_attn_first = False
+                    e_cur.step_has_sync_barrier = False
+                elif step_r in (3, 4):
+                    e_cur._shape_prefers_attn_first = True
+                    e_cur.step_has_sync_barrier = False
+                else:
+                    e_cur._shape_prefers_attn_first = True
+                    e_cur.step_has_sync_barrier = True
+
             gr = torch.Generator().manual_seed(8800 + step_r * 19 + rank)
             ids_r = torch.randint(0, 64, (16,), generator=gr)
 
-            or_ref.zero_grads()
-            hr1 = m_real_ref.hidden(ids_r, cu_r, max_seqlen=8)
-            lgr1 = hr1 @ or_ref.head_act.t()
-            lsr1 = lgr1.square().mean()
-            lsr1.backward()
-            gwr1 = (2.0 * lgr1.detach().t() @ hr1.detach()) / float(lgr1.numel())
-            or_ref.step(0.015, 0.006, gwr1, [dist.all_reduce(gwr1, op=dist.ReduceOp.AVG, async_op=True)])
+            def _run_one(m_cur, o_cur, arm_bwd: bool):
+                o_cur.zero_grads()
+                if arm_bwd:
+                    o_cur.begin_backward_comm()
+                h_cur = m_cur.hidden(ids_r, cu_r, max_seqlen=8)
+                tr = list(o_cur._ag_engine.last_hook_trace) if hasattr(o_cur, "_ag_engine") else []
+                lg_cur = h_cur @ o_cur.head_act.t()
+                ls_cur = lg_cur.square().mean()
+                ls_cur.backward()
+                gw_cur = (2.0 * lg_cur.detach().t() @ h_cur.detach()) / float(lg_cur.numel())
+                dist.all_reduce(gw_cur, op=dist.ReduceOp.AVG)
+                o_cur.step(0.015, 0.006, gw_cur, [])
+                return float(ls_cur.item()), tr
 
-            or_abc.zero_grads()
-            or_abc.begin_backward_comm()
-            hr2 = m_real_abc.hidden(ids_r, cu_r, max_seqlen=8)
-            lgr2 = hr2 @ or_abc.head_act.t()
-            lsr2 = lgr2.square().mean()
-            lsr2.backward()
-            gwr2 = (2.0 * lgr2.detach().t() @ hr2.detach()) / float(lgr2.numel())
-            or_abc.step(0.015, 0.006, gwr2, [dist.all_reduce(gwr2, op=dist.ReduceOp.AVG, async_op=True)])
+            ls_v1, _ = _run_one(m_real_ref, or_ref, arm_bwd=False)
+            ls_ab, tr_ab = _run_one(m_real_ab, or_ab, arm_bwd=True)
+            ls_c_ref, _ = _run_one(m_real_c_ref, or_c_ref, arm_bwd=False)
+            ls_abc, tr_abc = _run_one(m_real_abc, or_abc, arm_bwd=True)
 
-            assert abs(float(lsr1.item()) - float(lsr2.item())) <= 1e-6, (
-                f"Real Inkling2Mini step {step_r} loss diff: {lsr1.item()} vs {lsr2.item()}"
-            )
-            for (nr1, pr1), (_, pr2) in zip(m_real_ref.named_parameters(), m_real_abc.named_parameters()):
+            if step_r == 2:
+                assert tr_ab == ["blk0_entry", "head_wait"] and tr_abc == ["blk0_entry", "head_wait"], (
+                    f"Expected Largest-First + Head-Last trace on step 2, got {tr_ab}, {tr_abc}"
+                )
+            elif step_r == 4:
+                expected_af = ["blk0_entry", "blk0_pre_mlp", "blk1_entry", "head_wait"]
+                assert tr_ab == expected_af and tr_abc == expected_af, (
+                    f"Expected Attention-First + Split b0 + Head-Last trace on step 4, got {tr_ab}, {tr_abc}"
+                )
+
+            # 1) Exact 0-ULP parity of Part A v3.1 + Part B v7 vs stock v1_130m across all 3 schedules!
+            assert abs(ls_v1 - ls_ab) == 0.0, f"Step {step_r} AB vs V1 loss diff: {ls_v1} vs {ls_ab}"
+            for (nr1, pr1), (_, pr2) in zip(m_real_ref.named_parameters(), m_real_ab.named_parameters()):
                 dr = float((pr1 - pr2).abs().max().item())
-                assert dr <= 1e-6, f"Real Inkling2Mini step {step_r} {nr1} diff: {dr}"
+                assert dr == 0.0, f"Step {step_r} AB vs V1 {nr1} diff: {dr}"
+
+            # 2) Exact 0-ULP parity of Unified A+B+C vs non-overlapped Part C across all 3 schedules!
+            assert abs(ls_c_ref - ls_abc) == 0.0, f"Step {step_r} ABC vs C_ref loss diff: {ls_c_ref} vs {ls_abc}"
+            for (nr1, pr1), (_, pr2) in zip(m_real_c_ref.named_parameters(), m_real_abc.named_parameters()):
+                dr = float((pr1 - pr2).abs().max().item())
+                assert dr == 0.0, f"Step {step_r} ABC vs C_ref {nr1} diff: {dr}"
+
+            # 3) Unified A+B+C vs stock v1_130m (FP64 vs FP32 Adam norm): exact step 1 & tight 5-step loss parity!
+            if step_r == 1:
+                assert abs(ls_v1 - ls_abc) == 0.0
+                for (nr1, pr1), (_, pr2) in zip(m_real_ref.named_parameters(), m_real_abc.named_parameters()):
+                    assert float((pr1 - pr2).abs().max().item()) <= 1e-6
+            else:
+                assert abs(ls_v1 - ls_abc) <= 5e-3, f"Step {step_r} ABC vs V1 loss diff: {ls_v1} vs {ls_abc}"
+
+        or_ab.close()
+        or_c_ref.close()
 
         import sr27_comm_ag as SR27_MOD
         v_res = SR27_MOD.verify_sr27_cuda(torch.device("cpu"))
@@ -436,13 +557,13 @@ def _worker(rank: int, world: int, init_file: str):
         assert getattr(m_real_abc, "_sr27_eng_ref", None) is None
         assert getattr(m_real_abc.layers[0], "_sr27_ag_cb", None) is None
         assert getattr(m_real_abc.layers[0], "_sr27_post_attn_cb", None) is None
+        assert getattr(m_real_abc.layers[1], "_sr27_ag_cb", None) is None
 
         if rank == 0:
             print("ALL_8RANK_A9_ABC_V5_TESTS_PASSED", flush=True)
     except Exception:
-        if rank == 0:
-            import traceback
-            traceback.print_exc()
+        import traceback
+        traceback.print_exc()
         raise
     finally:
         dist.destroy_process_group()
@@ -491,6 +612,21 @@ cc_b0 = triton.compile(
 )
 ptx_b0 = cc_b0.asm["ptx"]
 assert "ld.global.L1::evict_first.L2::cache_hint.v4.b32" in ptx_b0 and "st.global.v4.b32" in ptx_b0
+
+for n_m, l2_s in ((3, 2), (51, 6), (69, 7)):
+    cc_b0_sp = triton.compile(
+        ASTSource(
+            fn=sr27._bucket_unpack_multitile_kernel,
+            signature=sig,
+            constexprs={
+                "N_MATS": n_m, "LOG2_STEPS": l2_s, "SRC_BF16": True, "ALL_DST_FP32": True,
+                "BLOCK_M": 64, "BLOCK_N": 64, "TILES_PER_CTA": 4, "ALL_ALIGNED_64": True, "ANY_TRANS": True,
+            },
+        ),
+        target=target, options={"num_warps": 4},
+    )
+    ptx_sp = cc_b0_sp.asm["ptx"]
+    assert "ld.global.L1::evict_first.L2::cache_hint.v4.b32" in ptx_sp and "st.global.v4.b32" in ptx_sp and ".local" not in ptx_sp
 
 cc_b2_tail = triton.compile(
     ASTSource(
