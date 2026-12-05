@@ -975,6 +975,7 @@ def build_sandbox_frac_store(
     train_dir = os.path.join(data_dir, "train")
     tok_json = resolve_tokenizer_json(data_dir)
     ctok_out_path = os.path.join(out_dir, "custom_tok.json")
+    is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
 
     if rank == 0:
         os.makedirs(out_dir, exist_ok=True)
@@ -983,8 +984,8 @@ def build_sandbox_frac_store(
         n_tr_toks = int(src_offs[-1, 1]) if len(src_offs) > 0 else 0
         src_toks = np.memmap(os.path.join(train_dir, "tokens.bin"), dtype=np.uint32, mode="r", shape=(n_tr_toks,))
         src_dec = SourceDecoder(tok_json)
-        extra_gz_p = [] if is_cpu_only else discover_schema_matched_extra_gz(train_dir)
-        fit_docs = 256 if is_cpu_only else 2800
+        extra_gz_p = [] if (is_cpu_only or is_smoke_lane) else discover_schema_matched_extra_gz(train_dir)
+        fit_docs = 256 if is_cpu_only else (512 if is_smoke_lane else 2800)
         ctok_r0 = fit_copy_tokenizer(
             src_toks,
             src_offs,
@@ -1010,14 +1011,15 @@ def build_sandbox_frac_store(
     fit_s = float(meta_bcast[1])
     ctok = M.CopyTikTok.load(ctok_out_path)
 
-    is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
     eff_frac = min(frac, 0.02) if (is_smoke_lane and frac > 0.02) else frac
-    sources = discover_all_sources(train_dir, include_extra=(not is_cpu_only))
+    sources = discover_all_sources(train_dir, include_extra=(not is_cpu_only and not is_smoke_lane))
     src_counts = [int(s["sessions"]) for s in sources]
     N_sess = int(sum(src_counts))
     perm = np.random.default_rng(int(seed)).permutation(N_sess)
     if is_cpu_only:
         k_sess = min(N_sess, max(64, int(B) * 8))
+    elif is_smoke_lane:
+        k_sess = min(N_sess, max(int(B) * 32, int(round(eff_frac * N_sess))))
     else:
         k_sess = max(1, min(N_sess, int(round(eff_frac * N_sess))))
     sel = perm[:k_sess]
