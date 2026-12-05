@@ -1989,6 +1989,12 @@ def install_into_optim_zero1(oz_module) -> None:
                     return ws.part2(W_sh, u_sh, scalars_tot, lr_t, head_pn_init, head_wd)
             return _a9_orig_fns["sh2_wd"](W_sh, u_sh, scalars_tot, lr_t, head_pn_init, head_wd, act_dtype)
 
+        _sr26_adamh_sh1_bridge._sr26_triton = True
+        _sr26_adamh_sh2_bridge._sr26_triton = True
+        _sr26_adamh_sh2_wd_bridge._sr26_triton = True
+        oz_module._adamh_sharded_part1 = _sr26_adamh_sh1_bridge
+        oz_module._adamh_sharded_part2 = _sr26_adamh_sh2_bridge
+        oz_module._adamh_sharded_part2_wd = _sr26_adamh_sh2_wd_bridge
         oz_module._adamh_sh1_c = _sr26_adamh_sh1_bridge
         oz_module._adamh_sh2_c = _sr26_adamh_sh2_bridge
         oz_module._adamh_sh2_wd_c = _sr26_adamh_sh2_wd_bridge
@@ -1997,9 +2003,6 @@ def install_into_optim_zero1(oz_module) -> None:
         if orig_compile_helpers is not None and not getattr(orig_compile_helpers, "_sr26_wrapped", False):
             def _patched_compile_helpers(**kw):
                 res = orig_compile_helpers(**kw)
-                _a9_orig_fns["sh1"] = oz_module._adamh_sh1_c
-                _a9_orig_fns["sh2"] = oz_module._adamh_sh2_c
-                _a9_orig_fns["sh2_wd"] = oz_module._adamh_sh2_wd_c
                 oz_module._adamh_sh1_c = _sr26_adamh_sh1_bridge
                 oz_module._adamh_sh2_c = _sr26_adamh_sh2_bridge
                 oz_module._adamh_sh2_wd_c = _sr26_adamh_sh2_wd_bridge
