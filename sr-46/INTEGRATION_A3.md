@@ -22,7 +22,7 @@
 
 ## 2. Clean Production Drop-In & Live `overtrain_inkling` Ladder Switch Wiring (`#8ed854e #31/#32`, `#aad67c1 #33`)
 
-- **Branch & Directory**: `sr-46/a3_abc_v2_prod/` on `origin/sr-46/a3-inplace-partb` (`sha256=e1c54fcf05b6f63e2b86f4ce19a0a230aa4eebb509e52a94a0d1f55658e5f012`)
+- **Branch & Directory**: `sr-46/a3_abc_v2_prod/` on `origin/sr-46/a3-inplace-partb` (`sha256=88c5417f4c8141360647277425aed86c19bfb6a2df776ff0e6702cc16d970532`, `0.12 MiB`)
 - **Standalone New Kernel Files (`2` files, `0` cache-env edits)**:
   1. `sr46_a3_inplace_fusions.py` (`@sr-46`)
   2. `sr20_full_attn_bwd.py` (`@sr-20`)
@@ -30,7 +30,7 @@
   1. `inkling_attn_fused.py` (far-field section `_far_desc`..`backward` + `set_kernel_set` legacy kernel-set preservation + optional `cu_seqlens=None, max_seqlen=None` args on `inkling_attn_fused`)
   2. `model.py` (**only 2 minimal hunks / 4 lines** vs `v1_130m/model.py`: passing `cu_seqlens, meta[8]` in `_attn_call`, and setting `bounds_sl, far_or_fl = None, (int(max_seqlen) if max_seqlen else None)` in `Inkling2Mini.hidden` — byte-identical to `sr-20/a3_v3_prod/model.py`, `0.0-ULP` bit-exact to stock `v1_130m` whenever `FAR_INPLACE=False`)
 - **Live `overtrain_inkling` `set_kernel_set` / `configure_kernel_set` Wiring (`#8ed854e #32` item 5)**:
-  - `inkling_attn_fused.set_kernel_set` natively supports `"gd_a3"` / `"gd_a2_a3"` / `"gd_joint_opt"` (`A3` enabled) AND `"gd_g1"` / `"gd_g1h128"` / `"gd_joint_opt_base"` (`FAR_INPLACE = A3_PARTB_FUSED = A3_BWD_EMPTY = A3_PARTC_BWD = False`, preserving `0.0-ULP` bit-exact legacy kernel sets) AND `"v2_base"` (`InklingAttnFusedV2Base`).
+  - `inkling_attn_fused.set_kernel_set` natively supports `"gd_a2_a3"` / `"gd_a3"` / `"gd_joint_opt"` (`A3` enabled), `"gd_a2"` / `"gd_g1"` / `"gd_g1h128"` / `"gd_joint_opt_base"` (`FAR_INPLACE = A3_PARTB_FUSED = A3_BWD_EMPTY = A3_PARTC_BWD = False`, preserving `0.0-ULP` bit-exact legacy kernel sets), and `"v2_base"` (`InklingAttnFusedV2Base`), and automatically coordinates with `A2`'s `set_a2_attn_mode` (`"a2"` vs `"gd_g1h128"`) when merged via `git merge-file` (`rc = 0`)!
   - In `overtrain_inkling/code/` where `"gd_joint_opt"`, `"gd_g1"`, `"gd_g1h128"`, and `"gd_a2"` must stay pre-A3 until `"gd_a3"` / `"gd_a2_a3"` is selected, set class defaults `FAR_INPLACE = False; A3_PARTB_FUSED = False; A3_BWD_EMPTY = False; A3_PARTC_BWD = False` on `InklingAttnFused` and toggle them to `True` only for `kernel_set in ("gd_a3", "gd_a2_a3")`.
   - **`A11` `_a11_preseed` Zero-Miss Compatibility (`#e7825e3 #34`)**: `_far_desc` hits `cu_seqlens._a11_preseed` (`CACHE_STATS["far_hits"] += 1`, `far_misses == 0`, and `tot == 0 -> None` FA3 skip) both when `max_seqlen=None` and when `model.py` passes `meta[8] = int(max_seqlen)` (`== pre["mx"]`), while strictly ignoring `_a11_preseed` under `need_bwd=False` (`causal_check == 0.0`).
 
