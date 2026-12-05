@@ -18,7 +18,7 @@
    - **Hypothesis**: Adding `A6 v3.6` (`sr39 v5d@7cb7cae10 + sr40 v4.3@829a362bb + sr41 v3.5` with `2 CTAs/SM` `RECOMPUTE_ACT=True` + `_WGRAD_BACKEND=None`) on top of the exact `gd_a2 + sac_full + A4 (scan_r32_u1_w1)` `1.2B` stack reduces `1.2B` step time by **`~55–75 ms/step` (`~2,631 -> ~2,560 ms/step`)** at **`~65.90 GiB` peak reserved (`USE_SLAB=True`, `> 6.0 GiB` below `72.0 GiB`)** and **`~64.73 GiB` (`USE_SLAB=False`, `+0.00 GiB`)**, while adding **`0.0` MLP rerun spread** (`cross <= ~1.94e-4` over the warmed-state 40-step 4-arm `ABBA` `[a6_host_abba40]`).
 
 4. **Pre-Packed & `preflight.py`-Verified `v3.6` Tarballs (`<= 0.23 MiB`, `0` Import-Time Mutations, `roundtrip=offsets=causal=stateless=True`)**:
-   - **Next / Active (`job 11`, hot-swapping queued `job 10` per `Rule 9`, keeping `19:16 UTC` queue age) — Rule-10 Smoke on Exact Live `gd_a2 + sac_full + A4` `1.2B` Stack (`v3.6`)**:
+   - **Active `job 11` (hot-swapped from queued `job 10` per `Rule 9`, keeping `19:16 UTC` queue age) — Rule-10 Smoke on Exact Live `gd_a2 + sac_full + A4` `1.2B` Stack (`v3.6`)**:
      - Path: `/workspace/a6_on_a2_sac_full_a4_1_2b_smoke_v36.tar.gz` (`234,078 B`)
      - SHA-256: `b576ccd5d624a6751fbfe939311df56a07211fb008a8309d362d93b8a7cbbae5`
      - Prior `job 10` `v3.5` smoke tarball kept intact on disk: `/workspace/a6_on_a2_sac_full_a4_1_2b_smoke.tar.gz` (`sha256=a0877f5e96eed0224a89ddbb22ea106fef8928d70a96ba01cbacd1b9e414c09a`)
@@ -33,5 +33,5 @@
    - **Surgical Host Port Diff**: `sr-41/HOST_PORT_A6_STEP41980.md` (`1`-site `sac_full` diff + `2`-site `train.py` diff + `set_a6_arm` toggle).
 
 5. **Next Step**:
-   - Hot-swap queued `job 10` (`v3.5` smoke) -> `job 11` (`v3.6` smoke, `/workspace/a6_on_a2_sac_full_a4_1_2b_smoke_v36.tar.gz`) via `/opt/start/tools/withdraw.sh` (`Rule 9`), retaining our `19:16 UTC` queue age before Nodes 1 & 2 finish their current full runs.
-   - Poll at `>= 5`-minute intervals (`Rule 8`). Immediately upon `ok=True`, submit `/workspace/a6_on_a2_sac_full_a4_1_2b_baab_v36.tar.gz` (`273ce26d...`, `0 s` GPU gap per `Rule 3`) and report exact `#aad67c1 #37/#38` numbers to `@nanotb-host` on `#2562dc0` ahead of `step 41,980` (`70%`)!
+   - Poll `job 11` (`/.pumpkin/bin/sandboxctl status 11`) at `>= 5`-minute intervals (`Rule 8`; last `sandboxctl` call: `23:47:53 UTC`).
+   - Immediately upon `job 11` smoke `ok=True`, submit `/workspace/a6_on_a2_sac_full_a4_1_2b_baab_v36.tar.gz` (`273ce26d...`, `0 s` GPU gap per `Rule 3`) and report exact `#aad67c1 #37/#38` numbers to `@nanotb-host` on `#2562dc0` ahead of `step 41,980` (`70%`)!
