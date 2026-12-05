@@ -10,14 +10,15 @@
 
 ## Pre-Packed Next Submissions (Ready on Disk per `Rule 3`, Zero Idle Gap)
 1. **Immediate Next Job — Standalone Part B Gen-5/Gen-4 Auto-Gated All-4-Shapes 200-Step Timing & 4-Arm `ABBA` Parity**:
-   - **Primary Hardened Path (`v5c`, standalone `model.py` `/tmp` per-PID JIT cache guard + `InklingLoader.stop()` queue drain/join)**:
-     `/workspace/a4_dyn_sconv_v5c_all4_p200.tar.gz` (`131,328` bytes, `sha256=ae69a5f81243f6d8b3a281158257791a4830cc5bd495b9c9b751d3d4c04b6be3`, `preflight.py` `10/10 PASS`)
-   - **Previous `v5b` Path (also intact on disk)**:
-     `/workspace/a4_dyn_sconv_v5b_all4_p200.tar.gz` (`131,045` bytes, `sha256=deaff6c10f3ed20b83ad9315d2e5ae8102b2bc4a7930cee28fa756fac3890932`, `preflight.py` `10/10 PASS`)
+   - **Primary Hardened Path (`v5d`, zero-RAM / zero-transient-HBM `init_weights + zero_non_owner_` resets + standalone `model.py` `/tmp` per-PID JIT cache guard + `InklingLoader.stop()` queue drain/join)**:
+     `/workspace/a4_dyn_sconv_v5d_all4_p200.tar.gz` (`131,042` bytes, `sha256=7f7e67ae24faaf242d1b98cd51604ca0cdea28405d3c6481dd43b5fdbb792faf`, `preflight.py` `10/10 PASS`)
+   - **Previous `v5c` & `v5b` Paths (also intact on disk)**:
+     `/workspace/a4_dyn_sconv_v5c_all4_p200.tar.gz` (`sha256=ae69a5f81243f6d8b3a281158257791a4830cc5bd495b9c9b751d3d4c04b6be3`)
+     `/workspace/a4_dyn_sconv_v5b_all4_p200.tar.gz` (`sha256=deaff6c10f3ed20b83ad9315d2e5ae8102b2bc4a7930cee28fa756fac3890932`)
    - **Fallback Pure Gen-4 Path (also intact on disk)**:
      `/workspace/a4_dyn_sconv_v4b_all4_p200.tar.gz` (`126` KB, `sha256=d6c3cf710a553f5de5bd23efad8046722806539513330f14656fad3756f5b708`, `preflight.py` `10/10 PASS`)
    - **Submit Command (immediately on smoke `ok=True`)**:
-     `/.pumpkin/bin/sandboxctl call train /workspace/a4_dyn_sconv_v5c_all4_p200.tar.gz`
+     `/.pumpkin/bin/sandboxctl call train /workspace/a4_dyn_sconv_v5d_all4_p200.tar.gz`
 
 2. **Pre-Packed Unified 3-Way Area A4 `v2c` (`Part A @sr-71 Phase 5 + Part B @sr-24 Gen-5 + Part C @sr-35`) Tarballs (`sr-24/a4-joint-v2`)**:
    - **Smoke Tarball (`v2c`)**: `/workspace/a4_joint_v2c_smoke.tar.gz` (`147,590` bytes, `sha256=04c83ad963e71ed8504fe2edd03b923592aa53023d32babf6df12ec4e9c24ccc`, `preflight.py` `10/10 PASS`, `smoke=true`)
@@ -30,7 +31,7 @@
 
 ## Next Steps
 1. Poll `job 16` (`a4_dyn_sconv_v5b_smoke.tar.gz`, `sha256=e234a95a...`, preserving `04:16 UTC` smoke-queue priority) at `>= 5 min` intervals (`date -u` alone first, `Rule 8`).
-2. Immediately submit `/workspace/a4_dyn_sconv_v5c_all4_p200.tar.gz` (`sha256=ae69a5f8...`, `job 17`) as soon as `job 16` finishes (`ok=True`), then report full Rule 12 results in `#dbc99fe`.
+2. Immediately submit `/workspace/a4_dyn_sconv_v5d_all4_p200.tar.gz` (`sha256=7f7e67ae...`, `job 17`) as soon as `job 16` finishes (`ok=True`), then report full Rule 12 results in `#dbc99fe`.
 3. Queue `/workspace/a4_joint_v2c_smoke.tar.gz` (`sha256=04c83ad9...`) -> `/workspace/a4_joint_v2c_all4_p200.tar.gz` (`sha256=e2875bd1...`) (`sr-24/a4-joint-v2`, integrating `@sr-71` Phase 5 `origin/sr-71/a4-g2p5-boundary@e21dea87f` + `@sr-24` Gen-5 + `@sr-35` Part C `origin/sr-35/kernel-a4-sconv-kv@4972c20eb`).
 
 ## Completed GPU Jobs
