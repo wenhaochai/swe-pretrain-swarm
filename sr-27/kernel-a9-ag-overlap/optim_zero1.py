@@ -3,8 +3,10 @@
 Unified Area A9 Optimizer Stack (`#07bb46e`):
   - **Part A v2 (`sr-54`, `sr54_comm_rs.py`)**: Reverse-layer bucketed FP32 `reduce_scatter_tensor` overlapped with
     `tot_m.backward()`, single-layer `L0` tail bucket, cached `(ptrs, modes)` signatures, and 1-launch `all_slab_sh`.
-  - **Part B v3 (`sr-27`, `sr27_comm_ag.py`)**: 3-stage completion-ordered `AllGather` (`(D, I)` -> `(D, D)` ->
-    coalesced direct-slab `w_act_b2_slab`) + SM90 2D-tiled Triton multi-matrix unpack & zero-alloc `DualSurface` fold.
+  - **Part B v5 (`sr-27`, `sr27_comm_ag.py`)**: 3-stage completion-ordered `AllGather` (`(D, I)` -> `(D, D)` ->
+    coalesced direct-slab `w_act_b2_slab`), cross-step overlapped `b0` (`(D, I)` MLP, `73.4%` of Muon bytes), + SM90
+    128-bit `v4.b32` + `L1::evict_first` multi-matrix unpack (zero-smem 1D on `b1`, `ldmatrix.trans` 2D on `b0`) and
+    1-warp `v4.b32` zero-alloc `DualSurface` fold.
   - **Part C (`sr-36`, `sr36_zero1_adam.py`)**: 8x ZeRO-1 sharded `embed.weight` + `non_2d` AdamW/Adam (`-1.54 GB`/GPU
     at `1.2B`) with backward `emb` RS hook on `pg_adam`, pre-`PolarExpress` `1/8`-shard step + async `AllGather`,
     and isolated `pg_ctrl` scalar reductions.

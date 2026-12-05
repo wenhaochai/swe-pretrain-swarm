@@ -813,7 +813,7 @@ def main():
                 raise RuntimeError(f"SR27 SM90 unit tests failed on rank 0: {unit_err[0]}")
 
             # 200-step `seed=0` stock reference (`RS=False, AG=False, Z1=False`), then restore exact initial state
-            # for Unified `Part A v2 + Part B v4 + Part C` (`RS=True, AG=True, Z1=True`)
+            # for Unified `Part A v2 + Part B v5 + Part C` (`RS=True, AG=True, Z1=True`)
             ref_init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
             ref_init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
             opt.set_a9_mode(rs_overlap=False, ag_overlap=False, zero1_adam=False)
@@ -1111,7 +1111,7 @@ def main():
                     s_cand = SR27B.summarize_ms(cand_post)
                     timing_200 = {
                         "ref_stock_ms": s_ref,
-                        "cand_abc_v4_ms": s_cand,
+                        "cand_abc_v5_ms": s_cand,
                         "delta_ms": round(s_cand["median"] - s_ref["median"], 2),
                         "speedup_x": round(s_ref["median"] / max(1e-6, s_cand["median"]), 4),
                     }

@@ -1,5 +1,7 @@
 {
-  "submission_sha256": "8a0b73f6c60dc0ee8f9290c39d567221a14d631d601dde1e93858ce039f2da50",
+  "submission_sha256": "a2be45af929fb00ffdcce1a93fb2ce55ddbe415bef15e15597da96738fadd400",
+  "smoke_v5_sha256": "1f892dc96cf3de1e8e1107af8d2ff8c4fd28d9875ed9dd74d5bc1fd696aa65cf",
+  "prev_bench_v4_sha256": "e8a46b0c302bb415e658cd3b9ec39e5e2f181e3723b60072c81d041df17caaff",
   "prev_bench_v1_sha256": "2a00fab1829252e088fe08d548eb79a30953b6c0678c54adc645e09413888078",
   "smoke_sha256": "3773859a614b358396349fce728ad90ec5e16c962ebb8eb978a847a66b35a3a2",
   "smoke_ok": true,
@@ -10,5 +12,5 @@
   "total_seconds": 1139.5337762269191,
   "budget_seconds": 9000,
   "reached": false,
-  "notes": "[KERNEL][A9] Part B v1 (job 3) completed ok=True (130M -1.34 ms, 300M -1.22 ms, 1.2B -14.77 ms, SM90 unit 0.0 diff, resume 0.0 diff, roundtrip/offsets/causal/stateless=True). Queued job 5 (Rule-9 swap of job 4 -> sr27_a9_v2_and_ab_bench_fix.tar.gz): Part B v2 4-phase pipeline + gd_g1h128 + paired-batch 3-way ABC-CBA (stock vs Part B v2 vs Part A + Part B v2) across 130M/300M/520M/1.2B + 200-step global/logged parity."
+  "notes": "[KERNEL][A9] Part B v5 (SM90 128-bit v4.b32 + L1::evict_first zero-smem 1D b1 / ldmatrix.trans 2D b0 unpack + 1-warp v4.b32 DualSurface fold + dual-regime step_has_sync_barrier) + Unified Part A v2 + Part B v5 + Part C. Rule-9 queue-age-preserving smoke swap to sr27_a9_abc_v5_smoke.tar.gz (1f892dc9...), with sr27_a9_abc_v5_bench200.tar.gz (a2be45af...) pre-packed on deck."
 }

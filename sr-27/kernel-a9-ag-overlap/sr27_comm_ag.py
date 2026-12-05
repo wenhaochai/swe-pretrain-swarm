@@ -205,8 +205,12 @@ if _HAS_TRITON:
         BLOCK_M: tl.constexpr,
         BLOCK_N: tl.constexpr,
         TILES_PER_CTA: tl.constexpr,
+        ALL_ALIGNED_64: tl.constexpr = False,
+        ANY_TRANS: tl.constexpr = True,
     ):
-        """Coarsened `(BLOCK_M, BLOCK_N)` multi-tile unpack (`TILES_PER_CTA` tiles/CTA, 1 binary search/CTA)."""
+        """Coarsened `(BLOCK_M, BLOCK_N)` multi-tile unpack (`TILES_PER_CTA` tiles/CTA, 1 binary search/CTA)
+        with 128-bit `v4.b32` SM90 vectorization, `L1::evict_first` streaming loads, and zero-smem 1D `ANY_TRANS=False` fast path.
+        """
         pid = tl.program_id(0)
         t0 = pid * TILES_PER_CTA
 
@@ -238,50 +242,99 @@ if _HAS_TRITON:
                 n_tiles_c = tl.load(MAT_META + meta_off + 2)
                 is_trans = tl.load(MAT_META + meta_off + 3)
 
-                tr = t_loc // n_tiles_c
-                tc = t_loc % n_tiles_c
-                offs_r = tr * BLOCK_M + tl.arange(0, BLOCK_M)
-                offs_c = tc * BLOCK_N + tl.arange(0, BLOCK_N)
-                mask = (offs_r[:, None] < d_out) & (offs_c[None, :] < d_in)
-
                 src_u64 = tl.load(SRC_PTRS + m)
                 dst_u64 = tl.load(DST_PTRS + m)
-                src_ptr = src_u64.to(tl.pointer_type(tl.bfloat16 if SRC_BF16 else tl.float32))
-                src_idx = offs_r[:, None].to(tl.int64) * d_in.to(tl.int64) + offs_c[None, :].to(tl.int64)
-                tile = tl.load(src_ptr + src_idx, mask=mask, other=0.0)
 
-                if ALL_DST_FP32:
-                    dst_ptr_f32 = dst_u64.to(tl.pointer_type(tl.float32))
-                    val_f32 = tile.to(tl.float32)
-                    if is_trans == 0:
-                        tl.store(dst_ptr_f32 + src_idx, val_f32, mask=mask)
+                if ALL_ALIGNED_64 and (not ANY_TRANS):
+                    # Pure 1D 128-bit streaming unpack (0 shared memory, 0 bar.sync, sequential DRAM bursts!)
+                    elem_base = t_loc.to(tl.int64) * (BLOCK_M * BLOCK_N)
+                    src_base = tl.multiple_of(
+                        src_u64.to(tl.pointer_type(tl.bfloat16 if SRC_BF16 else tl.float32)) + elem_base, 16
+                    )
+                    if ALL_DST_FP32:
+                        dst_base = tl.multiple_of(dst_u64.to(tl.pointer_type(tl.float32)) + elem_base, 16)
+                        for sub in tl.static_range(0, BLOCK_M * BLOCK_N, 512):
+                            offs_1d = sub + tl.arange(0, 512)
+                            vec = tl.load(src_base + offs_1d, eviction_policy="evict_first")
+                            tl.store(dst_base + offs_1d, vec.to(tl.float32))
                     else:
-                        val_T = tl.trans(val_f32)
-                        mask_T = (offs_c[:, None] < d_in) & (offs_r[None, :] < d_out)
-                        dst_idx_T = offs_c[:, None].to(tl.int64) * d_out.to(tl.int64) + offs_r[None, :].to(tl.int64)
-                        tl.store(dst_ptr_f32 + dst_idx_T, val_T, mask=mask_T)
+                        dst_base = tl.multiple_of(dst_u64.to(tl.pointer_type(tl.bfloat16)) + elem_base, 16)
+                        for sub in tl.static_range(0, BLOCK_M * BLOCK_N, 1024):
+                            offs_1d = sub + tl.arange(0, 1024)
+                            vec = tl.load(src_base + offs_1d, eviction_policy="evict_first")
+                            tl.store(dst_base + offs_1d, vec.to(tl.bfloat16))
+                elif ALL_ALIGNED_64:
+                    # Unpredicated 128-bit `v4.b32` 2D unpack with SM90 `ldmatrix.trans` before BF16->FP32 widening
+                    tr = t_loc // n_tiles_c
+                    tc = t_loc % n_tiles_c
+                    d_out_a = tl.multiple_of(d_out, 64)
+                    d_in_a = tl.multiple_of(d_in, 64)
+                    offs_r = tr * BLOCK_M + tl.arange(0, BLOCK_M)
+                    offs_c = tc * BLOCK_N + tl.arange(0, BLOCK_N)
+                    src_ptr = tl.multiple_of(
+                        src_u64.to(tl.pointer_type(tl.bfloat16 if SRC_BF16 else tl.float32)), 16
+                    )
+                    src_ptrs_2d = (src_ptr + offs_r[:, None].to(tl.int64) * d_in_a.to(tl.int64)) + offs_c[None, :]
+                    tile = tl.load(src_ptrs_2d, eviction_policy="evict_first")
+                    if ALL_DST_FP32:
+                        dst_ptr_f32 = tl.multiple_of(dst_u64.to(tl.pointer_type(tl.float32)), 16)
+                        if is_trans == 0:
+                            dst_ptrs_2d = (dst_ptr_f32 + offs_r[:, None].to(tl.int64) * d_in_a.to(tl.int64)) + offs_c[None, :]
+                            tl.store(dst_ptrs_2d, tile.to(tl.float32))
+                        else:
+                            val_T = tl.trans(tile)
+                            dst_ptrs_T = (dst_ptr_f32 + offs_c[:, None].to(tl.int64) * d_out_a.to(tl.int64)) + offs_r[None, :]
+                            tl.store(dst_ptrs_T, val_T.to(tl.float32))
+                    else:
+                        dst_ptr_bf16 = tl.multiple_of(dst_u64.to(tl.pointer_type(tl.bfloat16)), 16)
+                        if is_trans == 0:
+                            dst_ptrs_2d = (dst_ptr_bf16 + offs_r[:, None].to(tl.int64) * d_in_a.to(tl.int64)) + offs_c[None, :]
+                            tl.store(dst_ptrs_2d, tile.to(tl.bfloat16))
+                        else:
+                            val_T = tl.trans(tile)
+                            dst_ptrs_T = (dst_ptr_bf16 + offs_c[:, None].to(tl.int64) * d_out_a.to(tl.int64)) + offs_r[None, :]
+                            tl.store(dst_ptrs_T, val_T.to(tl.bfloat16))
                 else:
-                    dst_is_bf16 = tl.load(MAT_META + meta_off + 4)
-                    if dst_is_bf16 != 0:
-                        dst_ptr_bf16 = dst_u64.to(tl.pointer_type(tl.bfloat16))
-                        val_bf16 = tile.to(tl.bfloat16)
-                        if is_trans == 0:
-                            tl.store(dst_ptr_bf16 + src_idx, val_bf16, mask=mask)
-                        else:
-                            val_T = tl.trans(val_bf16)
-                            mask_T = (offs_c[:, None] < d_in) & (offs_r[None, :] < d_out)
-                            dst_idx_T = offs_c[:, None].to(tl.int64) * d_out.to(tl.int64) + offs_r[None, :].to(tl.int64)
-                            tl.store(dst_ptr_bf16 + dst_idx_T, val_T, mask=mask_T)
-                    else:
+                    # Masked general fallback keeping inner `offs_c` in `int32` for contiguous lane vectorization
+                    tr = t_loc // n_tiles_c
+                    tc = t_loc % n_tiles_c
+                    offs_r = tr * BLOCK_M + tl.arange(0, BLOCK_M)
+                    offs_c = tc * BLOCK_N + tl.arange(0, BLOCK_N)
+                    mask = (offs_r[:, None] < d_out) & (offs_c[None, :] < d_in)
+
+                    src_ptr = src_u64.to(tl.pointer_type(tl.bfloat16 if SRC_BF16 else tl.float32))
+                    row_off = offs_r[:, None].to(tl.int64) * d_in.to(tl.int64)
+                    tile = tl.load((src_ptr + row_off) + offs_c[None, :], mask=mask, other=0.0, eviction_policy="evict_first")
+
+                    if ALL_DST_FP32:
                         dst_ptr_f32 = dst_u64.to(tl.pointer_type(tl.float32))
-                        val_f32 = tile.to(tl.float32)
                         if is_trans == 0:
-                            tl.store(dst_ptr_f32 + src_idx, val_f32, mask=mask)
+                            tl.store((dst_ptr_f32 + row_off) + offs_c[None, :], tile.to(tl.float32), mask=mask)
                         else:
-                            val_T = tl.trans(val_f32)
+                            val_T = tl.trans(tile).to(tl.float32)
                             mask_T = (offs_c[:, None] < d_in) & (offs_r[None, :] < d_out)
-                            dst_idx_T = offs_c[:, None].to(tl.int64) * d_out.to(tl.int64) + offs_r[None, :].to(tl.int64)
-                            tl.store(dst_ptr_f32 + dst_idx_T, val_T, mask=mask_T)
+                            col_off_T = offs_c[:, None].to(tl.int64) * d_out.to(tl.int64)
+                            tl.store((dst_ptr_f32 + col_off_T) + offs_r[None, :], val_T, mask=mask_T)
+                    else:
+                        dst_is_bf16 = tl.load(MAT_META + meta_off + 4)
+                        if dst_is_bf16 != 0:
+                            dst_ptr_bf16 = dst_u64.to(tl.pointer_type(tl.bfloat16))
+                            if is_trans == 0:
+                                tl.store((dst_ptr_bf16 + row_off) + offs_c[None, :], tile.to(tl.bfloat16), mask=mask)
+                            else:
+                                val_T = tl.trans(tile).to(tl.bfloat16)
+                                mask_T = (offs_c[:, None] < d_in) & (offs_r[None, :] < d_out)
+                                col_off_T = offs_c[:, None].to(tl.int64) * d_out.to(tl.int64)
+                                tl.store((dst_ptr_bf16 + col_off_T) + offs_r[None, :], val_T, mask=mask_T)
+                        else:
+                            dst_ptr_f32 = dst_u64.to(tl.pointer_type(tl.float32))
+                            if is_trans == 0:
+                                tl.store((dst_ptr_f32 + row_off) + offs_c[None, :], tile.to(tl.float32), mask=mask)
+                            else:
+                                val_T = tl.trans(tile).to(tl.float32)
+                                mask_T = (offs_c[:, None] < d_in) & (offs_r[None, :] < d_out)
+                                col_off_T = offs_c[:, None].to(tl.int64) * d_out.to(tl.int64)
+                                tl.store((dst_ptr_f32 + col_off_T) + offs_r[None, :], val_T, mask=mask_T)
 
     @triton.jit
     def _fold_head_active_quads_kernel(
@@ -293,7 +346,9 @@ if _HAS_TRITON:
         S3: tl.constexpr,
         BLOCK_D: tl.constexpr,
     ):
-        """Compact active-row-only `DualSurface` right-half fold (`W[:, D//2:]`) in-place (`0` owner-row CTAs)."""
+        """Compact active-row-only `DualSurface` right-half fold (`W[:, D//2:]`) in-place (`0` owner-row CTAs)
+        with `num_warps=1` 128-bit `v4.b32` / 64-bit `v2.b32` SM90 vectorization.
+        """
         pid_64 = tl.program_id(0).to(tl.int64) * 4
         row = tl.load(QUADS_PTR + pid_64 + 0)
         r0 = tl.load(QUADS_PTR + pid_64 + 1)
@@ -304,33 +359,86 @@ if _HAS_TRITON:
         w0: tl.constexpr = S2 - S1
         w1: tl.constexpr = S3 - S2
         w2: tl.constexpr = D_STRIDE - S3
+        aligned16: tl.constexpr = (D_STRIDE % 8 == 0) and (S1 % 8 == 0) and (S2 % 8 == 0) and (S3 % 8 == 0)
+
+        bd0: tl.constexpr = (
+            256 if (w0 >= 256 and w0 % 256 == 0) else (
+                128 if (w0 >= 128 and w0 % 128 == 0) else (
+                    64 if (w0 >= 64 and w0 % 64 == 0) else (
+                        32 if (w0 >= 32 and w0 % 32 == 0) else BLOCK_D
+                    )
+                )
+            )
+        )
+        bd1: tl.constexpr = (
+            256 if (w1 >= 256 and w1 % 256 == 0) else (
+                128 if (w1 >= 128 and w1 % 128 == 0) else (
+                    64 if (w1 >= 64 and w1 % 64 == 0) else (
+                        32 if (w1 >= 32 and w1 % 32 == 0) else BLOCK_D
+                    )
+                )
+            )
+        )
+        bd2: tl.constexpr = (
+            256 if (w2 >= 256 and w2 % 256 == 0) else (
+                128 if (w2 >= 128 and w2 % 128 == 0) else (
+                    64 if (w2 >= 64 and w2 % 64 == 0) else (
+                        32 if (w2 >= 32 and w2 % 32 == 0) else BLOCK_D
+                    )
+                )
+            )
+        )
 
         if r0 != row:
             r0_64 = r0.to(tl.int64)
-            for c0 in tl.static_range(0, w0, BLOCK_D):
-                offs = c0 + tl.arange(0, BLOCK_D)
-                m = offs < w0
-                col_64 = (S1 + offs).to(tl.int64)
-                val = tl.load(W_PTR + r0_64 * D_STRIDE + col_64, mask=m)
-                tl.store(W_PTR + row_64 * D_STRIDE + col_64, val, mask=m)
+            src0 = W_PTR + r0_64 * D_STRIDE + S1
+            dst0 = W_PTR + row_64 * D_STRIDE + S1
+            if aligned16:
+                src0 = tl.multiple_of(src0, 16)
+                dst0 = tl.multiple_of(dst0, 16)
+            for c0 in tl.static_range(0, w0, bd0):
+                offs = c0 + tl.arange(0, bd0)
+                if w0 % bd0 == 0:
+                    val = tl.load(src0 + offs, eviction_policy="evict_first")
+                    tl.store(dst0 + offs, val)
+                else:
+                    m = offs < w0
+                    val = tl.load(src0 + offs, mask=m, eviction_policy="evict_first")
+                    tl.store(dst0 + offs, val, mask=m)
 
         if r1 != row:
             r1_64 = r1.to(tl.int64)
-            for c0 in tl.static_range(0, w1, BLOCK_D):
-                offs = c0 + tl.arange(0, BLOCK_D)
-                m = offs < w1
-                col_64 = (S2 + offs).to(tl.int64)
-                val = tl.load(W_PTR + r1_64 * D_STRIDE + col_64, mask=m)
-                tl.store(W_PTR + row_64 * D_STRIDE + col_64, val, mask=m)
+            src1 = W_PTR + r1_64 * D_STRIDE + S2
+            dst1 = W_PTR + row_64 * D_STRIDE + S2
+            if aligned16:
+                src1 = tl.multiple_of(src1, 16)
+                dst1 = tl.multiple_of(dst1, 16)
+            for c0 in tl.static_range(0, w1, bd1):
+                offs = c0 + tl.arange(0, bd1)
+                if w1 % bd1 == 0:
+                    val = tl.load(src1 + offs, eviction_policy="evict_first")
+                    tl.store(dst1 + offs, val)
+                else:
+                    m = offs < w1
+                    val = tl.load(src1 + offs, mask=m, eviction_policy="evict_first")
+                    tl.store(dst1 + offs, val, mask=m)
 
         if r2 != row:
             r2_64 = r2.to(tl.int64)
-            for c0 in tl.static_range(0, w2, BLOCK_D):
-                offs = c0 + tl.arange(0, BLOCK_D)
-                m = offs < w2
-                col_64 = (S3 + offs).to(tl.int64)
-                val = tl.load(W_PTR + r2_64 * D_STRIDE + col_64, mask=m)
-                tl.store(W_PTR + row_64 * D_STRIDE + col_64, val, mask=m)
+            src2 = W_PTR + r2_64 * D_STRIDE + S3
+            dst2 = W_PTR + row_64 * D_STRIDE + S3
+            if aligned16:
+                src2 = tl.multiple_of(src2, 16)
+                dst2 = tl.multiple_of(dst2, 16)
+            for c0 in tl.static_range(0, w2, bd2):
+                offs = c0 + tl.arange(0, bd2)
+                if w2 % bd2 == 0:
+                    val = tl.load(src2 + offs, eviction_policy="evict_first")
+                    tl.store(dst2 + offs, val)
+                else:
+                    m = offs < w2
+                    val = tl.load(src2 + offs, mask=m, eviction_policy="evict_first")
+                    tl.store(dst2 + offs, val, mask=m)
 
 
 class _UnpackBucketPlan:
@@ -344,6 +452,8 @@ class _UnpackBucketPlan:
         self._src_override = dict(src_override) if src_override is not None else None
         self.total_tiles = 0
         self.all_dst_fp32 = True
+        self.all_aligned_64 = False
+        self.any_trans = True
         self.log2_steps = max(1, (self.n_mats - 1).bit_length()) if self.n_mats > 0 else 1
         self.src_ptrs = None
         self.dst_ptrs = None
@@ -364,6 +474,9 @@ class _UnpackBucketPlan:
         fb_dsts = []
         fb_srcs = []
         all_fp32 = True
+        all_bf16 = True
+        any_tr = False
+        aligned_64 = (BLOCK_UNPACK_M == 64 and BLOCK_UNPACK_N == 64)
 
         for oi in self.oi_list:
             key, pos = opt.param_to_slot[oi]
@@ -375,17 +488,25 @@ class _UnpackBucketPlan:
             dst_t = opt.muon_params[oi].data
             assert src_t.is_contiguous() and dst_t.is_contiguous()
             is_tr = 1 if opt.is_transposed[oi] else 0
+            if is_tr != 0:
+                any_tr = True
             is_bf16 = 1 if (dst_t.dtype == torch.bfloat16) else 0
             if is_bf16 != 0:
                 all_fp32 = False
             else:
+                all_bf16 = False
                 assert dst_t.dtype == torch.float32, f"Unsupported param dtype: {dst_t.dtype}"
+
+            sp = int(src_t.data_ptr())
+            dp = int(dst_t.data_ptr())
+            if (d_out <= 0) or (d_in <= 0) or (d_out % 64 != 0) or (d_in % 64 != 0) or (sp % 16 != 0) or (dp % 16 != 0):
+                aligned_64 = False
 
             nt_r = (d_out + BLOCK_UNPACK_M - 1) // BLOCK_UNPACK_M
             nt_c = (d_in + BLOCK_UNPACK_N - 1) // BLOCK_UNPACK_N
             cum.append(cum[-1] + nt_r * nt_c)
-            src_p.append(int(src_t.data_ptr()))
-            dst_p.append(int(dst_t.data_ptr()))
+            src_p.append(sp)
+            dst_p.append(dp)
             meta.append((d_out, d_in, nt_c, is_tr, is_bf16))
 
             fb_dsts.append(dst_t)
@@ -395,6 +516,8 @@ class _UnpackBucketPlan:
         self.tiles_per_cta = choose_tiles_per_cta(self.total_tiles)
         self.num_ctas = (self.total_tiles + self.tiles_per_cta - 1) // self.tiles_per_cta
         self.all_dst_fp32 = all_fp32
+        self.all_aligned_64 = bool(aligned_64 and (all_fp32 or all_bf16))
+        self.any_trans = any_tr
         self._fallback_dsts = fb_dsts
         self._fallback_srcs = fb_srcs
         self.src_ptrs = torch.tensor(src_p, dtype=torch.int64, device=self.dev)
@@ -419,7 +542,9 @@ class _UnpackBucketPlan:
                 BLOCK_M=BLOCK_UNPACK_M,
                 BLOCK_N=BLOCK_UNPACK_N,
                 TILES_PER_CTA=self.tiles_per_cta,
-                num_warps=8,
+                ALL_ALIGNED_64=self.all_aligned_64,
+                ANY_TRANS=self.any_trans,
+                num_warps=4 if self.all_aligned_64 else 8,
             )
         else:
             torch._foreach_copy_(self._fallback_dsts, self._fallback_srcs)
@@ -680,7 +805,7 @@ class SR27AsyncAllGatherEngine:
                 S2=s2,
                 S3=s3,
                 BLOCK_D=block_d,
-                num_warps=4,
+                num_warps=1,
             )
         else:
             LEX.fold_surface_rows_(opt.head_act, hsr)
@@ -1318,78 +1443,94 @@ def verify_sr27_cuda(device: torch.device) -> dict:
     gen = torch.Generator(device="cpu").manual_seed(20261205)
     run_triton = _HAS_TRITON and (device.type == "cuda" or os.environ.get("TRITON_INTERPRET", "0") == "1")
 
-    specs = [(64, 64, False), (50, 70, True), (128, 96, True), (33, 65, False)]
-    srcs = [torch.randn((r, c), generator=gen, dtype=torch.float32).to(device=device, dtype=torch.bfloat16) for r, c, _ in specs]
-    dsts = [
-        torch.empty((c, r) if tr else (r, c), device=device, dtype=torch.bfloat16)
-        for r, c, tr in specs
-    ]
-    refs = [(s.T.contiguous() if tr else s.clone()) for s, (_, _, tr) in zip(srcs, specs)]
-
-    if run_triton:
-        cum = [0]
-        meta = []
-        for r, c, tr in specs:
-            tr_n = (r + BLOCK_UNPACK_M - 1) // BLOCK_UNPACK_M
-            tc_n = (c + BLOCK_UNPACK_N - 1) // BLOCK_UNPACK_N
-            cum.append(cum[-1] + tr_n * tc_n)
-            meta.extend([r, c, tc_n, 1 if tr else 0, 1])
-        total_tiles = cum[-1]
-        n_mats = len(specs)
-        log2_steps = max(1, (n_mats - 1).bit_length()) if n_mats > 1 else 1
-        src_ptrs = torch.tensor([int(t.data_ptr()) for t in srcs], dtype=torch.int64, device=device)
-        dst_ptrs = torch.tensor([int(t.data_ptr()) for t in dsts], dtype=torch.int64, device=device)
-        cum_t = torch.tensor(cum, dtype=torch.int32, device=device)
-        meta_t = torch.tensor(meta, dtype=torch.int32, device=device)
-        tpc = 4
-        grid = ((total_tiles + tpc - 1) // tpc,)
-        _bucket_unpack_multitile_kernel[grid](
-            src_ptrs,
-            dst_ptrs,
-            cum_t,
-            meta_t,
-            total_tiles,
-            N_MATS=n_mats,
-            LOG2_STEPS=log2_steps,
-            SRC_BF16=True,
-            ALL_DST_FP32=False,
-            BLOCK_M=BLOCK_UNPACK_M,
-            BLOCK_N=BLOCK_UNPACK_N,
-            TILES_PER_CTA=tpc,
-            num_warps=8,
+    def _run_unpack_case(specs, dst_dtype, aligned_64: bool, any_trans: bool) -> float:
+        srcs = [
+            torch.randn((r, c), generator=gen, dtype=torch.float32).to(device=device, dtype=torch.bfloat16)
+            for r, c, _ in specs
+        ]
+        dsts = [
+            torch.empty((c, r) if tr else (r, c), device=device, dtype=dst_dtype)
+            for r, c, tr in specs
+        ]
+        refs = [
+            (s.T.contiguous() if tr else s.clone()).to(dtype=dst_dtype)
+            for s, (_, _, tr) in zip(srcs, specs)
+        ]
+        eff_aligned = aligned_64 and all(
+            (int(s.data_ptr()) % 16 == 0) and (int(d.data_ptr()) % 16 == 0)
+            for s, d in zip(srcs, dsts)
         )
-    else:
-        torch._foreach_copy_(dsts, [s.T if tr else s for s, (_, _, tr) in zip(srcs, specs)])
+        if run_triton:
+            cum = [0]
+            meta = []
+            for r, c, tr in specs:
+                tr_n = (r + BLOCK_UNPACK_M - 1) // BLOCK_UNPACK_M
+                tc_n = (c + BLOCK_UNPACK_N - 1) // BLOCK_UNPACK_N
+                cum.append(cum[-1] + tr_n * tc_n)
+                meta.extend([r, c, tc_n, 1 if tr else 0, 1 if dst_dtype == torch.bfloat16 else 0])
+            total_tiles = cum[-1]
+            n_mats = len(specs)
+            log2_steps = max(1, (n_mats - 1).bit_length()) if n_mats > 1 else 1
+            src_ptrs = torch.tensor([int(t.data_ptr()) for t in srcs], dtype=torch.int64, device=device)
+            dst_ptrs = torch.tensor([int(t.data_ptr()) for t in dsts], dtype=torch.int64, device=device)
+            cum_t = torch.tensor(cum, dtype=torch.int32, device=device)
+            meta_t = torch.tensor(meta, dtype=torch.int32, device=device)
+            tpc = 4
+            grid = ((total_tiles + tpc - 1) // tpc,)
+            _bucket_unpack_multitile_kernel[grid](
+                src_ptrs,
+                dst_ptrs,
+                cum_t,
+                meta_t,
+                total_tiles,
+                N_MATS=n_mats,
+                LOG2_STEPS=log2_steps,
+                SRC_BF16=True,
+                ALL_DST_FP32=(dst_dtype == torch.float32),
+                BLOCK_M=BLOCK_UNPACK_M,
+                BLOCK_N=BLOCK_UNPACK_N,
+                TILES_PER_CTA=tpc,
+                ALL_ALIGNED_64=eff_aligned,
+                ANY_TRANS=any_trans,
+                num_warps=4 if eff_aligned else 8,
+            )
+        else:
+            torch._foreach_copy_(dsts, [s.T if tr else s for s, (_, _, tr) in zip(srcs, specs)])
+        return max(float((d.float() - r.float()).abs().max().item()) for d, r in zip(dsts, refs))
 
-    unpack_diff = max(float((d.float() - r.float()).abs().max().item()) for d, r in zip(dsts, refs))
+    d_unaligned = _run_unpack_case([(64, 64, False), (50, 70, True), (128, 96, True), (33, 65, False)], torch.bfloat16, False, True)
+    d_1d_f32 = _run_unpack_case([(128, 128, False), (64, 192, False), (128, 64, False)], torch.float32, True, False)
+    d_2d_f32 = _run_unpack_case([(128, 192, True), (128, 192, False), (64, 128, True)], torch.float32, True, True)
+    unpack_diff = max(d_unaligned, d_1d_f32, d_2d_f32)
     if unpack_diff != 0.0:
         raise AssertionError(f"verify_sr27_cuda unpack diff {unpack_diff} != 0.0")
 
-    V, D = 512, 128
-    base_idx = torch.arange(V, dtype=torch.long)
-    owners = (base_idx // 4) * 4
-    surf = torch.stack((owners, owners, owners), dim=1).to(device=device)
-    quads = build_active_surface_quads(surf, V=V, device=device)
-    w_ref = torch.randn((V, D), generator=gen, dtype=torch.float32).to(device=device, dtype=torch.bfloat16)
-    w_cand = w_ref.clone()
-    LEX.fold_surface_rows_(w_ref, surf)
-    if run_triton and int(quads.shape[0]) > 0:
-        s1, s2, s3 = D // 2, (3 * D) // 4, (7 * D) // 8
-        block_d = min(128, max(16, triton.next_power_of_2(s2 - s1)))
-        _fold_head_active_quads_kernel[(int(quads.shape[0]),)](
-            w_cand,
-            quads,
-            D_STRIDE=D,
-            S1=s1,
-            S2=s2,
-            S3=s3,
-            BLOCK_D=block_d,
-            num_warps=4,
-        )
-    else:
-        LEX.fold_surface_rows_(w_cand, surf)
-
-    fold_diff = float((w_cand.float() - w_ref.float()).abs().max().item())
+    fold_diff = 0.0
+    for D in (128, 512):
+        V = 512
+        base_idx = torch.arange(V, dtype=torch.long)
+        owners = (base_idx // 4) * 4
+        surf = torch.stack((owners, owners, owners), dim=1).to(device=device)
+        quads = build_active_surface_quads(surf, V=V, device=device)
+        w_ref = torch.randn((V, D), generator=gen, dtype=torch.float32).to(device=device, dtype=torch.bfloat16)
+        w_cand = w_ref.clone()
+        LEX.fold_surface_rows_(w_ref, surf)
+        if run_triton and int(quads.shape[0]) > 0:
+            s1, s2, s3 = D // 2, (3 * D) // 4, (7 * D) // 8
+            block_d = min(128, max(16, triton.next_power_of_2(s2 - s1)))
+            _fold_head_active_quads_kernel[(int(quads.shape[0]),)](
+                w_cand,
+                quads,
+                D_STRIDE=D,
+                S1=s1,
+                S2=s2,
+                S3=s3,
+                BLOCK_D=block_d,
+                num_warps=1,
+            )
+        else:
+            LEX.fold_surface_rows_(w_cand, surf)
+        fold_diff = max(fold_diff, float((w_cand.float() - w_ref.float()).abs().max().item()))
     if fold_diff != 0.0:
         raise AssertionError(f"verify_sr27_cuda fold diff {fold_diff} != 0.0")
     return {"unpack_max_diff": unpack_diff, "fold_max_diff": fold_diff, "active_quads": int(quads.shape[0])}

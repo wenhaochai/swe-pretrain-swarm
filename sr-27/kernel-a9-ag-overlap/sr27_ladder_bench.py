@@ -1,16 +1,17 @@
-"""Full 8-GPU SM90 verification & 4-shape DDP benchmark for Area A9 (`Part A v2 + Part B v4 + Part C`).
+"""Full 8-GPU SM90 verification & 4-shape DDP benchmark for Area A9 (`Part A v2 + Part B v5 + Part C`).
 
 Covers all 5 kernel acceptance gates (`Rule 12`) in a single 8xH100 run:
   (a) On-GPU SM90 unit tests (`_fold_head_surface_kernel`, `_fold_head_active_quads_kernel`,
-      `_bucket_unpack_multitile_kernel`, and `sr54.verify_bucket_pack_cuda` across all ladder shapes & dtypes, `0.0` byte diff).
+      `_bucket_unpack_multitile_kernel`, `sr27.verify_sr27_cuda`, and `sr54.verify_bucket_pack_cuda`
+      across all ladder shapes & dtypes, `0.0` byte diff).
   (b) 200-step `seed=0` loss-curve parity on `130M` (`step1 |dLoss|`, `max |dLoss|`, `final |dLoss|`) +
-      3-step exact optimizer-step parity (`steps 1..3`) across `part_b_v4`, `part_ab_v4`, `part_abc_v4` vs `stock`
+      3-step exact optimizer-step parity (`steps 1..3`) across `part_b_v5`, `part_ab_v5`, `part_abc_v5` vs `stock`
       on `130M`, `300M`, `520M`, `1.2B` (`act_ckpt=1`, `gd_g1h128`).
   (c) Post-20-warmup-step max-over-8-ranks `ms/step` median via back-to-back paired-batch counterbalanced `ABCD-DCBA`
-      (`stock` vs `part_b_v4` vs `part_ab_v4` vs `part_abc_v4`) across all 4 official ladder shapes (`130M`,
+      (`stock` vs `part_b_v5` vs `part_ab_v5` vs `part_abc_v5`) across all 4 official ladder shapes (`130M`,
       `300M`, `520M`, `1.2B`), reporting per-mode `ms/step` and per-mode `peak_gb` with true cross-step overlap.
   (d) Real `130M` checkpoint saved at step 200 for live judge `inference_mode` scoring.
-  (e) On-GPU `rank_state_dict()` <-> `load_rank_state_dict()` cross-compatibility (`stock` <-> `part_abc_v4`).
+  (e) On-GPU `rank_state_dict()` <-> `load_rank_state_dict()` cross-compatibility (`stock` <-> `part_abc_v5`).
 """
 from __future__ import annotations
 
@@ -49,9 +50,9 @@ OFFICIAL_LADDER = (
 # (mode_name, rs_overlap, ag_overlap, zero1_adam)
 BENCH_MODES = (
     ("stock", False, False, False),
-    ("part_b_v4", False, True, False),
-    ("part_ab_v4", True, True, False),
-    ("part_abc_v4", True, True, True),
+    ("part_b_v5", False, True, False),
+    ("part_ab_v5", True, True, False),
+    ("part_abc_v5", True, True, True),
 )
 
 
@@ -175,6 +176,7 @@ def run_gpu_sm90_unit_tests(device: torch.device, surf_rows: torch.Tensor) -> di
             del dsts_tri
         del slab, srcs, dsts_ref
 
+    sr27.verify_sr27_cuda(device)
     sr54.verify_bucket_pack_cuda(device)
     pack_checked = 4
 
@@ -190,8 +192,8 @@ def run_gpu_sm90_unit_tests(device: torch.device, surf_rows: torch.Tensor) -> di
 
 
 def verify_gpu_resume_roundtrip(opt: OZ.ShardedInklingMuonH, rank: int, world: int, device: torch.device) -> dict:
-    """Verifies 3-way `rank_state_dict()` <-> `load_rank_state_dict()` cross-compatibility (`part_abc_v4` <-> `stock`)."""
-    # Save in `part_abc_v4` (`RS=True, AG=True, Z1=True`, Stage-2 `w_act_b2_slab` + ZeRO-1 Adam active)
+    """Verifies 3-way `rank_state_dict()` <-> `load_rank_state_dict()` cross-compatibility (`part_abc_v5` <-> `stock`)."""
+    # Save in `part_abc_v5` (`RS=True, AG=True, Z1=True`, Stage-2 `w_act_b2_slab` + ZeRO-1 Adam active)
     rsd_abc = opt.rank_state_dict()
     snap_params = {k: p.detach().clone() for k, p in opt.model.named_parameters()}
     snap_head = opt.head_act.detach().clone()
@@ -568,7 +570,7 @@ def _bench_single_shape(
     model.train()
     init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
     init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
-    cur_mode = "part_abc_v4"
+    cur_mode = "part_abc_v5"
 
     def _restore_exact():
         nonlocal mtp_opt
@@ -591,7 +593,7 @@ def _bench_single_shape(
                 return
         raise ValueError(f"Unknown mode {m_name}")
 
-    # 1. Compile warmup for ALL 4 modes (`stock`, `part_b_v4`, `part_ab_v4`, `part_abc_v4`) before parity & timing
+    # 1. Compile warmup for ALL 4 modes (`stock`, `part_b_v5`, `part_ab_v5`, `part_abc_v5`) before parity & timing
     warm_ld = loader_cls(stream, B, rank, world, 42 + ns.seed, start_step=0, pin=True)
     w_ids, w_cats = warm_ld.next(device)
     warm_ld.stop()
@@ -620,9 +622,9 @@ def _bench_single_shape(
     gc.collect()
     torch.cuda.empty_cache()
 
-    d_steps_b = [abs(a - b) for a, b in zip(parity_losses["part_b_v4"], parity_losses["stock"])]
-    d_steps_ab = [abs(a - b) for a, b in zip(parity_losses["part_ab_v4"], parity_losses["stock"])]
-    d_steps_abc = [abs(a - b) for a, b in zip(parity_losses["part_abc_v4"], parity_losses["stock"])]
+    d_steps_b = [abs(a - b) for a, b in zip(parity_losses["part_b_v5"], parity_losses["stock"])]
+    d_steps_ab = [abs(a - b) for a, b in zip(parity_losses["part_ab_v5"], parity_losses["stock"])]
+    d_steps_abc = [abs(a - b) for a, b in zip(parity_losses["part_abc_v5"], parity_losses["stock"])]
 
     # 3. 20 warmup steps + back-to-back PAIRED-BATCH counterbalanced `ABCD-DCBA`
     #    (pinned CPU batches: 0 extra GPU HBM, async H2D DMA, CUDAEvent per-step timing without stalling cross-step b0 overlap)
@@ -644,7 +646,7 @@ def _bench_single_shape(
     # 20 warmup steps split cleanly across the 4 modes (ending on `stock` so Leg 1 needs no mode switch)
     per_warm = max(1, warm_n // len(mode_names))
     w_cursor = 0
-    for wm_name in ("part_abc_v4", "part_ab_v4", "part_b_v4", "stock"):
+    for wm_name in ("part_abc_v5", "part_ab_v5", "part_b_v5", "stock"):
         _set_mode(wm_name)
         if world > 1:
             dist.barrier()
@@ -700,10 +702,10 @@ def _bench_single_shape(
             dist.all_reduce(dt_vec, op=dist.ReduceOp.MAX)
         ms_by_mode[leg_mode].extend(float(x) for x in dt_vec.cpu().tolist())
 
-    for leg_mode in ("stock", "part_b_v4", "part_ab_v4", "part_abc_v4"):
+    for leg_mode in ("stock", "part_b_v5", "part_ab_v5", "part_abc_v5"):
         _run_timed_leg(leg_mode, lead_fwd_batch, fwd_batches, warm_n + 1)
 
-    for leg_mode in ("part_abc_v4", "part_ab_v4", "part_b_v4", "stock"):
+    for leg_mode in ("part_abc_v5", "part_ab_v5", "part_b_v5", "stock"):
         _run_timed_leg(leg_mode, lead_rev_batch, rev_batches, warm_n + leg_n + 2)
 
     del lead_fwd_batch, fwd_batches, lead_rev_batch, rev_batches
@@ -716,9 +718,9 @@ def _bench_single_shape(
     torch.cuda.empty_cache()
 
     s_stock = summarize_ms(ms_by_mode["stock"])
-    s_b = summarize_ms(ms_by_mode["part_b_v4"])
-    s_ab = summarize_ms(ms_by_mode["part_ab_v4"])
-    s_abc = summarize_ms(ms_by_mode["part_abc_v4"])
+    s_b = summarize_ms(ms_by_mode["part_b_v5"])
+    s_ab = summarize_ms(ms_by_mode["part_ab_v5"])
+    s_abc = summarize_ms(ms_by_mode["part_abc_v5"])
     med_stock = s_stock["median"]
     med_b = s_b["median"]
     med_ab = s_ab["median"]
@@ -729,16 +731,16 @@ def _bench_single_shape(
         "geom": f"L{L} D{D} I{I} H{H}/{KV} hd{hd} B{B} m{micro} nm{n_micro} ckpt={ckpt}",
         "params_m": round(pc["total_params"] / 1e6, 1),
         "stock_ms": s_stock,
-        "part_b_v4_ms": s_b,
-        "part_ab_v4_ms": s_ab,
-        "part_abc_v4_ms": s_abc,
-        "part_b_v4_delta_ms": round(med_b - med_stock, 2),
-        "part_ab_v4_delta_ms": round(med_ab - med_stock, 2),
-        "part_abc_v4_delta_ms": round(med_abc - med_stock, 2),
-        "part_abc_v4_speedup_x": round(med_stock / max(1e-6, med_abc), 4),
-        "part_b_v4_dloss_123": [round(x, 8) for x in d_steps_b],
-        "part_ab_v4_dloss_123": [round(x, 8) for x in d_steps_ab],
-        "part_abc_v4_dloss_123": [round(x, 8) for x in d_steps_abc],
+        "part_b_v5_ms": s_b,
+        "part_ab_v5_ms": s_ab,
+        "part_abc_v5_ms": s_abc,
+        "part_b_v5_delta_ms": round(med_b - med_stock, 2),
+        "part_ab_v5_delta_ms": round(med_ab - med_stock, 2),
+        "part_abc_v5_delta_ms": round(med_abc - med_stock, 2),
+        "part_abc_v5_speedup_x": round(med_stock / max(1e-6, med_abc), 4),
+        "part_b_v5_dloss_123": [round(x, 8) for x in d_steps_b],
+        "part_ab_v5_dloss_123": [round(x, 8) for x in d_steps_ab],
+        "part_abc_v5_dloss_123": [round(x, 8) for x in d_steps_abc],
         "peak_gb_by_mode": peak_gb_by_mode,
         "wall_s": round(time.perf_counter() - t_shape0, 1),
     }

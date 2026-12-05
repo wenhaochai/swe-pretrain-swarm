@@ -1,0 +1,499 @@
+"""8-rank Gloo + `TRITON_INTERPRET=1` verification for Unified Area A9 (`Part A v2 + Part B v3 + Part C`).
+
+Verifies:
+  1. Exact 8-rank step-by-step parity (`P_sh`, `head_sh`, `emb`, `non_2d`, `muon_params`, `head_act`, `SWA`, `EMA`,
+     `export_folded_eval_state_dict`) between `/opt/start/mainline/v1_130m/optim_zero1.py` and unified
+     `a9_unified_abc/optim_zero1.py` on a synthetic Inkling-topology model with **7 canonical Muon groups**
+     (`b0_keys` = 1, `b1_keys` = 1, `b2_keys` = 5 -> Stage-2 `w_act_b2_slab` + direct-slab Triton `bucket2` active!).
+  2. `set_a9_mode` mutual-exclusion switching (`stock` -> `part_b_v3` -> `part_ab_v3` -> `part_abc_v3` -> `stock`)
+     and 3-way `rank_state_dict()` <-> `load_rank_state_dict()` cross-compatibility (`v1_130m` <-> `abc_v3`).
+  3. `torch.inference_mode()` scorer forward safety.
+"""
+from __future__ import annotations
+
+import copy
+import importlib.util
+import os
+import sys
+import tempfile
+
+os.environ["TRITON_INTERPRET"] = "1"
+os.environ.pop("NANOTB_CPU_BF16_TEST", None)
+
+import torch
+import torch.distributed as dist
+import torch.multiprocessing as mp
+import torch.nn as nn
+
+sys.path.insert(0, "/workspace/a9_unified_abc_v5")
+import lexical as LEX
+import optim_zero1 as OZ_ABC
+
+
+def _load_v1_oz():
+    spec = importlib.util.spec_from_file_location("oz_v1_ref", "/opt/start/mainline/v1_130m/optim_zero1.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class _ToyLayer(nn.Module):
+    """7 distinct canonical 2D shapes `(min(r,c), max(r,c))` + non-2D vectors so `len(b2_keys) == 5`!"""
+
+    def __init__(self, d: int = 32, inter: int = 48):
+        super().__init__()
+        self.w_up = nn.Parameter(torch.randn(inter, d) * 0.02)      # (32, 48) transposed -> b0
+        self.w_down = nn.Parameter(torch.randn(d, inter) * 0.02)    # (32, 48) contiguous -> b0
+        self.w_q = nn.Parameter(torch.randn(d, d) * 0.02)           # (32, 32) -> b1
+        self.w_kv = nn.Parameter(torch.randn(16, d) * 0.02)         # (16, 32) -> b2[0]
+        self.w_smear = nn.Parameter(torch.randn(d, 12) * 0.02)      # (12, 32) transposed -> b2[1]
+        self.w_gate = nn.Parameter(torch.randn(8, d) * 0.02)        # (8, 32) -> b2[2]
+        self.w_proj = nn.Parameter(torch.randn(6, 24) * 0.02)       # (6, 24) -> b2[3]
+        self.w_tiny = nn.Parameter(torch.randn(16, 4) * 0.02)       # (4, 16) transposed -> b2[4]
+        self.rmsnorm = nn.Parameter(torch.ones(d))                  # 1D non_2d
+        self.conv_k = nn.Parameter(torch.randn(d, 1, 4) * 0.02)     # 3D non_2d
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = x * self.rmsnorm
+        u = (h @ self.w_up.t()) @ self.w_down.t()
+        q = h @ self.w_q.t()
+        kv = (h @ self.w_kv.t()).repeat(1, 2)
+        sm = (h @ self.w_smear)[:, :8].repeat(1, 4)
+        gt = (h @ self.w_gate.t()).repeat(1, 4)
+        pr = (h[:, :24] @ self.w_proj.t())[:, :4].repeat(1, 8)
+        tn = (h[:, :16] @ self.w_tiny).repeat(1, 8)
+        cv = self.conv_k.sum() * 1e-3
+        return x + 0.1 * (u + q + kv + sm + gt + pr + tn) + cv
+
+
+class _ToyInkling(nn.Module):
+    def __init__(self, vocab: int = 76, d: int = 32, layers: int = 4):
+        super().__init__()
+        self.c = {"loop_num_passes": 1}
+        self.embed = nn.Embedding(vocab, d)
+        self.layers = nn.ModuleList([_ToyLayer(d=d) for _ in range(layers)])
+        self.norm_f = nn.Parameter(torch.ones(d))
+        self.lm_head = nn.Linear(d, vocab, bias=False)
+        # Idempotent surface_rows map (`[V, 3]`, `rows[rows[:, c], c] == rows[:, c]`)
+        rows = torch.arange(vocab, dtype=torch.long).unsqueeze(1).repeat(1, 3)
+        for idx in range(60, vocab):
+            rows[idx, 0] = idx - 40
+            rows[idx, 1] = idx - 30
+            rows[idx, 2] = idx - 20
+        self.surface_rows = rows
+        self.head_surface_rows = rows.clone()
+        self._ws_dirty = True
+
+    def hidden(self, ids: torch.Tensor) -> torch.Tensor:
+        ew = LEX.compose_vocab(self.embed.weight, self.surface_rows)
+        x = ew.index_select(0, ids)
+        for blk in self.layers:
+            x = blk(x)
+        return x * self.norm_f
+
+    def forward(self, ids: torch.Tensor) -> torch.Tensor:
+        return self.hidden(ids) @ self.lm_head.weight.t()
+
+
+def _worker(rank: int, world: int, init_file: str):
+    dist.init_process_group("gloo", init_method=f"file://{init_file}", rank=rank, world_size=world)
+    try:
+        OZ_V1 = _load_v1_oz()
+        torch.manual_seed(2026)
+        m_v1 = _ToyInkling()
+        LEX.zero_non_owner_(m_v1.embed.weight.data, m_v1.surface_rows)
+        LEX.zero_non_owner_(m_v1.lm_head.weight.data, m_v1.head_surface_rows)
+        m_abc = copy.deepcopy(m_v1)
+
+        opt_v1 = OZ_V1.ShardedInklingMuonH(
+            m_v1, rank=rank, world=world, horizon_b2=True, mom_warm_steps=10, emb_wd=0.04, head_row_eq=0.15
+        )
+        opt_abc = OZ_ABC.ShardedInklingMuonH(
+            m_abc, rank=rank, world=world, horizon_b2=True, mom_warm_steps=10, emb_wd=0.04, head_row_eq=0.15
+        )
+        assert opt_abc._ag_engine._use_b2_slab, "Expected Stage-2 b2_slab to be enabled for >=2 small groups!"
+        assert len(opt_abc._ag_engine.b2_keys) == 5, f"Expected 5 b2_keys, got {len(opt_abc._ag_engine.b2_keys)}"
+        assert opt_abc._ag_engine._head_active_quads_i32.shape == (16, 4), (
+            f"Expected (16, 4) active quads, got {opt_abc._ag_engine._head_active_quads_i32.shape}"
+        )
+        opt_abc.warmup_compiled_helpers()
+        opt_abc.reset_from_model()
+        # Force TILES_PER_CTA = 4 on all buckets so every CTA crosses multi-matrix CUM_TILES boundaries!
+        for bkt in (opt_abc._ag_engine.bucket0, opt_abc._ag_engine.bucket1, opt_abc._ag_engine.bucket2):
+            bkt.tiles_per_cta = 4
+            bkt.num_ctas = (bkt.total_tiles + 3) // 4
+
+        for step in range(1, 5):
+            g_gen = torch.Generator().manual_seed(9000 + step * 31 + rank)
+            ids = torch.randint(0, 76, (24,), generator=g_gen)
+
+            # Reference v1 step
+            opt_v1.zero_grads()
+            h1 = m_v1.hidden(ids)
+            logits1 = h1.float() @ opt_v1.head_act.float().t()
+            loss1 = (logits1.square().mean())
+            loss1.backward()
+            gW1 = torch.zeros_like(opt_v1.head_act_pad, dtype=torch.float32)
+            gW1[:76] = (2.0 * logits1.detach().t() @ h1.detach().float()) / float(logits1.numel())
+            hw1 = [dist.all_reduce(gW1, op=dist.ReduceOp.AVG, async_op=True)]
+            st1 = opt_v1.step(0.015, 0.006, gW1, hw1, mom_cd_frac=0.1 * step, batch_mult=1.0)
+
+            # Unified ABC step (with backward hooks armed + `aux_ar_buf` MTP reduction check!)
+            opt_abc.zero_grads()
+            opt_abc.begin_backward_comm()
+            h2 = m_abc.hidden(ids)
+            logits2 = h2.float() @ opt_abc.head_act.float().t()
+            loss2 = (logits2.square().mean())
+            loss2.backward()
+            gW2 = torch.zeros_like(opt_abc.head_act_pad, dtype=torch.float32)
+            gW2[:76] = (2.0 * logits2.detach().t() @ h2.detach().float()) / float(logits2.numel())
+            hw2 = [dist.all_reduce(gW2, op=dist.ReduceOp.AVG, async_op=True)]
+            aux_buf = torch.full((16,), float(rank + step), dtype=torch.float32)
+            st2 = opt_abc.step(
+                0.015, 0.006, gW2, hw2, mom_cd_frac=0.1 * step, batch_mult=1.0, aux_ar_buf=aux_buf
+            )
+            expected_aux = sum(float(r + step) for r in range(world)) / float(world)
+            assert float((aux_buf - expected_aux).abs().max().item()) <= 1e-6, (
+                f"Step {step} aux_ar_buf was not all-reduced: got {aux_buf[0].item()} vs {expected_aux}"
+            )
+
+            opt_v1.update_swa(include_late=(step >= 2))
+            opt_abc.update_swa(include_late=(step >= 2))
+            opt_v1.update_ema()
+            opt_abc.update_ema()
+
+            d_loss = abs(float(loss1.item()) - float(loss2.item()))
+            assert d_loss <= 1e-6, f"Step {step} loss mismatch: {d_loss}"
+            for k in opt_v1.P_sh:
+                dp = float((opt_v1.P_sh[k] - opt_abc.P_sh[k]).abs().max().item())
+                assert dp <= 1e-5, f"Step {step} P_sh[{k}] mismatch: {dp}"
+            dh = float((opt_v1.head_act.float() - opt_abc.head_act.float()).abs().max().item())
+            assert dh <= 1e-5, f"Step {step} head_act mismatch: {dh}"
+            for (n1, p1), (n2, p2) in zip(m_v1.named_parameters(), m_abc.named_parameters()):
+                dp_m = float((p1.float() - p2.float()).abs().max().item())
+                assert dp_m <= 1e-5, f"Step {step} param {n1} mismatch: {dp_m}"
+            for sk in ("gnorm_muon", "gnorm_head", "gnorm_emb", "gnorm_adam"):
+                ds = abs(float(st1[sk].item()) - float(st2[sk].item()))
+                assert ds <= 1e-5, f"Step {step} stat {sk} mismatch: {ds}"
+
+        # Check `export_folded_eval_state_dict` parity + `inference_mode` forward
+        ev1 = opt_v1.export_folded_eval_state_dict(use_ema_slow=True)
+        ev2 = opt_abc.export_folded_eval_state_dict(use_ema_slow=True)
+        if rank == 0:
+            for k in ev1:
+                de = float((ev1[k].float() - ev2[k].float()).abs().max().item())
+                assert de <= 1e-5, f"export_folded_eval_state_dict[{k}] mismatch: {de}"
+            m_inf = _ToyInkling()
+            m_inf.load_state_dict(ev2)
+            m_inf.eval()
+            with torch.inference_mode():
+                out_inf = m_inf(torch.randint(0, 76, (16,)))
+                assert torch.isfinite(out_inf).all()
+
+        # Verify 3-way `rank_state_dict()` <-> `load_rank_state_dict()` (`v1_130m` <-> `abc_v3`) + `set_a9_mode`!
+        rsd_v1 = opt_v1.rank_state_dict()
+        rsd_abc = opt_abc.rank_state_dict()
+        assert list(rsd_v1.keys()) == list(rsd_abc.keys()), f"Schema mismatch: {rsd_v1.keys()} vs {rsd_abc.keys()}"
+
+        sh_v1 = [copy.deepcopy(rsd_v1) if rank == 0 else None]
+        sh_abc = [copy.deepcopy(rsd_abc) if rank == 0 else None]
+        dist.broadcast_object_list(sh_v1, src=0)
+        dist.broadcast_object_list(sh_abc, src=0)
+
+        # Load `abc_v3` checkpoint into `v1_130m` optimizer AND `v1_130m` checkpoint into `abc_v3` optimizer!
+        opt_v1.load_rank_state_dict(copy.deepcopy(rsd_abc), copy.deepcopy(sh_abc[0]))
+        opt_abc.load_rank_state_dict(copy.deepcopy(rsd_v1), copy.deepcopy(sh_v1[0]))
+
+        # Cycle `set_a9_mode` across all 4 modes and ensure inactive slabs are freed
+        for rs_m, ag_m, z1_m in ((False, False, False), (False, True, False), (True, True, False), (True, True, True)):
+            opt_abc.set_a9_mode(rs_overlap=rs_m, ag_overlap=ag_m, zero1_adam=z1_m)
+            if rs_m:
+                assert len(opt_abc.g_tot_buf) == 0 and opt_abc._rs_mgr is not None
+            else:
+                assert opt_abc._rs_mgr is None
+            if z1_m:
+                assert opt_abc.adam_flat_buf is None and opt_abc._unsharded_adam is None and opt_abc.zero1_adam is not None
+            else:
+                assert opt_abc.zero1_adam is None and opt_abc.adam_flat_buf is not None
+
+        # Also test BF16 `act_dtype` (`stock` vs `part_abc_v3`) including Stage-2 `b2_sh_slab -> w_act_b2_slab` BF16 Triton unpack!
+        os.environ["NANOTB_CPU_BF16_TEST"] = "1"
+        torch.manual_seed(4096)
+        mb_ref = _ToyInkling()
+        LEX.zero_non_owner_(mb_ref.embed.weight.data, mb_ref.surface_rows)
+        LEX.zero_non_owner_(mb_ref.lm_head.weight.data, mb_ref.head_surface_rows)
+        mb_abc = copy.deepcopy(mb_ref)
+        ob_ref = OZ_ABC.ShardedInklingMuonH(
+            mb_ref, rank=rank, world=world, rs_overlap=False, zero1_adam=False, emb_wd=0.04, head_row_eq=0.15
+        )
+        ob_ref._ag_engine.enable_async_overlap = False
+        ob_abc = OZ_ABC.ShardedInklingMuonH(
+            mb_abc, rank=rank, world=world, rs_overlap=True, zero1_adam=True, emb_wd=0.04, head_row_eq=0.15
+        )
+        assert ob_ref.act_dtype == torch.bfloat16 and ob_abc.act_dtype == torch.bfloat16
+        for bkt in (ob_abc._ag_engine.bucket0, ob_abc._ag_engine.bucket1, ob_abc._ag_engine.bucket2):
+            bkt.tiles_per_cta = 4
+            bkt.num_ctas = (bkt.total_tiles + 3) // 4
+        for step_b in range(1, 4):
+            gb = torch.Generator().manual_seed(7700 + step_b * 17 + rank)
+            ids_b = torch.randint(0, 76, (24,), generator=gb)
+
+            ob_ref.zero_grads()
+            hb1 = mb_ref.hidden(ids_b)
+            lg1 = hb1.float() @ ob_ref.head_act.float().t()
+            ls1 = lg1.square().mean()
+            ls1.backward()
+            gw_b1 = torch.zeros_like(ob_ref.head_act_pad, dtype=torch.float32)
+            gw_b1[:76] = (2.0 * lg1.detach().t() @ hb1.detach().float()) / float(lg1.numel())
+            ob_ref.step(0.015, 0.006, gw_b1, [dist.all_reduce(gw_b1, op=dist.ReduceOp.AVG, async_op=True)])
+
+            out_bf16_hits = [0]
+            orig_col = OZ_ABC._muon_shard_c_col
+            orig_row = OZ_ABC._muon_shard_c_row
+            if step_b == 3:
+                def _wrap_col(P_sh, pn_init, g_raw_sh, buf_sh, v_buf_sh, clip_coef, mom, lr, v_alpha, bc2, fball_scale, act_dtype, out_bf16=None):
+                    res = orig_col(P_sh, pn_init, g_raw_sh, buf_sh, v_buf_sh, clip_coef, mom, lr, v_alpha, bc2, fball_scale, act_dtype)
+                    if out_bf16 is not None:
+                        out_bf16.copy_(res)
+                        out_bf16_hits[0] += 1
+                        return out_bf16
+                    return res
+
+                def _wrap_row(P_sh, pn_init, g_raw_sh, buf_sh, v_buf_sh, clip_coef, mom, lr, v_alpha, bc2, fball_scale, act_dtype, out_bf16=None):
+                    res = orig_row(P_sh, pn_init, g_raw_sh, buf_sh, v_buf_sh, clip_coef, mom, lr, v_alpha, bc2, fball_scale, act_dtype)
+                    if out_bf16 is not None:
+                        out_bf16.copy_(res)
+                        out_bf16_hits[0] += 1
+                        return out_bf16
+                    return res
+
+                OZ_ABC._muon_shard_c_col = _wrap_col
+                OZ_ABC._muon_shard_c_row = _wrap_row
+            try:
+                ob_abc.zero_grads()
+                ob_abc.begin_backward_comm()
+                hb2 = mb_abc.hidden(ids_b)
+                lg2 = hb2.float() @ ob_abc.head_act.float().t()
+                ls2 = lg2.square().mean()
+                ls2.backward()
+                gw_b2 = torch.zeros_like(ob_abc.head_act_pad, dtype=torch.float32)
+                gw_b2[:76] = (2.0 * lg2.detach().t() @ hb2.detach().float()) / float(lg2.numel())
+                ob_abc.step(0.015, 0.006, gw_b2, [dist.all_reduce(gw_b2, op=dist.ReduceOp.AVG, async_op=True)])
+            finally:
+                OZ_ABC._muon_shard_c_col = orig_col
+                OZ_ABC._muon_shard_c_row = orig_row
+            if step_b == 3:
+                assert out_bf16_hits[0] == 5, f"Expected 5 zero-copy b2_sh_slab out_bf16 writes, got {out_bf16_hits[0]}"
+
+            assert abs(float(ls1.item()) - float(ls2.item())) <= 1e-5
+            assert torch.equal(ob_ref.head_act, ob_abc.head_act), "BF16 head_act bit mismatch!"
+            for (nb1, pb1), (_, pb2) in zip(mb_ref.named_parameters(), mb_abc.named_parameters()):
+                dp_bf = float((pb1.float() - pb2.float()).abs().max().item())
+                assert dp_bf <= 5e-5, f"BF16 step {step_b} {nb1} diff: {dp_bf}"
+
+        ob_ref.close()
+        ob_abc.close()
+        opt_abc.close()
+        assert ob_abc._rs_mgr is None and ob_abc.zero1_adam is None and mb_abc.embed.weight.grad is None
+
+        # 5. Real `Inkling2Mini` + `inkling_ckpt.split_block` verification of Attention-First (`b2 -> b1 -> b0`)
+        #    + Split `blk0` entry (`wait_b1 + wait_b2`) / post-`_attn_call` (`wait_b0`) hook timeline!
+        import model as M_REAL
+        import inkling_ckpt as ICKPT
+
+        tiny_cfg = dict(
+            vocab=64,
+            hidden=64,
+            inter=128,
+            layers=2,
+            heads=4,
+            kv_heads=2,
+            head_dim=16,
+            d_rel=4,
+            rel_extent=8,
+            sliding_window_size=8,
+            n_layers_per_attn_res_block=2,
+            loop_num_passes=1,
+            loop_start=0,
+            loop_end=0,
+            qk_l2_clip_threshold=16.0,
+        )
+        m_real_ref = M_REAL.Inkling2Mini(tiny_cfg)
+        m_real_ref.init_weights(seed=2026)
+        m_real_abc = copy.deepcopy(m_real_ref)
+
+        os.environ.pop("NANOTB_CPU_BF16_TEST", None)
+        or_ref = OZ_V1.ShardedInklingMuonH(m_real_ref, rank=rank, world=world, emb_wd=0.04, head_row_eq=0.15)
+        or_abc = OZ_ABC.ShardedInklingMuonH(
+            m_real_abc, rank=rank, world=world, rs_overlap=True, zero1_adam=True, emb_wd=0.04, head_row_eq=0.15
+        )
+        eng_r = or_abc._ag_engine
+        assert eng_r._b0_is_pure_mlp is True and eng_r._defer_mlp_ag is True, (
+            f"Expected pure-MLP deferred AG on real Inkling2Mini, got {eng_r._b0_is_pure_mlp}, {eng_r._defer_mlp_ag}"
+        )
+        assert eng_r.bucket0.all_aligned_64 is True and eng_r.bucket0.any_trans is True, (
+            f"Expected aligned 2D b0 on (64, 128), got {eng_r.bucket0.all_aligned_64}, {eng_r.bucket0.any_trans}"
+        )
+        assert eng_r.bucket1.all_aligned_64 is True and eng_r.bucket1.any_trans is False, (
+            f"Expected aligned 1D b1 on (64, 64), got {eng_r.bucket1.all_aligned_64}, {eng_r.bucket1.any_trans}"
+        )
+
+        # Verify split wait timeline on BOTH uncheckpointed `Block.forward` AND `inkling_ckpt.split_block`!
+        cu_r = torch.tensor([0, 8, 16], dtype=torch.int32)
+        for use_split in (False, True):
+            if use_split:
+                ICKPT.patch(M_REAL)
+                m_real_abc.c["grad_ckpt"] = True
+            else:
+                m_real_abc.c["grad_ckpt"] = False
+
+            seen_states = []
+            raw_ac = M_REAL._sr27_orig_attn_call
+            orig_mlp = M_REAL._MLP_POST
+
+            def _spy_attn_call(blk, *a, **kw):
+                if blk.layer_idx == 0:
+                    seen_states.append(("during_attn0", eng_r._pending_b2, eng_r._pending_b1, eng_r._pending_b0))
+                return raw_ac(blk, *a, **kw)
+
+            def _spy_mlp_post(*a, **kw):
+                seen_states.append(("at_mlp_post", eng_r._pending_b2, eng_r._pending_b1, eng_r._pending_b0))
+                return orig_mlp(*a, **kw)
+
+            # Re-install `_spy_attn_call` underneath `_sr27_post_attn_cb` wrapper
+            M_REAL._MLP_POST = _spy_mlp_post
+            M_REAL._sr27_orig_attn_call = _spy_attn_call
+            M_REAL._sr27_attn_call_hooked = False
+            from sr27_comm_ag import _ensure_model_attn_hooked
+            assert _ensure_model_attn_hooked(m_real_abc.layers[0]) is True
+
+            try:
+                eng_r._pending_b2 = True
+                eng_r._pending_b1 = True
+                eng_r._pending_b0 = True
+                eng_r._pending_head = True
+                ids_spy = torch.randint(0, 64, (16,), generator=torch.Generator().manual_seed(99 + int(use_split)))
+                m_real_abc.train(True)
+                h_spy = m_real_abc.hidden(ids_spy, cu_r, max_seqlen=8)
+                (h_spy.square().mean()).backward()
+                m_real_abc.zero_grad(set_to_none=True)
+            finally:
+                M_REAL._MLP_POST = orig_mlp
+                M_REAL._sr27_orig_attn_call = raw_ac
+                M_REAL._sr27_attn_call_hooked = False
+                _ensure_model_attn_hooked(m_real_abc.layers[0])
+
+            assert seen_states[0] == ("during_attn0", False, False, True), (
+                f"use_split={use_split}: expected b2/b1 waited & b0 still pending during attn0, got {seen_states}"
+            )
+            assert seen_states[1] == ("at_mlp_post", False, False, False), (
+                f"use_split={use_split}: expected b0 waited before MLP_POST, got {seen_states}"
+            )
+            assert not eng_r.has_pending()
+
+        m_real_abc.c["grad_ckpt"] = False
+        for step_r in range(1, 4):
+            gr = torch.Generator().manual_seed(8800 + step_r * 19 + rank)
+            ids_r = torch.randint(0, 64, (16,), generator=gr)
+
+            or_ref.zero_grads()
+            hr1 = m_real_ref.hidden(ids_r, cu_r, max_seqlen=8)
+            lgr1 = hr1 @ or_ref.head_act.t()
+            lsr1 = lgr1.square().mean()
+            lsr1.backward()
+            gwr1 = (2.0 * lgr1.detach().t() @ hr1.detach()) / float(lgr1.numel())
+            or_ref.step(0.015, 0.006, gwr1, [dist.all_reduce(gwr1, op=dist.ReduceOp.AVG, async_op=True)])
+
+            or_abc.zero_grads()
+            or_abc.begin_backward_comm()
+            hr2 = m_real_abc.hidden(ids_r, cu_r, max_seqlen=8)
+            lgr2 = hr2 @ or_abc.head_act.t()
+            lsr2 = lgr2.square().mean()
+            lsr2.backward()
+            gwr2 = (2.0 * lgr2.detach().t() @ hr2.detach()) / float(lgr2.numel())
+            or_abc.step(0.015, 0.006, gwr2, [dist.all_reduce(gwr2, op=dist.ReduceOp.AVG, async_op=True)])
+
+            assert abs(float(lsr1.item()) - float(lsr2.item())) <= 1e-6, (
+                f"Real Inkling2Mini step {step_r} loss diff: {lsr1.item()} vs {lsr2.item()}"
+            )
+            for (nr1, pr1), (_, pr2) in zip(m_real_ref.named_parameters(), m_real_abc.named_parameters()):
+                dr = float((pr1 - pr2).abs().max().item())
+                assert dr <= 1e-6, f"Real Inkling2Mini step {step_r} {nr1} diff: {dr}"
+
+        import sr27_comm_ag as SR27_MOD
+        v_res = SR27_MOD.verify_sr27_cuda(torch.device("cpu"))
+        assert v_res["unpack_max_diff"] == 0.0 and v_res["fold_max_diff"] == 0.0
+        or_abc._ag_engine.rebuild_head_fold()
+        or_abc.close()
+        assert or_abc._ag_engine.b2_sh_slab is None and or_abc._ag_engine.w_act_b2_slab is None
+        assert getattr(m_real_abc, "_sr27_eng_ref", None) is None
+        assert getattr(m_real_abc.layers[0], "_sr27_ag_cb", None) is None
+        assert getattr(m_real_abc.layers[0], "_sr27_post_attn_cb", None) is None
+
+        if rank == 0:
+            print("ALL_8RANK_A9_ABC_V5_TESTS_PASSED", flush=True)
+    finally:
+        dist.destroy_process_group()
+
+
+def _verify_sm90_ptx_subprocess():
+    import subprocess
+    code = """
+import os, sys
+os.environ.pop("TRITON_INTERPRET", None)
+sys.path.insert(0, "/workspace/a9_unified_abc_v5")
+import triton
+from triton.backends.compiler import GPUTarget
+from triton.compiler import ASTSource
+import sr27_comm_ag as sr27
+
+target = GPUTarget("cuda", 90, 64)
+sig = {"SRC_PTRS": "*i64", "DST_PTRS": "*i64", "CUM_TILES": "*i32", "MAT_META": "*i32", "TOTAL_TILES": "i32"}
+
+cc_b1 = triton.compile(
+    ASTSource(
+        fn=sr27._bucket_unpack_multitile_kernel,
+        signature=sig,
+        constexprs={
+            "N_MATS": 24, "LOG2_STEPS": 5, "SRC_BF16": True, "ALL_DST_FP32": True,
+            "BLOCK_M": 64, "BLOCK_N": 64, "TILES_PER_CTA": 4, "ALL_ALIGNED_64": True, "ANY_TRANS": False,
+        },
+    ),
+    target=target, options={"num_warps": 4},
+)
+ptx_b1 = cc_b1.asm["ptx"]
+assert "st.global.v4.b32" in ptx_b1 and "L1::evict_first" in ptx_b1 and ".shared" not in ptx_b1, ptx_b1[:500]
+
+cc_b0 = triton.compile(
+    ASTSource(
+        fn=sr27._bucket_unpack_multitile_kernel,
+        signature=sig,
+        constexprs={
+            "N_MATS": 36, "LOG2_STEPS": 6, "SRC_BF16": True, "ALL_DST_FP32": True,
+            "BLOCK_M": 64, "BLOCK_N": 64, "TILES_PER_CTA": 4, "ALL_ALIGNED_64": True, "ANY_TRANS": True,
+        },
+    ),
+    target=target, options={"num_warps": 4},
+)
+ptx_b0 = cc_b0.asm["ptx"]
+assert "ld.global.L1::evict_first.L2::cache_hint.v4.b32" in ptx_b0 and "st.global.v4.b32" in ptx_b0
+
+cc_fold = triton.compile(
+    ASTSource(
+        fn=sr27._fold_head_active_quads_kernel,
+        signature={"W_PTR": "*bf16", "QUADS_PTR": "*i32"},
+        constexprs={"D_STRIDE": 2048, "S1": 1024, "S2": 1536, "S3": 1792, "BLOCK_D": 128},
+    ),
+    target=target, options={"num_warps": 1},
+)
+ptx_fold = cc_fold.asm["ptx"]
+assert "st.global.v4.b32" in ptx_fold and "L1::evict_first" in ptx_fold
+print("SM90_PTX_V4B32_VERIFIED", flush=True)
+"""
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+
+if __name__ == "__main__":
+    _verify_sm90_ptx_subprocess()
+    with tempfile.NamedTemporaryFile() as tf:
+        mp.spawn(_worker, args=(8, tf.name), nprocs=8, join=True)
