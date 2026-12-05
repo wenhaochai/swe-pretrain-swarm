@@ -528,13 +528,13 @@ void scatter_add_unique_fp32_kernel(
 // ---------------------------------------------------------------------------
 // 3. FusedMTPHorizonOp Kernels (BF16 & FP32 Exact-Math Instantiations)
 // ---------------------------------------------------------------------------
-template <typename T>
+template <typename TH, typename TE>
 __device__ __forceinline__ void mtp_multi_rmsnorm_fwd_impl(
-    const T* __restrict__ h_sel,
-    const T* __restrict__ e1,
-    const T* __restrict__ e2,
+    const TH* __restrict__ h_sel,
+    const TE* __restrict__ e1,
+    const TE* __restrict__ e2,
     const float* __restrict__ ln_h,
-    T* __restrict__ cat_in,
+    TH* __restrict__ cat_in,
     float* __restrict__ rstd_out,
     int D,
     int n_parts,
@@ -543,14 +543,21 @@ __device__ __forceinline__ void mtp_multi_rmsnorm_fwd_impl(
     __shared__ float sm_red[8];
     const int row = (int)blockIdx.x;
     const int part = (int)blockIdx.y;
-    const T* src_base = (part == 0) ? h_sel : ((part == 1) ? e1 : e2);
-    const T* src = src_base + (i64)row * (i64)D;
-    T* dst = cat_in + ((i64)row * (i64)n_parts + (i64)part) * (i64)D;
+    TH* dst = cat_in + ((i64)row * (i64)n_parts + (i64)part) * (i64)D;
 
     float sq = 0.0f;
-    for (int c = (int)threadIdx.x; c < D; c += 256) {
-        float x = to_f32(src[c]);
-        sq += x * x;
+    if (part == 0) {
+        const TH* src = h_sel + (i64)row * (i64)D;
+        for (int c = (int)threadIdx.x; c < D; c += 256) {
+            float x = to_f32(src[c]);
+            sq += x * x;
+        }
+    } else {
+        const TE* src = ((part == 1) ? e1 : e2) + (i64)row * (i64)D;
+        for (int c = (int)threadIdx.x; c < D; c += 256) {
+            float x = to_f32(src[c]);
+            sq += x * x;
+        }
     }
     sq = block_sum_256(sq, sm_red);
     const float rstd = rsqrtf(sq / (float)D + eps);
@@ -559,14 +566,16 @@ __device__ __forceinline__ void mtp_multi_rmsnorm_fwd_impl(
     }
 
     if (part == 0) {
+        const TH* src = h_sel + (i64)row * (i64)D;
         for (int c = (int)threadIdx.x; c < D; c += 256) {
             float x = to_f32(src[c]);
-            dst[c] = from_f32<T>(x * rstd * ln_h[c]);
+            dst[c] = from_f32<TH>(x * rstd * ln_h[c]);
         }
     } else {
+        const TE* src = ((part == 1) ? e1 : e2) + (i64)row * (i64)D;
         for (int c = (int)threadIdx.x; c < D; c += 256) {
             float x = to_f32(src[c]);
-            dst[c] = from_f32<T>(x * rstd);
+            dst[c] = from_f32<TH>(x * rstd);
         }
     }
 }
@@ -577,7 +586,16 @@ void mtp_multi_rmsnorm_fwd_bf16(
     const float* ln_h, __nv_bfloat16* cat_in, float* rstd_out,
     int D, int n_parts, const __grid_constant__ float eps
 ) {
-    mtp_multi_rmsnorm_fwd_impl<__nv_bfloat16>(h_sel, e1, e2, ln_h, cat_in, rstd_out, D, n_parts, eps);
+    mtp_multi_rmsnorm_fwd_impl<__nv_bfloat16, __nv_bfloat16>(h_sel, e1, e2, ln_h, cat_in, rstd_out, D, n_parts, eps);
+}
+
+extern "C" __global__ __launch_bounds__(256, 4)
+void mtp_multi_rmsnorm_fwd_bf16_efp32(
+    const __nv_bfloat16* h_sel, const float* e1, const float* e2,
+    const float* ln_h, __nv_bfloat16* cat_in, float* rstd_out,
+    int D, int n_parts, const __grid_constant__ float eps
+) {
+    mtp_multi_rmsnorm_fwd_impl<__nv_bfloat16, float>(h_sel, e1, e2, ln_h, cat_in, rstd_out, D, n_parts, eps);
 }
 
 extern "C" __global__ __launch_bounds__(256, 4)
@@ -586,7 +604,7 @@ void mtp_multi_rmsnorm_fwd_fp32(
     const float* ln_h, float* cat_in, float* rstd_out,
     int D, int n_parts, const __grid_constant__ float eps
 ) {
-    mtp_multi_rmsnorm_fwd_impl<float>(h_sel, e1, e2, ln_h, cat_in, rstd_out, D, n_parts, eps);
+    mtp_multi_rmsnorm_fwd_impl<float, float>(h_sel, e1, e2, ln_h, cat_in, rstd_out, D, n_parts, eps);
 }
 
 template <typename T>
@@ -854,21 +872,21 @@ void mtp_reduce_part_dw_fp32(
     }
 }
 
-template <typename T>
+template <typename TH, typename TE>
 __device__ __forceinline__ void mtp_rmsnorm_unweighted_bwd_impl(
-    const T* __restrict__ d_cat_in,
-    const T* __restrict__ e_in,
+    const TH* __restrict__ d_cat_in,
+    const TE* __restrict__ e_in,
     const float* __restrict__ rstd_in,
-    T* __restrict__ de_out,
+    TE* __restrict__ de_out,
     int D,
     int n_parts,
     int part
 ) {
     __shared__ float sm_red[8];
     const int row = (int)blockIdx.x;
-    const T* dc_row = d_cat_in + ((i64)row * (i64)n_parts + (i64)part) * (i64)D;
-    const T* e_row = e_in + (i64)row * (i64)D;
-    T* de_row = de_out + (i64)row * (i64)D;
+    const TH* dc_row = d_cat_in + ((i64)row * (i64)n_parts + (i64)part) * (i64)D;
+    const TE* e_row = e_in + (i64)row * (i64)D;
+    TE* de_row = de_out + (i64)row * (i64)D;
     const float rstd = rstd_in[row * n_parts + part];
 
     float dot = 0.0f;
@@ -881,7 +899,7 @@ __device__ __forceinline__ void mtp_rmsnorm_unweighted_bwd_impl(
     for (int c = (int)threadIdx.x; c < D; c += 256) {
         float dcf = to_f32(dc_row[c]);
         float xhat = to_f32(e_row[c]) * rstd;
-        de_row[c] = from_f32<T>(rstd * (dcf - xhat * c1));
+        de_row[c] = from_f32<TE>(rstd * (dcf - xhat * c1));
     }
 }
 
@@ -890,7 +908,15 @@ void mtp_rmsnorm_unweighted_bwd_bf16(
     const __nv_bfloat16* d_cat_in, const __nv_bfloat16* e_in, const float* rstd_in,
     __nv_bfloat16* de_out, int D, int n_parts, int part
 ) {
-    mtp_rmsnorm_unweighted_bwd_impl<__nv_bfloat16>(d_cat_in, e_in, rstd_in, de_out, D, n_parts, part);
+    mtp_rmsnorm_unweighted_bwd_impl<__nv_bfloat16, __nv_bfloat16>(d_cat_in, e_in, rstd_in, de_out, D, n_parts, part);
+}
+
+extern "C" __global__ __launch_bounds__(256, 4)
+void mtp_rmsnorm_unweighted_bwd_bf16_efp32(
+    const __nv_bfloat16* d_cat_in, const float* e_in, const float* rstd_in,
+    float* de_out, int D, int n_parts, int part
+) {
+    mtp_rmsnorm_unweighted_bwd_impl<__nv_bfloat16, float>(d_cat_in, e_in, rstd_in, de_out, D, n_parts, part);
 }
 
 extern "C" __global__ __launch_bounds__(256, 4)
@@ -898,7 +924,7 @@ void mtp_rmsnorm_unweighted_bwd_fp32(
     const float* d_cat_in, const float* e_in, const float* rstd_in,
     float* de_out, int D, int n_parts, int part
 ) {
-    mtp_rmsnorm_unweighted_bwd_impl<float>(d_cat_in, e_in, rstd_in, de_out, D, n_parts, part);
+    mtp_rmsnorm_unweighted_bwd_impl<float, float>(d_cat_in, e_in, rstd_in, de_out, D, n_parts, part);
 }
 
 // ---------------------------------------------------------------------------
@@ -1000,6 +1026,7 @@ _KERNEL_NAMES = [
     "scatter_add_unique_bf16_kernel",
     "scatter_add_unique_fp32_kernel",
     "mtp_multi_rmsnorm_fwd_bf16",
+    "mtp_multi_rmsnorm_fwd_bf16_efp32",
     "mtp_multi_rmsnorm_fwd_fp32",
     "mtp_swiglu_fwd_bf16",
     "mtp_swiglu_fwd_fp32",
@@ -1013,6 +1040,7 @@ _KERNEL_NAMES = [
     "mtp_rmsnorm_h_bwd_fp32",
     "mtp_reduce_part_dw_fp32",
     "mtp_rmsnorm_unweighted_bwd_bf16",
+    "mtp_rmsnorm_unweighted_bwd_bf16_efp32",
     "mtp_rmsnorm_unweighted_bwd_fp32",
     "mtp_grad_sqnorm_kernel",
     "mtp_adamw_step_and_cache_kernel",
@@ -1117,7 +1145,7 @@ def compile_mtp_ptx_offline(arch: str = "90") -> bytes:
 
 
 def get_mtp_kernels() -> Optional[dict[str, _RawCudaKernel]]:
-    """Compiles and caches all 24 `extern "C"` kernels in a single NVRTC module on the active CUDA device."""
+    """Compiles and caches all 26 `extern "C"` kernels in a single NVRTC module on the active CUDA device."""
     if not torch.cuda.is_available():
         return None
     dev_idx = torch.cuda.current_device()
@@ -1626,8 +1654,25 @@ class FusedMTPHorizonOp(torch.autograd.Function):
 
         sfx = "bf16" if dt == torch.bfloat16 else "fp32"
         h_c = h_sel if h_sel.is_contiguous() else h_sel.contiguous()
-        e1_c = e1 if e1.is_contiguous() else e1.contiguous()
-        e2_c = (e2 if e2.is_contiguous() else e2.contiguous()) if e2 is not None else None
+        if dt == torch.float32:
+            e1_c = e1 if (e1.dtype == torch.float32 and e1.is_contiguous()) else e1.to(torch.float32).contiguous()
+            e2_c = (
+                (e2 if (e2.dtype == torch.float32 and e2.is_contiguous()) else e2.to(torch.float32).contiguous())
+                if e2 is not None
+                else None
+            )
+            rmsnorm_sfx = "fp32"
+        else:
+            e_dt = e1.dtype if e1.dtype in (torch.bfloat16, torch.float32) else torch.float32
+            if e2 is not None and e2.dtype != e_dt:
+                e_dt = torch.float32
+            e1_c = e1 if (e1.dtype == e_dt and e1.is_contiguous()) else e1.to(e_dt).contiguous()
+            e2_c = (
+                (e2 if (e2.dtype == e_dt and e2.is_contiguous()) else e2.to(e_dt).contiguous())
+                if e2 is not None
+                else None
+            )
+            rmsnorm_sfx = "bf16_efp32" if e_dt == torch.float32 else "bf16"
         ln_h_c = ln_h if (ln_h.dtype == torch.float32 and ln_h.is_contiguous()) else ln_h.float().contiguous()
         out_ln_c = out_ln if (out_ln.dtype == torch.float32 and out_ln.is_contiguous()) else out_ln.float().contiguous()
 
@@ -1635,7 +1680,7 @@ class FusedMTPHorizonOp(torch.autograd.Function):
 
         cat_in = torch.empty((K, n_parts * D), dtype=dt, device=h_c.device)
         rstd_in = torch.empty((K, n_parts), dtype=torch.float32, device=h_c.device) if need_bwd else None
-        kerns[f"mtp_multi_rmsnorm_fwd_{sfx}"](
+        kerns[f"mtp_multi_rmsnorm_fwd_{rmsnorm_sfx}"](
             (K, n_parts, 1),
             (256, 1, 1),
             [h_c, e1_c, e2_c, ln_h_c, cat_in, rstd_in, D, n_parts, float(eps)],
@@ -1670,6 +1715,9 @@ class FusedMTPHorizonOp(torch.autograd.Function):
             ctx.d = D
             ctx.mid = mid
             ctx.dt = dt
+            ctx.rmsnorm_sfx = rmsnorm_sfx
+            ctx.orig_e1_dtype = e1.dtype
+            ctx.orig_e2_dtype = e2.dtype if e2 is not None else None
             # Save tensors + parameter refs for direct `.grad` FP32 `addmm` accumulation
             ctx.w_gate_param = w_gate
             ctx.w_cand_param = w_cand
@@ -1748,11 +1796,18 @@ class FusedMTPHorizonOp(torch.autograd.Function):
             and wc_p.grad.dtype == torch.float32
             and wg_p.grad.is_contiguous()
             and wc_p.grad.is_contiguous()
-            and wc_p.grad.data_ptr() == wg_p.grad.data_ptr() + wg_p.grad.numel() * 4
+            and wg_p.grad.untyped_storage().data_ptr() == wc_p.grad.untyped_storage().data_ptr()
+            and wc_p.grad.storage_offset() == wg_p.grad.storage_offset() + wg_p.grad.numel()
+            and (wg_p.grad.storage_offset() + 2 * mid * in_d) * wg_p.grad.element_size() <= wg_p.grad.untyped_storage().nbytes()
             and not torch.is_grad_enabled()
             and (dt == torch.float32 or use_fp32_mm)
         ):
-            g_gc_view = torch.as_strided(wg_p.grad, (2 * mid, in_d), (in_d, 1))
+            g_gc_view = torch.as_strided(
+                wg_p.grad,
+                (2 * mid, in_d),
+                (in_d, 1),
+                wg_p.grad.storage_offset(),
+            )
             if dt == torch.bfloat16:
                 torch.addmm(g_gc_view, d_gc.t(), cat_in, beta=1.0, alpha=1.0, out_dtype=torch.float32, out=g_gc_view)
             else:
@@ -1787,18 +1842,23 @@ class FusedMTPHorizonOp(torch.autograd.Function):
         else:
             d_ln_h = None
 
+        rmsnorm_sfx = ctx.rmsnorm_sfx
         de1 = None
         if ctx.needs_input_grad[1]:
             de1 = torch.empty_like(e1_c)
-            kerns[f"mtp_rmsnorm_unweighted_bwd_{sfx}"](
+            kerns[f"mtp_rmsnorm_unweighted_bwd_{rmsnorm_sfx}"](
                 (K, 1, 1), (256, 1, 1), [d_cat_in, e1_c, rstd_in, de1, D, n_parts, 1]
             )
+            if de1.dtype != ctx.orig_e1_dtype:
+                de1 = de1.to(ctx.orig_e1_dtype)
         de2 = None
         if n_parts == 3 and ctx.needs_input_grad[2] and e2_c is not None:
             de2 = torch.empty_like(e2_c)
-            kerns[f"mtp_rmsnorm_unweighted_bwd_{sfx}"](
+            kerns[f"mtp_rmsnorm_unweighted_bwd_{rmsnorm_sfx}"](
                 (K, 1, 1), (256, 1, 1), [d_cat_in, e2_c, rstd_in, de2, D, n_parts, 2]
             )
+            if ctx.orig_e2_dtype is not None and de2.dtype != ctx.orig_e2_dtype:
+                de2 = de2.to(ctx.orig_e2_dtype)
 
         return dh_out, de1, de2, d_ln_h, d_w_gate, d_w_cand, d_w_proj, d_out_ln, None, None, None
 

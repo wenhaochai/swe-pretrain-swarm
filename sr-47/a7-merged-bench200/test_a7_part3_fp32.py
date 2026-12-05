@@ -170,25 +170,44 @@ def test_horizon_heads_fp32_and_bf16(device: torch.device) -> dict:
                     z_inf_f = MK.horizon_head_forward(fus, h_inf, *es_inf)
                     max_bf16_fwd = max(max_bf16_fwd, float((z_inf_r.float() - z_inf_f.float()).abs().max().item()))
 
-                # BF16 backward check
+                # BF16 + mixed `(h: bf16, e: fp32)` + standalone `.grad` check (`expandable_segments` bounds test)
                 flat_g.zero_()
                 for p in ref.parameters():
                     p.grad.zero_()
                 h_rb = torch.randn((K, D), dtype=torch.bfloat16, device=device, requires_grad=True)
-                es_rb = [torch.randn((K, D), dtype=torch.bfloat16, device=device) for _ in range(n_ctx)]
+                es_rb = [torch.randn((K, D), dtype=torch.float32, device=device, requires_grad=True) for _ in range(n_ctx)]
                 dy_b = torch.randn((K, D), dtype=torch.bfloat16, device=device)
                 h_fb = h_rb.detach().clone().requires_grad_(True)
+                es_fb = [e.detach().clone().requires_grad_(True) for e in es_rb]
                 z_rb = ref(h_rb, *es_rb)
-                z_fb = MK.horizon_head_forward(fus, h_fb, *es_rb)
+                z_fb = MK.horizon_head_forward(fus, h_fb, *es_fb)
+                max_bf16_fwd = max(max_bf16_fwd, float((z_rb.float() - z_fb.float()).abs().max().item()))
                 z_rb.backward(dy_b)
                 z_fb.backward(dy_b)
                 max_bf16_bwd = max(max_bf16_bwd, float((h_rb.grad.float() - h_fb.grad.float()).abs().max().item()))
+                for er, ef in zip(es_rb, es_fb):
+                    max_bf16_bwd = max(max_bf16_bwd, float((er.grad - ef.grad).abs().max().item()))
+
+                # Also verify standalone parameter `.grad` buffers (`UntypedStorage` bounds check)
+                for p in fus.parameters():
+                    p.grad = torch.zeros_like(p)
+                for p in ref.parameters():
+                    p.grad.zero_()
+                h_rs = torch.randn((K, D), dtype=torch.bfloat16, device=device, requires_grad=True)
+                es_rs = [torch.randn((K, D), dtype=torch.float32, device=device) for _ in range(n_ctx)]
+                h_fs = h_rs.detach().clone().requires_grad_(True)
+                ref(h_rs, *es_rs).backward(dy_b)
+                MK.horizon_head_forward(fus, h_fs, *es_rs).backward(dy_b)
+                for pr, pf in zip(ref.parameters(), fus.parameters()):
+                    max_bf16_bwd = max(max_bf16_bwd, float((pr.grad - pf.grad).abs().max().item()))
 
                 # Verify state_dict still has zero extra keys after BF16 cache population
                 assert list(ref.state_dict().keys()) == list(fus.state_dict().keys())
 
         assert max_fp32_fwd < 1e-5, f"FP32 fwd diff too high: {max_fp32_fwd}"
         assert max_fp32_bwd < 5e-5, f"FP32 bwd diff too high: {max_fp32_bwd}"
+        assert max_bf16_fwd < 5e-2, f"BF16 fwd diff too high: {max_bf16_fwd}"
+        assert max_bf16_bwd < 5e-2, f"BF16 bwd diff too high: {max_bf16_bwd}"
         return {
             "max_fp32_fwd": max_fp32_fwd,
             "max_fp32_bwd": max_fp32_bwd,

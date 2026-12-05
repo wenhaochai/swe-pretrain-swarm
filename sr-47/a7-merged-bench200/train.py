@@ -628,7 +628,7 @@ def main():
                 beta_conj_cur,
                 lam2_cur,
                 lam3_cur,
-                M.doc_boundaries,
+                M.doc_boundaries_no_max,
             )
             w_work = dist.all_reduce(w_stats, op=dist.ReduceOp.AVG, async_op=True) if world > 1 else None
 
@@ -653,70 +653,74 @@ def main():
                         tok_ids_step = torch.cat([mi[13] for mi in micro_inputs], dim=0)
                     e_step_all = LEX.embed(tok_ids_step, model.embed.weight.detach(), model.surface_rows)
 
-            for m_i, (
-                ids_1d, cu, mx, tgt_1d, w_m, a_mask_m, conj_m,
-                idx2, w2_sel, tgt2_pre, idx3, w3_sel, tgt3_pre, tok_ids_m,
-            ) in enumerate(micro_inputs):
-                is_last = (m_i == n_micro - 1)
-                h = model.hidden(ids_1d, cu, mx)
-                if head_drop_cur > 0.0 and model.training:
-                    h = F.dropout(h, p=head_drop_cur, training=True)
+            LEX.begin_step_embed_grad(model.embed.weight, model.surface_rows)
+            try:
+                for m_i, (
+                    ids_1d, cu, mx, tgt_1d, w_m, a_mask_m, conj_m,
+                    idx2, w2_sel, tgt2_pre, idx3, w3_sel, tgt3_pre, tok_ids_m,
+                ) in enumerate(micro_inputs):
+                    is_last = (m_i == n_micro - 1)
+                    h = model.hidden(ids_1d, cu, mx)
+                    if head_drop_cur > 0.0 and model.training:
+                        h = F.dropout(h, p=head_drop_cur, training=True)
 
-                do_m2 = bool(mtp_active and lam2_cur > 0.0 and idx2 is not None and idx2.numel() > 0)
-                do_m3 = bool(mtp_active and lam3_cur > 0.0 and idx3 is not None and idx3.numel() > 0)
-                if do_m2 or do_m3:
-                    h_for_ce, h2_in, h3_in = MK.MTPForkGather.apply(
-                        h, idx2 if do_m2 else None, idx3 if do_m3 else None, True
-                    )
-                else:
-                    h_for_ce, h2_in, h3_in = h, None, None
-
-                loss_m = CK.FusedDenseBF16CE.apply(
-                    h_for_ce, opt.head_act, tgt_1d, w_m, a_mask_m,
-                    w_stats, (w_work if m_i == 0 else None), 1.0, ce_ws,
-                    (opt.g_head_sh if is_last else None),
-                    (head_works if is_last else None),
-                    None,
-                    conj_m, beta_conj_cur, True, 0.0,
-                    (m_i > 0), is_last, True, 0, True,
-                )
-
-                tot_m = loss_m
-                if do_m2 or do_m3:
-                    e_all = (
-                        e_step_all[m_i * emb_stride_step : (m_i + 1) * emb_stride_step]
-                        if e_step_all is not None
-                        else None
-                    )
-                    m2 = idx2.numel() if do_m2 else 0
-                    m3 = idx3.numel() if do_m3 else 0
-                    if do_m2 and do_m3:
-                        z2 = mtp_mod.head2(h2_in, e_all[:m2])
-                        z3 = mtp_mod.head3(h3_in, e_all[m2 : m2 + m3], e_all[m2 + m3 : m2 + 2 * m3])
-                        loss_mtp = CK.FusedBatchedMTPDenseBF16CE.apply(
-                            z2, z3, W_det, tgt2_pre, tgt3_pre, w2_sel, w3_sel, w_stats,
-                            lam2_cur, lam3_cur, 8.0, mtp_ws, True, True,
+                    do_m2 = bool(mtp_active and lam2_cur > 0.0 and idx2 is not None and idx2.numel() > 0)
+                    do_m3 = bool(mtp_active and lam3_cur > 0.0 and idx3 is not None and idx3.numel() > 0)
+                    if do_m2 or do_m3:
+                        h_for_ce, h2_in, h3_in = MK.MTPForkGather.apply(
+                            h, idx2 if do_m2 else None, idx3 if do_m3 else None, True
                         )
-                        tot_m = tot_m + loss_mtp
                     else:
-                        if do_m2:
-                            z2 = mtp_mod.head2(h2_in, e_all[:m2])
-                            loss2 = CK.FusedDenseBF16CE.apply(
-                                z2, W_det, tgt2_pre, w2_sel, None,
-                                w_stats, None, 8.0, mtp_ws, None, None, None,
-                                None, 0.0, False, 0.0, False, False, True, 1,
-                            )
-                            tot_m = tot_m + lam2_cur * loss2
-                        if do_m3:
-                            z3 = mtp_mod.head3(h3_in, e_all[m2 : m2 + m3], e_all[m2 + m3 : m2 + 2 * m3])
-                            loss3 = CK.FusedDenseBF16CE.apply(
-                                z3, W_det, tgt3_pre, w3_sel, None,
-                                w_stats, None, 8.0, mtp_ws, None, None, None,
-                                None, 0.0, False, 0.0, False, False, True, 2,
-                            )
-                            tot_m = tot_m + lam3_cur * loss3
+                        h_for_ce, h2_in, h3_in = h, None, None
 
-                tot_m.backward()
+                    loss_m = CK.FusedDenseBF16CE.apply(
+                        h_for_ce, opt.head_act, tgt_1d, w_m, a_mask_m,
+                        w_stats, (w_work if m_i == 0 else None), 1.0, ce_ws,
+                        (opt.g_head_sh if is_last else None),
+                        (head_works if is_last else None),
+                        None,
+                        conj_m, beta_conj_cur, True, 0.0,
+                        (m_i > 0), is_last, True, 0, True,
+                    )
+
+                    tot_m = loss_m
+                    if do_m2 or do_m3:
+                        e_all = (
+                            e_step_all[m_i * emb_stride_step : (m_i + 1) * emb_stride_step]
+                            if e_step_all is not None
+                            else None
+                        )
+                        m2 = idx2.numel() if do_m2 else 0
+                        m3 = idx3.numel() if do_m3 else 0
+                        if do_m2 and do_m3:
+                            z2 = mtp_mod.head2(h2_in, e_all[:m2])
+                            z3 = mtp_mod.head3(h3_in, e_all[m2 : m2 + m3], e_all[m2 + m3 : m2 + 2 * m3])
+                            loss_mtp = CK.FusedBatchedMTPDenseBF16CE.apply(
+                                z2, z3, W_det, tgt2_pre, tgt3_pre, w2_sel, w3_sel, w_stats,
+                                lam2_cur, lam3_cur, 8.0, mtp_ws, True, True,
+                            )
+                            tot_m = tot_m + loss_mtp
+                        else:
+                            if do_m2:
+                                z2 = mtp_mod.head2(h2_in, e_all[:m2])
+                                loss2 = CK.FusedDenseBF16CE.apply(
+                                    z2, W_det, tgt2_pre, w2_sel, None,
+                                    w_stats, None, 8.0, mtp_ws, None, None, None,
+                                    None, 0.0, False, 0.0, False, False, True, 1,
+                                )
+                                tot_m = tot_m + lam2_cur * loss2
+                            if do_m3:
+                                z3 = mtp_mod.head3(h3_in, e_all[m2 : m2 + m3], e_all[m2 + m3 : m2 + 2 * m3])
+                                loss3 = CK.FusedDenseBF16CE.apply(
+                                    z3, W_det, tgt3_pre, w3_sel, None,
+                                    w_stats, None, 8.0, mtp_ws, None, None, None,
+                                    None, 0.0, False, 0.0, False, False, True, 2,
+                                )
+                                tot_m = tot_m + lam3_cur * loss3
+
+                    tot_m.backward()
+            finally:
+                LEX.finish_step_embed_grad()
 
             loss_step, args_nll_sum, args_cnt_sum = ce_ws.read_step_stats()
 
@@ -741,24 +745,26 @@ def main():
                     mtp_lr = peak_mtp_lr * (lr_cur / max(1e-12, peak_lr))
                     fused_mtp_opt.clip_and_step(mtp_lr)
 
-            args_nll = float((args_nll_sum / args_cnt_sum.clamp(min=1.0)).item())
-            return loss_step, args_nll, lr_cur / max(1e-12, peak_lr), st
+            args_nll_t = (args_nll_sum / args_cnt_sum.clamp(min=1.0)).detach()
+            return loss_step, args_nll_t, lr_cur / max(1e-12, peak_lr), st
 
         # Untimed Triton/Inductor compile warmup (`lr=0`), restoring exact initial weights before `clock.init()`
         t_comp0 = time.perf_counter()
         if args.compile and device.type == "cuda":
-            init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-            init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
             warm_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
             b_ids, b_cats = warm_loader.next(device)
             warm_loader.stop()
             run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
             torch.cuda.synchronize()
-            model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
+            del b_ids, b_cats
+            model.init_weights(args.seed)
+            LEX.zero_non_owner_(model.embed.weight.data, surf_rows_all)
+            LEX.zero_non_owner_(model.lm_head.weight.data, surf_rows_all)
             if hasattr(model, "mark_weights_dirty"):
                 model.mark_weights_dirty()
-            mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
-            del init_sd, init_mtp_sd
+            mtp_mod.init_weights(args.seed)
+            mtp_mod.head2._bf16_ver = None
+            mtp_mod.head3._bf16_ver = None
             mtp_opt = _make_mtp_opt()
             fused_mtp_opt = MK.FusedMTPAdamW(mtp_mod, mtp_params, mtp_flat_buf, mtp_opt)
             mtp_flat_buf.zero_()
@@ -839,7 +845,7 @@ def main():
             ids_bl, cats_bl = loader.next(device)
             t_s0 = time.perf_counter()
             clock.start()
-            loss, args_nll, lr_fac, st = run_step(ids_bl, cats_bl, step_1idx=step + 1, zero_lr=False)
+            loss, args_nll_t, lr_fac, st = run_step(ids_bl, cats_bl, step_1idx=step + 1, zero_lr=False)
             go = clock.stop()
             step_wall_ms.append((time.perf_counter() - t_s0) * 1000.0)
             step += 1
@@ -850,6 +856,7 @@ def main():
 
             if step % args.log_every == 0 or step <= 3 or step == total_steps or not go:
                 ls = torch.stack(losses).float().mean().item()
+                args_nll = float(args_nll_t.item())
                 dt = (time.perf_counter() - t_log) / max(1, n_log)
                 if rank == 0:
                     mem_gb = (torch.cuda.max_memory_allocated(device) / (2 ** 30)) if device.type == "cuda" else 0.0

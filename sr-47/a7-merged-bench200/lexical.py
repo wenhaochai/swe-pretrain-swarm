@@ -1,4 +1,4 @@
-"""SM90 Gen-2 Contention-Free 4-Channel DualSurface Vocabulary (`A7` Part 2: `lexical.py`).
+"""SM90 Gen-3 Contention-Free & Zero-Alloc 4-Channel DualSurface Vocabulary (`A7` Part 2: `lexical.py`).
 
 Splits `embed.weight` and `lm_head.weight` into four disjoint channel slices (`d % 8 == 0`):
   - `[0 : D/2]`     : token-private representation (`50%`, octants `0..3`)
@@ -8,7 +8,7 @@ Splits `embed.weight` and `lm_head.weight` into four disjoint channel slices (`d
 
 Exact-Math SM90 Upgrades over Stock `v1_130m` and `G2b`:
   1. Full-Row Coalesced Forward Gather (`_lex_embed_fwd_kernel`, `_lex_compose_vocab_kernel`,
-     `_lex_gather_mtp{1,2,3}_kernel`):
+     `_lex_gather_mtp{1,2}_kernel`):
      Tiles across `[0, D)` at `BLOCK_D in {256, 512}` instead of per-octant `BLOCK_D in {32, 128}`
      (`8x` fewer CTAs at `130M`, `300M`, `1.2B`; `4x` fewer CTAs at `520M`). Because `D // 8` is a
      multiple of `32` across all four ladder widths (`512, 768, 1024, 2048`), every 32-lane warp sits
@@ -20,15 +20,23 @@ Exact-Math SM90 Upgrades over Stock `v1_130m` and `G2b`:
      `GROUP_N = 32` identical tokens in FP32 registers:
        - Hot Zipfian tokens (`first_tid == last_tid`): branchless 32-row FP32 register sum -> at most
          1 `atomicAdd` per 32 occurrences (`32x` fewer L2 atomics).
-       - Non-straddling tokens (~95% of active vocab): plain coalesced `tl.store` with ZERO atomics.
-  3. Single-Launch Unified 3-Channel CSR `scatter_surface_grad_` (`_lex_csr_scatter_grad_unified_kernel`):
+       - Non-straddling tokens (~95% of active vocab): plain coalesced `tl.store` (or `tl.load + acc`
+         when `ACCUM_EXISTING=True`) with ZERO atomics.
+  3. Direct Step-Scoped `embed.weight.grad` Accumulation (`begin_step_embed_grad` /
+     `finish_step_embed_grad`):
+     Scatters microbatch token gradients straight into pre-zeroed FP32 `embed.weight.grad`
+     (`_adam_flat_views[0]`), eliminating `n_micro` `[32768, D]` FP32 `torch.zeros` + PyTorch
+     `AccumulateGrad` `fv.add_(dweight)` HBM roundtrips (`0.27-4.30 GB/step` saved, `-268 MiB` peak
+     HBM at `1.2B`) and deferring `scatter_surface_grad_` to a single pass per optimizer step
+     (`P^T(sum_m G_m) == sum_m P^T(G_m)`, `0.0 ULP` bit-identical at `n_micro=1`).
+  4. Single-Launch Unified 3-Channel CSR `scatter_surface_grad_` (`_lex_csr_scatter_grad_unified_kernel`):
      Packs all multi-member owner groups across `lemma`, `prefix3`, and `suffix3` into one flat CSR
      worklist (`1` launch instead of `4`, `0` atomics, `0` temp HBM, skips singleton self-owners).
-  4. Non-Self-Only In-Place `fold_surface_rows_` (`_lex_fold_inplace_kernel`):
+  5. Non-Self-Only In-Place `fold_surface_rows_` (`_lex_fold_inplace_kernel`):
      Launches strictly over `non_self_rows` across `[D/2, D)` (`1-2` CTAs/row) and masks out self-owned
      channels (`src_row == row_idx`). Verified `is_idempotent` on `surface_rows` so read/write sets are
      strictly disjoint per channel.
-  5. Single- & Multi-Offset `gather_mtp`:
+  6. Single- & Multi-Offset `gather_mtp`:
      Eliminates `[32768, D]` FP32 `compose_vocab` (`268 MiB` at `1.2B`) during `TF-MTP-{2,3}` and fuses
      `MTP-3`'s `(e1_3, e2_3)` gather into a single kernel launch (`offset=(0, 1)`).
 """
@@ -411,6 +419,7 @@ if _HAS_TRITON:
         IS_PACK32: tl.constexpr,
         GROUP_N: tl.constexpr,
         BLOCK_D: tl.constexpr,
+        ACCUM_EXISTING: tl.constexpr = False,
     ):
         """Sorted run-coalesced FP32 `embed` backward scatter.
 
@@ -462,6 +471,9 @@ if _HAS_TRITON:
             dst_ptr = DW_ptr + first_tid.to(tl.int64) * stride_wd + offs_d
             if shared_left | shared_right:
                 tl.atomic_add(dst_ptr, acc, mask=mask_d)
+            elif ACCUM_EXISTING:
+                prev = tl.load(dst_ptr, mask=mask_d, other=0.0)
+                tl.store(dst_ptr, prev + acc, mask=mask_d)
             else:
                 tl.store(dst_ptr, acc, mask=mask_d)
         else:
@@ -487,6 +499,9 @@ if _HAS_TRITON:
                         dst_ptr = DW_ptr + cur_tid.to(tl.int64) * stride_wd + offs_d
                         if (cur_tid == first_tid) & shared_left:
                             tl.atomic_add(dst_ptr, acc, mask=mask_d)
+                        elif ACCUM_EXISTING:
+                            prev = tl.load(dst_ptr, mask=mask_d, other=0.0)
+                            tl.store(dst_ptr, prev + acc, mask=mask_d)
                         else:
                             tl.store(dst_ptr, acc, mask=mask_d)
                         cur_tid = tid
@@ -494,6 +509,9 @@ if _HAS_TRITON:
             dst_ptr = DW_ptr + cur_tid.to(tl.int64) * stride_wd + offs_d
             if shared_right:
                 tl.atomic_add(dst_ptr, acc, mask=mask_d)
+            elif ACCUM_EXISTING:
+                prev = tl.load(dst_ptr, mask=mask_d, other=0.0)
+                tl.store(dst_ptr, prev + acc, mask=mask_d)
             else:
                 tl.store(dst_ptr, acc, mask=mask_d)
 
@@ -802,6 +820,58 @@ def _embed_fwd_triton(
     return out, (pack_buf if want_pack else None), is_pack32
 
 
+class _DirectEmbedGradState:
+    """Step-scoped state for zero-alloc in-place `embed.weight.grad` accumulation across `n_micro`."""
+
+    __slots__ = ("weight", "grad_buf", "rows_dev", "bwd_calls")
+
+    def __init__(self, weight: torch.Tensor, grad_buf: torch.Tensor, rows_dev: torch.Tensor):
+        self.weight = weight
+        self.grad_buf = grad_buf
+        self.rows_dev = rows_dev
+        self.bwd_calls = 0
+
+
+_DIRECT_EMBED_STATE: _DirectEmbedGradState | None = None
+
+
+@torch.compiler.disable
+def begin_step_embed_grad(weight: torch.Tensor | None, rows: torch.Tensor | None) -> bool:
+    """Enable direct scatter into pre-zeroed FP32 `weight.grad` + deferred single-pass `scatter_surface_grad_`."""
+    global _DIRECT_EMBED_STATE
+    _DIRECT_EMBED_STATE = None
+    if weight is None or rows is None or rows.numel() == 0 or not weight.requires_grad:
+        return False
+    d = int(weight.shape[1]) if weight.ndim == 2 else 0
+    if d == 0 or (d % 8) != 0 or not _can_use_triton(weight):
+        return False
+    wg = weight.grad
+    if (
+        wg is None
+        or wg.dtype != torch.float32
+        or wg.shape != weight.shape
+        or wg.device != weight.device
+        or wg.stride(1) != 1
+    ):
+        return False
+    rows_dev = rows if rows.device == weight.device else rows.to(device=weight.device)
+    _DIRECT_EMBED_STATE = _DirectEmbedGradState(weight, wg, rows_dev)
+    return True
+
+
+@torch.compiler.disable
+@torch.no_grad()
+def finish_step_embed_grad() -> None:
+    """Finalize step-accumulated `embed.weight.grad` with a single `scatter_surface_grad_` launch."""
+    global _DIRECT_EMBED_STATE
+    st = _DIRECT_EMBED_STATE
+    _DIRECT_EMBED_STATE = None
+    if st is None:
+        return
+    if st.bwd_calls > 0 and st.weight.grad is st.grad_buf:
+        scatter_surface_grad_(st.grad_buf, st.rows_dev)
+
+
 class _LexEmbedFn(torch.autograd.Function):
     @staticmethod
     def forward(ctx, ids: torch.Tensor, weight: torch.Tensor, rows: torch.Tensor) -> torch.Tensor:
@@ -812,6 +882,8 @@ class _LexEmbedFn(torch.autograd.Function):
         out, pack_buf, is_pack32 = _embed_fwd_triton(ids_flat, weight, rows_dev, want_pack=need_wgrad)
         if need_wgrad:
             ctx.save_for_backward(pack_buf, rows_dev)
+        st = _DIRECT_EMBED_STATE
+        ctx.direct_state = st if (need_wgrad and st is not None and st.weight is weight) else None
         ctx.need_wgrad = need_wgrad
         ctx.is_pack32 = is_pack32
         ctx.v = int(weight.shape[0])
@@ -830,6 +902,36 @@ class _LexEmbedFn(torch.autograd.Function):
             dout = dout.contiguous()
         n = int(dout.shape[0])
 
+        st = ctx.direct_state
+        if (
+            st is not None
+            and (_DIRECT_EMBED_STATE is st)
+            and (st.weight.grad is st.grad_buf)
+            and (st.grad_buf.device == dout.device)
+        ):
+            if n > 0:
+                accum_existing = st.bwd_calls > 0
+                sorted_packed = torch.msort(pack_buf)
+                block_d, num_warps = _bwd_tile_cfg(d)
+                group_n = 32
+                grid = (triton.cdiv(n, group_n), triton.cdiv(d, block_d))
+                _lex_sorted_scatter_bwd_kernel[grid](
+                    sorted_packed,
+                    dout,
+                    st.grad_buf,
+                    n,
+                    d,
+                    dout.stride(0),
+                    st.grad_buf.stride(0),
+                    IS_PACK32=ctx.is_pack32,
+                    GROUP_N=group_n,
+                    BLOCK_D=block_d,
+                    ACCUM_EXISTING=accum_existing,
+                    num_warps=num_warps,
+                )
+                st.bwd_calls += 1
+            return None, None, None
+
         dweight = torch.zeros((v, d), dtype=torch.float32, device=dout.device)
         if n > 0:
             sorted_packed = torch.msort(pack_buf)
@@ -847,6 +949,7 @@ class _LexEmbedFn(torch.autograd.Function):
                 IS_PACK32=ctx.is_pack32,
                 GROUP_N=group_n,
                 BLOCK_D=block_d,
+                ACCUM_EXISTING=False,
                 num_warps=num_warps,
             )
             scatter_surface_grad_(dweight, rows_dev)

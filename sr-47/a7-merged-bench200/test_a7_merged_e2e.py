@@ -83,11 +83,14 @@ def _run_three_way_suite(device: torch.device, vocab: int, dtype: torch.dtype):
             for _ in range(n_micro)
         ]
 
-        # Check torch.inference_mode() safety on all 3 parts
+        # Check torch.inference_mode() safety & mixed `(h: bf16, e: fp32)` parity on all 3 parts
         with torch.inference_mode():
             e_inf = LEX.embed(ids_bl[0], emb_mrg, surf_rows)
             z_inf = mtp_mrg.head2(h_raw_list[0][:8], e_inf[:8])
+            z_inf_ref = mtp_ref.head2(h_raw_list[0][:8], e_inf[:8])
             assert z_inf.shape == (8, D)
+            inf_diff = float((z_inf.float() - z_inf_ref.float()).abs().max().item())
+            assert inf_diff < (2e-2 if is_bf16 else 1e-5), f"inference_mode MTP diff={inf_diff}"
 
         # --- Reference stock v1_130m path ---
         torch.manual_seed(12345 + D)
@@ -140,7 +143,7 @@ def _run_three_way_suite(device: torch.device, vocab: int, dtype: torch.dtype):
         loss_step_ref = torch.zeros((), device=device)
         anll_ref = torch.zeros((), device=device)
         acnt_ref = torch.zeros((), device=device)
-        emb_det_ref = LEX.compose_vocab(emb_ref.detach(), surf_rows).to(dtype=dtype)
+        emb_det_ref = LEX.compose_vocab(emb_ref.detach(), surf_rows)
         h_in_refs = []
 
         for m_i, (ids_1d, tgt_1d, w_m, a_mask_m, conj_m, idx2, w2_sel, idx3, w3_sel) in enumerate(micro_ref):
@@ -205,36 +208,61 @@ def _run_three_way_suite(device: torch.device, vocab: int, dtype: torch.dtype):
         )
         g_head_mrg = torch.zeros((V, D), dtype=torch.float32, device=device)
         ws_mrg.reset_step_stats()
+        emb_mrg.grad = torch.zeros_like(emb_mrg)
+        # Exercise BOTH standalone parameter `.grad` (`D in (512, 2048)`) AND `mtp_flat_buf` `.grad` (`D in (768, 1024)`)
+        if D in (768, 1024):
+            mtp_params_m = list(mtp_mrg.parameters())
+            mtp_flat_m = torch.zeros(sum(p.numel() for p in mtp_params_m), dtype=torch.float32, device=device)
+            off_m = 0
+            for p in mtp_params_m:
+                nm = p.numel()
+                p.grad = mtp_flat_m[off_m : off_m + nm].view_as(p)
+                off_m += nm
+        else:
+            for p in mtp_mrg.parameters():
+                p.grad = torch.zeros_like(p)
         h_in_mrgs = []
 
-        for m_i, (
-            ids_1d, _cu, _mx, tgt_1d, w_m, a_mask_m, conj_m,
-            idx2, w2_sel, tgt2_pre, idx3, w3_sel, tgt3_pre, tok_ids_m,
-        ) in enumerate(micro_mrg):
-            is_last = (m_i == n_micro - 1)
-            e_tok = LEX.embed(ids_1d, emb_mrg, surf_rows).to(dtype=dtype)
-            h_var = (h_raw_list[m_i] + e_tok).detach().requires_grad_(True)
-            h_var.retain_grad()
-            h_in_mrgs.append(h_var)
-            h_full = h_var + (e_tok - e_tok.detach())
+        t0_ids = micro_mrg[0][13]
+        emb_stride = int(t0_ids.numel())
+        if t0_ids.data_ptr() == prep_ws.tok_emb_ids_all.data_ptr():
+            tok_ids_step = prep_ws.tok_emb_ids_all.view(-1)[: n_micro * emb_stride]
+        else:
+            tok_ids_step = torch.cat([mi[13] for mi in micro_mrg], dim=0)
+        e_step_all = LEX.embed(tok_ids_step, emb_mrg.detach(), surf_rows)
 
-            h_for_ce, h2_in, h3_in = MK.MTPForkGather.apply(h_full, idx2, idx3, True)
-            lm = CK.FusedDenseBF16CE.apply(
-                h_for_ce, W_mrg, tgt_1d, w_m, a_mask_m,
-                w_stats_mrg, None, 1.0, ws_mrg,
-                (g_head_mrg if is_last else None), ([] if is_last else None), None,
-                conj_m, 0.10, True, 0.0,
-                (m_i > 0), is_last, True, 0, True,
-            )
-            e_all = LEX.embed(tok_ids_m, emb_mrg.detach(), surf_rows).to(dtype=dtype)
-            m2, m3 = idx2.numel(), idx3.numel()
-            z2 = mtp_mrg.head2(h2_in, e_all[:m2])
-            z3 = mtp_mrg.head3(h3_in, e_all[m2 : m2 + m3], e_all[m2 + m3 : m2 + 2 * m3])
-            l_mtp = CK.FusedBatchedMTPDenseBF16CE.apply(
-                z2, z3, W_mrg.detach(), tgt2_pre, tgt3_pre, w2_sel, w3_sel, w_stats_mrg,
-                0.15, 0.08, 8.0, mtp_ws_mrg, True, True,
-            )
-            (lm + l_mtp).backward()
+        LEX.begin_step_embed_grad(emb_mrg, surf_rows)
+        try:
+            for m_i, (
+                ids_1d, _cu, _mx, tgt_1d, w_m, a_mask_m, conj_m,
+                idx2, w2_sel, tgt2_pre, idx3, w3_sel, tgt3_pre, tok_ids_m,
+            ) in enumerate(micro_mrg):
+                is_last = (m_i == n_micro - 1)
+                e_tok = LEX.embed(ids_1d, emb_mrg, surf_rows).to(dtype=dtype)
+                h_var = (h_raw_list[m_i] + e_tok).detach().requires_grad_(True)
+                h_var.retain_grad()
+                h_in_mrgs.append(h_var)
+                h_full = h_var + (e_tok - e_tok.detach())
+
+                h_for_ce, h2_in, h3_in = MK.MTPForkGather.apply(h_full, idx2, idx3, True)
+                lm = CK.FusedDenseBF16CE.apply(
+                    h_for_ce, W_mrg, tgt_1d, w_m, a_mask_m,
+                    w_stats_mrg, None, 1.0, ws_mrg,
+                    (g_head_mrg if is_last else None), ([] if is_last else None), None,
+                    conj_m, 0.10, True, 0.0,
+                    (m_i > 0), is_last, True, 0, True,
+                )
+                e_all = e_step_all[m_i * emb_stride : (m_i + 1) * emb_stride]
+                m2, m3 = idx2.numel(), idx3.numel()
+                z2 = mtp_mrg.head2(h2_in, e_all[:m2])
+                z3 = mtp_mrg.head3(h3_in, e_all[m2 : m2 + m3], e_all[m2 + m3 : m2 + 2 * m3])
+                l_mtp = CK.FusedBatchedMTPDenseBF16CE.apply(
+                    z2, z3, W_mrg.detach(), tgt2_pre, tgt3_pre, w2_sel, w3_sel, w_stats_mrg,
+                    0.15, 0.08, 8.0, mtp_ws_mrg, True, True,
+                )
+                (lm + l_mtp).backward()
+        finally:
+            LEX.finish_step_embed_grad()
 
         loss_step_mrg, anll_mrg, acnt_mrg = ws_mrg.read_step_stats()
 
