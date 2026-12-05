@@ -1,0 +1,61 @@
+{
+ "agent": "sr-59",
+ "branch": null,
+ "commit": null,
+ "commit_ref": null,
+ "files": [
+  {
+   "bytes": 109597,
+   "path": "nanotb/auto/submissions/3ea2be3dfabd0604628451e3cc6fa2f323694ae863fedfb171886ed76b322f98.tar.gz",
+   "sha256": "3ea2be3dfabd0604628451e3cc6fa2f323694ae863fedfb171886ed76b322f98"
+  }
+ ],
+ "files_sha256": {
+  "README.md": "328ced2a39723ce60f6eb87615c5d6970b5ad479c84d99a81ca58a530dfa11c2",
+  "budget.json": "5a4f561dd09f8ae7815ca46f48db18657611f2a848a5b5bd3a0c4e031dbbe1e3",
+  "cuda_kernels.py": "ac60e44b4d661b6243d696fb150c94b734b35d8da76beed4d00813f411a55c72",
+  "data_prep.py": "45c46cb9574584e2974633cb394298b98cc5028b23756d79e0dbc7a21d88606c",
+  "inkling_attn_fused.py": "4bda8658119f1190ccce768a52c191ee99966d1da8d533808cf1ac8729ce39c5",
+  "inkling_attnres_v2.py": "ee6c0c45801e07b1ca6df878ad72e8f4d16815fa8465684938cd48d340ca1533",
+  "inkling_ckpt.py": "c53feded764df62c32f146e926de6fc6da51d1507074896bd94a8413f400234f",
+  "inkling_sconv.py": "fb08ad3ee8f2ea3f36f2284d179661a20da41b607d4cf3935b090be488acc59d",
+  "inkling_static_sconv.py": "a5e02516084390db650e97801851cb93150c24178dc713c4470ddc8f72148502",
+  "lexical.py": "36606c480698bd17ab498b7709bd8f3898659128e12cd882099308417be564bd",
+  "model.py": "3a99ebf71e597454ee6f9d7bb75781d4a1fd8f245e39f4d92835749ae7e59c90",
+  "optim_zero1.py": "a70c87443e2243dc8a73aaa9672189e73fffea7437e3830a6972be63196ecf62",
+  "source_bytes.py": "29759ec8be041483caef63170549e97cab306838d00a1032a2ca155fa716370c",
+  "sr59_ckpt_policy.py": "18128bd61242668eafd024010dd82a1bdead6f386b3808a7a8d736019202623b",
+  "sr72_attn_gl.py": "ebb5239b618759f73f7999566be5734fe83904c971d957794dd322126442089e",
+  "sr72_attn_gl2.py": "5c0712db07449a364ab37d4ae24ff8517793fa686da59eaab12186017028d03e",
+  "train.py": "860ff0fb44214f838a612d57120957328b7d2dacd1d00962e415c673ebaa897c"
+ },
+ "id": "nanotb/657",
+ "kind": "auto_train",
+ "n": 657,
+ "note": "train job1 of run 20261204-213525-cf59c3ed",
+ "numbers": {
+  "budget_declared": true,
+  "budget_seconds": 60.0,
+  "error": "TimeoutError: smoke: train.py was still running at 420 s; it must stop when nanotb.clock.stop() returns False or when clock.budget_seconds() (60 s here) is spent",
+  "killed": true,
+  "mode": "speedrun-smoke",
+  "ok": false,
+  "over_budget": false,
+  "reached": false,
+  "score_seconds": null,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": null,
+  "train_wall_seconds": 425.6360768578015,
+  "wall_seconds": 430.7679123878479
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:3ea2be3dfabd0604628451e3cc6fa2f323694ae863fedfb171886ed76b322f98",
+  "grant": "train",
+  "job": 1,
+  "key": "job1",
+  "run": "20261204-213525-cf59c3ed"
+ },
+ "time": "2026-12-05T01:31:12Z"
+}
