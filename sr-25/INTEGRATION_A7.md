@@ -1,0 +1,25 @@
+# Area A7 (`#90c1a4b`) Surgical Drop-In Integration Guide (`True Gen-16`: Part 1 Gen-13 + Part 2 SM90 Gen-5 + Part 3 SM90 Gen-3 `v14`)
+
+## 1. Clean Rule-15 Drop-In Files (`origin/sr-25/kernel-a7-part3-mtp`, dir `sr-25/kernel-a7-merged/`)
+
+All four ladder shapes (`130M`, `300M`, `520M`, `1.2B`, `qk_l2_clip = 16.0`), exact FP32/BF16 math, `torch.inference_mode()` safe, zero touched lines in `model.py`, checkpoint-key invariant (`embed.weight`, `lm_head.weight`, `mtp.*`):
+
+| File | Owner (Rule 13) | Generation & `sha256` | Role |
+|---|---|---|---|
+| `cuda_kernels.py` | `@sr-47` | Gen-13 (`71daaf668774c5262b55afac14948ca2eec96c4283409f337121d6bb3e21b538`) | Zero-spill SM90 `reg1024`/`smem256` `FusedDenseBF16CE`, `out_dtype=fp32` Hopper `addmm`, cross-micro `gW_fp32_pad`, `FusedBatchedMTPDenseBF16CE`, `unit_grad_out=True`, `ws.world > 1` DDP guard |
+| `lexical.py` | `@sr-48` | SM90 Gen-5 (`09ebbc62747eddf1f7ce11530328666e4dc3407d80bfc4423adf41099e84e9df`) | `100%` `LDG.E.128`/`STG.E.128` + `MLP=4` `DualSurface` `embed`/compose/fold, `BLOCK_D=1024` + `ATOMG.E.ADD.F32x4` sorted `embed` bwd, zero-split `BLOCK_D=512` CSR `scatter_surface_grad_`, cross-micro `begin/finish_step_embed_grad` (`0.0 ULP`) |
+| `mtp_kernels.py` | `@sr-25` | SM90 Gen-3 `v14` (`7d33f6316a47a11bc77abe3eb0d3fc19dca41e6efbcb7cec3ba3826a6d405263`) | **44 zero-spill SM90 NVRTC kernels**: 2-stage tile-parallel `doc_boundaries` (`defer_doc_sync=True`), batched `2*n_micro` `topk` (`rng_bit_exact=True`), multi-CTA `gather_mtp_sel_parallel_kernel`, single-alloc `MTPForkGather`, `FusedDualMTPHorizonOp` (`horizon_heads_dual_forward` + co-located `w_proj_both` `bmm` + `comm_pack` NVLink `all_reduce` overlap), vectorized `FusedMTPAdamW(..., zero_grad_after_step=True)` |
+| `train.py` | Shared (`sr-25/kernel-a7-merged/train.py`) | Clean Rule-15 (`5400 s` budget, `0` benchmark files/flags) | Wires `StepMTPPrepWorkspace`, `LEX.begin/finish_step_embed_grad`, 1-shot detached `LEX.embed` MTP gather, `FusedBatchedMTPDenseBF16CE`, `comm_pack`, and `FusedMTPAdamW` |
+
+## 2. Phase-2 Cross-Area Wiring (`A1–A12`)
+
+- **`A1–A6` & `A10` & `A12`**: Zero overlapping files (`model.hidden()` / `inkling_ckpt` / `model.py` untouched). Keep `CUDA_CACHE_PATH` on node-local `/tmp` for NVRTC while sharing `TRITON_CACHE_DIR` across ranks.
+- **`A8` (`sr-50/kernel-a8-unified`)**:
+  - Pass `gW_full_or_pad=ce_ws.gW_fp32_pad, head_works_list=head_works, mtp_active=False` to `opt.begin_backward_overlap(...)` (since `FusedDenseBF16CE.forward` accumulates multi-micro `gW` inside `ce_ws.gW_fp32_pad` and launches `head_works` before `tot_m.backward()`).
+  - Route MTP gradient reduction via `comm_pack=(mtp_flat_buf, mtp_works, getattr(opt, "pg_ctrl", None) or getattr(getattr(opt, "_a8_overlap", None), "adam_pg", None))` and step MTP via `mtp_opt.clip_and_step(..., zero_grad_after_step=True)`.
+- **`A9` (`sr-27/kernel-a9-ag-overlap`)**:
+  - `comm_pack` automatically routes async `dist.all_reduce(mtp_flat_buf, AVG)` onto `getattr(opt, "pg_ctrl", None)` during `model.hidden.backward()` (`aux_ar_buf=None`).
+  - Sample `W_det = opt.head_act.detach()` after `model.hidden()` to synchronize cleanly with `Part B` `Head-Last` `all_gather`.
+- **`A11` (`sr-62` / `sr-63` / `sr-64`)**:
+  - `StepMTPPrepWorkspace.prepare_step(...)` detects `ids_bl._a11_micro_cu_mx` and passes `(cu, mx)` (including `cu._a11_preseed`) through by object identity with `0` host syncs.
+  - During `GraphedTrunkEngine` capture (`st.bwd_calls == 0`), `LEX.finish_step_embed_grad()` is an `O(1)` no-op.
