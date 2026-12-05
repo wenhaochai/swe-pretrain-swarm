@@ -25,23 +25,25 @@ import os
 import shutil as _shutil_top
 import tempfile
 
+_is_root_proc = _mp.parent_process() is None
+_orig_judge_tmp = os.environ.get("TMPDIR") or ""
 _local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
 _run_tag_env = os.environ.get("NANOTB_RUN_TAG", f"local_{os.getppid()}")
 _shared_tmp = f"/tmp/nanotb_tmp_{os.getuid()}_{_run_tag_env}"
 _jit_root = f"/tmp/nanotb_jit_{os.getuid()}_p{os.getpid()}_r{_local_rank_env}"
-if _mp.parent_process() is None:
-    os.makedirs(_shared_tmp, mode=0o755, exist_ok=True)
+os.makedirs(_shared_tmp, mode=0o755, exist_ok=True)
+if _is_root_proc:
     for _jit_sub in ("triton", "inductor", "torch_ext"):
         os.makedirs(f"{_jit_root}/{_jit_sub}", mode=0o755, exist_ok=True)
     os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
     os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
     os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
+    atexit.register(_shutil_top.rmtree, _jit_root, True)
     os.environ["TMPDIR"] = _shared_tmp
     os.environ["TEMP"] = _shared_tmp
     os.environ["TMP"] = _shared_tmp
-    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     tempfile.tempdir = _shared_tmp
-    atexit.register(_shutil_top.rmtree, _jit_root, True)
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
 # Default `FRAC = 0.1` (~11,994 steps, ~6.29B CopyTikTok tokens, ~1.4 h on 8xH100).
@@ -400,18 +402,24 @@ def main():
     loader = None
     logf = None
     try:
-        ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
-            data_dir=args.data,
-            out_dir=args.out,
-            seed=args.seed,
-            frac=float(args.frac),
-            T=T,
-            B=B,
-            rank=rank,
-            world=world,
-            use_ddp=use_ddp,
-            is_cpu_only=(device.type == "cpu"),
-        )
+        _store_tmp_base = _orig_judge_tmp if (_orig_judge_tmp and os.path.isdir(_orig_judge_tmp)) else _shared_tmp
+        tempfile.tempdir = _store_tmp_base
+        try:
+            ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
+                data_dir=args.data,
+                out_dir=args.out,
+                seed=args.seed,
+                frac=float(args.frac),
+                T=T,
+                B=B,
+                rank=rank,
+                world=world,
+                use_ddp=use_ddp,
+                is_cpu_only=(device.type == "cpu"),
+            )
+        finally:
+            os.makedirs(_shared_tmp, mode=0o755, exist_ok=True)
+            tempfile.tempdir = _shared_tmp
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
 
@@ -425,12 +433,18 @@ def main():
         if device.type == "cuda":
             if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
                 cs_list = sorted({int(args.hidden), int(args.kv_heads) * int(args.head_dim)})
-                obj = [None, []]
+                obj = [{}, [], None]
                 if rank == 0:
-                    ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
-                    obj = [ch, ln]
+                    try:
+                        ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
+                        obj = [ch, ln, None]
+                    except BaseException as exc:
+                        traceback.print_exc()
+                        obj = [{}, [], repr(exc)]
                 if world > 1:
                     dist.broadcast_object_list(obj, src=0)
+                if obj[2] is not None:
+                    raise RuntimeError(f"rank 0 select_bwd_impl failed: {obj[2]}")
                 sconv_bwd_choice, sconv_bwd_lines = obj[0], obj[1]
                 inkling_static_sconv.BWD_IMPL.clear()
                 inkling_static_sconv.BWD_IMPL.update(sconv_bwd_choice)
@@ -442,6 +456,13 @@ def main():
             else:
                 inkling_static_sconv.BWD_IMPL.clear()
         if args.compile and device.type == "cuda":
+            torch._dynamo.config.cache_size_limit = max(
+                128, int(getattr(torch._dynamo.config, "cache_size_limit", 8))
+            )
+            if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
+                torch._dynamo.config.accumulated_cache_size_limit = max(
+                    512, int(torch._dynamo.config.accumulated_cache_size_limit)
+                )
             M.compile_blocks()
             OZ.compile_optim_helpers()
 
@@ -781,43 +802,52 @@ def main():
 
         pc = model.param_counts()
         tok_step = B * T
+        plan_err = [None]
         if rank == 0:
-            os.makedirs(args.out, exist_ok=True)
-            plan = {
-                "variant": "v1_130m",
-                "frac": float(args.frac),
-                "prep": {k: v for k, v in prep_info.items() if k != "tmp_dir"},
-                "compile_s": compile_s,
-                "params": {
-                    "total": pc["total_params"],
-                    "non_embedding": pc["non_embed_params"],
-                    "embedding": pc["embed_params"],
-                    "lm_head": pc["lm_head_params"],
-                },
-                "batch_windows": B,
-                "micro": micro,
-                "n_micro": n_micro,
-                "seq_len": T,
-                "tokens_per_step": tok_step,
-                "total_steps": total_steps,
-                "total_train_tokens": total_steps * tok_step,
-                "peak_lr": peak_lr,
-                "peak_adam_lr": peak_adam_lr,
-                "peak_mtp_lr": peak_mtp_lr,
-                "warmup_steps": warmup_steps,
-                "wsd_decay": 0.78,
-                "min_lr_frac": 0.015,
-                "seed": args.seed,
-                "lr_mult": args.lr_mult,
-                "kernel_set": kernel_set,
-                "sconv_bwd_choice": {str(k): v for k, v in sconv_bwd_choice.items()},
-                "budget_seconds": raw_budget_s,
-                "hard_wall_seconds": hard_wall_s,
-            }
-            with open(os.path.join(args.out, "plan.json"), "w", encoding="utf-8") as f:
-                json.dump(plan, f, indent=2)
-            print("PLAN", json.dumps(plan), flush=True)
-            logf = open(os.path.join(args.out, "train_log.jsonl"), "w", buffering=1, encoding="utf-8")
+            try:
+                os.makedirs(args.out, exist_ok=True)
+                plan = {
+                    "variant": "v1_130m",
+                    "frac": float(args.frac),
+                    "prep": {k: v for k, v in prep_info.items() if k != "tmp_dir"},
+                    "compile_s": compile_s,
+                    "params": {
+                        "total": pc["total_params"],
+                        "non_embedding": pc["non_embed_params"],
+                        "embedding": pc["embed_params"],
+                        "lm_head": pc["lm_head_params"],
+                    },
+                    "batch_windows": B,
+                    "micro": micro,
+                    "n_micro": n_micro,
+                    "seq_len": T,
+                    "tokens_per_step": tok_step,
+                    "total_steps": total_steps,
+                    "total_train_tokens": total_steps * tok_step,
+                    "peak_lr": peak_lr,
+                    "peak_adam_lr": peak_adam_lr,
+                    "peak_mtp_lr": peak_mtp_lr,
+                    "warmup_steps": warmup_steps,
+                    "wsd_decay": 0.78,
+                    "min_lr_frac": 0.015,
+                    "seed": args.seed,
+                    "lr_mult": args.lr_mult,
+                    "kernel_set": kernel_set,
+                    "sconv_bwd_choice": {str(k): v for k, v in sconv_bwd_choice.items()},
+                    "budget_seconds": raw_budget_s,
+                    "hard_wall_seconds": hard_wall_s,
+                }
+                with open(os.path.join(args.out, "plan.json"), "w", encoding="utf-8") as f:
+                    json.dump(plan, f, indent=2)
+                print("PLAN", json.dumps(plan), flush=True)
+                logf = open(os.path.join(args.out, "train_log.jsonl"), "w", buffering=1, encoding="utf-8")
+            except BaseException as exc:
+                traceback.print_exc()
+                plan_err = [repr(exc)]
+        if world > 1:
+            dist.broadcast_object_list(plan_err, src=0)
+        if plan_err[0] is not None:
+            raise RuntimeError(f"rank 0 plan setup failed: {plan_err[0]}")
 
         loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=(device.type == "cuda"))
         model.train()
@@ -911,12 +941,21 @@ def main():
             stream = None
         if use_ddp and dist.is_initialized():
             dist.barrier()
-        if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
-            shutil.rmtree(tmp_store_dir, ignore_errors=True)
+        if rank == 0:
+            if tmp_store_dir and os.path.isdir(tmp_store_dir):
+                shutil.rmtree(tmp_store_dir, ignore_errors=True)
+                tmp_store_dir = None
+            if _shared_tmp and os.path.isdir(_shared_tmp):
+                shutil.rmtree(_shared_tmp, ignore_errors=True)
         if use_ddp and dist.is_initialized():
             dist.barrier()
             dist.destroy_process_group()
     finally:
+        if sys.exc_info()[0] is not None:
+            print(f"[rank {rank}] UNHANDLED EXCEPTION IN train.py:", file=sys.stderr, flush=True)
+            traceback.print_exc()
+            sys.stderr.flush()
+            sys.stdout.flush()
         if loader is not None:
             loader.stop()
         if logf is not None:
@@ -925,6 +964,11 @@ def main():
             stream.toks.clear()
             stream.cats.clear()
             stream = None
+        if rank == 0 and not use_ddp:
+            if tmp_store_dir and os.path.isdir(tmp_store_dir):
+                shutil.rmtree(tmp_store_dir, ignore_errors=True)
+            if _shared_tmp and os.path.isdir(_shared_tmp):
+                shutil.rmtree(_shared_tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":
