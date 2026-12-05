@@ -78,16 +78,6 @@ except ImportError:
     _IAR2 = None
     _HAS_TRITON = False
 
-try:
-    import sr37_attnres_fwd_smear as _SR37
-except ImportError:
-    _SR37 = None
-
-try:
-    import sr38_qk_clip_norm
-except ImportError:
-    sr38_qk_clip_norm = None
-
 # Kernel sets:
 # - "gd_joint_opt" (default): sr-72 v3 register-tiled band bias (`BIAS_MODE="tile"`, `nanotb/566`) +
 #   sr-71 2-pass Triton `static_sconv` backward (`select_bwd_impl`, `nanotb/518`) + sr-53 tail-only zero (`nanotb/560`).
@@ -113,6 +103,21 @@ _INKLING_SB = None   # v1's separate split-band module is replaced by SPLIT_FAR 
 
 BOS_ID, EOS_ID = 128000, 128001
 SYSTEM_HEADER = "<|start_header_id|>system<|end_header_id|>"
+
+try:
+    import sr37_attnres_fwd_smear as _SR37
+except ImportError:
+    _SR37 = None
+
+try:
+    import sr38_qk_clip_norm
+except ImportError:
+    sr38_qk_clip_norm = None
+
+A5_EAGER_RMS = True
+G2_EPILOGUE = True
+G8_ACCUM = True
+_G8_LIVE = False
 
 # IsoHomoCopyTikTok regex (`cat -n` gutter absorption + RFC-8259 JSON escape isolation)
 ISO_HOMO_COPY_BPE_PAT = (
@@ -1222,6 +1227,32 @@ def _mlp_normed_and_sconv(
     return res * pm_scale.float() if pm_scale is not None else res
 
 
+_SLIDE_PRE = _sliding_attn_pre
+_FULL_PRE = _full_attn_pre
+_ATTN_POST = _attn_out_and_sconv
+_MLP_POST = _mlp_and_sconv
+_MLP_POST_NORMED = _mlp_normed_and_sconv
+
+
+def compile_blocks(**kw):
+    """Compile the fixed-shape dense projection/norm/short-conv/gate stages; Triton attention runs directly."""
+    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _MLP_POST_NORMED
+    _MLP_POST_NORMED = torch.compile(_mlp_normed_and_sconv, **kw)
+    _SLIDE_PRE = torch.compile(_sliding_attn_pre, **kw)
+    _FULL_PRE = torch.compile(_full_attn_pre, **kw)
+    _ATTN_POST = torch.compile(_attn_out_and_sconv, **kw)
+    _MLP_POST = torch.compile(_mlp_and_sconv, **kw)
+    _MSG_GATE = torch.compile(_msg_gate_fn, **kw)
+
+
+if "_mlp_normed_and_sconv_a6ac" not in globals():
+    _mlp_normed_and_sconv_a6ac = None
+if "_mlp_normed_and_sconv_stock" not in globals():
+    _mlp_normed_and_sconv_stock = None
+if "A6_MODE" not in globals():
+    A6_MODE = 3
+
+
 def _attn_out_sconv_res(
     attn_out: torch.Tensor,
     q_in: torch.Tensor,
@@ -1254,41 +1285,37 @@ def _mlp_normed_sconv_res(
     residual: torch.Tensor,
     out_dtype: torch.dtype,
 ):
-    return (residual + _mlp_normed_and_sconv(
+    if _mlp_normed_and_sconv_a6ac is not None:
+        if A6_MODE <= 0 and _mlp_normed_and_sconv_stock is not None:
+            mlp_fn = _mlp_normed_and_sconv_stock
+        elif A6_MODE == 1:
+            mlp_fn = _mlp_normed_and_sconv
+        else:
+            mlp_fn = _mlp_normed_and_sconv_a6ac
+    else:
+        mlp_fn = _mlp_normed_and_sconv
+    return (residual + mlp_fn(
         h, wg, wu, wd, pm_sconv_w, same1, same2, same3, gate_cap, up_cap, pm_scale
     )).to(out_dtype)
 
 
-A5_EAGER_RMS = True
-G2_EPILOGUE = True
-G8_ACCUM = True
-_G8_LIVE = False
-_SLIDE_PRE = _sliding_attn_pre
-_FULL_PRE = _full_attn_pre
-_ATTN_POST = _attn_out_and_sconv
-_MLP_POST = _mlp_and_sconv
-_MLP_POST_NORMED = _mlp_normed_and_sconv
 _ATTN_POST_RES = _attn_out_sconv_res
 _MLP_POST_RES = _mlp_normed_sconv_res
+_a5_orig_compile_blocks = compile_blocks
 
 
-def compile_blocks(**kw):
-    """Compile the fixed-shape dense projection/norm/short-conv/gate stages; Triton attention runs directly."""
+def compile_blocks(*args, **kw):
+    """Compile dense projection/norm/short-conv/gate stages plus A5 G2_EPILOGUE residual stages."""
     try:
         import torch._dynamo as _dyn
         _dyn.config.cache_size_limit = max(64, int(_dyn.config.cache_size_limit))
     except Exception:
         pass
-    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _MLP_POST_NORMED
-    _MLP_POST_NORMED = torch.compile(_mlp_normed_and_sconv, **kw)
-    _SLIDE_PRE = torch.compile(_sliding_attn_pre, **kw)
-    _FULL_PRE = torch.compile(_full_attn_pre, **kw)
-    _ATTN_POST = torch.compile(_attn_out_and_sconv, **kw)
-    _MLP_POST = torch.compile(_mlp_and_sconv, **kw)
-    _MSG_GATE = torch.compile(_msg_gate_fn, **kw)
+    _a5_orig_compile_blocks(*args, **kw)
+    tc_kw = {k: v for k, v in kw.items() if k not in ("also_stock", "all_a6_modes")}
     global _ATTN_POST_RES, _MLP_POST_RES
-    _ATTN_POST_RES = torch.compile(_attn_out_sconv_res, **kw)
-    _MLP_POST_RES = torch.compile(_mlp_normed_sconv_res, **kw)
+    _ATTN_POST_RES = torch.compile(_attn_out_sconv_res, **tc_kw)
+    _MLP_POST_RES = torch.compile(_mlp_normed_sconv_res, **tc_kw)
 
 
 class Block(nn.Module):
