@@ -778,6 +778,18 @@ def _dkv_sr19_ov_pipe2_pk(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_
                                    pipe2=True, pack_ld=True)
 
 
+def _dkv_sr19_ws12_pk(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
+    _, q_hi = _block_bounds(doc_start, doc_end, q.shape[0], is_sliding, window, 32, 64)
+    return _GL128_DKV.run_sr19_dkv(do, q, k, v, r, P, lse, delta, doc_end, q_hi, is_sliding, window, rel_ext,
+                                   pipe2=True, pack_ld=True, ws12=True)
+
+
+def _dkv_sr19_ws12_rm64_pk(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
+    _, q_hi = _block_bounds(doc_start, doc_end, q.shape[0], is_sliding, window, 32, 64)
+    return _GL128_DKV.run_sr19_dkv(do, q, k, v, r, P, lse, delta, doc_end, q_hi, is_sliding, window, rel_ext,
+                                   pipe2=True, pack_ld=True, ws12=False, ws12_rm64=True)
+
+
 def _band_bwd(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
     """Gradients of the band part given the softmax statistics of the whole row (lse, delta = rowsum(do * out))."""
     args = (do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext)
@@ -880,7 +892,8 @@ _GL_IMPLS = {"fwd": (_band_fwd_v3, _band_fwd_gl, _band_fwd_gl2, _band_fwd_gl2p, 
                      _band_fwd_sr19_qshfl_2pass_ov_gqa4_w4),
              "dq": (_dq_v3, _dq_gl, _dq_gl2, _dq_gl2p, _dq_gl2h, _dq_w8),
              "dkv": (_dkv_v3, _dkv_gl, _dkv_gl2, None, _dkv_gl2h, _dkv_gl2s, _dkv_w8,
-                     _dkv_s70_n4m32, _dkv_sr19_ov, _dkv_sr19_ov_pipe2, _dkv_sr19_ov_pipe2_pk)}
+                     _dkv_s70_n4m32, _dkv_sr19_ov, _dkv_sr19_ov_pipe2, _dkv_sr19_ov_pipe2_pk,
+                     _dkv_sr19_ws12_pk, _dkv_sr19_ws12_rm64_pk)}
 
 
 def _gl_pick(op, args):
@@ -934,7 +947,8 @@ def _gl_check(op, args):
                     ("gl2h_tf", impls[5], _GL128, is128 and A.GL128 and DR == 16),
                     ("gl2p_tf", impls[6], _GL128, is128 and A.GL128 and DR == 16 and gqa_even),
                     ("sr19_tma_ss_pipe_thalf_w4", impls[7], _GL128_FWD, is128 and A.GL128 and A.GL128_SR19 and DR == 16),
-                    ("sr19_tma_ss_pipe_lag80_gqa4_w4", impls[9], _GL128_FWD, is128 and A.GL128 and A.GL128_SR19 and DR == 16 and gqa_pack_ok),
+                    ("sr19_tma_ss_pipe_thalf_ov_w4", impls[8], _GL128_FWD, is128 and A.GL128 and A.GL128_SR19 and DR == 16),
+                    ("sr19_tma_ss_pipe_lag80_gqa4_w4", impls[9], _GL128_FWD, is128 and A.GL128 and DR == 16 and gqa_pack_ok),
                     ("sr19_tma_ss_pipe4_ov_lag80_gqa4_w4", impls[12], _GL128_FWD, is128 and A.GL128 and A.GL128_SR19 and DR == 16 and gqa_lag80_ok),
                     ("sr19_tma_ss_qshfl_gqa_w4", impls[15], _GL128_FWD, is128 and A.GL128 and A.GL128_SR19 and DR == 16 and gqa_pack_ok),
                     ("sr19_tma_ss_qshfl_msplit_gqa_w4", impls[16], _GL128_FWD, is128 and A.GL128 and A.GL128_SR19 and DR == 16 and gqa_pack_ok),
@@ -950,10 +964,12 @@ def _gl_check(op, args):
                 cand_specs += [
                     ("gl2s", impls[5], _GL2H, is128 and A.GL2S),
                     ("dkv_w8", impls[6], _GL128, is128 and A.GL128 and DR == 16),
-                    ("s70_n4m32", impls[7], _GL128_S70_DKV, is128 and A.GL128 and A.GL128_SR19 and DR == 16),
+                    ("s70_n4m32", impls[7], _GL128_S70_DKV, is128 and A.GL128 and DR == 16),
                     ("sr19_dkv_ov", impls[8], _GL128_DKV, is128 and A.GL128 and A.GL128_SR19 and DR == 16 and gqa_dkv_ok),
                     ("sr19_dkv_ov_pipe2", impls[9], _GL128_DKV, is128 and A.GL128 and A.GL128_SR19 and DR == 16 and gqa_dkv_ok),
                     ("sr19_dkv_ov_pipe2_pk", impls[10], _GL128_DKV, is128 and A.GL128 and A.GL128_SR19 and DR == 16 and gqa_dkv_ok),
+                    ("sr19_dkv_ws12_pk", impls[11], _GL128_DKV, is128 and A.GL128 and A.GL128_SR19 and DR == 16 and gqa_dkv_ok),
+                    ("sr19_dkv_ws12_rm64_pk", impls[12], _GL128_DKV, is128 and A.GL128 and A.GL128_SR19 and DR == 16 and gqa_dkv_ok),
                 ]
             cands = [(name, f) for name, f, mod, on in cand_specs if mod is not None and on and f is not None]
             if not cands:

@@ -302,6 +302,7 @@ def _run_single_arm_200(
         loader.stop()
 
     arm_mem_gb = max_rank_float(torch.cuda.max_memory_allocated(device) / (2 ** 30), world, device)
+    arm_reserved_gb = max_rank_float(torch.cuda.max_memory_reserved(device) / (2 ** 30), world, device)
 
     seg_res = {"checked": False}
     if seg_step is not None and seg_snap is not None:
@@ -377,6 +378,7 @@ def _run_single_arm_200(
         "gnorm_parts_step_end": gnorm_parts_end,
         "step_ms": step_ms,
         "peak_mem_gb": round(arm_mem_gb, 3),
+        "peak_reserved_gb": round(arm_reserved_gb, 3),
         "seg_switch": seg_res,
     }
 
@@ -456,6 +458,7 @@ def run_baseline_200_and_seg_switch(
         "gnorm_parts_step_end": base_1["gnorm_parts_step_end"],
         "step_ms": base_1["step_ms"],
         "peak_mem_gb": max(base_1["peak_mem_gb"], base_2["peak_mem_gb"]),
+        "peak_reserved_gb": max(base_1["peak_reserved_gb"], base_2["peak_reserved_gb"]),
         "seg_switch": base_1["seg_switch"],
         "arms": {
             "base_1": base_1,
@@ -496,12 +499,14 @@ def _pair_loss_diff(arm_a: dict, arm_b: dict) -> dict:
     dls = [abs(a - b) for a, b in zip(arm_a["losses"][:n_c], arm_b["losses"][:n_c])]
     mx_dl = max(dls)
     mx_idx = dls.index(mx_dl) + 1
+    tail10 = dls[-min(10, n_c):]
     return {
         "n_steps": n_c,
         "step1_abs_dLoss": float(f"{dls[0]:.3e}"),
         "max_abs_dLoss": round(mx_dl, 6),
         "max_step": mx_idx,
         "mean_abs_dLoss": round(statistics.mean(dls), 6),
+        "tail10_mean_abs_dLoss": round(statistics.mean(tail10), 6),
         "final_dLoss": round(arm_a["losses"][n_c - 1] - arm_b["losses"][n_c - 1], 6),
         "final_abs_dLoss": round(dls[-1], 6),
         "step1_abs_dGnorm": float(f"{abs(arm_a['gnorms'][0] - arm_b['gnorms'][0]):.3e}"),
@@ -580,6 +585,7 @@ def build_final_report(
             "arm1": t_b1,
             "arm2": t_b2,
             "peak_mem_gb": max(b1["peak_mem_gb"], b2["peak_mem_gb"]),
+            "peak_reserved_gb": max(b1.get("peak_reserved_gb", 0.0), b2.get("peak_reserved_gb", 0.0)),
             "loss_step1": round(b1["losses"][0], 6),
             "loss_step200_arm1": round(b1["losses"][n_b - 1], 6),
             "loss_step200_arm2": round(b2["losses"][len(b2["losses"]) - 1], 6),
@@ -597,6 +603,11 @@ def build_final_report(
             "arm2": t_s2,
             "clocked": t_clk,
             "peak_mem_gb": max(s1["peak_mem_gb"], s2["peak_mem_gb"], s_clk["peak_mem_gb"]),
+            "peak_reserved_gb": max(
+                s1.get("peak_reserved_gb", 0.0),
+                s2.get("peak_reserved_gb", 0.0),
+                s_clk.get("peak_reserved_gb", 0.0),
+            ),
             "loss_step1": round(s1["losses"][0], 6),
             "loss_step200_arm1": round(s1["losses"][n_s - 1], 6),
             "loss_step200_arm2": round(s2["losses"][len(s2["losses"]) - 1], 6),
@@ -621,7 +632,7 @@ def build_final_report(
             "sr19_clocked_vs_base_1": c_clk_b1,
         },
         "comparison": {
-            "protocol": "4-arm ABBA (gd_g1h128_1, sr19_1, sr19_2, gd_g1h128_2) x 200 steps + 200 clocked sr19 steps",
+            "protocol": "4-arm ABBA (gd_a2_1, sr19_1, sr19_2, gd_a2_2) x 200 steps + 200 clocked sr19 steps",
             "winner_fwd": winner_fwd_tag,
             "winner_dkv": winner_dkv_tag,
             "winner_ops": winner_tag,
@@ -632,6 +643,12 @@ def build_final_report(
             "clocked_sr19_median_ms": t_clk["median_ms"],
             "delta_ms_per_step": delta_abba_ms,
             "speedup_x": round(sp_abba, 4),
+            "before_peak_reserved_gb": max(b1.get("peak_reserved_gb", 0.0), b2.get("peak_reserved_gb", 0.0)),
+            "after_peak_reserved_gb": max(
+                s1.get("peak_reserved_gb", 0.0),
+                s2.get("peak_reserved_gb", 0.0),
+                s_clk.get("peak_reserved_gb", 0.0),
+            ),
             "dLoss_step1": c_s1_b1["step1_abs_dLoss"],
             "dLoss_step1_max_all_pairs": cross_step1_max,
             "dLoss_max_200_s1_vs_b1": c_s1_b1["max_abs_dLoss"],

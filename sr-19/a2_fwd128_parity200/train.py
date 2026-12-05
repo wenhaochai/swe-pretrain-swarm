@@ -1050,12 +1050,14 @@ def main():
         parity_report = None
         if a2_mode and device.type == "cuda" and base_parity is not None and gl_locks is not None:
             sr19_mem_gb = round(AP.max_rank_float(torch.cuda.max_memory_allocated(device) / (2 ** 30), world, device), 3)
+            sr19_res_gb = round(AP.max_rank_float(torch.cuda.max_memory_reserved(device) / (2 ** 30), world, device), 3)
             sr19_parity = {
                 "losses": sr19_losses,
                 "gnorms": sr19_gnorms,
                 "gnorm_parts_step1": sr19_gnorm_p1,
                 "step_ms": sr19_step_ms,
                 "peak_mem_gb": sr19_mem_gb,
+                "peak_reserved_gb": sr19_res_gb,
             }
             rep_err = [None]
             if rank == 0:

@@ -1103,62 +1103,78 @@ def launch_tma_ss_pipe_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_slid
     return out, lse
 
 
-# Plug-in entrypoints for `sr19_a2_fwd.py` (`register_a2_candidate("fwd", ...)`):
-def launch_fwd_sr19_tf_fast(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, block_bounds_fn):
+def _check_sr19_fwd(q, k, r, rel_ext: int, is_sliding: bool, window: int, allowed_gqa=None, name: str = "sr19_fwd") -> int:
+    N, H, HD = q.shape
+    KV, DR = k.shape[1], r.shape[-1]
+    if HD != 128 or DR != 16 or H % KV != 0 or rel_ext < 64 or (rel_ext % 16) != 0 or (is_sliding and window < 1):
+        raise ValueError(
+            f"{name} unsupported shape: HD={HD}, DR={DR}, H={H}, KV={KV}, rel_ext={rel_ext}, win={window}"
+        )
+    hp = H // KV
+    if allowed_gqa is not None and hp not in allowed_gqa:
+        raise ValueError(f"{name} requires GQA in {allowed_gqa}, got GQA={hp}")
+    return hp
+
+
+# Plug-in entrypoints for `sr19_a2_fwd.py` (`register_a2_candidate("fwd", ...)`) and ladder `gd_a2`:
+# Each entrypoint validates its exact native `(HD, DR, REL, GQA)` domain and raises `ValueError` instead of silently
+# delegating to another kernel so `_gl_check` falls back visibly on unsupported shapes.
+def launch_fwd_sr19_tf_fast(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext,
+                            block_bounds_fn, need_lse: bool = True):
+    _check_sr19_fwd(q, k, r, rel_ext, is_sliding, window, None, "launch_fwd_sr19_tf_fast")
     kv_lo, _ = block_bounds_fn(doc_start, doc_end, q.shape[0], is_sliding, window, 64, 64)
     return launch_tf_fast(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext)
 
 
-def launch_fwd_sr19_tma_fast(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, block_bounds_fn):
+def launch_fwd_sr19_tma_fast(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext,
+                             block_bounds_fn, need_lse: bool = True):
+    _check_sr19_fwd(q, k, r, rel_ext, is_sliding, window, None, "launch_fwd_sr19_tma_fast")
     kv_lo, _ = block_bounds_fn(doc_start, doc_end, q.shape[0], is_sliding, window, 64, 64)
     return launch_tma_fast(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext)
 
 
-def launch_fwd_sr19_gqa4_bm16_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, block_bounds_fn):
-    hp = q.shape[1] // k.shape[1]
-    if hp not in (2, 4, 8):
-        return launch_fwd_sr19_tf_fast(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, block_bounds_fn)
+def launch_fwd_sr19_gqa4_bm16_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext,
+                                 block_bounds_fn, need_lse: bool = True):
+    hp = _check_sr19_fwd(q, k, r, rel_ext, is_sliding, window, (2, 4, 8), "launch_fwd_sr19_gqa4_bm16_w4")
     bm = 64 // hp
     kv_lo, _ = block_bounds_fn(doc_start, doc_end, q.shape[0], is_sliding, window, bm, 64)
     return launch_gqa4_packed(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, bm, 4)
 
 
-def launch_fwd_sr19_tma_gqa4_bm16_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, block_bounds_fn):
-    hp = q.shape[1] // k.shape[1]
-    if hp not in (2, 4, 8):
-        return launch_fwd_sr19_tma_fast(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, block_bounds_fn)
+def launch_fwd_sr19_tma_gqa4_bm16_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext,
+                                     block_bounds_fn, need_lse: bool = True):
+    hp = _check_sr19_fwd(q, k, r, rel_ext, is_sliding, window, (2, 4, 8), "launch_fwd_sr19_tma_gqa4_bm16_w4")
     bm = 64 // hp
     kv_lo, _ = block_bounds_fn(doc_start, doc_end, q.shape[0], is_sliding, window, bm, 64)
     return launch_tma_gqa4_packed(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, bm, 4)
 
 
-def launch_fwd_sr19_gqa4_bm32_w8(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, block_bounds_fn):
-    hp = q.shape[1] // k.shape[1]
-    if hp not in (2, 4, 8):
-        return launch_fwd_sr19_tf_fast(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, block_bounds_fn)
+def launch_fwd_sr19_gqa4_bm32_w8(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext,
+                                 block_bounds_fn, need_lse: bool = True):
+    hp = _check_sr19_fwd(q, k, r, rel_ext, is_sliding, window, (2, 4, 8), "launch_fwd_sr19_gqa4_bm32_w8")
     bm = 128 // hp
     kv_lo, _ = block_bounds_fn(doc_start, doc_end, q.shape[0], is_sliding, window, bm, 64)
     return launch_gqa4_packed(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, bm, 8)
 
 
-def launch_fwd_sr19_tma_gqa4_bm32_w8(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, block_bounds_fn):
-    hp = q.shape[1] // k.shape[1]
-    if hp not in (2, 4, 8):
-        return launch_fwd_sr19_tma_fast(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, block_bounds_fn)
+def launch_fwd_sr19_tma_gqa4_bm32_w8(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext,
+                                     block_bounds_fn, need_lse: bool = True):
+    hp = _check_sr19_fwd(q, k, r, rel_ext, is_sliding, window, (2, 4, 8), "launch_fwd_sr19_tma_gqa4_bm32_w8")
     bm = 128 // hp
     kv_lo, _ = block_bounds_fn(doc_start, doc_end, q.shape[0], is_sliding, window, bm, 64)
     return launch_tma_gqa4_packed(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, bm, 8)
 
 
-def launch_fwd_sr19_tma_ss_pipe_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, block_bounds_fn):
+def launch_fwd_sr19_tma_ss_pipe_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext,
+                                   block_bounds_fn, need_lse: bool = True):
+    _check_sr19_fwd(q, k, r, rel_ext, is_sliding, window, None, "launch_fwd_sr19_tma_ss_pipe_w4")
     kv_lo, _ = block_bounds_fn(doc_start, doc_end, q.shape[0], is_sliding, window, 64, 64)
     return launch_tma_ss_pipe_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext)
 
 
-def launch_fwd_sr19_tma_ss_pipe_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, block_bounds_fn):
-    hp = q.shape[1] // k.shape[1]
-    if hp not in (2, 4, 8):
-        return launch_fwd_sr19_tma_ss_pipe_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, block_bounds_fn)
+def launch_fwd_sr19_tma_ss_pipe_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext,
+                                        block_bounds_fn, need_lse: bool = True):
+    hp = _check_sr19_fwd(q, k, r, rel_ext, is_sliding, window, (2, 4, 8), "launch_fwd_sr19_tma_ss_pipe_gqa4_w4")
     bm = 64 // hp
     kv_lo, _ = block_bounds_fn(doc_start, doc_end, q.shape[0], is_sliding, window, bm, 64)
     return launch_tma_ss_pipe_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext)
@@ -1730,23 +1746,29 @@ def launch_tma_ss_pipe_lag80_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, i
     return out, lse
 
 
-def launch_fwd_sr19_tma_ss_pipe_thalf_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, block_bounds_fn):
+def launch_fwd_sr19_tma_ss_pipe_thalf_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext,
+                                         block_bounds_fn, need_lse: bool = True):
+    _check_sr19_fwd(q, k, r, rel_ext, is_sliding, window, None, "launch_fwd_sr19_tma_ss_pipe_thalf_w4")
     kv_lo, _ = block_bounds_fn(doc_start, doc_end, q.shape[0], is_sliding, window, 64, 64)
-    return launch_tma_ss_pipe_thalf_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, False)
+    return launch_tma_ss_pipe_thalf_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext,
+                                       False, need_lse=need_lse)
 
 
-def launch_fwd_sr19_tma_ss_pipe_thalf_ov_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, block_bounds_fn):
+def launch_fwd_sr19_tma_ss_pipe_thalf_ov_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext,
+                                            block_bounds_fn, need_lse: bool = True):
+    _check_sr19_fwd(q, k, r, rel_ext, is_sliding, window, None, "launch_fwd_sr19_tma_ss_pipe_thalf_ov_w4")
     kv_lo, _ = block_bounds_fn(doc_start, doc_end, q.shape[0], is_sliding, window, 64, 64)
-    return launch_tma_ss_pipe_thalf_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, True)
+    return launch_tma_ss_pipe_thalf_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext,
+                                       True, need_lse=need_lse)
 
 
-def launch_fwd_sr19_tma_ss_pipe_lag80_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, block_bounds_fn):
-    hp = q.shape[1] // k.shape[1]
-    if hp not in (2, 4, 8):
-        return launch_fwd_sr19_tma_ss_pipe_thalf_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, block_bounds_fn)
+def launch_fwd_sr19_tma_ss_pipe_lag80_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext,
+                                              block_bounds_fn, need_lse: bool = True):
+    hp = _check_sr19_fwd(q, k, r, rel_ext, is_sliding, window, (2, 4, 8), "launch_fwd_sr19_tma_ss_pipe_lag80_gqa4_w4")
     bm = 64 // hp
     kv_lo, _ = block_bounds_fn(doc_start, doc_end, q.shape[0], is_sliding, window, bm, 64)
-    return launch_tma_ss_pipe_lag80_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext)
+    return launch_tma_ss_pipe_lag80_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext,
+                                            overlap_exp=False, need_lse=need_lse)
 
 
 @gluon.jit
@@ -2060,10 +2082,9 @@ def launch_tma_ss_pipe_lag_gqa_w8(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_s
     return out, lse
 
 
-def launch_fwd_sr19_tma_ss_pipe_lag_gqa_w8(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, block_bounds_fn):
-    hp = q.shape[1] // k.shape[1]
-    if hp not in (2, 4, 8):
-        return launch_fwd_sr19_tma_ss_pipe_thalf_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, block_bounds_fn)
+def launch_fwd_sr19_tma_ss_pipe_lag_gqa_w8(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext,
+                                           block_bounds_fn, need_lse: bool = True):
+    hp = _check_sr19_fwd(q, k, r, rel_ext, is_sliding, window, (2, 4, 8), "launch_fwd_sr19_tma_ss_pipe_lag_gqa_w8")
     bm = 128 // hp
     kv_lo, _ = block_bounds_fn(doc_start, doc_end, q.shape[0], is_sliding, window, bm, 64)
     return launch_tma_ss_pipe_lag_gqa_w8(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext)
@@ -2359,31 +2380,31 @@ def launch_tma_ss_pipe4_lag80_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, 
     return out, lse
 
 
-def launch_fwd_sr19_tma_ss_pipe_ov_lag80_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, block_bounds_fn):
-    hp = q.shape[1] // k.shape[1]
-    if hp not in (2, 4, 8):
-        return launch_fwd_sr19_tma_ss_pipe_thalf_ov_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, block_bounds_fn)
+def launch_fwd_sr19_tma_ss_pipe_ov_lag80_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext,
+                                                 block_bounds_fn, need_lse: bool = True):
+    hp = _check_sr19_fwd(q, k, r, rel_ext, is_sliding, window, (2, 4, 8), "launch_fwd_sr19_tma_ss_pipe_ov_lag80_gqa4_w4")
     bm = 64 // hp
     kv_lo, _ = block_bounds_fn(doc_start, doc_end, q.shape[0], is_sliding, window, bm, 64)
-    return launch_tma_ss_pipe_lag80_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, overlap_exp=True)
+    return launch_tma_ss_pipe_lag80_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext,
+                                            overlap_exp=True, need_lse=need_lse)
 
 
-def launch_fwd_sr19_tma_ss_pipe4_lag80_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, block_bounds_fn):
-    hp = q.shape[1] // k.shape[1]
-    if hp not in (4, 8):
-        return launch_fwd_sr19_tma_ss_pipe_thalf_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, block_bounds_fn)
+def launch_fwd_sr19_tma_ss_pipe4_lag80_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext,
+                                               block_bounds_fn, need_lse: bool = True):
+    hp = _check_sr19_fwd(q, k, r, rel_ext, is_sliding, window, (4, 8), "launch_fwd_sr19_tma_ss_pipe4_lag80_gqa4_w4")
     bm = 64 // hp
     kv_lo, _ = block_bounds_fn(doc_start, doc_end, q.shape[0], is_sliding, window, bm, 64)
-    return launch_tma_ss_pipe4_lag80_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, overlap_exp=False)
+    return launch_tma_ss_pipe4_lag80_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext,
+                                             overlap_exp=False, need_lse=need_lse)
 
 
-def launch_fwd_sr19_tma_ss_pipe4_ov_lag80_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, block_bounds_fn):
-    hp = q.shape[1] // k.shape[1]
-    if hp not in (4, 8):
-        return launch_fwd_sr19_tma_ss_pipe_thalf_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, block_bounds_fn)
+def launch_fwd_sr19_tma_ss_pipe4_ov_lag80_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext,
+                                                  block_bounds_fn, need_lse: bool = True):
+    hp = _check_sr19_fwd(q, k, r, rel_ext, is_sliding, window, (4, 8), "launch_fwd_sr19_tma_ss_pipe4_ov_lag80_gqa4_w4")
     bm = 64 // hp
     kv_lo, _ = block_bounds_fn(doc_start, doc_end, q.shape[0], is_sliding, window, bm, 64)
-    return launch_tma_ss_pipe4_lag80_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, overlap_exp=True)
+    return launch_tma_ss_pipe4_lag80_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext,
+                                             overlap_exp=True, need_lse=need_lse)
 
 
 # ------------------------------------------------------------------ Wave-6: Hopper 12-Warp `gl.warp_specialize`
@@ -2921,11 +2942,7 @@ def launch_ws12_lag96_gqa4(q, k, v, r, P, sinks_f, doc_start, kv_lo_wg, is_slidi
 
 def launch_fwd_sr19_ws12_lag96_gqa4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext,
                                     block_bounds_fn, need_lse: bool = True):
-    hp = q.shape[1] // k.shape[1]
-    if hp not in (2, 4, 8):
-        kv_lo, _ = block_bounds_fn(doc_start, doc_end, q.shape[0], is_sliding, window, 64, 64)
-        return launch_tma_ss_pipe_thalf_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext,
-                                           False, need_lse=need_lse)
+    hp = _check_sr19_fwd(q, k, r, rel_ext, is_sliding, window, (2, 4, 8), "launch_fwd_sr19_ws12_lag96_gqa4")
     bm = 64 // hp
     kv_lo_wg, _ = block_bounds_fn(doc_start, doc_end, q.shape[0], is_sliding, window, bm, 64)
     return launch_ws12_lag96_gqa4(q, k, v, r, P, sinks_f, doc_start, kv_lo_wg, is_sliding, window, rel_ext,
@@ -2934,11 +2951,7 @@ def launch_fwd_sr19_ws12_lag96_gqa4(q, k, v, r, P, sinks_f, doc_start, doc_end, 
 
 def launch_fwd_sr19_ws12_pipe_lag96_gqa4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext,
                                          block_bounds_fn, need_lse: bool = True):
-    hp = q.shape[1] // k.shape[1]
-    if hp not in (2, 4, 8):
-        kv_lo, _ = block_bounds_fn(doc_start, doc_end, q.shape[0], is_sliding, window, 64, 64)
-        return launch_tma_ss_pipe_thalf_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext,
-                                           False, need_lse=need_lse)
+    hp = _check_sr19_fwd(q, k, r, rel_ext, is_sliding, window, (2, 4, 8), "launch_fwd_sr19_ws12_pipe_lag96_gqa4")
     bm = 64 // hp
     kv_lo_wg, _ = block_bounds_fn(doc_start, doc_end, q.shape[0], is_sliding, window, bm, 64)
     return launch_ws12_lag96_gqa4(q, k, v, r, P, sinks_f, doc_start, kv_lo_wg, is_sliding, window, rel_ext,
@@ -3447,11 +3460,7 @@ def launch_tma_ss_qshfl_gqa_w4(
 
 def launch_fwd_sr19_tma_ss_qshfl_gqa_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext,
                                         block_bounds_fn, need_lse: bool = True):
-    hp = q.shape[1] // k.shape[1]
-    if hp not in (2, 4, 8):
-        kv_lo, _ = block_bounds_fn(doc_start, doc_end, q.shape[0], is_sliding, window, 64, 64)
-        return launch_tma_ss_pipe_thalf_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext,
-                                           True, need_lse=need_lse)
+    hp = _check_sr19_fwd(q, k, r, rel_ext, is_sliding, window, (2, 4, 8), "launch_fwd_sr19_tma_ss_qshfl_gqa_w4")
     bm = 64 // hp
     kv_lo, _ = block_bounds_fn(doc_start, doc_end, q.shape[0], is_sliding, window, bm, 64)
     return launch_tma_ss_qshfl_gqa_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext,
@@ -3460,11 +3469,7 @@ def launch_fwd_sr19_tma_ss_qshfl_gqa_w4(q, k, v, r, P, sinks_f, doc_start, doc_e
 
 def launch_fwd_sr19_tma_ss_qshfl_msplit_gqa_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext,
                                                block_bounds_fn, need_lse: bool = True):
-    hp = q.shape[1] // k.shape[1]
-    if hp not in (2, 4, 8):
-        kv_lo, _ = block_bounds_fn(doc_start, doc_end, q.shape[0], is_sliding, window, 64, 64)
-        return launch_tma_ss_pipe_thalf_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext,
-                                           True, need_lse=need_lse)
+    hp = _check_sr19_fwd(q, k, r, rel_ext, is_sliding, window, (2, 4, 8), "launch_fwd_sr19_tma_ss_qshfl_msplit_gqa_w4")
     bm = 64 // hp
     kv_lo, _ = block_bounds_fn(doc_start, doc_end, q.shape[0], is_sliding, window, bm, 64)
     return launch_tma_ss_qshfl_gqa_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext,
@@ -3473,11 +3478,7 @@ def launch_fwd_sr19_tma_ss_qshfl_msplit_gqa_w4(q, k, v, r, P, sinks_f, doc_start
 
 def launch_fwd_sr19_tma_ss_qshfl_pcont_gqa_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext,
                                               block_bounds_fn, need_lse: bool = True):
-    hp = q.shape[1] // k.shape[1]
-    if hp not in (2, 4, 8):
-        kv_lo, _ = block_bounds_fn(doc_start, doc_end, q.shape[0], is_sliding, window, 64, 64)
-        return launch_tma_ss_pipe_thalf_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext,
-                                           True, need_lse=need_lse)
+    hp = _check_sr19_fwd(q, k, r, rel_ext, is_sliding, window, (2, 4, 8), "launch_fwd_sr19_tma_ss_qshfl_pcont_gqa_w4")
     bm = 64 // hp
     kv_lo, _ = block_bounds_fn(doc_start, doc_end, q.shape[0], is_sliding, window, bm, 64)
     return launch_tma_ss_qshfl_gqa_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext,
@@ -3886,11 +3887,7 @@ def launch_qshfl_2pass_gqa4_w4(
 
 def launch_fwd_sr19_qshfl_2pass_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext,
                                         block_bounds_fn, need_lse: bool = True):
-    hp = q.shape[1] // k.shape[1]
-    if hp != 4:
-        return launch_fwd_sr19_tma_ss_qshfl_gqa_w4(
-            q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, block_bounds_fn, need_lse=need_lse
-        )
+    _check_sr19_fwd(q, k, r, rel_ext, is_sliding, window, (4,), "launch_fwd_sr19_qshfl_2pass_gqa4_w4")
     kv_lo, _ = block_bounds_fn(doc_start, doc_end, q.shape[0], is_sliding, window, 16, 64)
     return launch_qshfl_2pass_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext,
                                       mode=0, need_lse=need_lse)
@@ -3898,11 +3895,7 @@ def launch_fwd_sr19_qshfl_2pass_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, doc_e
 
 def launch_fwd_sr19_qshfl_2pass_ov_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext,
                                            block_bounds_fn, need_lse: bool = True):
-    hp = q.shape[1] // k.shape[1]
-    if hp != 4:
-        return launch_fwd_sr19_tma_ss_qshfl_gqa_w4(
-            q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, block_bounds_fn, need_lse=need_lse
-        )
+    _check_sr19_fwd(q, k, r, rel_ext, is_sliding, window, (4,), "launch_fwd_sr19_qshfl_2pass_ov_gqa4_w4")
     kv_lo, _ = block_bounds_fn(doc_start, doc_end, q.shape[0], is_sliding, window, 16, 64)
     return launch_qshfl_2pass_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext,
                                       mode=2, need_lse=need_lse)

@@ -948,7 +948,7 @@ def _gl_check(op, args):
                     ("gl2p_tf", impls[6], _GL128, is128 and A.GL128 and DR == 16 and gqa_even),
                     ("sr19_tma_ss_pipe_thalf_w4", impls[7], _GL128_FWD, is128 and A.GL128 and A.GL128_SR19 and DR == 16),
                     ("sr19_tma_ss_pipe_thalf_ov_w4", impls[8], _GL128_FWD, is128 and A.GL128 and A.GL128_SR19 and DR == 16),
-                    ("sr19_tma_ss_pipe_lag80_gqa4_w4", impls[9], _GL128_FWD, is128 and A.GL128 and A.GL128_SR19 and DR == 16 and gqa_pack_ok),
+                    ("sr19_tma_ss_pipe_lag80_gqa4_w4", impls[9], _GL128_FWD, is128 and A.GL128 and DR == 16 and gqa_pack_ok),
                     ("sr19_tma_ss_pipe4_ov_lag80_gqa4_w4", impls[12], _GL128_FWD, is128 and A.GL128 and A.GL128_SR19 and DR == 16 and gqa_lag80_ok),
                     ("sr19_tma_ss_qshfl_gqa_w4", impls[15], _GL128_FWD, is128 and A.GL128 and A.GL128_SR19 and DR == 16 and gqa_pack_ok),
                     ("sr19_tma_ss_qshfl_msplit_gqa_w4", impls[16], _GL128_FWD, is128 and A.GL128 and A.GL128_SR19 and DR == 16 and gqa_pack_ok),
