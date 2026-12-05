@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "b0f59b1a588787e9aa12ef7e7b5b714a2ac3c443b954bb456d868711d07014d0",
+  "builds_on": [
+    "sr-72/wip@d7babd78e"
+  ],
+  "notes": "[EPOCH] A3 s0 unchanged from /shared/epoch/epoch_A3_s0.tar.gz (sr-72/wip@d7babd78e): Stage A Arm A3 seed 0 (`FRAC=0.1`, `EP_PASSES=2`, `EP_MODE=continue`, `seed=0`, ~24,068 steps, 3h slot)"
+}
