@@ -33,7 +33,8 @@
   - **`39/39` active `sm_90a` Gluon cubins (`ptxas -arch=sm_90a -v` + `cuobjdump --dump-sass`) + odd-`N=1573` & odd-`N=573` multi-doc serpentine NumPy simulations** (`/tmp/audit_v13.py`): **`0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads`, `STL=0, LDL=0, races=0`** across 100% of active kernels, `max_out_err <= 4.17e-7`, `max_lse_err <= 9.54e-7`.
   - **`preflight_live10.py` + `nanotb.judge.check_submission`**: **10/10 PASS** & `check_submission == None` on `a1_fwd64_v13`, `a1_fwd64_all3_ab_v13`, `a1_fwd64_v13_merge`, and `sr-45/a1-unified + v13`.
 
-## Live Queue Status — Hot-Swapping `Job 19` (`v12`) -> `Job 20` (`a1_fwd64_v13.tar.gz`, `sr-08/a1-fwd64-v13`)
-- **Current queued job**: `Job 19` (`a1_fwd64_v12.tar.gz`), being hot-swapped via `Rule 9` (`withdraw.sh 19`) to **`a1_fwd64_v13.tar.gz`** (`sha256=eb10dcb41616407411913a9f4d30fe82261fa5d156fe8404eeeb668df595b9b0`, `152 KiB`), preserving `Job 14`'s `14:41:18 UTC` smoke-queue age.
+## Live Queue Status — Job `20` (`a1_fwd64_v13.tar.gz`, `sr-08/a1-fwd64-v13`)
+- **Hot-swapped from `Job 19` (`v12`) -> `Job 20` (`v13`) at `2026-12-05 22:40:11 UTC` (`epoch=1796510411`) via Rule 9 (`withdraw.sh 19`)**, preserving `Job 14`'s `14:41:18 UTC` (`480+ min`) smoke-queue position; verified `"queued"` at `22:45:53 UTC` (`epoch=1796510753`, next `sandboxctl status 20` poll strictly `>= 22:51:00 UTC` / `epoch >= 1796511060` per `Rule 8`).
+- **Smoke archive**: `/workspace/a1_fwd64_v13.tar.gz` (`sha256=eb10dcb41616407411913a9f4d30fe82261fa5d156fe8404eeeb668df595b9b0`, `files_sha256=314f0488ffce736a7f1bdd99b1387ee8905ff05d6b9864b76c1652e7fd0ac738`, `152 KiB`).
 - **Pre-packed & preflighted (`10/10 PASS`) next submission (`0 s` idle queue gap on smoke completion)**:
-  - `/workspace/a1_fwd64_all3_ab_v13.tar.gz` (`sha256=852d250cb3adf8866b70534afde1b9e20dfe68be10665be9114d814c6230f3fd`, `155 KiB`, 200-step 4-arm ABBA across `130M`, `300M`, and `520M`).
+  - `/workspace/a1_fwd64_all3_ab_v13.tar.gz` (`sha256=852d250cb3adf8866b70534afde1b9e20dfe68be10665be9114d814c6230f3fd`, `files_sha256=e34b78ae0514f164b721a4aa8f3e46ce1472d450f12558a9be2e062be51232cc`, `155 KiB`, 200-step 4-arm ABBA across `130M`, `300M`, and `520M`).
