@@ -620,8 +620,26 @@ def static_sconv_kv(k: torch.Tensor, v: torch.Tensor, wk: torch.Tensor, wv: torc
     return static_sconv(k, wk, same1, same2, same3), static_sconv(v, wv, same1, same2, same3)
 
 
+def static_sconv_kv_proj(
+    k_in: torch.Tensor,
+    v_in: torch.Tensor,
+    wk: torch.Tensor,
+    kw: torch.Tensor,
+    wv: torch.Tensor,
+    vw: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+):
+    dt = k_in.dtype
+    return static_sconv_kv(
+        F.linear(k_in, wk.to(dt)), F.linear(v_in, wv.to(dt)), kw, vw, same1, same2, same3
+    )
+
+
 if sr35_static_sconv_kv is not None:
     static_sconv_kv = sr35_static_sconv_kv.static_sconv_kv
+    static_sconv_kv_proj = getattr(sr35_static_sconv_kv, "static_sconv_kv_proj", static_sconv_kv_proj)
 
 
 def dynamic_sconv(
@@ -896,13 +914,13 @@ def _sliding_attn_pre_kv(
     q_raw = F.linear(q_in, wq.to(dt)).view(N, H, hd)
     q = scaled_l2_clip(q_raw, q_scale.view(H, hd), qk_clip)
 
-    k_raw = F.linear(k_in, wk.to(dt))
-    v_raw = F.linear(v_in, wv.to(dt))
     sinks = F.linear(q_in, wsink.to(dt)).float()
     rel_raw = F.linear(q_in, wrel.to(dt)).view(N, H, d_rel)
     rel_states = scaled_l2_clip(rel_raw, rel_scale.view(H, d_rel), rel_clip)
 
-    k_conv_2d, v_conv_2d = static_sconv_kv(k_raw, v_raw, k_sconv_w, v_sconv_w, same1, same2, same3)
+    k_conv_2d, v_conv_2d = static_sconv_kv_proj(
+        k_in, v_in, wk, k_sconv_w, wv, v_sconv_w, same1, same2, same3
+    )
     k = l2_clip(k_conv_2d.view(N, KV, hd), qk_clip)
     v = unweighted_rms_norm_f32(v_conv_2d.view(N, KV, hd), eps).to(dt)
     return q, k, v, rel_states, sinks

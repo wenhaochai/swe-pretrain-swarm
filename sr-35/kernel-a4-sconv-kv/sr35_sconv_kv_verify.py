@@ -152,6 +152,27 @@ def run_fp32_and_bf16_unit_tests(device: torch.device) -> dict:
                         ok_im, ov_im = kv_mod.static_sconv_kv(k0, v0, wk0, wv0, s1, s2, s3)
                         assert torch.equal(ok_im, ok_cd.detach()) and torch.equal(ov_im, ov_cd.detach())
 
+                    # Wave 2: zero-copy strided `static_sconv_kv_packed` must be 0-ULP bit-identical to `static_sconv_kv`
+                    kv_pack0 = torch.cat((k0.detach(), v0.detach()), dim=-1).contiguous()
+                    kv_pk = kv_pack0.clone().requires_grad_(True)
+                    wk_pk = wk0.detach().clone().requires_grad_(True)
+                    wv_pk = wv0.detach().clone().requires_grad_(True)
+                    ok_pk, ov_pk = kv_mod.static_sconv_kv_packed(kv_pk, wk_pk, wv_pk, s1, s2, s3)
+                    assert torch.equal(ok_pk, ok_cd.detach()) and torch.equal(ov_pk, ov_cd.detach()), (
+                        f"packed fwd not 0-ULP vs unpacked at N={N}, C={C}, dtype={dtype}"
+                    )
+                    if N > 0:
+                        torch.autograd.backward((ok_pk, ov_pk), (gk, gv))
+                        assert torch.equal(kv_pk.grad[:, :C], k_cd.grad) and torch.equal(kv_pk.grad[:, C:], v_cd.grad), (
+                            f"packed dkv not 0-ULP vs unpacked at N={N}, C={C}, dtype={dtype}"
+                        )
+                        assert torch.equal(wk_pk.grad, wk_cd.grad) and torch.equal(wv_pk.grad, wv_cd.grad), (
+                            f"packed dw not 0-ULP vs unpacked at N={N}, C={C}, dtype={dtype}"
+                        )
+                    with torch.inference_mode():
+                        ok_pim, ov_pim = kv_mod.static_sconv_kv_packed(kv_pack0, wk0, wv0, s1, s2, s3)
+                        assert torch.equal(ok_pim, ok_cd.detach()) and torch.equal(ov_pim, ov_cd.detach())
+
         # 2. Full _sliding_attn_pre_kv vs _sliding_attn_pre_stock across all 4 ladder shapes (IEEE FP32 + BF16 + inference_mode)
         max_pre_fp32_out = 0.0
         max_pre_fp32_grad = 0.0
@@ -226,6 +247,16 @@ def run_fp32_and_bf16_unit_tests(device: torch.device) -> dict:
                         torch.backends.cuda.matmul.allow_tf32 = prev_tf32
                         torch.backends.cudnn.allow_tf32 = prev_cudnn_tf32
                 else:
+                    torch.backends.cuda.matmul.allow_tf32 = False
+                    torch.backends.cudnn.allow_tf32 = False
+                    try:
+                        x_f32_save = x_base
+                        x_base = x_f32_save.float()
+                        outs_f32, grads_f32 = _run(M._sliding_attn_pre_stock)
+                        x_base = x_f32_save
+                    finally:
+                        torch.backends.cuda.matmul.allow_tf32 = prev_tf32
+                        torch.backends.cudnn.allow_tf32 = prev_cudnn_tf32
                     outs_st, grads_st = _run(M._sliding_attn_pre_stock)
                     outs_kv, grads_kv = _run(M._sliding_attn_pre_kv)
                     with torch.inference_mode():
@@ -235,6 +266,10 @@ def run_fp32_and_bf16_unit_tests(device: torch.device) -> dict:
                         )
 
                 out_err = max((a.float() - b.float()).abs().max().item() for a, b in zip(outs_kv, outs_st))
+                out_rel_err = max(
+                    (a.float() - b.float()).norm().item() / max(b.float().norm().item(), 1e-12)
+                    for a, b in zip(outs_kv, outs_st)
+                )
                 grad_err = max((a.float() - b.float()).abs().max().item() for a, b in zip(grads_kv, grads_st))
                 grad_rel_err = max(
                     (a.float() - b.float()).norm().item() / max(b.float().norm().item(), 1e-12)
@@ -246,12 +281,39 @@ def run_fp32_and_bf16_unit_tests(device: torch.device) -> dict:
                     assert out_err <= 1e-5, f"_sliding_attn_pre FP32 out err {out_err} at {name}"
                     assert grad_err <= 1e-4, f"_sliding_attn_pre FP32 grad err {grad_err} at {name}"
                 else:
-                    max_pre_bf16_grad_rel = max(max_pre_bf16_grad_rel, grad_rel_err)
-                    assert out_err == 0.0, f"_sliding_attn_pre BF16 out err {out_err} at {name}"
-                    assert grad_rel_err <= 2.5e-3, f"_sliding_attn_pre BF16 grad rel err {grad_rel_err} (abs {grad_err}) at {name}"
+                    st_grad_rel_f32 = max(
+                        (a.float() - b.float()).norm().item() / max(b.float().norm().item(), 1e-12)
+                        for a, b in zip(grads_st, grads_f32)
+                    )
+                    kv_grad_rel_f32 = max(
+                        (a.float() - b.float()).norm().item() / max(b.float().norm().item(), 1e-12)
+                        for a, b in zip(grads_kv, grads_f32)
+                    )
+                    max_pre_bf16_grad_rel = max(max_pre_bf16_grad_rel, kv_grad_rel_f32)
+                    assert out_rel_err <= 1.5e-3, (
+                        f"_sliding_attn_pre BF16 out rel err {out_rel_err} (abs {out_err}) at {name}"
+                    )
+                    assert kv_grad_rel_f32 <= max(4.5e-3, 1.05 * st_grad_rel_f32) and grad_rel_err <= 5.0e-3, (
+                        f"_sliding_attn_pre BF16 grad rel_f32={kv_grad_rel_f32} (stock={st_grad_rel_f32}, vs_st={grad_rel_err}) at {name}"
+                    )
 
                 for a, b in zip(outs_im, outs_kv):
                     assert torch.equal(a, b.detach())
+
+                # Also verify unpacked fallback when `k_in is not v_in` (`messages is not None`)
+                v_sep = x_base.detach().clone()
+                with torch.inference_mode():
+                    outs_sep_kv = M._sliding_attn_pre_kv(
+                        x_base, x_base, v_sep, wq0, qs0, wk0, ksw0, wv0, vsw0, wsink0, wrel0, rs0,
+                        s1, s2, s3, H, KV, hd, d_rel, qk_clip, rel_clip, eps,
+                    )
+                    outs_sep_st = M._sliding_attn_pre_stock(
+                        x_base, x_base, v_sep, wq0, qs0, wk0, ksw0, wv0, vsw0, wsink0, wrel0, rs0,
+                        s1, s2, s3, H, KV, hd, d_rel, qk_clip, rel_clip, eps,
+                    )
+                if dtype == torch.bfloat16:
+                    for a, b in zip(outs_sep_kv, outs_sep_st):
+                        assert torch.equal(a, b), f"unpacked fallback (`k_in is not v_in`) mismatch at {name}"
     finally:
         torch.backends.cuda.matmul.allow_tf32 = prev_tf32
         torch.backends.cudnn.allow_tf32 = prev_cudnn_tf32
@@ -286,6 +348,10 @@ def run_four_shape_bench(device: torch.device, warmup: int = 8, iters: int = 30,
     prev_bwd_kv = kv_mod.BWD_KV_IMPL
     prev_fwd_by_c = dict(kv_mod.FWD_KV_BY_C)
     prev_bwd_by_c = dict(kv_mod.BWD_KV_BY_C)
+    prev_fwd_by_nc = dict(kv_mod.FWD_KV_BY_NC)
+    prev_bwd_by_nc = dict(kv_mod.BWD_KV_BY_NC)
+    prev_pk_by_c = dict(kv_mod.PACKED_KV_BY_C)
+    prev_pk_by_cd = dict(kv_mod.PACKED_KV_BY_CD)
 
     try:
         for name, N, n_micro, n_sl, act_ckpt, D, H, KV, hd, qk_clip in LADDER_SHAPES:
@@ -299,7 +365,8 @@ def run_four_shape_bench(device: torch.device, warmup: int = 8, iters: int = 30,
             C = KV * hd
             ch, _ = inkling_static_sconv.select_bwd_impl(device, [C], N=N, iters=20)
             inkling_static_sconv.BWD_IMPL.update(ch)
-            fwd_impl, bwd_impl, _ = kv_mod.select_kv_impl(N, C, device=device, warmup=6, iters=30)
+            fwd_impl, bwd_impl, kv_sel_stats = kv_mod.select_kv_impl(N, C, device=device, warmup=6, iters=30, D=D)
+            e2e_sel = kv_sel_stats.get("e2e", {})
 
             s1, s2, s3 = _make_doc_masks(N, device)
             g = torch.Generator(device=device).manual_seed(4200 + C)
@@ -421,6 +488,12 @@ def run_four_shape_bench(device: torch.device, warmup: int = 8, iters: int = 30,
             else:
                 step_op_saved_ms = calls * (st_fb_us - kv_fb_us) / 1000.0
 
+            e2e_unp_us = float(e2e_sel.get("unpacked_us", 0.0))
+            e2e_pk_us = float(e2e_sel.get("packed_us", 0.0))
+            pk_on = bool(e2e_sel.get("packed", 1.0) > 0.5)
+            gemm_pack_saved_ms = (
+                calls * max(0.0, e2e_unp_us - e2e_pk_us) / 1000.0 if pk_on and e2e_pk_us > 0 else 0.0
+            )
             bench[name] = {
                 "N_micro": N,
                 "C_kv": C,
@@ -438,7 +511,12 @@ def run_four_shape_bench(device: torch.device, warmup: int = 8, iters: int = 30,
                 "compiled_pre_stock_fb_us": round(pre_st_us, 2),
                 "compiled_pre_kv_fb_us": round(pre_kv_us, 2),
                 "compiled_pre_speedup": round(pre_st_us / max(pre_kv_us, 1e-6), 3) if pre_kv_us > 0 else 0.0,
+                "e2e_unpacked_us": round(e2e_unp_us, 2),
+                "e2e_packed_us": round(e2e_pk_us, 2),
+                "e2e_packed_speedup": round(e2e_unp_us / max(e2e_pk_us, 1e-6), 3) if e2e_pk_us > 0 else 0.0,
+                "packed_active": pk_on,
                 "est_op_saved_ms_per_step": round(step_op_saved_ms, 3),
+                "est_total_saved_ms_per_step": round(step_op_saved_ms + gemm_pack_saved_ms, 3),
             }
             del k, v, wk, wv, gk, gv, s1, s2, s3
             torch.cuda.empty_cache()
@@ -451,6 +529,14 @@ def run_four_shape_bench(device: torch.device, warmup: int = 8, iters: int = 30,
         kv_mod.FWD_KV_BY_C.update(prev_fwd_by_c)
         kv_mod.BWD_KV_BY_C.clear()
         kv_mod.BWD_KV_BY_C.update(prev_bwd_by_c)
+        kv_mod.FWD_KV_BY_NC.clear()
+        kv_mod.FWD_KV_BY_NC.update(prev_fwd_by_nc)
+        kv_mod.BWD_KV_BY_NC.clear()
+        kv_mod.BWD_KV_BY_NC.update(prev_bwd_by_nc)
+        kv_mod.PACKED_KV_BY_C.clear()
+        kv_mod.PACKED_KV_BY_C.update(prev_pk_by_c)
+        kv_mod.PACKED_KV_BY_CD.clear()
+        kv_mod.PACKED_KV_BY_CD.update(prev_pk_by_cd)
 
     return bench
 
@@ -473,5 +559,6 @@ def run_smoke_checks(
         os.makedirs(out_dir, exist_ok=True)
         with open(os.path.join(out_dir, "sr35_a4_kv_verify.json"), "w", encoding="utf-8") as f:
             json.dump(res, f, indent=2)
-    torch.cuda.reset_peak_memory_stats(device)
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
     return res

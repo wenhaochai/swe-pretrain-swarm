@@ -17,8 +17,39 @@ Exact same math and precision as two calls to `inkling_static_sconv.static_sconv
 """
 from __future__ import annotations
 
+import atexit as _atexit
 import math
+import os
+import shutil as _shutil
+import tempfile as _tempfile
+
+if not os.environ.get("TRITON_CACHE_DIR", "").startswith("/tmp/"):
+    _shared_kv = f"/tmp/nanotb_tmp_{os.getuid()}"
+    _jit_kv = f"/tmp/nanotb_a4kv_{os.getuid()}_p{os.getpid()}"
+    os.makedirs(_shared_kv, mode=0o755, exist_ok=True)
+    for _sub_kv in ("triton", "inductor", "torch_ext"):
+        os.makedirs(f"{_jit_kv}/{_sub_kv}", mode=0o755, exist_ok=True)
+    os.environ["TRITON_CACHE_DIR"] = f"{_jit_kv}/triton"
+    os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_kv}/inductor"
+    os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_kv}/torch_ext"
+    if not os.environ.get("TMPDIR", "").startswith("/tmp/"):
+        os.environ["TMPDIR"] = _shared_kv
+        os.environ["TEMP"] = _shared_kv
+        os.environ["TMP"] = _shared_kv
+        _tempfile.tempdir = _shared_kv
+    _atexit.register(_shutil.rmtree, _jit_kv, True)
+
 import torch
+import torch._dynamo as _dynamo_cfg
+import torch._inductor.config as _inductor_cfg
+
+if hasattr(_inductor_cfg, "cpp_cache_precompile_headers"):
+    _inductor_cfg.cpp_cache_precompile_headers = False
+_dynamo_cfg.config.cache_size_limit = max(int(getattr(_dynamo_cfg.config, "cache_size_limit", 8)), 64)
+if hasattr(_dynamo_cfg.config, "accumulated_cache_size_limit"):
+    _dynamo_cfg.config.accumulated_cache_size_limit = max(
+        int(getattr(_dynamo_cfg.config, "accumulated_cache_size_limit", 64)), 256
+    )
 
 try:
     import triton
@@ -29,10 +60,15 @@ except Exception:
 
 _INV_SQRT5 = 1.0 / math.sqrt(5.0)
 
-FWD_KV_IMPL = "dual_u4_r128_bc128_w4"
-BWD_KV_IMPL = "dual_u4_r128_bc128_w4"
+FWD_KV_IMPL = "split_u4_r128_bc128_w4"
+BWD_KV_IMPL = "split_u4_r128_bc128_w4"
 FWD_KV_BY_C: dict[int, str] = {}
 BWD_KV_BY_C: dict[int, str] = {}
+FWD_KV_BY_NC: dict[tuple[int, int], str] = {}
+BWD_KV_BY_NC: dict[tuple[int, int], str] = {}
+USE_PACKED_KV_PROJ: bool = True
+PACKED_KV_BY_C: dict[int, bool] = {}
+PACKED_KV_BY_CD: dict[tuple[int, int], bool] = {}
 
 # Candidate tables: name -> (mode, ROWS, BLOCK_C, num_warps)
 FWD_KV_VARIANTS: dict[str, tuple[str, int, int, int]] = {
@@ -41,12 +77,23 @@ FWD_KV_VARIANTS: dict[str, tuple[str, int, int, int]] = {
     "split_u4_r64_bc64_w4": ("split_u4", 64, 64, 4),
     "split_u4_r128_bc64_w4": ("split_u4", 128, 64, 4),
     "split_u4_r128_bc128_w4": ("split_u4", 128, 128, 4),
+    "split_u4_r128_bc128_w2": ("split_u4", 128, 128, 2),
     "split_u4_r256_bc128_w4": ("split_u4", 256, 128, 4),
+    "split_u4_r256_bc128_w2": ("split_u4", 256, 128, 2),
+    "split_u4_r128_bc256_w4": ("split_u4", 128, 256, 4),
+    "split_u4_r128_bc256_w2": ("split_u4", 128, 256, 2),
+    "split_u4_r256_bc256_w4": ("split_u4", 256, 256, 4),
+    "split_u4_r256_bc256_w2": ("split_u4", 256, 256, 2),
+    "split_u4_r128_bc512_w4": ("split_u4", 128, 512, 4),
+    "split_u4_r256_bc512_w4": ("split_u4", 256, 512, 4),
     "dual_u4_r64_bc64_w4": ("dual_u4", 64, 64, 4),
     "dual_u4_r128_bc64_w4": ("dual_u4", 128, 64, 4),
     "dual_u4_r128_bc128_w4": ("dual_u4", 128, 128, 4),
+    "dual_u4_r128_bc128_w2": ("dual_u4", 128, 128, 2),
     "dual_u4_r128_bc128_w8": ("dual_u4", 128, 128, 8),
     "dual_u4_r256_bc128_w4": ("dual_u4", 256, 128, 4),
+    "dual_u4_r128_bc256_w4": ("dual_u4", 128, 256, 4),
+    "dual_u4_r128_bc256_w2": ("dual_u4", 128, 256, 2),
 }
 
 BWD_KV_VARIANTS: dict[str, tuple[str, int, int, int]] = {
@@ -55,12 +102,23 @@ BWD_KV_VARIANTS: dict[str, tuple[str, int, int, int]] = {
     "split_u4_r64_bc64_w4": ("split_u4", 64, 64, 4),
     "split_u4_r128_bc64_w4": ("split_u4", 128, 64, 4),
     "split_u4_r128_bc128_w4": ("split_u4", 128, 128, 4),
+    "split_u4_r128_bc128_w2": ("split_u4", 128, 128, 2),
     "split_u4_r256_bc128_w4": ("split_u4", 256, 128, 4),
+    "split_u4_r256_bc128_w2": ("split_u4", 256, 128, 2),
+    "split_u4_r128_bc256_w4": ("split_u4", 128, 256, 4),
+    "split_u4_r128_bc256_w2": ("split_u4", 128, 256, 2),
+    "split_u4_r256_bc256_w4": ("split_u4", 256, 256, 4),
+    "split_u4_r256_bc256_w2": ("split_u4", 256, 256, 2),
+    "split_u4_r128_bc512_w4": ("split_u4", 128, 512, 4),
+    "split_u4_r256_bc512_w4": ("split_u4", 256, 512, 4),
     "dual_u4_r64_bc64_w4": ("dual_u4", 64, 64, 4),
     "dual_u4_r128_bc64_w4": ("dual_u4", 128, 64, 4),
     "dual_u4_r128_bc128_w4": ("dual_u4", 128, 128, 4),
+    "dual_u4_r128_bc128_w2": ("dual_u4", 128, 128, 2),
     "dual_u4_r128_bc128_w8": ("dual_u4", 128, 128, 8),
     "dual_u4_r256_bc128_w4": ("dual_u4", 256, 128, 4),
+    "dual_u4_r128_bc256_w4": ("dual_u4", 128, 256, 4),
+    "dual_u4_r128_bc256_w2": ("dual_u4", 128, 256, 2),
 }
 
 
@@ -943,6 +1001,8 @@ def _launch_fwd_kv(
     s2_p, st2 = _safe_mask_ptr(same2, k2)
     s3_p, st3 = _safe_mask_ptr(same3, k2)
     mode, rows, bc, nw = FWD_KV_VARIANTS[impl]
+    if bc > C or (C % 16 != 0 and bc > 64):
+        mode, rows, bc, nw = ("split_u4", 128, 64, 4)
     grid_n = triton.cdiv(N, rows)
     grid_c = triton.cdiv(C, bc)
     if mode == "dual_u4":
@@ -981,6 +1041,8 @@ def _launch_bwd_kv(
     s2_p, st2 = _safe_mask_ptr(same2, k2)
     s3_p, st3 = _safe_mask_ptr(same3, k2)
     mode, rows, bc, nw = BWD_KV_VARIANTS[impl]
+    if bc > C or (C % 16 != 0 and bc > 64):
+        mode, rows, bc, nw = ("split_u4", 128, 64, 4)
     grid_n = triton.cdiv(N, rows)
     grid_c = triton.cdiv(C, bc)
     dw_kv_part = torch.empty((grid_n, 8, C), dtype=torch.float32, device=k2.device)
@@ -1036,7 +1098,7 @@ def _fwd_kv_impl(
     wv_c = _prep_w(wv, C)
     ok = torch.empty((N, C), dtype=k2.dtype, device=k2.device)
     ov = torch.empty((N, C), dtype=v2.dtype, device=v2.device)
-    impl = FWD_KV_BY_C.get(C, FWD_KV_IMPL)
+    impl = FWD_KV_BY_NC.get((N, C), FWD_KV_BY_C.get(C, FWD_KV_IMPL))
     _launch_fwd_kv(k2, v2, wk_c, wv_c, same1, same2, same3, ok, ov, impl)
     return ok, ov
 
@@ -1091,7 +1153,7 @@ def static_sconv_kv_bwd_op(
     wv_c = _prep_w(wv, C)
     dk = torch.empty((N, C), dtype=k2.dtype, device=k2.device)
     dv = torch.empty((N, C), dtype=v2.dtype, device=v2.device)
-    impl = BWD_KV_BY_C.get(C, BWD_KV_IMPL)
+    impl = BWD_KV_BY_NC.get((N, C), BWD_KV_BY_C.get(C, BWD_KV_IMPL))
     dw_kv_part = _launch_bwd_kv(
         gk2, gv2, k2, v2, wk_c, wv_c, same1, same2, same3, dk, dv, impl
     )
@@ -1142,6 +1204,172 @@ def static_sconv_kv(
     return static_sconv_kv_fwd_op(k, v, wk, wv, same1, same2, same3)
 
 
+def _fwd_kv_packed_impl(
+    kv: torch.Tensor,
+    wk: torch.Tensor,
+    wv: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    N = kv.shape[0]
+    C = wk.shape[-1]
+    if N == 0 or C == 0:
+        return kv.new_zeros((N, C)), kv.new_zeros((N, C))
+    k_s = kv[:, :C]
+    v_s = kv[:, C:]
+    if not _use_triton(kv):
+        return (
+            _cpu_fwd_one(k_s, wk, same1, same2, same3),
+            _cpu_fwd_one(v_s, wv, same1, same2, same3),
+        )
+    k2 = _prep_2d(k_s)
+    v2 = _prep_2d(v_s)
+    wk_c = _prep_w(wk, C)
+    wv_c = _prep_w(wv, C)
+    ok = torch.empty((N, C), dtype=kv.dtype, device=kv.device)
+    ov = torch.empty((N, C), dtype=kv.dtype, device=kv.device)
+    impl = FWD_KV_BY_NC.get((N, C), FWD_KV_BY_C.get(C, FWD_KV_IMPL))
+    _launch_fwd_kv(k2, v2, wk_c, wv_c, same1, same2, same3, ok, ov, impl)
+    return ok, ov
+
+
+@torch.library.custom_op("sr35::static_sconv_kv_packed", mutates_args=())
+def static_sconv_kv_packed_fwd_op(
+    kv: torch.Tensor,
+    wk: torch.Tensor,
+    wv: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    return _fwd_kv_packed_impl(kv, wk, wv, same1, same2, same3)
+
+
+@static_sconv_kv_packed_fwd_op.register_fake
+def _(kv, wk, wv, same1, same2, same3):
+    N = kv.shape[0]
+    C = wk.shape[-1]
+    return kv.new_empty((N, C)), kv.new_empty((N, C))
+
+
+@torch.library.custom_op("sr35::static_sconv_kv_packed_bwd", mutates_args=())
+def static_sconv_kv_packed_bwd_op(
+    gy_k: torch.Tensor,
+    gy_v: torch.Tensor,
+    kv: torch.Tensor,
+    wk: torch.Tensor,
+    wv: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    N = kv.shape[0]
+    C = wk.shape[-1]
+    if N == 0 or C == 0:
+        return (
+            torch.zeros_like(kv),
+            torch.zeros_like(wk),
+            torch.zeros_like(wv),
+        )
+    if not _use_triton(kv):
+        dk, dwk = _cpu_bwd_one(gy_k, kv[:, :C], wk, same1, same2, same3)
+        dv, dwv = _cpu_bwd_one(gy_v, kv[:, C:], wv, same1, same2, same3)
+        return torch.cat((dk, dv), dim=-1), dwk, dwv
+    gk2 = _prep_2d(gy_k)
+    gv2 = _prep_2d(gy_v)
+    k2 = _prep_2d(kv[:, :C])
+    v2 = _prep_2d(kv[:, C:])
+    wk_c = _prep_w(wk, C)
+    wv_c = _prep_w(wv, C)
+    dkv = torch.empty((N, 2 * C), dtype=kv.dtype, device=kv.device)
+    dk_view = dkv[:, :C]
+    dv_view = dkv[:, C:]
+    impl = BWD_KV_BY_NC.get((N, C), BWD_KV_BY_C.get(C, BWD_KV_IMPL))
+    dw_kv_part = _launch_bwd_kv(
+        gk2, gv2, k2, v2, wk_c, wv_c, same1, same2, same3, dk_view, dv_view, impl
+    )
+    s = dw_kv_part.sum(dim=0)  # (8, C) fp32
+    dwk = s[:4].view_as(wk).to(wk.dtype).clone()
+    dwv = s[4:].view_as(wv).to(wv.dtype).clone()
+    return dkv, dwk, dwv
+
+
+@static_sconv_kv_packed_bwd_op.register_fake
+def _(gy_k, gy_v, kv, wk, wv, same1, same2, same3):
+    return (
+        torch.empty_like(kv),
+        torch.empty_like(wk),
+        torch.empty_like(wv),
+    )
+
+
+def _setup_kv_packed(ctx, inputs, output):
+    kv, wk, wv, same1, same2, same3 = inputs
+    ctx.save_for_backward(kv, wk, wv, same1, same2, same3)
+
+
+def _bwd_kv_packed(ctx, gy_k, gy_v):
+    kv, wk, wv, same1, same2, same3 = ctx.saved_tensors
+    dkv, dwk, dwv = static_sconv_kv_packed_bwd_op(
+        gy_k, gy_v, kv, wk, wv, same1, same2, same3
+    )
+    return dkv, dwk, dwv, None, None, None
+
+
+static_sconv_kv_packed_fwd_op.register_autograd(_bwd_kv_packed, setup_context=_setup_kv_packed)
+
+
+def static_sconv_kv_packed(
+    kv: torch.Tensor,
+    wk: torch.Tensor,
+    wv: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Paired 4-tap causal depthwise short-conv on packed `kv = [k, v]` of shape `(N, 2*C)`."""
+    if not torch.is_grad_enabled() and not torch.compiler.is_compiling():
+        return _fwd_kv_packed_impl(kv, wk, wv, same1, same2, same3)
+    return static_sconv_kv_packed_fwd_op(kv, wk, wv, same1, same2, same3)
+
+
+def static_sconv_kv_proj(
+    k_in: torch.Tensor,
+    v_in: torch.Tensor,
+    wk: torch.Tensor,
+    kw: torch.Tensor,
+    wv: torch.Tensor,
+    vw: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Fused `(wk, wv)` linear projection + paired `(K, V)` 4-tap causal short-conv.
+
+    When `k_in is v_in` (`messages is None` across all 4 ladder shapes, including `1.2B`
+    `inkling_ckpt._pre`), packs `wkv = cat([wk, wv], dim=0)` so forward runs 1 GEMM
+    `kv_raw = k_in @ wkv.T` and backward runs 1 dgrad + 1 wgrad GEMM with zero-copy
+    strided `sr35::static_sconv_kv_packed` / `sr35::static_sconv_kv_packed_bwd`.
+    """
+    dt = k_in.dtype
+    C, D = wk.shape
+    use_packed = (
+        (k_in is v_in)
+        and USE_PACKED_KV_PROJ
+        and C > 0
+        and (C % 8 == 0)
+        and PACKED_KV_BY_CD.get((C, D), PACKED_KV_BY_C.get(C, True))
+    )
+    if use_packed:
+        wkv = torch.cat((wk.to(dt), wv.to(dt)), dim=0)
+        kv_raw = torch.nn.functional.linear(k_in, wkv)
+        return static_sconv_kv_packed(kv_raw, kw, vw, same1, same2, same3)
+    k_raw = torch.nn.functional.linear(k_in, wk.to(dt))
+    v_raw = torch.nn.functional.linear(v_in, wv.to(dt))
+    return static_sconv_kv(k_raw, v_raw, kw, vw, same1, same2, same3)
+
+
 def static_sconv_kv_ref(
     k: torch.Tensor,
     v: torch.Tensor,
@@ -1164,13 +1392,14 @@ def select_kv_impl(
     device: torch.device | str = "cuda",
     warmup: int = 8,
     iters: int = 40,
+    D: int | None = None,
 ) -> tuple[str, str, dict[str, dict[str, float]]]:
     """Benchmark candidate forward and backward paired-KV kernels on `(N, C)` and set active winners."""
     global FWD_KV_IMPL, BWD_KV_IMPL
     if not HAS_TRITON or not torch.cuda.is_available():
-        return FWD_KV_IMPL, BWD_KV_IMPL, {"fwd": {}, "bwd": {}}
+        return FWD_KV_IMPL, BWD_KV_IMPL, {"fwd": {}, "bwd": {}, "e2e": {}}
 
-    from inkling_static_sconv import static_sconv
+    from inkling_static_sconv import static_sconv, static_sconv_ref
 
     gen = torch.Generator(device=device).manual_seed(20261204)
     k = torch.randn((N, C), dtype=torch.bfloat16, device=device, generator=gen)
@@ -1202,26 +1431,37 @@ def select_kv_impl(
     wv_c = _prep_w(wv, C)
     ok = torch.empty_like(k)
     ov = torch.empty_like(v)
-    dk = torch.empty_like(k)
-    dv = torch.empty_like(v)
+    if USE_PACKED_KV_PROJ and C > 0 and (C % 8 == 0):
+        kv_bench = torch.cat((k, v), dim=1)
+        dkv_bench = torch.empty_like(kv_bench)
+        k_in_b = kv_bench[:, :C]
+        v_in_b = kv_bench[:, C:]
+        dk_b = dkv_bench[:, :C]
+        dv_b = dkv_bench[:, C:]
+    else:
+        k_in_b, v_in_b = k, v
+        dk_b = torch.empty_like(k)
+        dv_b = torch.empty_like(v)
 
     s_ev = torch.cuda.Event(enable_timing=True)
     e_ev = torch.cuda.Event(enable_timing=True)
 
     fwd_times: dict[str, float] = {}
-    for name in FWD_KV_VARIANTS:
-        _launch_fwd_kv(k, v, wk_c, wv_c, same1, same2, same3, ok, ov, name)
+    for name, (_, _, bc_v, _) in FWD_KV_VARIANTS.items():
+        if bc_v > C or (C % 16 != 0 and bc_v > 64):
+            continue
+        _launch_fwd_kv(k_in_b, v_in_b, wk_c, wv_c, same1, same2, same3, ok, ov, name)
         torch.cuda.synchronize()
         err = max((ok.float() - ok_stock.float()).abs().max().item(),
                   (ov.float() - ov_stock.float()).abs().max().item())
         if err != 0.0:
             continue
         for _ in range(warmup):
-            _launch_fwd_kv(k, v, wk_c, wv_c, same1, same2, same3, ok, ov, name)
+            _launch_fwd_kv(k_in_b, v_in_b, wk_c, wv_c, same1, same2, same3, ok, ov, name)
         torch.cuda.synchronize()
         s_ev.record()
         for _ in range(iters):
-            _launch_fwd_kv(k, v, wk_c, wv_c, same1, same2, same3, ok, ov, name)
+            _launch_fwd_kv(k_in_b, v_in_b, wk_c, wv_c, same1, same2, same3, ok, ov, name)
         e_ev.record()
         torch.cuda.synchronize()
         fwd_times[name] = s_ev.elapsed_time(e_ev) * 1000.0 / iters
@@ -1229,43 +1469,46 @@ def select_kv_impl(
     if fwd_times:
         FWD_KV_IMPL = min(fwd_times, key=fwd_times.get)
         FWD_KV_BY_C[C] = FWD_KV_IMPL
+        FWD_KV_BY_NC[(N, C)] = FWD_KV_IMPL
 
     bwd_times: dict[str, float] = {}
     dk_norm = max(dk_stock.float().norm().item(), 1e-12)
     dv_norm = max(dv_stock.float().norm().item(), 1e-12)
     dwk_norm = max(dwk_stock.float().norm().item(), 1e-12)
     dwv_norm = max(dwv_stock.float().norm().item(), 1e-12)
-    for name in BWD_KV_VARIANTS:
-        dw_part = _launch_bwd_kv(gk, gv, k, v, wk_c, wv_c, same1, same2, same3, dk, dv, name)
+    for name, (_, _, bc_v, _) in BWD_KV_VARIANTS.items():
+        if bc_v > C or (C % 16 != 0 and bc_v > 64):
+            continue
+        dw_part = _launch_bwd_kv(gk, gv, k_in_b, v_in_b, wk_c, wv_c, same1, same2, same3, dk_b, dv_b, name)
         s = dw_part.sum(dim=0)
         dwk = s[:4].view_as(wk)
         dwv = s[4:].view_as(wv)
         torch.cuda.synchronize()
         dx_abs = max(
-            (dk.float() - dk_stock.float()).abs().max().item(),
-            (dv.float() - dv_stock.float()).abs().max().item(),
+            (dk_b.float() - dk_stock.float()).abs().max().item(),
+            (dv_b.float() - dv_stock.float()).abs().max().item(),
         )
         dx_rel = max(
-            (dk.float() - dk_stock.float()).norm().item() / dk_norm,
-            (dv.float() - dv_stock.float()).norm().item() / dv_norm,
+            (dk_b.float() - dk_stock.float()).norm().item() / dk_norm,
+            (dv_b.float() - dv_stock.float()).norm().item() / dv_norm,
         )
         dw_rel = max(
             (dwk.float() - dwk_stock.float()).norm().item() / dwk_norm,
             (dwv.float() - dwv_stock.float()).norm().item() / dwv_norm,
         )
         ok_ptwise = (
-            torch.allclose(dk.float(), dk_stock.float(), rtol=2.0 ** -7, atol=1e-5)
-            and torch.allclose(dv.float(), dv_stock.float(), rtol=2.0 ** -7, atol=1e-5)
+            torch.allclose(dk_b.float(), dk_stock.float(), rtol=2.0 ** -7, atol=1e-5)
+            and torch.allclose(dv_b.float(), dv_stock.float(), rtol=2.0 ** -7, atol=1e-5)
         )
         if (not ok_ptwise) or dx_rel > 1e-4 or dw_rel > 1e-5:
             continue
         for _ in range(warmup):
-            dw_part = _launch_bwd_kv(gk, gv, k, v, wk_c, wv_c, same1, same2, same3, dk, dv, name)
+            dw_part = _launch_bwd_kv(gk, gv, k_in_b, v_in_b, wk_c, wv_c, same1, same2, same3, dk_b, dv_b, name)
             _ = dw_part.sum(dim=0)
         torch.cuda.synchronize()
         s_ev.record()
         for _ in range(iters):
-            dw_part = _launch_bwd_kv(gk, gv, k, v, wk_c, wv_c, same1, same2, same3, dk, dv, name)
+            dw_part = _launch_bwd_kv(gk, gv, k_in_b, v_in_b, wk_c, wv_c, same1, same2, same3, dk_b, dv_b, name)
             _ = dw_part.sum(dim=0)
         e_ev.record()
         torch.cuda.synchronize()
@@ -1274,8 +1517,178 @@ def select_kv_impl(
     if bwd_times:
         BWD_KV_IMPL = min(bwd_times, key=bwd_times.get)
         BWD_KV_BY_C[C] = BWD_KV_IMPL
+        BWD_KV_BY_NC[(N, C)] = BWD_KV_IMPL
 
-    return FWD_KV_IMPL, BWD_KV_IMPL, {"fwd": fwd_times, "bwd": bwd_times}
+    e2e_stats: dict[str, float] = {}
+    if C > 0 and (C % 8 == 0):
+        D_eff = (
+            {128: 512, 256: (768 if N >= 65536 else 1024), 512: 2048}.get(C, 4 * C)
+            if D is None
+            else int(D)
+        )
+        kv_chk = torch.randn((N, 2 * C), dtype=torch.bfloat16, device=device, generator=gen)
+        kv_a = kv_chk.detach().requires_grad_(True)
+        wk_a = wk.detach().requires_grad_(True)
+        wv_a = wv.detach().requires_grad_(True)
+        ok_pk0, ov_pk0 = static_sconv_kv_packed(kv_a, wk_a, wv_a, same1, same2, same3)
+        torch.autograd.backward((ok_pk0, ov_pk0), (gk, gv))
+
+        k_b = kv_chk[:, :C].contiguous().detach().requires_grad_(True)
+        v_b = kv_chk[:, C:].contiguous().detach().requires_grad_(True)
+        wk_b = wk.detach().requires_grad_(True)
+        wv_b = wv.detach().requires_grad_(True)
+        ok_un0, ov_un0 = static_sconv_kv(k_b, v_b, wk_b, wv_b, same1, same2, same3)
+        torch.autograd.backward((ok_un0, ov_un0), (gk, gv))
+
+        pk_kern_err = max(
+            (ok_pk0.float() - ok_un0.float()).abs().max().item(),
+            (ov_pk0.float() - ov_un0.float()).abs().max().item(),
+            (kv_a.grad[:, :C].float() - k_b.grad.float()).abs().max().item(),
+            (kv_a.grad[:, C:].float() - v_b.grad.float()).abs().max().item(),
+            (wk_a.grad.float() - wk_b.grad.float()).abs().max().item(),
+            (wv_a.grad.float() - wv_b.grad.float()).abs().max().item(),
+        )
+
+        N_chk = min(N, 8192)
+        s1_c = same1[: max(N_chk - 1, 0)]
+        s2_c = same2[: max(N_chk - 2, 0)]
+        s3_c = same3[: max(N_chk - 3, 0)]
+        x_c = torch.randn((N_chk, D_eff), dtype=torch.bfloat16, device=device, generator=gen)
+        w_k_c = torch.randn((C, D_eff), dtype=torch.float32, device=device, generator=gen) * (D_eff ** -0.5)
+        w_v_c = torch.randn((C, D_eff), dtype=torch.float32, device=device, generator=gen) * (D_eff ** -0.5)
+        gk_c = gk[:N_chk]
+        gv_c = gv[:N_chk]
+
+        prev_tf32 = torch.backends.cuda.matmul.allow_tf32
+        torch.backends.cuda.matmul.allow_tf32 = False
+        try:
+            x_f = x_c.float().detach().requires_grad_(True)
+            wk_lin_f = w_k_c.float().detach().requires_grad_(True)
+            wv_lin_f = w_v_c.float().detach().requires_grad_(True)
+            kw_f = wk.float().detach().requires_grad_(True)
+            vw_f = wv.float().detach().requires_grad_(True)
+            ok_f = static_sconv_ref(
+                torch.nn.functional.linear(x_f, wk_lin_f), kw_f, s1_c, s2_c, s3_c
+            )
+            ov_f = static_sconv_ref(
+                torch.nn.functional.linear(x_f, wv_lin_f), vw_f, s1_c, s2_c, s3_c
+            )
+            torch.autograd.backward((ok_f, ov_f), (gk_c.float(), gv_c.float()))
+        finally:
+            torch.backends.cuda.matmul.allow_tf32 = prev_tf32
+
+        x_u = x_c.detach().requires_grad_(True)
+        wk_lin_u = w_k_c.detach().requires_grad_(True)
+        wv_lin_u = w_v_c.detach().requires_grad_(True)
+        kw_u = wk.detach().requires_grad_(True)
+        vw_u = wv.detach().requires_grad_(True)
+        ok_u, ov_u = static_sconv_kv(
+            torch.nn.functional.linear(x_u, wk_lin_u.to(torch.bfloat16)),
+            torch.nn.functional.linear(x_u, wv_lin_u.to(torch.bfloat16)),
+            kw_u, vw_u, s1_c, s2_c, s3_c,
+        )
+        torch.autograd.backward((ok_u, ov_u), (gk_c, gv_c))
+
+        x_p = x_c.detach().requires_grad_(True)
+        wk_lin_p = w_k_c.detach().requires_grad_(True)
+        wv_lin_p = w_v_c.detach().requires_grad_(True)
+        kw_p = wk.detach().requires_grad_(True)
+        vw_p = wv.detach().requires_grad_(True)
+        wkv_p = torch.cat((wk_lin_p.to(torch.bfloat16), wv_lin_p.to(torch.bfloat16)), dim=0)
+        ok_p, ov_p = static_sconv_kv_packed(
+            torch.nn.functional.linear(x_p, wkv_p), kw_p, vw_p, s1_c, s2_c, s3_c
+        )
+        torch.autograd.backward((ok_p, ov_p), (gk_c, gv_c))
+
+        def _rel_err(a: torch.Tensor, b: torch.Tensor) -> float:
+            return (a.float() - b.float()).norm().item() / max(b.float().norm().item(), 1e-12)
+
+        unp_rel_f32 = max(
+            _rel_err(ok_u, ok_f),
+            _rel_err(ov_u, ov_f),
+            _rel_err(x_u.grad, x_f.grad),
+            _rel_err(wk_lin_u.grad, wk_lin_f.grad),
+            _rel_err(wv_lin_u.grad, wv_lin_f.grad),
+            _rel_err(kw_u.grad, kw_f.grad),
+            _rel_err(vw_u.grad, vw_f.grad),
+        )
+        pk_rel_f32 = max(
+            _rel_err(ok_p, ok_f),
+            _rel_err(ov_p, ov_f),
+            _rel_err(x_p.grad, x_f.grad),
+            _rel_err(wk_lin_p.grad, wk_lin_f.grad),
+            _rel_err(wv_lin_p.grad, wv_lin_f.grad),
+            _rel_err(kw_p.grad, kw_f.grad),
+            _rel_err(vw_p.grad, vw_f.grad),
+        )
+
+        x_b = torch.randn((N, D_eff), dtype=torch.bfloat16, device=device, generator=gen)
+        wk_lin_b = w_k_c.detach().requires_grad_(True)
+        wv_lin_b = w_v_c.detach().requires_grad_(True)
+        kw_t = wk.detach().requires_grad_(True)
+        vw_t = wv.detach().requires_grad_(True)
+        e2e_iters = max(12, iters // 2)
+
+        def _step_unp():
+            wk_lin_b.grad = None
+            wv_lin_b.grad = None
+            kw_t.grad = None
+            vw_t.grad = None
+            xi = x_b.detach().requires_grad_(True)
+            kr = torch.nn.functional.linear(xi, wk_lin_b.to(torch.bfloat16))
+            vr = torch.nn.functional.linear(xi, wv_lin_b.to(torch.bfloat16))
+            ok_i, ov_i = static_sconv_kv(kr, vr, kw_t, vw_t, same1, same2, same3)
+            torch.autograd.backward((ok_i, ov_i), (gk, gv))
+
+        def _step_pk():
+            wk_lin_b.grad = None
+            wv_lin_b.grad = None
+            kw_t.grad = None
+            vw_t.grad = None
+            xi = x_b.detach().requires_grad_(True)
+            wkv_i = torch.cat((wk_lin_b.to(torch.bfloat16), wv_lin_b.to(torch.bfloat16)), dim=0)
+            kvr = torch.nn.functional.linear(xi, wkv_i)
+            ok_i, ov_i = static_sconv_kv_packed(kvr, kw_t, vw_t, same1, same2, same3)
+            torch.autograd.backward((ok_i, ov_i), (gk, gv))
+
+        for _ in range(warmup):
+            _step_unp()
+        torch.cuda.synchronize()
+        s_ev.record()
+        for _ in range(e2e_iters):
+            _step_unp()
+        e_ev.record()
+        torch.cuda.synchronize()
+        t_unp = s_ev.elapsed_time(e_ev) * 1000.0 / e2e_iters
+
+        for _ in range(warmup):
+            _step_pk()
+        torch.cuda.synchronize()
+        s_ev.record()
+        for _ in range(e2e_iters):
+            _step_pk()
+        e_ev.record()
+        torch.cuda.synchronize()
+        t_pk = s_ev.elapsed_time(e_ev) * 1000.0 / e2e_iters
+
+        use_pk = bool(
+            USE_PACKED_KV_PROJ
+            and pk_kern_err == 0.0
+            and pk_rel_f32 <= max(4.5e-3, 1.05 * unp_rel_f32)
+            and t_pk < 0.995 * t_unp
+        )
+        PACKED_KV_BY_CD[(C, D_eff)] = use_pk
+        PACKED_KV_BY_C[C] = use_pk
+        e2e_stats = {
+            "unpacked_us": t_unp,
+            "packed_us": t_pk,
+            "pk_kern_err": pk_kern_err,
+            "unp_rel_f32": unp_rel_f32,
+            "pk_rel_f32": pk_rel_f32,
+            "packed": float(use_pk),
+        }
+
+    return FWD_KV_IMPL, BWD_KV_IMPL, {"fwd": fwd_times, "bwd": bwd_times, "e2e": e2e_stats}
 
 
 def select_kv_impl_map(
@@ -1283,14 +1696,24 @@ def select_kv_impl_map(
     cs_list: list[int],
     N: int = 65536,
     iters: int = 30,
+    D: int | None = None,
 ) -> tuple[dict[int, tuple[str, str]], list[str]]:
     """`inkling_static_sconv.select_bwd_impl`-compatible selector returning `({C: (fwd, bwd)}, lines)`."""
     choice: dict[int, tuple[str, str]] = {}
     lines: list[str] = []
     for C in cs_list:
-        f_kv, b_kv, kv_t = select_kv_impl(N, int(C), device=device, warmup=6, iters=iters)
+        f_kv, b_kv, kv_t = select_kv_impl(N, int(C), device=device, warmup=6, iters=iters, D=D)
         choice[int(C)] = (f_kv, b_kv)
         f_us = kv_t["fwd"].get(f_kv, float("nan"))
         b_us = kv_t["bwd"].get(b_kv, float("nan"))
-        lines.append(f"[sconv_kv] N={N} C_kv={int(C)} fwd={f_kv}({f_us:.1f}us) bwd={b_kv}({b_us:.1f}us)")
+        e2e = kv_t.get("e2e", {})
+        if e2e:
+            pk_flag = "ON" if e2e.get("packed", 0.0) > 0.5 else "OFF"
+            lines.append(
+                f"[sconv_kv] N={N} C_kv={int(C)} fwd={f_kv}({f_us:.1f}us) bwd={b_kv}({b_us:.1f}us) "
+                f"e2e_unp={e2e['unpacked_us']:.1f}us e2e_pk={e2e['packed_us']:.1f}us "
+                f"pk_rel_f32={e2e['pk_rel_f32']:.2e} packed={pk_flag}"
+            )
+        else:
+            lines.append(f"[sconv_kv] N={N} C_kv={int(C)} fwd={f_kv}({f_us:.1f}us) bwd={b_kv}({b_us:.1f}us)")
     return choice, lines

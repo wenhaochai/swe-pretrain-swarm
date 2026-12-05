@@ -111,7 +111,7 @@ def parse():
     ap.add_argument(
         "--kernel_set",
         default="auto",
-        choices=["auto", "gd_joint_opt", "v2_base"],
+        choices=["auto", *M.KERNEL_SETS],
         help="Kernel set switch: 'auto' uses M.SIZE_KERNEL_SET['130m'] (default 'gd_joint_opt'); 'v2_base' selects legacy set.",
     )
     return ap.parse_args()
@@ -425,13 +425,13 @@ def main():
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
 
         kernel_set = M.configure_kernel_set(args.kernel_set, size="130m")
-        OZ.ShardedInklingMuonH.TAIL_ONLY_ZERO = (kernel_set == "gd_joint_opt")
+        OZ.ShardedInklingMuonH.TAIL_ONLY_ZERO = (kernel_set != "v2_base")
         inkling_sconv.patch(M)
         inkling_static_sconv.patch(M)
         inkling_ckpt.patch(M)
         sconv_bwd_choice = {}
         if device.type == "cuda":
-            if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
+            if kernel_set != "v2_base" and hasattr(inkling_static_sconv, "select_bwd_impl"):
                 cs_list = sorted({int(args.hidden), int(args.kv_heads) * int(args.head_dim)})
                 obj = [{}, [], None]
                 if rank == 0:
@@ -453,33 +453,43 @@ def main():
                         print(line, flush=True)
             else:
                 inkling_static_sconv.BWD_IMPL.clear()
-            if kernel_set == "gd_joint_opt" and M.USE_KV_SCONV:
+            if kernel_set != "v2_base" and M.USE_KV_SCONV:
                 c_kv = int(args.kv_heads) * int(args.head_dim)
-                kv_obj = [sr35_static_sconv_kv.FWD_KV_IMPL, sr35_static_sconv_kv.BWD_KV_IMPL, "", None]
+                d_hid = int(args.hidden)
+                kv_obj = [sr35_static_sconv_kv.FWD_KV_IMPL, sr35_static_sconv_kv.BWD_KV_IMPL, True, "", None]
                 if rank == 0:
                     try:
-                        f_kv, b_kv, kv_t = sr35_static_sconv_kv.select_kv_impl(N_micro, c_kv, device=device, warmup=6, iters=30)
+                        f_kv, b_kv, kv_t = sr35_static_sconv_kv.select_kv_impl(
+                            N_micro, c_kv, device=device, warmup=6, iters=30, D=d_hid
+                        )
                         f_us = kv_t["fwd"].get(f_kv, float("nan"))
                         b_us = kv_t["bwd"].get(b_kv, float("nan"))
-                        kv_obj = [
-                            f_kv,
-                            b_kv,
-                            f"[sconv_kv] N={N_micro} C_kv={c_kv} fwd={f_kv}({f_us:.1f}us) bwd={b_kv}({b_us:.1f}us)",
-                            None,
-                        ]
+                        e2e = kv_t.get("e2e", {})
+                        use_pk = bool(e2e.get("packed", 1.0) > 0.5) if e2e else True
+                        msg = f"[sconv_kv] N={N_micro} D={d_hid} C_kv={c_kv} fwd={f_kv}({f_us:.1f}us) bwd={b_kv}({b_us:.1f}us)"
+                        if e2e:
+                            msg += (
+                                f" e2e_unp={e2e['unpacked_us']:.1f}us e2e_pk={e2e['packed_us']:.1f}us"
+                                f" pk_rel_f32={e2e['pk_rel_f32']:.2e} packed={'ON' if use_pk else 'OFF'}"
+                            )
+                        kv_obj = [f_kv, b_kv, use_pk, msg, None]
                     except Exception as exc:
                         traceback.print_exc()
-                        kv_obj[3] = repr(exc)
+                        kv_obj[4] = repr(exc)
                 if world > 1:
                     dist.broadcast_object_list(kv_obj, src=0)
-                if kv_obj[3] is not None:
-                    raise RuntimeError(f"select_kv_impl rank-0 failure: {kv_obj[3]}")
+                if kv_obj[4] is not None:
+                    raise RuntimeError(f"select_kv_impl rank-0 failure: {kv_obj[4]}")
                 sr35_static_sconv_kv.FWD_KV_IMPL = kv_obj[0]
                 sr35_static_sconv_kv.BWD_KV_IMPL = kv_obj[1]
                 sr35_static_sconv_kv.FWD_KV_BY_C[c_kv] = kv_obj[0]
                 sr35_static_sconv_kv.BWD_KV_BY_C[c_kv] = kv_obj[1]
-                if rank == 0 and kv_obj[2]:
-                    print(kv_obj[2], flush=True)
+                sr35_static_sconv_kv.FWD_KV_BY_NC[(N_micro, c_kv)] = kv_obj[0]
+                sr35_static_sconv_kv.BWD_KV_BY_NC[(N_micro, c_kv)] = kv_obj[1]
+                sr35_static_sconv_kv.PACKED_KV_BY_CD[(c_kv, d_hid)] = bool(kv_obj[2])
+                sr35_static_sconv_kv.PACKED_KV_BY_C[c_kv] = bool(kv_obj[2])
+                if rank == 0 and kv_obj[3]:
+                    print(kv_obj[3], flush=True)
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats(device)
         if args.compile and device.type == "cuda":
