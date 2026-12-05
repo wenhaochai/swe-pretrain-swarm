@@ -29,10 +29,10 @@ for _ek, _sub in (
     ("TEMP", "tmp"),
     ("TMP", "tmp"),
 ):
-    if not (os.environ.get(_ek) or "").startswith("/tmp/"):
+    if not (os.environ.get(_ek) or "").startswith(("/tmp/", "/dev/shm/")):
         os.makedirs(f"{_score_jit_root}/{_sub}", mode=0o755, exist_ok=True)
         os.environ[_ek] = f"{_score_jit_root}/{_sub}"
-if not (tempfile.tempdir or "").startswith("/tmp/"):
+if not (tempfile.tempdir or "").startswith(("/tmp/", "/dev/shm/")):
     os.makedirs(f"{_score_jit_root}/tmp", mode=0o755, exist_ok=True)
     tempfile.tempdir = f"{_score_jit_root}/tmp"
 if os.path.isdir(_score_jit_root):

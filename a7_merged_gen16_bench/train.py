@@ -2,10 +2,10 @@
   - Part 1 (`@sr-47`, Gen-13 `cuda_kernels.py`): zero-spill SM90 `reg1024`/`smem256` auto-selected CE,
     `out_dtype=torch.float32` Hopper `addmm`, cross-micro `gW_fp32_pad`, `FusedBatchedMTPDenseBF16CE`,
     zero-copy `unit_grad_out=True` backward, and `ws.world > 1` DDP guard.
-  - Part 2 (`@sr-48`, SM90 Gen-4 `lexical.py`): multi-row CTA (`ROWS_PER_CTA=8`) `DualSurface` `embed`/compose/fold,
-    wide-512 `MLP=4` sorted `embed` bwd, LPT Wave-0 `MLP=4` heavy/light-split CSR `scatter_surface_grad_`, and
+  - Part 2 (`@sr-48`, SM90 Gen-5 `lexical.py`): `128`-bit vectorized `MLP=4` multi-row CTA `DualSurface` `embed`/compose/fold,
+    wide-1024 `ATOMG.E.ADD.F32x4` sorted `embed` bwd, zero-split `BLOCK_D=512` `ALIGN16` CSR `scatter_surface_grad_`, and
     direct cross-micro `begin_step_embed_grad` / `finish_step_embed_grad` (`0.0 ULP` bit-exact).
-  - Part 3 (`@sr-25`, SM90 Gen-3 `v11` `mtp_kernels.py` + 1-shot detached `LEX.embed` MTP gather): 44 zero-spill SM90
+  - Part 3 (`@sr-25`, SM90 Gen-3 `v14` `mtp_kernels.py` + 1-shot detached `LEX.embed` MTP gather): 44 zero-spill SM90
     NVRTC kernels (2-stage tile-parallel `doc_boundaries` + `defer_doc_sync=True`, batched `2*n_micro` `topk`,
     single-alloc `MTPForkGather`, `FusedDualMTPHorizonOp` `horizon_heads_dual_forward` + co-located `w_proj_both` `bmm`
     + `comm_pack` NVLink `all_reduce` overlap, and vectorized `FusedMTPAdamW(..., zero_grad_after_step=True)`).
