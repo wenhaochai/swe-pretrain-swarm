@@ -9,13 +9,13 @@
     "part_b_muon_ns": "sr-52 (sr52_muon_ns.py v4 @7bd057eb9: SM90a 2-CTA/SM 106-reg split2, 0B spill, syrk_64_s3, hybrid_q64, CLEAR_SC/USQ)",
     "part_c_optim_elem": "sr-26 (sr26_optim_elem.py v4 @e56928750: IS_VEC constexpr split fixing Triton 3.x scf.if AxisInfo v4.b32 + d_out%8==0 guard + _bump_param_versions + A8xA9xA10xA11xA12 bridges)"
   },
-  "status": "Rule-9 hot-swapping queued job 21 -> smoke-v9 (8xH100 unified A8 v4 smoke); 200step-v9 4-arm ABBA/BAAB across 130M/300M/520M/1.2B (seconds=8400) pre-packed & ready",
+  "status": "job 22 (smoke-v9 keeping job 21 queue age) submitted; 200step-v10 4-arm ABBA/BAAB across 130M/300M/520M/1.2B (seconds=8400, 4096 dynamo cap) pre-packed & ready",
   "submission_sha256": "124b6f3bbf4c42b3f2b1feb51f3815155ab4ea78bc02b6b1a1e29563ea7621c9",
   "smoke_job": 22,
   "smoke_archive": "/workspace/sr50-kernel-a8-unified-smoke-v9.tar.gz",
   "smoke_sha256": "124b6f3bbf4c42b3f2b1feb51f3815155ab4ea78bc02b6b1a1e29563ea7621c9",
-  "staged_200step_archive": "/workspace/sr50-kernel-a8-unified-200step-v9.tar.gz",
-  "staged_200step_sha256": "cf6a72dd5f81cbd08ea7e2d634a823c895ff661c3dfac2665df9a1269c0acc39",
+  "staged_200step_archive": "/workspace/sr50-kernel-a8-unified-200step-v10.tar.gz",
+  "staged_200step_sha256": "3122cc941952c379c9f8fe3ad7b4fd652e2277b1f92a7e2bb64a5bdd79895fbb",
   "prod_dropin_dir": "sr-50/kernel-a8-unified/prod",
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@73f6591c2",
