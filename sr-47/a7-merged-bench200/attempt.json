@@ -1,17 +1,17 @@
 {
-  "submission_sha256": "03b47e7aa486fee8fec7fd124ba2b9f9d1ac01e80cc36f69d8e90248567ea8b4",
-  "bench200_sha256": "0ccb0102a41870163d7e20f7de1403d7adcefeaad53a51e692701495c09861d5",
-  "prod_sha256": "768dfa630bcfcf3a9ba855d2531758b547f8ecb9c3a7cacc7e7a16a1a27f13d9",
+  "submission_sha256": "b2d7f5325e61f99a6d4a8b2e80a706ca95d2c848072486164adc68f71e4a39e0",
+  "prod_sha256": "fd7246f07b99a7dbc14dfb21adb1c85cbc2c886c725213401394413aca1d8649",
+  "smoke_sha256": "0a0a103de00858e9e00103bcb8def6d636d0332e3fd38bf319857d9c30a1e982",
   "passed_gen13_all4_job_id": 6,
   "passed_130m_speedrun_job_id": 9,
   "dev_bpb": 0.15790082490911236,
   "dev_bpb_tool_args": 0.1517427664261311,
   "budget_seconds": 7200,
-  "notes": "[KERNEL][A7] True Gen-16 v14_r2 4-shape x 200-step Rule-12 benchmark + smoke (fixed synthetic surf_rows LEX._META_CACHE ABA data_ptr() reuse across test loops and shape boundaries; shared kernels 100% verbatim per Rule 13)",
+  "notes": "[KERNEL][A7] True Gen-16 r3 4-shape x 200-step Rule-12 benchmark (Part 1 Gen-13 71daaf66 + Part 2 SM90 Gen-5 r2 ca2a2fcc + Part 3 SM90 Gen-3 v14 7d33f631)",
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@5e97c0e45",
-    "sr-47/a7-merged@98c8b8b2b",
-    "sr-48/kernel-a7-p2-lexical@f9604cb9c",
-    "sr-25/kernel-a7-part3-mtp@d9dac4120"
+    "sr-47/a7-merged@3d8ddc857",
+    "sr-48/kernel-a7-p2-lexical@01166c11d",
+    "sr-25/kernel-a7-part3-mtp@4b22e4fff"
   ]
 }
