@@ -88,7 +88,7 @@ def parse():
     ap.add_argument("--micro", type=int, default=2)
     ap.add_argument("--act_ckpt", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
-    ap.add_argument("--ce_chunk", type=int, default=65536)
+    ap.add_argument("--ce_chunk", type=int, default=32768)
     ap.add_argument("--mtp_cap", type=int, default=3072)
     ap.add_argument("--log_every", type=int, default=50)
     ap.add_argument("--wall_reserve_s", type=float, default=90.0)

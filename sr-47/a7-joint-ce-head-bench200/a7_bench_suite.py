@@ -244,11 +244,11 @@ def run_bucket6_microbench(
         del ws_s, mtp_ws_s, gW_acc_s, args_out_s, zero_am_s, hw_s
         _cleanup_cuda(device)
 
-        # --- Candidate Bucket 6 (`ce_chunk=N_micro`, `reg1024`/`smem256`, `out_dtype=fp32` `addmm`, batched MTP CE) ---
+        # --- Candidate Bucket 6 (`ce_chunk=min(32768,N_micro)`, SM90 auto-picked CE, `out_dtype=fp32` `addmm`, batched MTP CE) ---
         mem_base_c = torch.cuda.memory_allocated(device)
         torch.cuda.reset_peak_memory_stats(device)
         ws_c = CK.DenseBF16CEWorkspace(
-            chunk=min(65536, N_micro), vocab=vocab, hidden=D, device=device, world=world, surf_rows=surf_rows_all
+            chunk=min(32768, N_micro), vocab=vocab, hidden=D, device=device, world=world, surf_rows=surf_rows_all
         )
         mtp_ws_c = CK.DenseBF16CEWorkspace(
             chunk=2 * k_mtp, vocab=vocab, hidden=D, device=device, world=1, alloc_wgrad=False, alloc_z_cat=True
@@ -441,7 +441,7 @@ def _run_single_mode_200(
 
     if is_cand:
         ce_ws = CK.DenseBF16CEWorkspace(
-            chunk=min(65536, N_micro), vocab=ctok.vocab_size, hidden=mcfg["hidden"],
+            chunk=min(32768, N_micro), vocab=ctok.vocab_size, hidden=mcfg["hidden"],
             device=device, world=world, surf_rows=model.head_surface_rows,
         )
         mtp_ws = CK.DenseBF16CEWorkspace(

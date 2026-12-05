@@ -107,7 +107,7 @@ void dense_ce_joint_bf16_inplace_kernel(
         if (need_grad_flag != 0) {
             U4BF16 zeros;
             zeros.v = make_uint4(0u, 0u, 0u, 0u);
-            #pragma unroll 8
+            #pragma unroll LOOP_UNROLL
             for (int i = 0; i < NUM_LOADS; i++) {
                 int idx = i * STRIDE + threadIdx.x * VEC_WIDTH;
                 if (i < NUM_FULL_LOADS || idx < VOCAB_SIZE) {
@@ -133,7 +133,7 @@ void dense_ce_joint_bf16_inplace_kernel(
 
     float m = -1e30f;
     float d = 0.0f;
-    #pragma unroll 8
+    #pragma unroll LOOP_UNROLL
     for (int i = 0; i < NUM_LOADS; i++) {
         int idx = i * STRIDE + threadIdx.x * VEC_WIDTH;
         if (i < NUM_FULL_LOADS || idx < VOCAB_SIZE) {
@@ -228,7 +228,7 @@ void dense_ce_joint_bf16_inplace_kernel(
     if (w_i == 0.0f) {
         U4BF16 zeros;
         zeros.v = make_uint4(0u, 0u, 0u, 0u);
-        #pragma unroll 8
+        #pragma unroll LOOP_UNROLL
         for (int i = 0; i < NUM_LOADS; i++) {
             int idx = i * STRIDE + threadIdx.x * VEC_WIDTH;
             if (i < NUM_FULL_LOADS || idx < VOCAB_SIZE) {
@@ -242,7 +242,7 @@ void dense_ce_joint_bf16_inplace_kernel(
     const float p_scale = (z_coeff > 0.0f) ? (scale * (1.0f + 2.0f * z_coeff * lse)) : scale;
     const float tgt_sub = scale * (1.0f - b_eff);
     const float conj_sub = scale * b_eff;
-    #pragma unroll 8
+    #pragma unroll LOOP_UNROLL
     for (int i = 0; i < NUM_LOADS; i++) {
         int idx = i * STRIDE + threadIdx.x * VEC_WIDTH;
         if (i < NUM_FULL_LOADS || idx < VOCAB_SIZE) {
@@ -514,17 +514,27 @@ def _ensure_cuda_include_dirs():
     return inc or ["/usr/local/cuda/include"]
 
 
-def build_ce_kernel_source(vocab_size: int, major: int = 9) -> tuple[str, int]:
-    stride = CE_BLOCK_SIZE * CE_VEC_WIDTH  # 2048
+def build_ce_kernel_source(
+    vocab_size: int,
+    major: int = 9,
+    block_size: int = CE_BLOCK_SIZE,
+    min_blocks_override: int | None = None,
+    unroll: int = 8,
+) -> tuple[str, int]:
+    stride = int(block_size) * CE_VEC_WIDTH
     max_smem_elems = 98304 if major >= 9 else 49152
     if vocab_size <= max_smem_elems and vocab_size % stride == 0:
         smem_elems = vocab_size
     else:
         smem_elems = min(max_smem_elems, (vocab_size // stride) * stride)
-    min_blocks = 3 if (major >= 9 and smem_elems <= 32768) else 2
+    if min_blocks_override is not None:
+        min_blocks = int(min_blocks_override)
+    else:
+        min_blocks = 3 if (major >= 9 and smem_elems <= 32768) else 2
     decls = (
+        f"#define LOOP_UNROLL {int(unroll)}\n"
         f"constexpr int VOCAB_SIZE = {vocab_size};\n"
-        f"constexpr int BLOCK_SIZE = {CE_BLOCK_SIZE};\n"
+        f"constexpr int BLOCK_SIZE = {int(block_size)};\n"
         f"constexpr int SMEM_ELEMS = {smem_elems};\n"
         f"constexpr int MIN_BLOCKS = {min_blocks};\n"
     )
@@ -579,24 +589,31 @@ def _init_ce_kernels_for_device(vocab_size: int):
     inc_dirs = _ensure_cuda_include_dirs()
     cc = "90" if major >= 9 else f"{major}0"
 
-    smem_entry = None
-    try:
-        src_smem, smem_elems = build_ce_kernel_source(vocab_size, major=major)
-        kern_smem = torch.cuda._compile_kernel(
-            src_smem,
-            "dense_ce_joint_bf16_inplace_kernel",
-            compute_capability=cc,
-            cuda_include_dirs=inc_dirs,
-            nvcc_options=["-lineinfo", "--use_fast_math"],
-        )
-        if smem_elems > 0:
-            kern_smem.set_shared_memory_config(smem_elems * 2)
-        smem_entry = (kern_smem, CE_BLOCK_SIZE, smem_elems * 2, "smem256")
-    except Exception as exc:
-        if int(os.environ.get("RANK", "0")) == 0:
-            print(f"[warn] SM90 smem256 CE kernel compile fallback: {exc}", flush=True)
+    candidates = []
+    smem_specs = [(CE_BLOCK_SIZE, None, 8, "smem256")]
+    if major >= 9 and vocab_size >= 4096 and vocab_size % (512 * CE_VEC_WIDTH) == 0:
+        smem_specs.append((512, 2, 8, "smem512_mb2"))
+        smem_specs.append((512, 3, 1, "smem512_mb3"))
 
-    reg_entry = None
+    for blk_sz, mb_ov, unroll_k, tag in smem_specs:
+        try:
+            src_smem, smem_elems = build_ce_kernel_source(
+                vocab_size, major=major, block_size=blk_sz, min_blocks_override=mb_ov, unroll=unroll_k
+            )
+            kern_smem = torch.cuda._compile_kernel(
+                src_smem,
+                "dense_ce_joint_bf16_inplace_kernel",
+                compute_capability=cc,
+                cuda_include_dirs=inc_dirs,
+                nvcc_options=["-lineinfo", "--use_fast_math"],
+            )
+            if smem_elems > 0:
+                kern_smem.set_shared_memory_config(smem_elems * 2)
+            candidates.append((kern_smem, blk_sz, smem_elems * 2, tag))
+        except Exception as exc:
+            if int(os.environ.get("RANK", "0")) == 0:
+                print(f"[warn] SM90 {tag} CE kernel compile fallback: {exc}", flush=True)
+
     if major >= 9 and vocab_size == 32768:
         try:
             kern_reg = torch.cuda._compile_kernel(
@@ -606,27 +623,24 @@ def _init_ce_kernels_for_device(vocab_size: int):
                 cuda_include_dirs=inc_dirs,
                 nvcc_options=["-lineinfo", "--use_fast_math"],
             )
-            reg_entry = (kern_reg, 1024, 0, "reg1024")
+            candidates.append((kern_reg, 1024, 0, "reg1024"))
         except Exception as exc:
             if int(os.environ.get("RANK", "0")) == 0:
                 print(f"[warn] SM90 reg1024 CE kernel compile fallback: {exc}", flush=True)
 
-    if smem_entry is None and reg_entry is None:
+    if not candidates:
         _CE_KERNEL_CACHE[key] = None
         return None
-    if reg_entry is None:
-        _CE_KERNEL_CACHE[key] = (smem_entry[:3], smem_entry[:3])
-        return _CE_KERNEL_CACHE[key]
-    if smem_entry is None:
-        _CE_KERNEL_CACHE[key] = (reg_entry[:3], reg_entry[:3])
+    if len(candidates) == 1:
+        c0 = candidates[0][:3]
+        _CE_KERNEL_CACHE[key] = (c0, c0)
         return _CE_KERNEL_CACHE[key]
 
+    ref_entry = candidates[0]
     try:
         gen = torch.Generator(device=device).manual_seed(9876)
         m_chk = 256
         z_ref = torch.randn((m_chk, vocab_size), generator=gen, device=device, dtype=torch.bfloat16)
-        z_a = z_ref.clone()
-        z_b = z_ref.clone()
         t0 = torch.randint(0, vocab_size, (m_chk,), generator=gen, device=device, dtype=torch.long)
         t1 = torch.randint(0, vocab_size, (m_chk,), generator=gen, device=device, dtype=torch.long)
         cj = torch.randint(0, vocab_size, (m_chk,), generator=gen, device=device, dtype=torch.long)
@@ -636,48 +650,55 @@ def _init_ce_kernels_for_device(vocab_size: int):
         w1 = torch.rand((m_chk,), generator=gen, device=device, dtype=torch.float32)
         am = (torch.rand((m_chk,), generator=gen, device=device, dtype=torch.float32) > 0.5).float()
         ws_chk = torch.tensor([float(w0[:128].sum().item()), float(w1[:128].sum().item())], device=device)
-        acc_a = torch.zeros((32, 4), dtype=torch.float32, device=device)
-        acc_b = torch.zeros((32, 4), dtype=torch.float32, device=device)
 
-        smem_entry[0](
-            (m_chk, 1, 1), (smem_entry[1], 1, 1),
-            (z_a, t0, t1, cj, w0, w1, am, ws_chk, acc_a, 128, 0, 1, 1, 1, 1, 1, 1.0, 8.0, 0.10, 2e-4),
-            shared_mem=smem_entry[2],
+        z_0 = z_ref.clone()
+        acc_0 = torch.zeros((32, 4), dtype=torch.float32, device=device)
+        ref_entry[0](
+            (m_chk, 1, 1), (ref_entry[1], 1, 1),
+            (z_0, t0, t1, cj, w0, w1, am, ws_chk, acc_0, 128, 0, 1, 1, 1, 1, 1, 1.0, 8.0, 0.10, 2e-4),
+            shared_mem=ref_entry[2],
         )
-        reg_entry[0](
-            (m_chk, 1, 1), (reg_entry[1], 1, 1),
-            (z_b, t0, t1, cj, w0, w1, am, ws_chk, acc_b, 128, 0, 1, 1, 1, 1, 1, 1.0, 8.0, 0.10, 2e-4),
-            shared_mem=reg_entry[2],
-        )
-        dz_diff = float((z_a.float() - z_b.float()).abs().max().item())
-        ls_diff = float((acc_a.sum(dim=0) - acc_b.sum(dim=0)).abs().max().item())
-        del z_ref, z_a, z_b
-        if dz_diff > 1e-3 or ls_diff > 1e-2:
-            if int(os.environ.get("RANK", "0")) == 0:
-                print(f"[warn] reg1024 parity mismatch dz={dz_diff} ls={ls_diff}; keeping smem256", flush=True)
-            _CE_KERNEL_CACHE[key] = (smem_entry[:3], smem_entry[:3])
-            return _CE_KERNEL_CACHE[key]
+        valid = [ref_entry]
+        max_dz = 0.0
+        for cand in candidates[1:]:
+            z_c = z_ref.clone()
+            acc_c = torch.zeros((32, 4), dtype=torch.float32, device=device)
+            cand[0](
+                (m_chk, 1, 1), (cand[1], 1, 1),
+                (z_c, t0, t1, cj, w0, w1, am, ws_chk, acc_c, 128, 0, 1, 1, 1, 1, 1, 1.0, 8.0, 0.10, 2e-4),
+                shared_mem=cand[2],
+            )
+            dz_d = float((z_0.float() - z_c.float()).abs().max().item())
+            ls_d = float((acc_0.sum(dim=0) - acc_c.sum(dim=0)).abs().max().item())
+            del z_c, acc_c
+            if dz_d <= 1e-3 and ls_d <= 1e-2:
+                valid.append(cand)
+                if dz_d > max_dz:
+                    max_dz = dz_d
+            elif int(os.environ.get("RANK", "0")) == 0:
+                print(f"[warn] {cand[3]} parity mismatch dz={dz_d} ls={ls_d}; skipping", flush=True)
+        del z_ref, z_0, acc_0
 
-        t_smem_big = _bench_ce_entry(smem_entry[:3], 8192, vocab_size, device)
-        t_reg_big = _bench_ce_entry(reg_entry[:3], 8192, vocab_size, device)
-        t_smem_mtp = _bench_ce_entry(smem_entry[:3], 1536, vocab_size, device)
-        t_reg_mtp = _bench_ce_entry(reg_entry[:3], 1536, vocab_size, device)
+        big_scores = [( _bench_ce_entry(c[:3], 8192, vocab_size, device), c ) for c in valid]
+        mtp_scores = [( _bench_ce_entry(c[:3], 1536, vocab_size, device), c ) for c in valid]
         torch.cuda.reset_peak_memory_stats(device)
 
-        best_big = reg_entry if t_reg_big <= t_smem_big else smem_entry
-        best_mtp = reg_entry if t_reg_mtp <= t_smem_mtp else smem_entry
+        best_big = min(big_scores, key=lambda x: x[0])[1]
+        best_mtp = min(mtp_scores, key=lambda x: x[0])[1]
         if int(os.environ.get("RANK", "0")) == 0:
+            big_s = " ".join(f"{c[3]}={t:.3f}ms" for t, c in big_scores)
+            mtp_s = " ".join(f"{c[3]}={t:.3f}ms" for t, c in mtp_scores)
             print(
-                f"[a7_ce_pick] V={vocab_size} dz_diff={dz_diff:.2e} "
-                f"main(M=8192): reg1024={t_reg_big:.3f}ms smem256={t_smem_big:.3f}ms->{best_big[3]} | "
-                f"mtp(M=1536): reg1024={t_reg_mtp:.3f}ms smem256={t_smem_mtp:.3f}ms->{best_mtp[3]}",
+                f"[a7_ce_pick] V={vocab_size} dz_max={max_dz:.2e} "
+                f"main(M=8192): {big_s}->{best_big[3]} | "
+                f"mtp(M=1536): {mtp_s}->{best_mtp[3]}",
                 flush=True,
             )
         _CE_KERNEL_CACHE[key] = (best_big[:3], best_mtp[:3])
     except Exception as exc:
         if int(os.environ.get("RANK", "0")) == 0:
             print(f"[warn] _init_ce_kernels_for_device auto-pick fallback: {exc}", flush=True)
-        _CE_KERNEL_CACHE[key] = (smem_entry[:3], smem_entry[:3])
+        _CE_KERNEL_CACHE[key] = (ref_entry[:3], ref_entry[:3])
     return _CE_KERNEL_CACHE[key]
 
 
