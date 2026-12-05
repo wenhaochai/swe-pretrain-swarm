@@ -895,7 +895,7 @@ def main():
         declared_budget = os.environ.get("NANOTB_BUDGET_DECLARED") == "1"
         is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
         if is_smoke_lane:
-            hard_wall_s = 460.0
+            hard_wall_s = 395.0
         elif declared_budget:
             hard_wall_s = raw_budget_s
         else:
@@ -1063,9 +1063,9 @@ def main():
         model = opt = None
         gc.collect()
         torch.cuda.empty_cache()
+        bench_a12_score.run_smoke_checks(device, ctok, HERE, out_dir=args.out, t_proc0=t_proc0)
         test_a12_parity.check_sm90_zero_spills()
         test_a12_parity.run_kernel_and_block_parity(device)
-        bench_a12_score.run_smoke_checks(device, ctok, HERE, out_dir=args.out, t_proc0=t_proc0)
 
 
 if __name__ == "__main__":

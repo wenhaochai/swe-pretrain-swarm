@@ -234,7 +234,7 @@ def run_smoke_checks(
         torch.cuda.empty_cache()
 
         for shape_name, shape_ov in LADDER_SHAPES:
-            if t_proc0 is not None and (time.perf_counter() - t_proc0) > 435.0:
+            if t_proc0 is not None and (time.perf_counter() - t_proc0) > 385.0:
                 break
             cfg = _make_ladder_cfg(M_MOD, shape_ov, ctok)
             eos_id = int(cfg["eos_id"])
