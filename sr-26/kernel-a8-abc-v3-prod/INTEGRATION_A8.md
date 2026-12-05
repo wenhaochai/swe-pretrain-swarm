@@ -52,5 +52,8 @@
 - **Bidirectional `Stock <-> Unified A8_v4` Hot-Swap (`ov = True` on all steps)**:
   - Forward `Stock -> Unified A8_v4` at `step = 35,983` (`60%` live `1.2B` ladder boundary, including `mtp_opt` `step = 35,983`): **`step 35,984 |dLoss| = 0.0`**, `step 35,985 |dLoss| = 9.54e-7`.
   - Reverse `Unified A8_v4 -> Stock` at `step = 46,778` (`78%` WSD decay, `mom_cd_frac = 0.25`, `update_swa(include_late=True)`, `update_ema(pema_gamma=4.0)`): **`step 46,779 |dLoss| = 0.0`**, `step 46,780 |dLoss| = 4.77e-7`, `mf_a8 = 1.09e-6`, **`mf_rev = 2.38e-7`**, **`mf_ema = 2.38e-7`**.
-- **`1.2B` (`gd_a2 + sac_full` `#aad67c1 #33`) Headroom**: Unified `Part A + B_v4 + C_v4` frees `-0.45 GiB` persistent gradient buffers (`~68.65 GiB <= 72.0 GiB` with `sac_full`; `Part B_v4 + C_v4` + `A9 v7.4` `~69.40 GiB <= 72.0 GiB`).
+- **`1.2B` (`gd_a2 + sac_full` `w7880 = 68.84 GiB`, `#aad67c1 #36`) Headroom & Mode 2 (`A9 + A8 Part B_v4 + Part C_v4`) Bidirectional Hot-Swap**:
+  - Unified `Part A + B_v4 + C_v4` frees `-0.45 GiB` persistent gradient buffers -> **`~68.39 GiB <= 72.0 GiB`** on `w7880`.
+  - Mode 2 (`sr-27/a9_phase2_prod` + `sr52_muon_ns` v4 + `sr26_optim_elem` v4) shards 4 `EMA + SWA` FP32 Adam lists 8-ways (`-1.86 GiB` -> **`~66.98 GiB <= 72.0 GiB`** on `w7880`) and passes bidirectional `step 35,983` & `step 46,778` hot-swap (**`fwd_dL = [0.0, 4.77e-7]`**, **`rev_dL = [(0.0, 0.0), (9.54e-7, 0.0)]`**, `mf_rev = 3.13e-7`, `mf_ema = 2.38e-7`).
+  - Full `world=8` (`8-rank` Gloo) `run_smoke_verification_8gpu` + 4-shape `verify_end_to_end_4shapes` + `python3 -I` `18/18` zero-import-env-diff / zero-`finally`-collective audit: **PASS**.
 - **Area A11 (`sr64_startup_compile` `GpuStateSnapshot` `zero_lr=True` Warmup Reset)**: Verified `ov = True` across `zero_lr=True` warmup -> `snap.restore(model)` -> `make_mtp_opt_fn()` -> `opt.reset_from_model()` -> real steps `1..3`: **`dL = [0.0, 0.0, 9.54e-7]`**, `max_fold = 2.25e-6`, `max_mtp = 6.65e-7`.
