@@ -1,0 +1,788 @@
+"""Area A9 (Part A v3.1, sr-54): Backward-overlapped reverse-layer bucketed ZeRO-1 `reduce_scatter_tensor`
+with SM90 `64x64` multi-tile `128-bit v4.b32` + `L1::evict_first` Triton slab packing, SSA-isolated
+runtime alignment hints, tail-single-L0 bucketing, cached `(ptrs, modes)` steady-state signatures, and
+1-launch global norm reduction.
+
+Preserves 100% exact IEEE-754 FP32 gradient reduction (`ReduceOp.AVG`), exact canonical `(key, pos)` ZeRO-1 rank
+ownership in `ShardedInklingMuonH.P_sh` / `g_sh_buf`, unchanged `rank_state_dict()` / `load_rank_state_dict()`,
+and strict `torch.inference_mode()` safety.
+"""
+from __future__ import annotations
+
+import os
+import weakref
+import torch
+import torch.distributed as dist
+
+try:
+    import triton
+    import triton.language as tl
+
+    _HAS_TRITON = True
+except Exception:
+    triton = None
+    tl = None
+    _HAS_TRITON = False
+
+
+BLOCK_PACK = 64
+
+
+def choose_pack_tiles_per_cta(total_tiles: int) -> int:
+    """Coarsen `64x64` tiles per CTA on large buckets (`16x` fewer CTAs vs `32x32x1`) to minimize backward SM preemption."""
+    if total_tiles >= 512:
+        return 4
+    if total_tiles >= 128:
+        return 2
+    return 1
+
+
+if _HAS_TRITON:
+
+    @triton.jit
+    def _bucket_pack_grads_2d_kernel(
+        slab_ptr,
+        grad_ptrs_ptr,
+        tile_prefix_ptr,
+        mat_d_out_ptr,
+        mat_d_in_ptr,
+        mat_grid_c_ptr,
+        mat_mode_ptr,
+        mat_dst_off_ptr,
+        total_tiles,
+        N_MATS: tl.constexpr,
+        LOG2_STEPS: tl.constexpr,
+        BLOCK: tl.constexpr,
+        TILES_PER_CTA: tl.constexpr,
+    ):
+        """Coarsened `(BLOCK, BLOCK)` multi-tile SM90 grad pack with `128-bit v4.b32` vectorization,
+        `L1::evict_first` streaming loads (preserving backward activations in H100 50 MiB L2),
+        1D sequential burst copy on `is_aligned64 & !is_tr`, and `ldmatrix.trans` on `is_aligned64 & is_tr`.
+        """
+        pid = tl.program_id(0)
+        t0 = pid * TILES_PER_CTA
+
+        for ti in tl.static_range(TILES_PER_CTA):
+            tid = t0 + ti
+            if tid < total_tiles:
+                lo = 0
+                for s in tl.static_range(LOG2_STEPS - 1, -1, -1):
+                    cand = lo + (1 << s)
+                    if cand < N_MATS:
+                        c_start = tl.load(tile_prefix_ptr + cand)
+                        if tid >= c_start:
+                            lo = cand
+                m = lo
+
+                base_tile = tl.load(tile_prefix_ptr + m)
+                local_tile = tid - base_tile
+                d_out = tl.load(mat_d_out_ptr + m)
+                d_in = tl.load(mat_d_in_ptr + m)
+                grid_c = tl.load(mat_grid_c_ptr + m)
+                dst_off = tl.load(mat_dst_off_ptr + m)
+                g_addr = tl.load(grad_ptrs_ptr + m)
+
+                # `mode`: bit 0 = transpose (`(d_in, d_out)` row-major), bit 1 = bfloat16 source, bit 2 = 64-tile & 16B aligned
+                mode = tl.load(mat_mode_ptr + m)
+                is_tr = (mode & 1) != 0
+                is_bf16 = (mode & 2) != 0
+                is_aligned64 = (mode & 4) != 0
+
+                if g_addr == 0:
+                    if is_aligned64:
+                        dst_z = tl.multiple_of(slab_ptr + dst_off + local_tile.to(tl.int64) * (BLOCK * BLOCK), 16)
+                        z1d = tl.zeros((512,), dtype=tl.float32)
+                        for sub in tl.static_range(0, BLOCK * BLOCK, 512):
+                            tl.store(dst_z + (sub + tl.arange(0, 512)), z1d)
+                    else:
+                        tr = local_tile // grid_c
+                        tc = local_tile % grid_c
+                        offs_r = tr * BLOCK + tl.arange(0, BLOCK)
+                        offs_c = tc * BLOCK + tl.arange(0, BLOCK)
+                        mask_out = (offs_r[:, None] < d_out) & (offs_c[None, :] < d_in)
+                        row_off = offs_r[:, None].to(tl.int64) * d_in.to(tl.int64)
+                        tl.store(
+                            (slab_ptr + dst_off + row_off) + offs_c[None, :],
+                            tl.zeros((BLOCK, BLOCK), dtype=tl.float32),
+                            mask=mask_out,
+                        )
+                elif is_aligned64 and (not is_tr):
+                    elem_base = local_tile.to(tl.int64) * (BLOCK * BLOCK)
+                    dst_base = tl.multiple_of(slab_ptr + dst_off + elem_base, 16)
+                    if is_bf16:
+                        src_base_bf16 = tl.multiple_of((g_addr & ~15).to(tl.pointer_type(tl.bfloat16)) + elem_base, 16)
+                        for sub in tl.static_range(0, BLOCK * BLOCK, 512):
+                            offs_1d = sub + tl.arange(0, 512)
+                            vec_bf16 = tl.load(src_base_bf16 + offs_1d, eviction_policy="evict_first")
+                            tl.store(dst_base + offs_1d, vec_bf16.to(tl.float32))
+                    else:
+                        src_base_f32 = tl.multiple_of((g_addr & ~15).to(tl.pointer_type(tl.float32)) + elem_base, 16)
+                        for sub in tl.static_range(0, BLOCK * BLOCK, 512):
+                            offs_1d = sub + tl.arange(0, 512)
+                            vec_f32 = tl.load(src_base_f32 + offs_1d, eviction_policy="evict_first")
+                            tl.store(dst_base + offs_1d, vec_f32)
+                elif is_aligned64:
+                    tr = local_tile // grid_c
+                    tc = local_tile % grid_c
+                    d_out_a = tl.multiple_of(d_out & ~63, 64)
+                    d_in_a = tl.multiple_of(d_in & ~63, 64)
+                    offs_r = tr * BLOCK + tl.arange(0, BLOCK)
+                    offs_c = tc * BLOCK + tl.arange(0, BLOCK)
+                    dst_ptr = tl.multiple_of(slab_ptr + dst_off, 16)
+                    dst_ptrs_2d = (dst_ptr + offs_r[:, None].to(tl.int64) * d_in_a.to(tl.int64)) + offs_c[None, :]
+                    if is_bf16:
+                        src_bf16 = tl.multiple_of((g_addr & ~15).to(tl.pointer_type(tl.bfloat16)), 16)
+                        src_ptrs_t_bf = (src_bf16 + offs_c[:, None].to(tl.int64) * d_out_a.to(tl.int64)) + offs_r[None, :]
+                        tile_t_bf = tl.load(src_ptrs_t_bf, eviction_policy="evict_first")
+                        tl.store(dst_ptrs_2d, tl.trans(tile_t_bf).to(tl.float32))
+                    else:
+                        src_f32 = tl.multiple_of((g_addr & ~15).to(tl.pointer_type(tl.float32)), 16)
+                        src_ptrs_t_f = (src_f32 + offs_c[:, None].to(tl.int64) * d_out_a.to(tl.int64)) + offs_r[None, :]
+                        tile_t_f = tl.load(src_ptrs_t_f, eviction_policy="evict_first")
+                        tl.store(dst_ptrs_2d, tl.trans(tile_t_f))
+                else:
+                    tr = local_tile // grid_c
+                    tc = local_tile % grid_c
+                    offs_r = tr * BLOCK + tl.arange(0, BLOCK)
+                    offs_c = tc * BLOCK + tl.arange(0, BLOCK)
+                    mask_out = (offs_r[:, None] < d_out) & (offs_c[None, :] < d_in)
+                    row_off = offs_r[:, None].to(tl.int64) * d_in.to(tl.int64)
+                    dst_ptrs = (slab_ptr + dst_off + row_off) + offs_c[None, :]
+                    if is_bf16:
+                        g_ptr_bf16 = g_addr.to(tl.pointer_type(tl.bfloat16))
+                        if not is_tr:
+                            tile = tl.load(
+                                (g_ptr_bf16 + row_off) + offs_c[None, :],
+                                mask=mask_out,
+                                other=0.0,
+                                eviction_policy="evict_first",
+                            ).to(tl.float32)
+                        else:
+                            mask_in = (offs_c[:, None] < d_in) & (offs_r[None, :] < d_out)
+                            col_off_t = offs_c[:, None].to(tl.int64) * d_out.to(tl.int64)
+                            tile_t = tl.load(
+                                (g_ptr_bf16 + col_off_t) + offs_r[None, :],
+                                mask=mask_in,
+                                other=0.0,
+                                eviction_policy="evict_first",
+                            )
+                            tile = tl.trans(tile_t).to(tl.float32)
+                    else:
+                        g_ptr_f32 = g_addr.to(tl.pointer_type(tl.float32))
+                        if not is_tr:
+                            tile = tl.load(
+                                (g_ptr_f32 + row_off) + offs_c[None, :],
+                                mask=mask_out,
+                                other=0.0,
+                                eviction_policy="evict_first",
+                            )
+                        else:
+                            mask_in = (offs_c[:, None] < d_in) & (offs_r[None, :] < d_out)
+                            col_off_t = offs_c[:, None].to(tl.int64) * d_out.to(tl.int64)
+                            tile_t = tl.load(
+                                (g_ptr_f32 + col_off_t) + offs_r[None, :],
+                                mask=mask_in,
+                                other=0.0,
+                                eviction_policy="evict_first",
+                            )
+                            tile = tl.trans(tile_t)
+                    tl.store(dst_ptrs, tile, mask=mask_out)
+
+
+class _BucketSpec:
+    __slots__ = (
+        "idx",
+        "layer_lo",
+        "layer_hi",
+        "n_mats",
+        "log2_steps",
+        "tiles_per_cta",
+        "num_ctas",
+        "b_cols",
+        "slab_tot",
+        "slab_sh",
+        "params",
+        "is_trans",
+        "aligned64_shape",
+        "dst_slices",
+        "scatter_dsts",
+        "scatter_srcs",
+        "total_tiles",
+        "tile_prefix",
+        "mat_d_out",
+        "mat_d_in",
+        "mat_grid_c",
+        "mat_dst_off",
+        "host_grad_ptrs",
+        "dev_grad_ptrs",
+        "host_modes",
+        "dev_modes",
+        "cached_sig",
+    )
+
+    def __init__(self, idx: int, layer_lo: int, layer_hi: int):
+        self.idx = idx
+        self.layer_lo = layer_lo
+        self.layer_hi = layer_hi
+        self.cached_sig = None
+
+
+class ReverseLayerBucketedRS:
+    """Overlaps trunk FP32 `reduce_scatter_tensor` with final-microbatch `tot_m.backward()` in reverse layer order."""
+
+    BLOCK = BLOCK_PACK
+
+    def __init__(self, opt, layers_per_bucket: int | None = None, rs_pg=None):
+        self._opt_ref = weakref.ref(opt)
+        self.dev = opt.dev
+        self.rank = int(opt.rank)
+        self.world = int(opt.world)
+        self.rs_pg = rs_pg
+        self.use_cuda_triton = (self.dev.type == "cuda") and _HAS_TRITON
+
+        model = opt.model
+        layers = list(model.layers)
+        n_layers = len(layers)
+        mcfg = getattr(model, "c", None) or {}
+        n_passes = int(mcfg.get("loop_num_passes", 1))
+        loop_start = int(mcfg.get("loop_start", 0))
+        loop_end = int(mcfg.get("loop_end", n_layers))
+
+        # Map each `orig_i` in `opt.muon_params` to `(layer_idx, expected_hits_per_backward)`
+        param_layer: dict[int, tuple[int, int]] = {}
+        for li, blk in enumerate(layers):
+            msg_param_ids = set()
+            if getattr(blk, "is_loop_layer", False) and n_passes > 1:
+                for gname in ("q_msg_gate", "k_msg_gate", "v_msg_gate", "mlp_msg_gate"):
+                    gm = getattr(blk, gname, None)
+                    if gm is not None:
+                        for gp in gm.parameters():
+                            msg_param_ids.add(id(gp))
+            in_loop = (n_passes > 1) and (loop_start <= li < loop_end)
+            for _, p in blk.named_parameters():
+                if p.ndim == 2:
+                    hits = (n_passes - 1) if (id(p) in msg_param_ids) else (n_passes if in_loop else 1)
+                    param_layer[id(p)] = (li, max(1, hits))
+
+        env_lpb = os.environ.get("OTINK_RS_LAYERS_PER_BUCKET", "").strip()
+        if env_lpb:
+            lpb = max(1, int(env_lpb))
+        elif layers_per_bucket is not None and int(layers_per_bucket) > 0:
+            lpb = int(layers_per_bucket)
+        else:
+            total_fp32_bytes = sum(p.numel() * 4 for p in opt.muon_params)
+            if total_fp32_bytes >= 2_000_000_000:
+                lpb = 3  # 1.2B: 3-layer bulk buckets (~603 MB) + L1..L2 (~402 MB) + single-layer L0 tail (~201 MB)
+            elif total_fp32_bytes >= 200_000_000:
+                lpb = 4  # 300M/520M: 4-layer bulk buckets (~137-227 MB) + single-layer L0 tail (~34-57 MB)
+            else:
+                lpb = max(1, min(6, (n_layers + 1) // 2))  # 130M: 6-layer bulk (~45 MB) + L1..L5 + single-layer L0 tail
+        self.layers_per_bucket = lpb
+
+        tail_l0 = os.environ.get("OTINK_RS_TAIL_L0", "1").strip().lower() not in ("0", "false", "no", "off")
+        layer_ranges: list[tuple[int, int]] = []
+        floor_layer = 1 if (tail_l0 and n_layers > 1) else 0
+        hi = n_layers - 1
+        while hi >= floor_layer:
+            lo = max(floor_layer, hi - lpb + 1)
+            layer_ranges.append((lo, hi))
+            hi = lo - 1
+        if floor_layer == 1 and n_layers >= 1:
+            layer_ranges.append((0, 0))
+        if not layer_ranges:
+            layer_ranges.append((0, 0))
+
+        layer_to_b: dict[int, int] = {}
+        for b_idx, (lo, hi) in enumerate(layer_ranges):
+            for li in range(lo, hi + 1):
+                layer_to_b[li] = b_idx
+
+        n_raw_buckets = len(layer_ranges)
+        raw_orig_lists: list[list[int]] = [[] for _ in range(n_raw_buckets)]
+        self._param_expected_hits: list[int] = [1] * len(opt.muon_params)
+        for oi, p in enumerate(opt.muon_params):
+            li, hits = param_layer.get(id(p), (0, 1))
+            self._param_expected_hits[oi] = hits
+            b_idx = layer_to_b.get(li, n_raw_buckets - 1)
+            raw_orig_lists[b_idx].append(oi)
+
+        def _aligned_rank_cols(items) -> int:
+            c = 0
+            for it in items:
+                c = (c + 3) & ~3
+                c += it[5]
+            return c
+
+        # First pass: compute 16B-aligned `b_cols` per non-empty bucket so all `slab_sh` live in one contiguous `all_slab_sh`
+        bucket_build_info = []
+        total_b_cols = 0
+        for (lo, hi), oi_list in zip(layer_ranges, raw_orig_lists):
+            if not oi_list:
+                continue
+            per_rank_items: list[list[tuple[int, tuple[int, int], int, int, int, int]]] = [
+                [] for _ in range(self.world)
+            ]
+            for oi in oi_list:
+                key, pos = opt.param_to_slot[oi]
+                d_out, d_in = key
+                mat_n = d_out * d_in
+                per = opt.g_sh_buf[key].shape[0]
+                r_own = (pos // per) if self.world > 1 else 0
+                local_k = (pos % per) if self.world > 1 else pos
+                per_rank_items[r_own].append((oi, key, local_k, d_out, d_in, mat_n))
+
+            max_used = max(_aligned_rank_cols(items) for items in per_rank_items)
+            b_cols = max(256, ((max_used + 255) // 256) * 256)
+            bucket_build_info.append((lo, hi, oi_list, per_rank_items, b_cols, total_b_cols))
+            total_b_cols += b_cols
+
+        self.all_slab_sh = torch.zeros((max(1, total_b_cols),), dtype=torch.float32, device=self.dev)
+        self.buckets: list[_BucketSpec] = []
+        self._param_to_bucket: list[int] = [0] * len(opt.muon_params)
+        self._bucket_expected_param_completions: list[int] = []
+        self._all_scatter_dsts: list[torch.Tensor] = []
+        self._all_scatter_srcs: list[torch.Tensor] = []
+
+        blk = self.BLOCK
+        for lo, hi, oi_list, per_rank_items, b_cols, sh_off in bucket_build_info:
+            b_idx = len(self.buckets)
+            spec = _BucketSpec(b_idx, lo, hi)
+            for oi in oi_list:
+                self._param_to_bucket[oi] = b_idx
+            self._bucket_expected_param_completions.append(len(oi_list))
+
+            spec.b_cols = b_cols
+            spec.slab_tot = torch.zeros((self.world, b_cols), dtype=torch.float32, device=self.dev)
+            spec.slab_sh = self.all_slab_sh[sh_off : sh_off + b_cols]
+            slab_base_ptr = int(spec.slab_tot.data_ptr())
+
+            params: list[torch.nn.Parameter] = []
+            is_trans: list[bool] = []
+            aligned64_shape: list[bool] = []
+            dst_slices: list[torch.Tensor] = []
+            scatter_dsts: list[torch.Tensor] = []
+            scatter_srcs: list[torch.Tensor] = []
+
+            tile_prefix = [0]
+            mat_d_out = []
+            mat_d_in = []
+            mat_grid_c = []
+            mat_modes = []
+            mat_dst_off = []
+
+            for r in range(self.world):
+                col_off = 0
+                for oi, key, local_k, d_out, d_in, mat_n in per_rank_items[r]:
+                    col_off = (col_off + 3) & ~3
+                    p = opt.muon_params[oi]
+                    tr_flag = bool(opt.is_transposed[oi])
+                    dst_off = r * b_cols + col_off
+                    is_a64 = (
+                        (blk == 64)
+                        and (d_out >= 64)
+                        and (d_out % 64 == 0)
+                        and (d_in >= 64)
+                        and (d_in % 64 == 0)
+                        and (((slab_base_ptr + dst_off * 4) % 16) == 0)
+                    )
+                    params.append(p)
+                    is_trans.append(tr_flag)
+                    aligned64_shape.append(is_a64)
+                    dst_slices.append(spec.slab_tot[r, col_off : col_off + mat_n].view(d_out, d_in))
+                    if r == self.rank:
+                        dst_t = opt.g_sh_buf[key][local_k]
+                        src_t = spec.slab_sh[col_off : col_off + mat_n].view(d_out, d_in)
+                        scatter_dsts.append(dst_t)
+                        scatter_srcs.append(src_t)
+                        self._all_scatter_dsts.append(dst_t)
+                        self._all_scatter_srcs.append(src_t)
+
+                    gr = (d_out + blk - 1) // blk
+                    gc = (d_in + blk - 1) // blk
+                    tile_prefix.append(tile_prefix[-1] + gr * gc)
+                    mat_d_out.append(d_out)
+                    mat_d_in.append(d_in)
+                    mat_grid_c.append(gc)
+                    mat_modes.append((4 if is_a64 else 0) | (1 if tr_flag else 0))
+                    mat_dst_off.append(dst_off)
+                    col_off += mat_n
+
+            spec.n_mats = len(params)
+            assert spec.n_mats <= 256, f"Bucket {b_idx} has {spec.n_mats} > 256 matrices; lower layers_per_bucket"
+            spec.log2_steps = max(1, (spec.n_mats - 1).bit_length()) if spec.n_mats > 1 else 1
+            spec.params = params
+            spec.is_trans = is_trans
+            spec.aligned64_shape = aligned64_shape
+            spec.dst_slices = dst_slices
+            spec.scatter_dsts = scatter_dsts
+            spec.scatter_srcs = scatter_srcs
+            spec.total_tiles = tile_prefix[-1]
+            spec.tiles_per_cta = choose_pack_tiles_per_cta(spec.total_tiles)
+            spec.num_ctas = max(1, (spec.total_tiles + spec.tiles_per_cta - 1) // spec.tiles_per_cta)
+
+            if self.use_cuda_triton:
+                spec.tile_prefix = torch.tensor(tile_prefix, dtype=torch.int32, device=self.dev)
+                spec.mat_d_out = torch.tensor(mat_d_out, dtype=torch.int32, device=self.dev)
+                spec.mat_d_in = torch.tensor(mat_d_in, dtype=torch.int32, device=self.dev)
+                spec.mat_grid_c = torch.tensor(mat_grid_c, dtype=torch.int32, device=self.dev)
+                spec.mat_dst_off = torch.tensor(mat_dst_off, dtype=torch.int64, device=self.dev)
+                spec.host_grad_ptrs = torch.zeros(spec.n_mats, dtype=torch.int64, pin_memory=True)
+                spec.dev_grad_ptrs = torch.zeros(spec.n_mats, dtype=torch.int64, device=self.dev)
+                spec.host_modes = torch.tensor(mat_modes, dtype=torch.int8, pin_memory=True)
+                spec.dev_modes = torch.tensor(mat_modes, dtype=torch.int8, device=self.dev)
+            else:
+                spec.tile_prefix = None
+                spec.mat_d_out = None
+                spec.mat_d_in = None
+                spec.mat_grid_c = None
+                spec.mat_dst_off = None
+                spec.host_grad_ptrs = None
+                spec.dev_grad_ptrs = None
+                spec.host_modes = None
+                spec.dev_modes = None
+
+            self.buckets.append(spec)
+
+        self.num_buckets = len(self.buckets)
+        self._pack_stream = torch.cuda.Stream(device=self.dev) if self.dev.type == "cuda" else None
+        self._active = False
+        self._param_rem_hits: list[int] = [0] * len(opt.muon_params)
+        self._bucket_rem_params: list[int] = [0] * self.num_buckets
+        self._bucket_ready: list[bool] = [False] * self.num_buckets
+        self._bucket_launched: list[bool] = [False] * self.num_buckets
+        self._bucket_works: list = [None] * self.num_buckets
+        self._next_bucket = 0
+        self._contig_keepalive: list[torch.Tensor] = []
+
+        self._hook_handles = []
+        for oi, p in enumerate(opt.muon_params):
+            self._hook_handles.append(p.register_post_accumulate_grad_hook(self._make_hook(oi)))
+
+    def _make_hook(self, oi: int):
+        b_idx = self._param_to_bucket[oi]
+        mgr_ref = weakref.ref(self)
+
+        def _hook(_param: torch.Tensor):
+            mgr = mgr_ref()
+            if mgr is None or not mgr._active:
+                return
+            rem_h = mgr._param_rem_hits[oi] - 1
+            mgr._param_rem_hits[oi] = rem_h
+            if rem_h > 0:
+                return
+            rem_p = mgr._bucket_rem_params[b_idx] - 1
+            mgr._bucket_rem_params[b_idx] = rem_p
+            if rem_p == 0:
+                mgr._bucket_ready[b_idx] = True
+                mgr._drain_ready_buckets()
+
+        return _hook
+
+    def close(self):
+        self.reset_state()
+        for h in self._hook_handles:
+            h.remove()
+        self._hook_handles.clear()
+
+    def reset_state(self):
+        self._active = False
+        self._next_bucket = 0
+        for b in range(self.num_buckets):
+            self._bucket_rem_params[b] = 0
+            self._bucket_ready[b] = False
+            self._bucket_launched[b] = False
+            self._bucket_works[b] = None
+            self.buckets[b].cached_sig = None
+        self._contig_keepalive.clear()
+
+    def begin_backward(self):
+        """Arm reverse-layer bucket hooks immediately before the final microbatch's `backward()`."""
+        for b in range(self.num_buckets):
+            self._bucket_ready[b] = False
+            self._bucket_launched[b] = False
+            self._bucket_works[b] = None
+        self._next_bucket = 0
+        self._contig_keepalive.clear()
+        if not (dist.is_initialized() and self.world > 1):
+            self._active = False
+            return
+        self._param_rem_hits[:] = self._param_expected_hits
+        self._bucket_rem_params[:] = self._bucket_expected_param_completions
+        self._active = True
+
+    def warmup_kernels(self):
+        """Pre-compile and self-verify the SM90 multi-tile Triton pack kernel before `clock.init()`."""
+        if not self.use_cuda_triton:
+            return
+        if self.rank == 0:
+            verify_bucket_pack_cuda(self.dev)
+        seen_cfg: set[tuple[int, int]] = set()
+        for spec in self.buckets:
+            cfg_key = (spec.n_mats, spec.tiles_per_cta)
+            if cfg_key in seen_cfg:
+                continue
+            seen_cfg.add(cfg_key)
+            spec.dev_grad_ptrs.zero_()
+            _bucket_pack_grads_2d_kernel[(spec.num_ctas,)](
+                spec.slab_tot,
+                spec.dev_grad_ptrs,
+                spec.tile_prefix,
+                spec.mat_d_out,
+                spec.mat_d_in,
+                spec.mat_grid_c,
+                spec.dev_modes,
+                spec.mat_dst_off,
+                spec.total_tiles,
+                N_MATS=spec.n_mats,
+                LOG2_STEPS=spec.log2_steps,
+                BLOCK=self.BLOCK,
+                TILES_PER_CTA=spec.tiles_per_cta,
+                num_warps=4,
+            )
+            spec.slab_tot.zero_()
+            spec.cached_sig = None
+        self.all_slab_sh.zero_()
+
+    def _drain_ready_buckets(self):
+        use_dist = dist.is_initialized() and self.world > 1
+        is_gloo = use_dist and dist.get_backend() == "gloo"
+        while self._next_bucket < self.num_buckets and self._bucket_ready[self._next_bucket]:
+            b = self._next_bucket
+            self._next_bucket += 1
+            self._pack_and_launch_bucket(b, use_dist=use_dist, is_gloo=is_gloo)
+
+    def _pack_and_launch_bucket(self, b: int, use_dist: bool, is_gloo: bool):
+        if self._bucket_launched[b]:
+            return
+        spec = self.buckets[b]
+        self._bucket_launched[b] = True
+
+        if self.use_cuda_triton and self._pack_stream is not None:
+            cur_stream = torch.cuda.current_stream(self.dev)
+            ptrs = []
+            modes = []
+            for p, orig_tr, a64_shp in zip(spec.params, spec.is_trans, spec.aligned64_shape):
+                g = p.grad
+                if g is None:
+                    ptrs.append(0)
+                    modes.append((4 if a64_shp else 0) | (1 if orig_tr else 0))
+                else:
+                    dt = g.dtype
+                    is_bf16 = (dt == torch.bfloat16)
+                    if dt in (torch.float32, torch.bfloat16) and g.is_contiguous():
+                        eff_tr = 1 if orig_tr else 0
+                    elif dt in (torch.float32, torch.bfloat16) and g.t().is_contiguous():
+                        eff_tr = 0 if orig_tr else 1
+                    else:
+                        g_c = g.detach().float().contiguous()
+                        self._contig_keepalive.append(g_c)
+                        g = g_c
+                        is_bf16 = False
+                        eff_tr = 1 if orig_tr else 0
+                    g_ptr = int(g.data_ptr())
+                    align_bit = 4 if (a64_shp and ((g_ptr % 16) == 0)) else 0
+                    ptrs.append(g_ptr)
+                    modes.append(align_bit | (2 if is_bf16 else 0) | eff_tr)
+
+            sig = (tuple(ptrs), tuple(modes))
+            need_upload = (sig != spec.cached_sig)
+            if need_upload:
+                spec.host_grad_ptrs.copy_(torch.tensor(ptrs, dtype=torch.int64))
+                spec.host_modes.copy_(torch.tensor(modes, dtype=torch.int8))
+                spec.cached_sig = sig
+
+            with torch.cuda.stream(self._pack_stream):
+                self._pack_stream.wait_stream(cur_stream)
+                if need_upload:
+                    spec.dev_grad_ptrs.copy_(spec.host_grad_ptrs, non_blocking=True)
+                    spec.dev_modes.copy_(spec.host_modes, non_blocking=True)
+                _bucket_pack_grads_2d_kernel[(spec.num_ctas,)](
+                    spec.slab_tot,
+                    spec.dev_grad_ptrs,
+                    spec.tile_prefix,
+                    spec.mat_d_out,
+                    spec.mat_d_in,
+                    spec.mat_grid_c,
+                    spec.dev_modes,
+                    spec.mat_dst_off,
+                    spec.total_tiles,
+                    N_MATS=spec.n_mats,
+                    LOG2_STEPS=spec.log2_steps,
+                    BLOCK=self.BLOCK,
+                    TILES_PER_CTA=spec.tiles_per_cta,
+                    num_warps=4,
+                )
+                if use_dist and not is_gloo:
+                    self._bucket_works[b] = dist.reduce_scatter_tensor(
+                        spec.slab_sh, spec.slab_tot, op=dist.ReduceOp.AVG, group=self.rs_pg, async_op=True
+                    )
+                elif is_gloo:
+                    self._bucket_works[b] = dist.all_reduce(
+                        spec.slab_tot, op=dist.ReduceOp.AVG, group=self.rs_pg, async_op=True
+                    )
+                else:
+                    spec.slab_sh.copy_(spec.slab_tot[0])
+        else:
+            dsts = []
+            srcs = []
+            for dst_v, p, tr_flag in zip(spec.dst_slices, spec.params, spec.is_trans):
+                g = p.grad
+                if g is None:
+                    dst_v.zero_()
+                else:
+                    gf = g.float() if g.dtype != torch.float32 else g
+                    dsts.append(dst_v)
+                    srcs.append(gf.t() if tr_flag else gf)
+            if dsts:
+                torch._foreach_copy_(dsts, srcs)
+            if use_dist and not is_gloo:
+                self._bucket_works[b] = dist.reduce_scatter_tensor(
+                    spec.slab_sh, spec.slab_tot, op=dist.ReduceOp.AVG, group=self.rs_pg, async_op=True
+                )
+            elif is_gloo:
+                self._bucket_works[b] = dist.all_reduce(
+                    spec.slab_tot, op=dist.ReduceOp.AVG, group=self.rs_pg, async_op=True
+                )
+            else:
+                spec.slab_sh.copy_(spec.slab_tot[0])
+
+    def finish_and_scatter_to_g_sh(self, use_dist: bool, is_gloo: bool) -> torch.Tensor:
+        """Ensure any remaining buckets are launched, wait for completion, scatter to `opt.g_sh_buf` in 1 launch,
+        and return exact IEEE-754 FP32 `sq_muon` in 1 reduction over `all_slab_sh`.
+        """
+        self._active = False
+        while self._next_bucket < self.num_buckets:
+            b = self._next_bucket
+            self._next_bucket += 1
+            self._pack_and_launch_bucket(b, use_dist=use_dist, is_gloo=is_gloo)
+
+        if self._pack_stream is not None:
+            torch.cuda.current_stream(self.dev).wait_stream(self._pack_stream)
+
+        for b, spec in enumerate(self.buckets):
+            wk = self._bucket_works[b]
+            if wk is not None:
+                wk.wait()
+                self._bucket_works[b] = None
+            if is_gloo and self.world > 1:
+                spec.slab_sh.copy_(spec.slab_tot[self.rank])
+
+        if self._all_scatter_dsts:
+            torch._foreach_copy_(self._all_scatter_dsts, self._all_scatter_srcs)
+        sq_muon = self.all_slab_sh.square().sum()
+
+        self._contig_keepalive.clear()
+        self._next_bucket = 0
+        for b in range(self.num_buckets):
+            self._bucket_ready[b] = False
+            self._bucket_launched[b] = False
+            self._bucket_works[b] = None
+        return sq_muon
+
+
+def verify_bucket_pack_cuda(device: torch.device):
+    """Exact bit-for-bit FP32 self-check of `_bucket_pack_grads_2d_kernel` across `is_aligned64` 1D/2D `v4.b32`
+    paths, masked non-64-divisible paths, FP32, BF16, transposed, multi-tile CTAs, and null-grad matrices.
+    """
+    is_cpu_interpret = (device.type == "cpu" and os.environ.get("TRITON_INTERPRET", "0") == "1")
+    if (device.type != "cuda" and not is_cpu_interpret) or not _HAS_TRITON:
+        return
+    blk = ReverseLayerBucketedRS.BLOCK
+    # `(d_out, d_in), base_mode (bit0=is_tr, bit1=is_bf16), has_g`
+    specs = (
+        [
+            ((64, 128), 0, True),     # aligned64 FP32 1D streaming
+            ((64, 128), 1, True),     # aligned64 FP32 2D transpose
+            ((64, 64), 0, False),     # aligned64 null-grad zero-fill
+            ((64, 128), 2, True),     # aligned64 BF16 1D streaming
+            ((64, 128), 3, True),     # aligned64 BF16 2D transpose
+            ((19, 37), 1, True),      # unaligned FP32 transpose
+            ((16, 64), 0, False),     # unaligned null-grad zero-fill
+            ((33, 65), 3, True),      # unaligned BF16 transpose
+        ]
+        if is_cpu_interpret
+        else [
+            ((64, 128), 0, True),     # aligned64 FP32 1D streaming `v4.b32`
+            ((128, 192), 1, True),    # aligned64 FP32 2D transpose `v4.b32`
+            ((64, 128), 0, False),    # aligned64 `g is None` 1D `v4.b32` zero-fill
+            ((128, 576), 2, True),    # aligned64 BF16 1D streaming `v4.b32`
+            ((128, 192), 3, True),    # aligned64 BF16 `ldmatrix.trans` -> FP32 `v4.b32`
+            ((37, 99), 1, True),      # unaligned FP32 transposed `(99, 37)` -> canonical `(37, 99)`
+            ((16, 512), 0, False),    # unaligned `g is None` -> masked zero-fill
+            ((65, 131), 3, True),     # unaligned BF16 transposed `(131, 65)` -> exact FP32 transpose+cast
+        ]
+    )
+    b_cols = 65536 if is_cpu_interpret else 262144
+    slab = torch.full((2, b_cols), -7.0, dtype=torch.float32, device=device)
+    ref = slab.clone()
+    slab_base = int(slab.data_ptr())
+    gen = torch.Generator(device=device).manual_seed(20261204)
+
+    grads = []
+    ptrs = []
+    modes = []
+    tile_prefix = [0]
+    mat_d_out, mat_d_in, mat_grid_c, mat_dst_off = [], [], [], []
+    col = 0
+    for idx_m, ((d_out, d_in), mode_val, has_g) in enumerate(specs):
+        col = (col + 3) & ~3
+        r_row = idx_m % 2
+        off = r_row * b_cols + col
+        mat_n = d_out * d_in
+        is_tr = (mode_val & 1) != 0
+        is_bf16 = (mode_val & 2) != 0
+        dt = torch.bfloat16 if is_bf16 else torch.float32
+        a64_dst = (
+            (blk == 64)
+            and (d_out >= 64)
+            and (d_out % 64 == 0)
+            and (d_in >= 64)
+            and (d_in % 64 == 0)
+            and (((slab_base + off * 4) % 16) == 0)
+        )
+        if has_g:
+            g_shape = (d_in, d_out) if is_tr else (d_out, d_in)
+            g = torch.randn(g_shape, generator=gen, dtype=torch.float32, device=device).to(dt)
+            grads.append(g)
+            g_ptr = int(g.data_ptr())
+            ptrs.append(g_ptr)
+            a64_bit = 4 if (a64_dst and ((g_ptr % 16) == 0)) else 0
+            gf = g.float()
+            ref.view(-1)[off : off + mat_n].copy_((gf.t() if is_tr else gf).reshape(-1))
+        else:
+            ptrs.append(0)
+            a64_bit = 4 if a64_dst else 0
+            ref.view(-1)[off : off + mat_n].zero_()
+        modes.append(a64_bit | mode_val)
+        gr = (d_out + blk - 1) // blk
+        gc = (d_in + blk - 1) // blk
+        tile_prefix.append(tile_prefix[-1] + gr * gc)
+        mat_d_out.append(d_out)
+        mat_d_in.append(d_in)
+        mat_grid_c.append(gc)
+        mat_dst_off.append(off)
+        col += mat_n
+
+    total_tiles = tile_prefix[-1]
+    n_mats = len(specs)
+    log2_steps = max(1, (n_mats - 1).bit_length()) if n_mats > 1 else 1
+    tpc = 2 if is_cpu_interpret else 4
+    num_ctas = (total_tiles + tpc - 1) // tpc
+    _bucket_pack_grads_2d_kernel[(num_ctas,)](
+        slab,
+        torch.tensor(ptrs, dtype=torch.int64, device=device),
+        torch.tensor(tile_prefix, dtype=torch.int32, device=device),
+        torch.tensor(mat_d_out, dtype=torch.int32, device=device),
+        torch.tensor(mat_d_in, dtype=torch.int32, device=device),
+        torch.tensor(mat_grid_c, dtype=torch.int32, device=device),
+        torch.tensor(modes, dtype=torch.int8, device=device),
+        torch.tensor(mat_dst_off, dtype=torch.int64, device=device),
+        total_tiles,
+        N_MATS=n_mats,
+        LOG2_STEPS=log2_steps,
+        BLOCK=blk,
+        TILES_PER_CTA=tpc,
+        num_warps=4,
+    )
+    max_err = float((slab - ref).abs().max().item())
+    assert max_err == 0.0, f"verify_bucket_pack_cuda failed: max_err={max_err}"
