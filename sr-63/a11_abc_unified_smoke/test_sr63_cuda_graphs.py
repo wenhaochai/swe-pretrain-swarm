@@ -1276,6 +1276,11 @@ def test_stripped_host_sac_full_compat_cpu() -> None:
             try:
                 assert not hasattr(inkling_ckpt, "_resolve_plan")
                 assert not hasattr(inkling_ckpt, "dispatch_block")
+                # Verify `ckpt_mode = "split"` suppresses `_stripped_sac_mod` cleanly, while `"sac_full"` enables it
+                inkling_ckpt.ckpt_mode = "split"
+                assert CG._stripped_sac_mod(M) is None
+                inkling_ckpt.ckpt_mode = "sac_full"
+                assert CG._stripped_sac_mod(M) is target_mod
                 s_ids, s_cu, _ = _sample_varlen_batch(2, 128, cfg["vocab"], cfg["eos_id"], seed=1201, device=device)
                 eng = CG.install_graphed_trunk(
                     M, m_cg, opt_cg, N_micro=N_micro, eos_id=cfg["eos_id"],
@@ -1308,6 +1313,8 @@ def test_stripped_host_sac_full_compat_cpu() -> None:
             finally:
                 CG._torch_ckpt = orig_cg_tckpt
                 M.grad_ckpt = orig_grad_ckpt
+                if hasattr(inkling_ckpt, "ckpt_mode"):
+                    delattr(inkling_ckpt, "ckpt_mode")
                 if place_in_ickpt:
                     for attr in (
                         "sac_full_block",

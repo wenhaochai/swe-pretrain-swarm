@@ -564,8 +564,11 @@ def _stripped_sac_mod(M_mod):
         return None
     if getattr(M_mod, "grad_ckpt", None) is torch.utils.checkpoint.checkpoint:
         return None
-    if getattr(_ICKPT, "CKPT_MODE", "sac_full") not in _SAC_FULL_MODES:
-        return None
+    for holder in (_ICKPT, M_mod):
+        for attr in ("MODE", "CKPT_MODE", "ckpt_mode", "_CKPT_MODE", "_ckpt_mode"):
+            val = getattr(holder, attr, None)
+            if isinstance(val, str) and val not in _SAC_FULL_MODES:
+                return None
     for mod in (sys.modules.get("sr43_sac_ckpt"), _ICKPT):
         if mod is not None and hasattr(mod, "sac_full_block"):
             return mod
