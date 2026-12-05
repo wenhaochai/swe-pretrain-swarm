@@ -117,11 +117,20 @@ def main():
             )
         if met["stage_a"].get("mean"):
             ta = met["stage_a"]["mean"]["dev_bpb_tool_args"]
+            rp = met["stage_a"]["mean"]["dev_bpb_reply"]
             lines.append(
                 f"| **mean** | `{ta['A1']:.6f}` | `{ta['A2']:.6f}` | `{ta['A3']:.6f}` | `{ta['A4']:.6f}` | "
                 f"`{ta['gain_repeated_A1_minus_A2']:+.6f}` | `{ta['gain_fresh_A1_minus_A4']:+.6f}` | "
                 f"**`{ta['recovered_r']}`** | `{ta['cost_continue_A3_minus_A2']:+.6f}` |"
             )
+            lines.append(
+                f"- *Multi-slice (`dev_bpb_reply`, 2-seed mean)*: `A1 = {rp['A1']:.6f}`, `A2 = {rp['A2']:.6f}`, "
+                f"`A3 = {rp['A3']:.6f}`, `A4 = {rp['A4']:.6f}` -> `r_reply(0.1) = {rp['recovered_r']}`, "
+                f"`A3 - A2 (reply) = {rp['cost_continue_A3_minus_A2']:+.6f}`"
+            )
+        lines.append(
+            "- *Schedule invariance (`A2` vs `A3`)*: total integrated `sum_lr`, `sum_lr^2`, prose/think `sum(lr*af)`, and MTP `sum(lr*lam)` match to `99.8%` (`2 int_0^1 f = int_0^2 f(u/2)`), so `A3 - A2` isolates pure Pass `0` vs Pass `1` temporal allocation (`85.1%/14.9%` vs `50%/50%` on `sum_lr^2`; `96.5%/3.5%` vs `50%/50%` on MTP)."
+        )
 
     triples = ext.get("triples") or []
     if triples:
