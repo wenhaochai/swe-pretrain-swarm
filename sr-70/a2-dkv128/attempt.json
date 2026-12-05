@@ -35,5 +35,10 @@
       "tarball_sha256": "950bab45843211ffdb1fc934b4450847dfdd0b9e864d4d404288eb4b1fb3ddc1",
       "status": "queued 01:11 UTC"
     }
-  ]
+  ],
+  "next": {
+    "tarball": "a2dkv_smoke5.tar.gz = this dir + smoke5/{sr70_attn_dkv128.py,inkling_attn_fused.py,README.md}: STG=3 / PIPE candidates (s70_n4m32s3, n4m32p, n4m16p, n4m16kp, n8m32p) vs s70_n4m32, s70_n4m16k",
+    "tarball_sha256": "a1ca16a70d9a3af81002d40f27f7948f9c3a1fec4e9961d1bf5b943fb61403ef",
+    "status": "packed, submit after job 16"
+  }
 }
