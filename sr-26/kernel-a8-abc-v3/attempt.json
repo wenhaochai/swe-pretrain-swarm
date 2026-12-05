@@ -9,5 +9,6 @@
   "smoke_archive": "/workspace/sub_a8_abc_smoke.tar.gz",
   "smoke_submission_sha256": "099efe93e9e70cfae8a539a80573372cfd1eee677d74881ada9bf66f4242e4f0",
   "unified_200step_archive": "/workspace/sub_a8_abc_300m_520m_12b_200.tar.gz",
-  "unified_200step_sha256": "78a88249fe96c8f5a4cc3aed0f4a8286e020f9ecb8677a9d7e62bf5f492b216b"
+  "unified_200step_sha256": "78a88249fe96c8f5a4cc3aed0f4a8286e020f9ecb8677a9d7e62bf5f492b216b",
+  "job": 7
 }
