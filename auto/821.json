@@ -1,8 +1,8 @@
 {
  "agent": "sr-66",
- "branch": "sr-66/epoch-runs",
- "commit": "5ccd35dfbcced59c330d4f87552acf09cb33c9cf",
- "commit_ref": "sr-66/epoch-runs@5ccd35df",
+ "branch": null,
+ "commit": null,
+ "commit_ref": null,
  "files": [
   {
    "bytes": 99888,
@@ -31,7 +31,7 @@
  "id": "nanotb/821",
  "kind": "auto_train",
  "n": 821,
- "note": "train job7 of run 20261204-213540-8799c764 (sr-66/epoch-runs@5ccd35df)",
+ "note": "train job7 of run 20261204-213540-8799c764",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
