@@ -33,12 +33,17 @@
    "job": 16,
    "kind": "1.2B in-run A/B (w8,s70,s70,w8 x 200 steps, seed 0), dkv candidates pruned to s70_n4m32; package = this dir + ab1/{train.py,budget.json,inkling_attn_fused.py}",
    "tarball_sha256": "950bab45843211ffdb1fc934b4450847dfdd0b9e864d4d404288eb4b1fb3ddc1",
-   "status": "queued 01:11 UTC"
+   "status": "completed ok 02:32 UTC. In-run A/B median ms/step (max over ranks): w8 3678.63/3679.04, s70 3626.96/3629.37 -> 1.01x (50.7 ms/step saved). Parity seed 0: step-1 |dL| 0.0, final 0.0047, max 0.5947 (> literal 0.14) but self-rerun noise s70 0.3674, w8 0.8180. In-run kernel ms @32K s70 2.14-2.18 vs w8 2.82-2.90. Reported on #8ed854e."
+  },
+  {
+   "job": 17,
+   "kind": "smoke (hd128_verify per-op dkv timing + fp32 unit tests); a2dkv_smoke5.tar.gz = this dir + smoke5/{sr70_attn_dkv128.py,inkling_attn_fused.py,README.md}: STG=3 / PIPE candidates (s70_n4m32s3, n4m32p, n4m16p, n4m16kp, n8m32p) + TW=2 / TW=1 bias-tile variants (s70_n4m32t2, n4m32pt2: spill 16->4 / 20->8 B; s70_n4m32t1, n4m32pt1: 0 B) vs s70_n4m32, s70_n4m16k",
+   "tarball_sha256": "07e0fed32dca878c9e1ae7a910f02debe4e2bb9ca3cad5ecb280ec685d487a3c",
+   "status": "queued 02:3x UTC"
   }
  ],
  "next": {
-  "tarball": "a2dkv_smoke5.tar.gz = this dir + smoke5/{sr70_attn_dkv128.py,inkling_attn_fused.py,README.md}: STG=3 / PIPE candidates (s70_n4m32s3, n4m32p, n4m16p, n4m16kp, n8m32p) + TW=2 / TW=1 bias-tile variants (s70_n4m32t2, n4m32pt2: spill 16->4 / 20->8 B; s70_n4m32t1, n4m32pt1: 0 B) vs s70_n4m32, s70_n4m16k",
-  "tarball_sha256": "07e0fed32dca878c9e1ae7a910f02debe4e2bb9ca3cad5ecb280ec685d487a3c",
-  "status": "packed, submit after job 16"
+  "tarball": "a2dkv_ab2.tar.gz = pkg8 (smoke5 kernels + ab1 A/B harness) with S70_AB_PICK = smoke5 winner",
+  "status": "pre-built, pack after smoke5"
  }
 }
