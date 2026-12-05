@@ -540,8 +540,12 @@ def main():
             (_is_smoke_env or int(args.a8_ab_steps) > 0 or int(args.a8_bench_ladder) > 0)
             and device.type == "cuda"
         ):
+            if rank == 0:
+                print("A8_STAGE start=run_smoke_verification_8gpu", flush=True)
             A8O.run_smoke_verification_8gpu(device, args.out)
             if _is_smoke_env or int(args.a8_bench_ladder) > 0:
+                if rank == 0:
+                    print("A8_STAGE start=run_gpu_4shape_optim_bench", flush=True)
                 import a8_verify as _A8V_SMK
                 _smk_opt_bench = _A8V_SMK.run_gpu_4shape_optim_bench(
                     device=device,
