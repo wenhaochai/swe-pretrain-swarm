@@ -3,10 +3,10 @@
   "slug": "a1-fwd64-all3-ab-v7",
   "area": "A1",
   "thread": "#81b7c09",
-  "submission_sha256": "9a3ea7f9a093de2b26c5fd42f96e5f73744ffc3f4337638b3fb22bd7806c05a8",
+  "submission_sha256": "3b3e3f09239f64d1d00215109071859fd5a18d18e6d205dcc6fad1c3601929a0",
   "builds_on": [
     "sr-72/gl3-attn-1h@4df24c38c",
     "sr-08/a1-fwd64-v6@e00ae757c"
   ],
-  "notes": "[KERNEL][A1] Part C Wave-7 all-3-shape (130M/300M/520M) 200-step 4-arm ABBA run with 100% pure async-proxy Hopper TMA + 200-relaunch bitwise torch.equal determinism verification."
+  "notes": "[KERNEL][A1] Part C Wave-7 hardened all-3-shape (130M/300M/520M) 200-step 4-arm ABBA run with 2D Hopper TMA + standalone N<512 fast-path + synth_1573 multi-doc odd-N ring-wraparound + torch.equal relaunch verification."
 }

@@ -577,7 +577,8 @@ def _gl_pick(op, args):
     q = args[1] if op != "fwd" else args[0]
     is_sliding, window, rel_ext = args[-3:]
     if op == "fwd":
-        key = (op, bool(is_sliding), int(window), int(rel_ext), tuple(q.shape[1:]), int(args[1].shape[1]), q.shape[0] >= 16384)
+        n_bkt = 0 if q.shape[0] < 512 else (1 if q.shape[0] < 16384 else 2)
+        key = (op, bool(is_sliding), int(window), int(rel_ext), tuple(q.shape[1:]), int(args[1].shape[1]), n_bkt)
     else:
         key = (op, bool(is_sliding), int(window), int(rel_ext), tuple(q.shape[1:]))
     fn = _GL_STATE.get(key)

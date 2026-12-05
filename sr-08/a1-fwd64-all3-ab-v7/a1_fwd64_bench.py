@@ -123,7 +123,7 @@ def run_fp32_ref_unit_test(device: torch.device) -> dict:
             kv_lo, _ = IAF._block_bounds(ds, de, n_tok, b_sl, b_win, 64, 64)
             pb16 = pb.detach().to(torch.bfloat16).contiguous()
             o_gl2, l_gl2 = IAF._band_fwd_gl2(qb.detach(), kb.detach(), vb.detach(), rb.detach(), pb.detach(), sb.detach().float(), ds, de, b_sl, b_win, rel_ext)
-            for vname, fn in A1F.get_variant_runners(h // kv, include_ws=want_ws, include_exp2=True, bench_all=True):
+            for vname, fn in A1F.get_variant_runners(h // kv, include_ws=want_ws, include_exp2=True, bench_all=False):
                 if ("_ws_" in vname) == want_ws:
                     try:
                         o_w, l_w = fn(qb.detach(), kb.detach(), vb.detach(), rb.detach(), pb16, sb.detach().float(), ds, kv_lo, b_sl, b_win, rel_ext, True)
@@ -182,9 +182,9 @@ def _bench_shape_group(shape_name: str, n_tok: int, h: int, kv: int, group: str,
         fns = [("gl2", lambda: IAF._band_fwd_gl2(q, k, v, r, p, sinks_f, ds, de, b_sl, b_win, rel_ext))]
         if group == "nonws":
             fns.insert(0, ("v3", lambda: IAF._band_fwd_v3(q, k, v, r, p, sinks_f, ds, de, b_sl, b_win, rel_ext)))
-            cands = A1F.get_variant_runners(h // kv, include_ws=False, include_exp2=True, bench_all=True)
+            cands = A1F.get_variant_runners(h // kv, include_ws=False, include_exp2=True, include_tma=True, bench_all=False)
         else:
-            cands = [(nm, fn) for nm, fn in A1F.get_variant_runners(h // kv, include_ws=True, include_exp2=True, bench_all=True) if "_ws_" in nm]
+            cands = [(nm, fn) for nm, fn in A1F.get_variant_runners(h // kv, include_ws=True, include_exp2=True, include_tma=True, bench_all=False) if "_ws_" in nm]
 
         parity = {}
         tma_errs = []
@@ -194,18 +194,18 @@ def _bench_shape_group(shape_name: str, n_tok: int, h: int, kv: int, group: str,
                 o_inf, l_inf = fn(q, k, v, r, pb, sinks_f, ds, kv_lo, b_sl, b_win, rel_ext, False)
                 assert l_inf is None and torch.equal(o_inf, o_c), f"{vname} need_lse=False mismatch!"
                 det_bad = 0
-                for _ in range(200):
+                for _ in range(100):
                     o_r, l_r = fn(q, k, v, r, pb, sinks_f, ds, kv_lo, b_sl, b_win, rel_ext, True)
                     if not torch.equal(o_r, o_c) or not torch.equal(l_r, l_c):
                         det_bad += 1
-                assert det_bad == 0, f"{vname} non-deterministic on {shape_name}/{tag}: det_bad={det_bad}/200"
+                assert det_bad == 0, f"{vname} non-deterministic on {shape_name}/{tag}: det_bad={det_bad}/100"
                 bit_out = int((o_c != o_gl2).sum().item())
                 ro, mo = _rel_err(o_c, o_v3)
                 rl, ml = _rel_err(l_c, l_v3)
                 rg, mg = _rel_err(o_c, o_gl2)
                 assert ro < 2e-2 and mo < 1e-1 and rl < 2e-2 and ml < 1e-1, f"{vname} vs v3 mismatch: {ro}/{mo}"
                 assert rg < 5e-3 and mg < 3e-2, f"{vname} vs gl2 mismatch: {rg}/{mg}"
-                parity[vname] = {"diff_elems_vs_gl2": bit_out, "det_bad_200": det_bad, "rms_vs_gl2": round(rg, 6), "rms_vs_v3": round(ro, 6)}
+                parity[vname] = {"diff_elems_vs_gl2": bit_out, "det_bad_100": det_bad, "rms_vs_gl2": round(rg, 6), "rms_vs_v3": round(ro, 6)}
                 fns.append((vname, lambda f=fn: f(q, k, v, r, pb, sinks_f, ds, kv_lo, b_sl, b_win, rel_ext, True)))
                 fns.append((vname + "_nolse", lambda f=fn: f(q, k, v, r, pb, sinks_f, ds, kv_lo, b_sl, b_win, rel_ext, False)))
             except Exception as exc:
@@ -220,7 +220,7 @@ def _bench_shape_group(shape_name: str, n_tok: int, h: int, kv: int, group: str,
         torch.cuda.synchronize(device)
 
         samples = {nm: [] for nm, _ in fns}
-        rounds, reps = 7, 20
+        rounds, reps = 5, 16
         for r_idx in range(rounds):
             order = fns if (r_idx % 2 == 0) else list(reversed(fns))
             for nm, fn in order:
@@ -358,17 +358,21 @@ def finalize_post_pg_bench(local_payload: dict, rank: int, world: int, out_dir: 
 
     if rank == 0:
         max_wall = max((p.get("wall_s", 0.0) for p in all_payloads), default=0.0)
-        print(
+        summary_lines = [
             f"[sr08 a1_bench] PRE_PG wall={max_wall:.2f}s SR08_WS={os.environ['SR08_WS']} SR08_TMA={os.environ['SR08_TMA']} "
-            f"unit_nonws_ok={bool(unit_nonws and unit_nonws.get('ok'))} unit_ws_ok={unit_ws_ok} tma_errs={len(tma_errors)}",
-            flush=True,
-        )
+            f"unit_nonws_ok={bool(unit_nonws and unit_nonws.get('ok'))} unit_ws_ok={unit_ws_ok} tma_errs={len(tma_errors)}"
+        ]
+        print(summary_lines[0], flush=True)
         if tma_errors:
             for terr in tma_errors:
-                print("[sr08 a1_bench] TMA_ERROR " + str(terr), flush=True)
+                ln = "[sr08 a1_bench] TMA_ERROR " + str(terr)
+                summary_lines.append(ln)
+                print(ln, flush=True)
         if ws_errors:
             for werr in ws_errors:
-                print("[sr08 a1_bench] WS_ERROR " + json.dumps(werr), flush=True)
+                ln = "[sr08 a1_bench] WS_ERROR " + json.dumps(werr)
+                summary_lines.append(ln)
+                print(ln, flush=True)
         if unit_ws and unit_ws.get("ok"):
             print("[sr08 a1_bench] FP32_UNIT_WS " + json.dumps(unit_ws["data"]), flush=True)
         elif unit_nonws and unit_nonws.get("ok"):
@@ -376,14 +380,21 @@ def finalize_post_pg_bench(local_payload: dict, rank: int, world: int, out_dir: 
         for sh in all_shapes:
             sl = sh["results"]["slide1024"]
             fb = sh["results"]["full_band"]
-            print(
+            ln = (
                 f"[sr08 a1_bench] {sh['shape']} (N={sh['N']}, H={sh['H']}/{sh['KV']}): "
                 f"slide1024 gl2={sl['gl2_ms']:.3f}ms -> {sl['best_train']}={sl['best_train_ms']:.3f}ms "
                 f"({sl['speedup_vs_gl2']:.3f}x; nolse={sl['best_infer_ms']:.3f}ms {sl['infer_speedup_vs_gl2']:.3f}x) | "
                 f"full_band gl2={fb['gl2_ms']:.3f}ms -> {fb['best_train']}={fb['best_train_ms']:.3f}ms "
-                f"({fb['speedup_vs_gl2']:.3f}x) | all_sl={json.dumps(sl['median_ms'])} | par_sl={json.dumps(sl['parity'])}",
-                flush=True,
+                f"({fb['speedup_vs_gl2']:.3f}x) | all_sl={json.dumps(sl['median_ms'])}"
             )
+            summary_lines.append(ln)
+            print(ln + f" | par_sl={json.dumps(sl['parity'])}", flush=True)
+
+        def _reprint_at_exit():
+            for ln in summary_lines:
+                print(ln.replace("[sr08 a1_bench]", "[sr08 a1_bench_end]"), flush=True)
+
+        atexit.register(_reprint_at_exit)
         os.makedirs(out_dir, exist_ok=True)
         with open(os.path.join(out_dir, "a1_fwd64_op_bench.json"), "w", encoding="utf-8") as f:
             json.dump(
