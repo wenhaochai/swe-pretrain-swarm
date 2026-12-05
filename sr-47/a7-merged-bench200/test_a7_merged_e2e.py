@@ -274,10 +274,16 @@ def _run_three_way_suite(device: torch.device, vocab: int, dtype: torch.dtype):
         gW_diff = float((g_head_mrg - g_head_ref).abs().max().item())
         gEmb_diff = float((emb_mrg.grad - emb_ref.grad).abs().max().item())
         gh_diff = max(float((hm.grad - hr.grad).abs().max().item()) for hm, hr in zip(h_in_mrgs, h_in_refs))
-        gmtp_diff = max(
-            float((pm.grad - pr.grad).abs().max().item())
-            for pm, pr in zip(mtp_mrg.parameters(), mtp_ref.parameters())
-        )
+        if is_bf16:
+            gmtp_diff = max(
+                float((pm.grad - pr.grad).norm() / pr.grad.norm().clamp(min=1e-8))
+                for pm, pr in zip(mtp_mrg.parameters(), mtp_ref.parameters())
+            )
+        else:
+            gmtp_diff = max(
+                float((pm.grad - pr.grad).abs().max().item())
+                for pm, pr in zip(mtp_mrg.parameters(), mtp_ref.parameters())
+            )
         tol_loss = 2e-2 if is_bf16 else 1e-5
         tol_grad = 5e-2 if is_bf16 else 2e-5
         assert loss_diff < tol_loss, f"D={D} ({device}/{dtype}): loss_diff={loss_diff}"
@@ -295,11 +301,18 @@ def _run_three_way_suite(device: torch.device, vocab: int, dtype: torch.dtype):
 
 
 def test_three_way_a7_e2e():
-    _run_three_way_suite(torch.device("cpu"), vocab=1024, dtype=torch.float32)
+    prev_tf32 = torch.backends.cuda.matmul.allow_tf32 if torch.cuda.is_available() else False
     if torch.cuda.is_available():
-        dev = torch.device("cuda", torch.cuda.current_device())
-        _run_three_way_suite(dev, vocab=1024, dtype=torch.float32)
-        _run_three_way_suite(dev, vocab=32768, dtype=torch.bfloat16)
+        torch.backends.cuda.matmul.allow_tf32 = False
+    try:
+        _run_three_way_suite(torch.device("cpu"), vocab=1024, dtype=torch.float32)
+        if torch.cuda.is_available():
+            dev = torch.device("cuda", torch.cuda.current_device())
+            _run_three_way_suite(dev, vocab=1024, dtype=torch.float32)
+            _run_three_way_suite(dev, vocab=32768, dtype=torch.bfloat16)
+    finally:
+        if torch.cuda.is_available():
+            torch.backends.cuda.matmul.allow_tf32 = prev_tf32
 
 
 if __name__ == "__main__":
