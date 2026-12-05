@@ -5,10 +5,9 @@
   "prod_subdir": "sr-26/kernel-a8-abc-v3-prod",
   "area": "A8",
   "plan_issue": "ef2e3eb",
-  "status": "Unified Part A (sr-50@af72d96ba) + Part B v3 (sr-52@be0ff41cf bind_mtp_module idempotency + syrk_128_s3 + ensure_ns_tuned) + Part C v3 (sr-26 40-reg SM90a ld.global.v4.b32/st.global.v4.b32). Job 6 smoke + 4-shape 3-way opt.step bench submitted; Job 7 4-shape ABBA/BAAB x 200-step (8400s 3h lane) + clean zero-benchmark sr-26/kernel-a8-abc-v3-prod ready.",
+  "status": "Unified Part A (sr-50@70f63c056 fast smoke data_prep + 395s/370s guard) + Part B v3 (sr-52@be0ff41cf bind_mtp_module idempotency + syrk_128_s3 + ensure_ns_tuned) + Part C v3 (sr-26 40-reg SM90a ld.global.v4.b32/st.global.v4.b32).",
   "smoke_archive": "/workspace/sub_a8_abc_smoke.tar.gz",
-  "smoke_submission_sha256": "38d2a1963485b53ada24eb2744022e4c9a484f6c3e67f695c1506c00e92f4f62",
+  "smoke_submission_sha256": "099efe93e9e70cfae8a539a80573372cfd1eee677d74881ada9bf66f4242e4f0",
   "unified_200step_archive": "/workspace/sub_a8_abc_300m_520m_12b_200.tar.gz",
-  "unified_200step_sha256": "c5aff56ce957222669f68559ecd3d59e190d66eb3834b172ec1af3066a60d11b",
-  "job": 6
+  "unified_200step_sha256": "78a88249fe96c8f5a4cc3aed0f4a8286e020f9ecb8677a9d7e62bf5f492b216b"
 }

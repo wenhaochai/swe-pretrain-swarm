@@ -575,7 +575,7 @@ def _run_one_shape(
         _empty_dev()
         return out
 
-    is_4arm_baab = (os.environ.get("NANOTB_A8_LADDER_ARMS", "4") == "4")
+    is_4arm_baab = True
     ref2 = None
     cand2 = None
     try:

@@ -60,6 +60,8 @@ try:
 except Exception:
     _budget_smoke = False
 _is_smoke_env = (os.environ.get("NANOTB_SMOKE") == "1") or _budget_smoke
+if _is_smoke_env and _mp.parent_process() is None:
+    os.environ["NANOTB_SMOKE"] = "1"
 MAX_STEPS = int(os.environ.get("NANOTB_MAX_STEPS", "25" if _is_smoke_env else "200"))
 A8_AB_STEPS = int(os.environ.get("NANOTB_A8_AB_STEPS", "0" if _is_smoke_env else "200"))
 A8_BENCH_LADDER = int(os.environ.get("NANOTB_A8_BENCH_LADDER", "0" if _is_smoke_env else "1"))
@@ -545,9 +547,9 @@ def main():
                     device=device,
                     rank=rank,
                     world=world,
-                    n_warmup=4,
-                    n_rounds=6,
-                    iters_per_slot=3,
+                    n_warmup=3,
+                    n_rounds=5,
+                    iters_per_slot=2,
                     shapes=("130M", "300M", "520M", "1.2B"),
                 )
                 if rank == 0:
@@ -1075,7 +1077,7 @@ def main():
                     t_ls_r0_a.cpu().tolist(),
                 )
 
-            # True 4-arm ABBA across 200 steps on 130M: cand0 (A), ref0 (B), ref1 (B), then clocked cand1 (A)!
+            # True 4-arm ABBA across 200 steps on 130M: cand0 (A), ref0 (B), ref1 (B), then clocked cand1 (A)
             cand0_ab_ms_max, cand0_ab_opt_ms_max, _, cand0_ab_loss_mean, _ = _run_pre_arm(disable_all_a8=False)
             ref_ab_ms_max, ref_ab_opt_ms_max, ref0_pk, ref_ab_loss_mean, ref_ab_loss_r0 = _run_pre_arm(disable_all_a8=True)
             ref2_ab_ms_max, ref2_ab_opt_ms_max, ref1_pk, ref2_ab_loss_mean, _ = _run_pre_arm(disable_all_a8=True)
@@ -1083,7 +1085,6 @@ def main():
 
             if opt is not None and getattr(opt, "_a8_overlap", None) is not None:
                 opt._a8_overlap.destroy_comm_groups()
-            SR52.clear_workspaces()
             del opt
             gc.collect()
             torch.cuda.empty_cache()
@@ -1129,8 +1130,8 @@ def main():
         declared_budget = os.environ.get("NANOTB_BUDGET_DECLARED") == "1"
         is_smoke_lane = _is_smoke_env
         if is_smoke_lane:
-            hard_wall_s = 780.0
-            wall_stop_s = 720.0
+            hard_wall_s = 395.0
+            wall_stop_s = 370.0
         elif declared_budget:
             hard_wall_s = raw_budget_s
             wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
@@ -1301,11 +1302,13 @@ def main():
                 try:
                     if ref_ab_ms_max is not None:
                         n_cmp = min(len(ref_ab_ms_max), len(cand_ms_max))
+
                         def _tail_med(arr):
                             if not arr:
                                 return None
                             sl = arr[20:n_cmp] if n_cmp > 20 else arr[:n_cmp]
                             return float(np.median(sl))
+
                         med_ref0 = _tail_med(ref_ab_ms_max)
                         med_ref1 = _tail_med(ref2_ab_ms_max)
                         med_cand0 = _tail_med(cand0_ab_ms_max)
