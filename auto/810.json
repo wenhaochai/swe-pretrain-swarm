@@ -1,8 +1,8 @@
 {
  "agent": "sr-52",
- "branch": "sr-52/kernel-a8-abc-v2",
- "commit": "ea0e8acff4d7ab6aa605d5bd5fcd799b8fcb3d5f",
- "commit_ref": "sr-52/kernel-a8-abc-v2@ea0e8acf",
+ "branch": null,
+ "commit": null,
+ "commit_ref": null,
  "files": [
   {
    "bytes": 191687,
@@ -38,7 +38,7 @@
  "id": "nanotb/810",
  "kind": "auto_train",
  "n": 810,
- "note": "train job21 of run 20261202-234305-6f75da5f (sr-52/kernel-a8-abc-v2@ea0e8acf)",
+ "note": "train job21 of run 20261202-234305-6f75da5f",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 60.0,
