@@ -725,9 +725,174 @@ def resolve_kernel_set(kernel_set: str = "auto", size: str | None = None) -> str
             ks = SIZE_KERNEL_SET[size]
         else:
             ks = DEFAULT_KERNEL_SET
+    if ks in ("gd_g1", "gd_g1h128"):
+        ks = "gd_joint_opt"
     if ks not in KERNEL_SETS:
         raise ValueError(f"Unknown kernel_set {ks!r}; expected 'auto' or one of {KERNEL_SETS}")
     return ks
+
+
+def _a5_g8_ready(M_mod, blk, hidden_states: torch.Tensor, messages) -> bool:
+    return bool(
+        torch.is_grad_enabled()
+        and messages is None
+        and int(getattr(blk, "_a10_num_passes", 1)) == 1
+        and getattr(M_mod, "G8_ACCUM", False)
+        and getattr(M_mod, "G2_EPILOGUE", False)
+        and getattr(M_mod, "ACTIVE_KERNEL_SET", "") != "v2_base"
+        and getattr(M_mod, "_IAR2", None) is not None
+        and getattr(M_mod, "_SLIDE_PRE", None) is not getattr(M_mod, "_sliding_attn_pre", None)
+        and M_mod._fused_ar(hidden_states)
+    )
+
+
+def _a5_sac_pre_g8(M_mod, blk, hidden_states: torch.Tensor, normed_blocks: list, meta, tap_h, tap_q):
+    _, _, log_scale, same1, same2, same3, _, _, _ = meta
+    dtype = hidden_states.dtype
+    IAR = M_mod._IAR2
+    if blk.is_sliding:
+        q_in = k_in = v_in = IAR.block_attn_res_rms_norm(
+            normed_blocks, hidden_states, blk.attn_res_query, blk.input_layernorm, blk.eps, dtype,
+            dp_tap=tap_h, dy_tap=tap_q,
+        )
+        q, k, v, rel_states, sinks = M_mod._SLIDE_PRE(
+            q_in, k_in, v_in,
+            blk.q_proj.weight, blk.q_scale,
+            blk.k_proj.weight, blk.k_sconv,
+            blk.v_proj.weight, blk.v_sconv,
+            blk.sink_proj.weight, blk.rel_linear.weight, blk.rel_scale,
+            same1, same2, same3,
+            blk.H, blk.KV, blk.hd, blk.d_rel, blk.qk_clip, blk.rel_clip, blk.eps,
+        )
+    else:
+        q_in, k_in, v_in = IAR.block_attn_res_rms_norm_3way(
+            normed_blocks, hidden_states, blk.attn_res_query,
+            blk.q_input_layernorm, blk.k_input_layernorm, blk.v_input_layernorm, blk.eps, dtype,
+            dp_tap=tap_h, dy_tap=tap_q,
+        )
+        q, k, v, rel_states, sinks = M_mod._FULL_PRE(
+            q_in, k_in, v_in,
+            blk.q_proj.weight, blk.q_scale,
+            blk.k_proj.weight, blk.k_sconv_static, blk.k_sconv_proj.weight,
+            blk.v_proj.weight, blk.v_sconv_static, blk.v_sconv_proj.weight,
+            blk.sink_proj.weight, blk.rel_linear.weight, blk.rel_scale,
+            log_scale, same1, same2, same3,
+            blk.H, blk.KV, blk.hd, blk.d_rel, blk.qk_clip, blk.rel_clip, blk.eps,
+        )
+    return q, k, v, rel_states, sinks, q_in
+
+
+def install_a10_g8_bridge() -> None:
+    """Zero-peer-edit runtime bridge enabling full A5 `G8` (`-167.5 GB/step` at `1.2B`) across A10 `dispatch_block`
+    (`sac_mm`, `sac_full`, `sac_post`, `mlp_only`, `fused_split`, `direct`) when `inkling_ckpt` / `sr43_sac_ckpt` load."""
+    ic = sys.modules.get("inkling_ckpt")
+    if ic is None or not hasattr(ic, "dispatch_block"):
+        return
+    if not getattr(ic, "_a5_g8_ic_bridged", False):
+        orig_split = ic.split_block
+        orig_dispatch = ic.dispatch_block
+
+        def _a5_g8_split_block(M_mod, blk, hidden_states, normed_blocks, messages, meta):
+            if _a5_g8_ready(M_mod, blk, hidden_states, messages) and hasattr(blk, "_a5_split_post"):
+                ic.STATS["split_visits"] = ic.STATS.get("split_visits", 0) + 1
+                IAR = M_mod._IAR2
+                tap_h = IAR.G8Tap()
+                tap_q = IAR.G8Tap()
+                q, k, v, rel_states, sinks, q_in = _torch_ckpt(
+                    _a5_sac_pre_g8, M_mod, blk, hidden_states, normed_blocks, meta, tap_h, tap_q,
+                    use_reentrant=False, preserve_rng_state=False,
+                )
+                attn_out = ic._attn(M_mod, blk, q, k, v, rel_states, sinks, meta)
+                q_g = IAR.g8_tap(q_in, tap_q)
+                br_g = IAR.g8_tap(hidden_states, tap_h)
+                return _torch_ckpt(
+                    blk._a5_split_post, attn_out, q_g, br_g, normed_blocks, meta, True,
+                    use_reentrant=False, preserve_rng_state=False,
+                )
+            return orig_split(M_mod, blk, hidden_states, normed_blocks, messages, meta)
+
+        def _a5_g8_dispatch_block(M_mod, blk, hidden_states, normed_blocks, messages, meta):
+            install_a10_g8_bridge()
+            if _a5_g8_ready(M_mod, blk, hidden_states, messages):
+                prev_live = getattr(M_mod, "_G8_LIVE", False)
+                if not prev_live:
+                    plan = ic._resolve_plan(M_mod, blk, hidden_states, messages)
+                    idx = int(blk.layer_idx)
+                    lmode = plan[idx] if 0 <= idx < len(plan) else "fused_split"
+                    if lmode == "direct":
+                        M_mod._G8_LIVE = True
+                        try:
+                            return orig_dispatch(M_mod, blk, hidden_states, normed_blocks, messages, meta)
+                        finally:
+                            M_mod._G8_LIVE = prev_live
+            return orig_dispatch(M_mod, blk, hidden_states, normed_blocks, messages, meta)
+
+        ic.split_block = _a5_g8_split_block
+        ic.dispatch_block = _a5_g8_dispatch_block
+        ic._a5_g8_ic_bridged = True
+
+    sac = sys.modules.get("sr43_sac_ckpt")
+    layer_fns = getattr(ic, "LAYER_FNS", None)
+    if sac is not None and isinstance(layer_fns, dict):
+        def _make_sac_g8_fn(orig_fn, stat_key: str, ckpt_pre: bool, save_sc: bool, mlp_ckpt: bool):
+            def _wrapped(M_mod, blk, hidden_states, normed_blocks, messages, meta):
+                if not _a5_g8_ready(M_mod, blk, hidden_states, messages):
+                    return orig_fn(M_mod, blk, hidden_states, normed_blocks, messages, meta)
+                sac.SAC_STATS[stat_key] = sac.SAC_STATS.get(stat_key, 0) + 1
+                IAR = M_mod._IAR2
+                dtype = hidden_states.dtype
+                _, _, _, same1, same2, same3, _, _, _ = meta
+                tap_h = IAR.G8Tap()
+                tap_q = IAR.G8Tap()
+                if ckpt_pre:
+                    q, k, v, rel_states, sinks, q_in = _torch_ckpt(
+                        _a5_sac_pre_g8, M_mod, blk, hidden_states, normed_blocks, meta, tap_h, tap_q,
+                        use_reentrant=False, preserve_rng_state=False,
+                    )
+                else:
+                    q, k, v, rel_states, sinks, q_in = _a5_sac_pre_g8(
+                        M_mod, blk, hidden_states, normed_blocks, meta, tap_h, tap_q
+                    )
+                attn_out = ic._attn(M_mod, blk, q, k, v, rel_states, sinks, meta)
+                q_g = IAR.g8_tap(q_in, tap_q)
+                br_g = IAR.g8_tap(hidden_states, tap_h)
+                residual, mlp_blocks, normed_br = sac._sac_attn_post_and_residual(
+                    M_mod, blk, attn_out, q_g, br_g, normed_blocks, same1, same2, same3, dtype, True, save_sc=save_sc
+                )
+                if blk.is_block_boundary and normed_br is not None:
+                    normed_br = IAR.g8_sink(normed_br)
+                    mlp_blocks = [*normed_blocks, normed_br]
+                tap_r = IAR.G8Tap()
+                mlp_dt = dtype if (getattr(ic, "FORCE_FP32_MLP", False) or not residual.is_cuda) else torch.bfloat16
+                m_h = IAR.block_attn_res_rms_norm(
+                    mlp_blocks, residual, blk.mlp_res_query, blk.post_attention_layernorm, blk.eps, mlp_dt, dp_tap=tap_r
+                )
+                residual_g = IAR.g8_tap(residual, tap_r)
+                if mlp_ckpt:
+                    m_f32 = _torch_ckpt(
+                        M_mod._MLP_POST_NORMED,
+                        m_h, blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
+                        blk.post_mlp_sconv, same1, same2, same3, blk.gate_cap, blk.up_cap, blk.post_mlp_scale,
+                        use_reentrant=False, preserve_rng_state=False,
+                    )
+                    out = (residual_g + m_f32).to(dtype)
+                else:
+                    out = sac._sac_mlp_sac_mm_exec(
+                        M_mod, blk, m_h, residual_g, same1, same2, same3, dtype, save_sc=save_sc
+                    )
+                return out, normed_br
+            _wrapped._a5_g8_wrapped = True
+            return _wrapped
+
+        for k_name, st_key, ck_p, sv_sc, m_ck in (
+            ("sac_mm", "sac_mm_visits", False, False, False),
+            ("sac_full", "sac_full_visits", False, True, False),
+            ("sac_post", "sac_post_visits", True, False, False),
+            ("mlp_only", "mlp_only_visits", False, False, True),
+        ):
+            cur_fn = layer_fns.get(k_name)
+            if cur_fn is not None and not getattr(cur_fn, "_a5_g8_wrapped", False):
+                ic.register_layer_fn(k_name, _make_sac_g8_fn(cur_fn, st_key, ck_p, sv_sc, m_ck))
 
 
 def configure_kernel_set(kernel_set: str = "auto", size: str | None = None) -> str:
@@ -742,6 +907,7 @@ def configure_kernel_set(kernel_set: str = "auto", size: str | None = None) -> s
     if _SR37 is not None:
         _SR37.ENABLED = (resolved != "v2_base")
     ACTIVE_KERNEL_SET = resolved
+    install_a10_g8_bridge()
     return resolved
 
 
@@ -1446,6 +1612,7 @@ class Inkling2Mini(nn.Module):
         self.register_buffer("head_surface_rows", None, persistent=False)
         self.emb_drop_p = float(self.c.get("emb_drop", 0.0))
         self._ws_dirty = True
+        install_a10_g8_bridge()
 
     def set_dropout(self, emb_p: float = 0.0):
         self.emb_drop_p = max(0.0, float(emb_p))
@@ -1581,12 +1748,16 @@ class Inkling2Mini(nn.Module):
         normed_blocks: list = []
 
         use_ckpt = torch.is_grad_enabled() and self.c.get("checkpoint_loop", True)
+        has_a10_dispatch = hasattr(sys.modules.get("inkling_ckpt"), "dispatch_block")
+        if has_a10_dispatch and use_ckpt:
+            install_a10_g8_bridge()
         use_a5_split = bool(
             use_ckpt
             and G2_EPILOGUE
             and ACTIVE_KERNEL_SET != "v2_base"
             and _fused_ar(hidden_states)
             and (grad_ckpt is not _torch_ckpt)
+            and not has_a10_dispatch
         )
         use_split_g8 = bool(
             use_a5_split and G8_ACCUM and n_passes == 1 and _IAR2 is not None
