@@ -1,1 +1,4 @@
-{"test_time_adaptation": false}
+{
+  "total_seconds": 900,
+  "test_time_adaptation": false
+}
