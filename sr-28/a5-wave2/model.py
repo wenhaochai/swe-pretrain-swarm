@@ -770,12 +770,14 @@ def resolve_kernel_set(kernel_set: str = "auto", size: str | None = None) -> str
             ks = SIZE_KERNEL_SET[size]
         else:
             ks = DEFAULT_KERNEL_SET
-    iaf_sets = getattr(inkling_attn_fused, "KERNEL_SETS", None)
-    if iaf_sets is not None and ks in iaf_sets:
-        return ks
-    if ks in ("gd_g1", "gd_g1h128", "gd_a2", "a2", "gd_a5"):
+    if ks in ("gd_g1", "gd_g1h128"):
         ks = "gd_joint_opt"
     if ks not in KERNEL_SETS:
+        iaf_sets = getattr(inkling_attn_fused, "KERNEL_SETS", None)
+        if iaf_sets is not None and ks in iaf_sets:
+            return ks
+        if ks in ("gd_a2", "a2", "gd_a5"):
+            return "gd_joint_opt"
         raise ValueError(f"Unknown kernel_set {ks!r}; expected 'auto' or one of {KERNEL_SETS}")
     return ks
 
@@ -831,12 +833,13 @@ def _a5_sac_pre_g8(M_mod, blk, hidden_states: torch.Tensor, normed_blocks: list,
 
 
 def install_a10_g8_bridge() -> None:
-    """Zero-peer-edit runtime bridge enabling full A5 `G8` (`-167.5 GB/step` at `1.2B`) across A10 `dispatch_block`
-    (`sac_mm`, `sac_full`, `sac_post`, `mlp_only`, `fused_split`, `direct`) when `inkling_ckpt` / `sr43_sac_ckpt` load."""
+    """Zero-peer-edit runtime bridge enabling full A5 `G8` (`-167.5 GB/step` at `1.2B`) across both full A10
+    `dispatch_block` (`sac_mm`, `sac_full`, `sac_post`, `mlp_only`, `fused_split`, `direct`) and minimal fixed-mode
+    `sac_full_block` host ports when `inkling_ckpt` / `sr43_sac_ckpt` load."""
     ic = sys.modules.get("inkling_ckpt")
-    if ic is None or not hasattr(ic, "dispatch_block"):
+    if ic is None:
         return
-    if not getattr(ic, "_a5_g8_ic_bridged", False):
+    if hasattr(ic, "dispatch_block") and not getattr(ic, "_a5_g8_ic_bridged", False):
         orig_split = ic.split_block
         orig_dispatch = ic.dispatch_block
 
@@ -879,9 +882,14 @@ def install_a10_g8_bridge() -> None:
         ic.dispatch_block = _a5_g8_dispatch_block
         ic._a5_g8_ic_bridged = True
 
-    sac = sys.modules.get("sr43_sac_ckpt")
+    sac_mod = sys.modules.get("sr43_sac_ckpt")
+    sac = (
+        sac_mod
+        if (sac_mod is not None and hasattr(sac_mod, "_sac_attn_post_and_residual"))
+        else (ic if hasattr(ic, "_sac_attn_post_and_residual") else None)
+    )
     layer_fns = getattr(ic, "LAYER_FNS", None)
-    if sac is not None and isinstance(layer_fns, dict):
+    if sac is not None and hasattr(sac, "_sac_mlp_sac_mm_exec"):
         has_save_sc = "save_sc" in sac._sac_attn_post_and_residual.__code__.co_varnames
         has_ckpt_epi = "use_ckpt_epilogue" in sac._sac_attn_post_and_residual.__code__.co_varnames
 
@@ -891,8 +899,10 @@ def install_a10_g8_bridge() -> None:
             def _wrapped(M_mod, blk, hidden_states, normed_blocks, messages, meta):
                 if not _a5_g8_ready(M_mod, blk, hidden_states, messages):
                     return orig_fn(M_mod, blk, hidden_states, normed_blocks, messages, meta)
-                eff_key = stat_key if stat_key in sac.SAC_STATS else "sac_full_visits"
-                sac.SAC_STATS[eff_key] = sac.SAC_STATS.get(eff_key, 0) + 1
+                sac_stats = getattr(sac, "SAC_STATS", None)
+                if isinstance(sac_stats, dict):
+                    eff_key = stat_key if stat_key in sac_stats else "sac_full_visits"
+                    sac_stats[eff_key] = sac_stats.get(eff_key, 0) + 1
                 IAR = M_mod._IAR2
                 dtype = hidden_states.dtype
                 _, _, _, same1, same2, same3, _, _, _ = meta
@@ -944,17 +954,31 @@ def install_a10_g8_bridge() -> None:
             _wrapped._a5_g8_wrapped = True
             return _wrapped
 
-        for k_name, st_key, ck_p, sv_sc, m_ck, ck_ep in (
-            ("sac_mm", "sac_mm_visits", False, False, False, False),
-            ("sac_full", "sac_full_visits", False, True, False, False),
-            ("sac_mm_ns", "sac_mm_ns_visits", False, True, False, False),
-            ("sac_mm_ckpt", "sac_mm_ckpt_visits", False, False, False, True),
-            ("sac_post", "sac_post_visits", True, False, False, False),
-            ("mlp_only", "mlp_only_visits", False, False, True, False),
+        if isinstance(layer_fns, dict) and hasattr(ic, "register_layer_fn"):
+            for k_name, st_key, ck_p, sv_sc, m_ck, ck_ep in (
+                ("sac_mm", "sac_mm_visits", False, False, False, False),
+                ("sac_full", "sac_full_visits", False, True, False, False),
+                ("sac_mm_ns", "sac_mm_ns_visits", False, True, False, False),
+                ("sac_mm_ckpt", "sac_mm_ckpt_visits", False, False, False, True),
+                ("sac_post", "sac_post_visits", True, False, False, False),
+                ("mlp_only", "mlp_only_visits", False, False, True, False),
+            ):
+                cur_fn = layer_fns.get(k_name)
+                if cur_fn is not None and not getattr(cur_fn, "_a5_g8_wrapped", False):
+                    ic.register_layer_fn(k_name, _make_sac_g8_fn(cur_fn, st_key, ck_p, sv_sc, m_ck, ck_ep))
+
+        for fn_attr, st_key, ck_p, sv_sc, m_ck in (
+            ("sac_full_block", "sac_full_visits", False, True, False),
+            ("sac_mm_block", "sac_mm_visits", False, False, False),
+            ("sac_post_block", "sac_post_visits", True, False, False),
+            ("mlp_only_block", "mlp_only_visits", False, False, True),
         ):
-            cur_fn = layer_fns.get(k_name)
-            if cur_fn is not None and not getattr(cur_fn, "_a5_g8_wrapped", False):
-                ic.register_layer_fn(k_name, _make_sac_g8_fn(cur_fn, st_key, ck_p, sv_sc, m_ck, ck_ep))
+            for tgt_mod in (sac, ic):
+                cur_blk_fn = getattr(tgt_mod, fn_attr, None)
+                if cur_blk_fn is not None and not getattr(cur_blk_fn, "_a5_g8_wrapped", False):
+                    setattr(tgt_mod, fn_attr, _make_sac_g8_fn(cur_blk_fn, st_key, ck_p, sv_sc, m_ck))
+        if hasattr(sac, "sac_mm_ns_block") and hasattr(sac, "sac_full_block"):
+            sac.sac_mm_ns_block = sac.sac_full_block
 
         orig_fbps = getattr(sac, "full_block_post_sac", None)
         if orig_fbps is not None and not getattr(orig_fbps, "_a5_g8_wrapped", False):
@@ -1095,7 +1119,16 @@ def install_a10_g8_bridge() -> None:
 
 def configure_kernel_set(kernel_set: str = "auto", size: str | None = None) -> str:
     global _InklingTritonAttn, ACTIVE_KERNEL_SET, A5_EAGER_RMS, G2_EPILOGUE, G8_ACCUM
-    resolved = resolve_kernel_set(kernel_set, size=size)
+    raw_ks = (kernel_set or "auto").strip()
+    if raw_ks == "auto":
+        env_ks = os.environ.get("OTINK_KERNEL_SET", "").strip()
+        if env_ks and env_ks != "auto":
+            raw_ks = env_ks
+    iaf_sets = getattr(inkling_attn_fused, "KERNEL_SETS", None)
+    if iaf_sets is not None and raw_ks in iaf_sets:
+        resolved = raw_ks
+    else:
+        resolved = resolve_kernel_set(kernel_set, size=size)
     inkling_attn_fused.set_kernel_set(resolved)
     _InklingTritonAttn = inkling_attn_fused.ACTIVE_ATTN_CLS
     use_a5 = resolved != "v2_base"
@@ -1109,6 +1142,9 @@ def configure_kernel_set(kernel_set: str = "auto", size: str | None = None) -> s
     if _SR37 is not None:
         _SR37.ENABLED = use_a5
     ACTIVE_KERNEL_SET = resolved
+    _ic_mod = sys.modules.get("inkling_ckpt")
+    if _ic_mod is not None and hasattr(_ic_mod, "set_kernel_set"):
+        _ic_mod.set_kernel_set(resolved)
     install_a10_g8_bridge()
     return resolved
 
@@ -1971,7 +2007,12 @@ class Inkling2Mini(nn.Module):
         normed_blocks: list = []
 
         use_ckpt = torch.is_grad_enabled() and self.c.get("checkpoint_loop", True)
-        has_a10_dispatch = hasattr(sys.modules.get("inkling_ckpt"), "dispatch_block")
+        _ic_mod = sys.modules.get("inkling_ckpt")
+        has_a10_dispatch = (
+            hasattr(_ic_mod, "dispatch_block")
+            or hasattr(_ic_mod, "sac_full_block")
+            or ("sr43_sac_ckpt" in sys.modules)
+        )
         if has_a10_dispatch and use_ckpt:
             install_a10_g8_bridge()
         use_a5_split = bool(
