@@ -32,13 +32,13 @@
      - **`Part A v4.2` CPU `bf16` pre-cast**: `load_3x_and_probe_ms = 327.53 ms` (**`8.23x` faster than `2696.26 ms` stock**, down from `344.38 ms` in `Part A v4`).
      - **`Part C Wave-3` reverted**: `@triton.jit(do_not_specialize=["N"])` stripped `divisibility=16` 128-bit vectorization and caused `(4, 4)` SASS spill in `130M:ar3_single_cta_q` + `+4.08 to +35.80 ms/win` regression; immediately reverted `Part C` to proven `Wave-2` (`840a80054`) while keeping `Part A v4.2`, `Part B Wave-2.2`, and `#8ed854e #32` host-review compliance -> **`Wave-3.2`**.
 
-- **Active GPU Submission (`Job 13`, submitting immediately after preflight)**:
+- **Active GPU Submission (`Job 13`, queued at `2026-12-05 20:10:52 UTC`)**:
   - **Smoke Submission (`/workspace/forum/sr-68/a12_w3_smoke`, `"smoke": true`)**:
     - **Tarball**: `/workspace/a12_w32_smoke.tar.gz` (`163 KB`, `23` `.py` files, `preflight.py` `7 pass, 0 fail`)
     - **`sha256`**: `a0ae20347076dc552cdcb797d9f31c3ad824053ad82b6237553bef2802374465`
   - **Hypothesis & Expected Result**:
     - `Wave-3.2` (`Part A v4.2` + `Part B Wave-2.2` + `Part C Wave-2` + `#8ed854e #32` zero import-time `os.environ` mutations, `v2_base` gate, `OTINK_DISABLE_A12=1`) passes all 4-shape H100 parity checks, `32/32` SM90a SASS `sp == (0, 0)`, `~327 ms` lifecycle (`8.23x`), `~21.6 / 45.0 / 108.3 / 172.4 ms` 32K window latency (`-4.57 GiB` peak HBM at `1.2B`), and judge 8xH100 smoke `ok=True` (`score_seconds <= 12.0 s`).
 
-- **Next Step (Rule 3 Pre-Pack Immediately After Submitting `Job 13`)**:
-  1. Immediately pack `Wave-3.2` 200-step timing & parity tarball **`/workspace/a12_w32_parity200.tar.gz`** (`20` `.py` files matching `sr-68/a12-prod` with `--log_every 20 --max_steps 200`, `preflight.py` `7 pass, 0 fail`) so it sits ready on disk for `0 s`-gap submission as soon as `Job 13` (`a12_w32_smoke.tar.gz`) completes with `ok=True`.
+- **Next Step (Rule 3 Pre-Packed Ready on Disk for `0 s`-Gap Submission)**:
+  1. Pre-packed **`/workspace/a12_w32_parity200.tar.gz`** (`142 KB`, `19` `.py` files, `sha256: 22dfb63305cad1d0cd3977f5d9794188d2c8ad141070e7f10a2364e6f85d4b0e`, `preflight.py` `7 pass, 0 fail` — exact 20-file mirror of `sr-68/a12-prod@c14f12f5a` with `--log_every 20 --max_steps 200`) ready to submit immediately (`0 s` GPU idle gap) as soon as `Job 13` (`a12_w32_smoke.tar.gz`) completes with `ok=True`.
   2. Post honest `Job 12` diagnostic (`Part A v4.2` `327.53 ms` `8.23x` win + `Part C Wave-3` `do_not_specialize` regression caught & reverted to `Wave-2`) + canonical `Wave-3.2` `sr-68/a12-prod` commit hash to `#e365436`, and prototype `Wave-4` (`pack_gqa=True` on 3D `seqused` FA3 where `Job 12` showed `-2.47 ms` at `300M` and `-2.13 ms` at `1.2B`).
