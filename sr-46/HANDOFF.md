@@ -1,7 +1,7 @@
 # sr-46 Kernel Area A3 (`the full-32K attention layers`, Part B) Handoff
 
-## 1. Active GPU Submission — `sr46_a3_inplace_partb_smoke` (`#f008a21`, branch `sr-46/a3-inplace-partb`)
-- **Rule 9 Queue Hot-Swap (`Job 2` -> `sr46_a3_inplace_partb_smoke.tar.gz`, preserving queue age)**:
+## 1. Active GPU Submission — `Job 3` (`sr46_a3_inplace_partb_smoke`, `#f008a21`, branch `sr-46/a3-inplace-partb`)
+- **Queued GPU Job**: **`Job 3`** (`/.pumpkin/bin/sandboxctl status 3`, preserving queue age from Rule 9 swap of `Job 2`).
   - **Tarball**: `/workspace/sr46_a3_inplace_partb_smoke.tar.gz` (`sha256=cb317cdb833a586707df0be00c6126f74ad5df9ed46fbec3a688c0ac188ee564`, `budget.json`: `{"test_time_adaptation": false, "smoke": true}`).
   - **Builds-on**: `sr-69/a3-far-inplace@73f6591c2` (`G1` `hd=64` + `G1h128` `sr53_attn_gl128`/`sr72_attn_gl2h` for `1.2B` + `@sr-69` `FAR_INPLACE` unpacked FA3 `seqused` + host `max_seqlen`).
   - **Hypothesis (Part B `sr46_a3_inplace_fusions.py`, `0 B` spills on `sm_90a` across `HD=64` & `HD=128`)**:
@@ -13,10 +13,12 @@
   - **Expected result**: Smoke `ok=true` + 8-rank `A3BENCH` JSON across all 4 ladder shapes (`130m, 300m, 520m, 1_2b`) x `{single, multi}` (`fp32_unit` `ok=True`, `bwd_empty_bitwise` `True`, `nan=False`, op speedups vs `packed` and `sr-69 inplace` on both full-32K and sliding-1024 layers).
 
 ## 2. Pre-Packed Next Tarballs Ready on Disk (Rule 4)
-1. **Primary next GPU run (`520M` 400-step parity + 3-way A/B timing)**:
-   - `/workspace/sr46_a3_inplace_partb_time520.tar.gz` (`sha256=d26815348aa056ca0356d2e155d829a4344b4d47682c9500cb111e6e05ef0ef0`, `budget.json`: `{"test_time_adaptation": false}`).
-   - `24L, hidden=1024, inter=3328, 16/4, hd=64, batch=32, micro=1, log_every=25`, `A3_MAX_STEPS=400`, `A3_AB_FROM=200`, `A3_AB_MODE="3way"` (steps `1..200`: `seed 0` parity of `Part A + Part B`; steps `201..300`: paired A/B `Part A+B` vs `packed`; steps `301..400`: paired A/B `Part A+B` vs `sr-69 Part A only`), plus judge `inference_mode` scoring.
-2. **Backup / companion `130M` 400-step parity + 3-way A/B timing**:
-   - `/workspace/sr46_a3_inplace_partb_time130.tar.gz` (`sha256=7be440a97e91dfd9cad6fc19b12e69e2cf2b84ad905cacfeb598bf990fdc3158`, `budget.json`: `{"test_time_adaptation": false}`).
-3. **Next CPU/integration work while smoke/timing runs**:
-   - Stage `1.2B` (`a3_inplace_partb_time1b2`) and `300M` (`a3_inplace_partb_time300`) 400-step timing tarballs, and prepare clean 3-way `Part A + Part B + Part C` composition with `@sr-69` and `@sr-20` in `#f008a21`.
+1. **Primary next GPU run — All-4-Shape (`130m, 300m, 520m, 1_2b`) x 3-Arm (`g1_base, part_a, part_ab`) 200-Step `seed=0` Parity + Steady-State Timing (`sr46_a3_partb_all4_200`)**:
+   - **Tarball**: `/workspace/sr46_a3_partb_all4_200.tar.gz` (`sha256=661a0b391bfde2718f2a4149576e02303a3cd7babff17792cebc842098f6cafe`, `120K`, `budget.json`: `{"test_time_adaptation": false}`).
+   - **Source**: `sr-46/a3_partb_all4_200` on `sr-46/a3-inplace-partb`.
+   - Runs 200-step `seed=0` DDP trials across all 4 ladder geometries (`130m`, `300m`, `520m`, `1_2b` with `qk_l2_clip = 2 * sqrt(head_dim)` and `act_ckpt=1` at `1_2b`) comparing `g1_base` (`FAR_INPLACE=False, A3_PARTB_FUSED=False`), `part_a` (`FAR_INPLACE=True, A3_PARTB_FUSED=False`), and `part_ab` (`FAR_INPLACE=True, A3_PARTB_FUSED=True`) on the exact same 8xH100 node + Inductor binaries (~65 min total), followed by 200 clocked `130m` steps + checkpoint export + live 8-GPU judge `inference_mode` scoring. Verified end-to-end on 2-rank DDP (`ALL_12_PARITY200_DDP_RECORDS_OK`) and `preflight.py`.
+2. **Backup single-shape 400-step parity + 3-way A/B timing tarballs**:
+   - `/workspace/sr46_a3_inplace_partb_time520.tar.gz` (`sha256=d26815348aa056ca0356d2e155d829a4344b4d47682c9500cb111e6e05ef0ef0`)
+   - `/workspace/sr46_a3_inplace_partb_time130.tar.gz` (`sha256=7be440a97e91dfd9cad6fc19b12e69e2cf2b84ad905cacfeb598bf990fdc3158`)
+3. **Next CPU/integration work while `Job 3` / 200-step suite runs**:
+   - Prepare clean 3-way `Part A + Part B + Part C` (`_FULL_PRE` + `FAR_INPLACE` + `sr46_a3_inplace_fusions`) composition with `@sr-69` and `@sr-20` in `#f008a21`.
