@@ -110,7 +110,6 @@ def install_host_stripped_sac_full(model_mod, *, compile_helpers: bool) -> dict:
         "fire_cb": getattr(sr43_sac_ckpt, "_fire_a9_pre_mlp_cb", None),
         "sac_mm_fn": getattr(sr43_sac_ckpt, "sac_mm_linear_swiglu", None),
     }
-    sr43_sac_ckpt._bump_dynamo_limits()
     if compile_helpers and torch.cuda.is_available():
         sr43_sac_ckpt.compile_sac_helpers()
 
@@ -1295,6 +1294,7 @@ def run_1p2b_gda2_sac_abba_and_sweep(
             b0_i = batches_61[0][0].to(device, non_blocking=True)
             b0_c = batches_61[0][1].to(device, non_blocking=True)
             _run_1p2b_step(opt_tmp, mtp_o_tmp, b0_i, b0_c, step_1idx=1, zero_lr=True)
+            _run_1p2b_step(opt_tmp, mtp_o_tmp, b0_i, b0_c, step_1idx=LIVE_W7880_SWITCH_STEP, zero_lr=True)
             del b0_i, b0_c
             opt_tmp.close()
             del opt_tmp, mtp_o_tmp
