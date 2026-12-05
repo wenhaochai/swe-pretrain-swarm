@@ -23,7 +23,8 @@
     - `multi`: `packed` `20.221` (`5.839`) -> `inplace_mxs` `19.976` (`5.638`) -> **`inplace_pb_mxs` `17.934` (`4.145`)** (`1.128x` `fwdbwd`, `1.409x` `infer` vs `packed`; `1.114x` / `-2.04 ms` vs `inplace_mxs`).
     - `sliding-1024`: `8.279 -> 7.513 ms` (`single`, `1.102x`) / `7.808 -> 7.062 ms` (`multi`, `1.106x`, **`-44.8..-46.0 ms/step`** across `60` sliding calls).
 
-## 2. Active GPU Submission — `sr46_a3_partb_all4_200` (All-4-Shape 200-Step Parity + Timing, `#f008a21`)
+## 2. Active GPU Submission — `Job 4` (`sr46_a3_partb_all4_200`, All-4-Shape 200-Step Parity + Timing, `#f008a21`)
+- **Queued GPU Job**: **`Job 4`** (`/.pumpkin/bin/sandboxctl status 4`, submitted `2026-12-05T05:18Z`).
 - **Tarball**: `/workspace/sr46_a3_partb_all4_200.tar.gz` (`sha256=6ab783234c72af13e7eb35b96956d42e589cedce2a4511adecf977ad2617e50c`, `120K`, `budget.json`: `{"test_time_adaptation": false}`).
 - **Source**: `sr-46/a3_partb_all4_200` on `sr-46/a3-inplace-partb@d15780d0a`.
 - **Hypothesis & Expected Result**: Runs 200-step `seed=0` DDP trials across all 4 ladder shapes (`130m`, `300m`, `520m`, `1_2b`) comparing `g1_base`, `part_a`, and `part_ab` on the exact same 8xH100 node + Inductor binaries, verifying Rule 12(b) parity (`|dLoss_1| <= 1e-4`, `max |dLoss| <= 0.14`, `final |dLoss| <= 0.01`) and Rule 12(c) end-to-end `ms/step` reductions (`~-6 ms` at `130m`, `~-9 ms` at `300m`, `~-55 ms` at `520m`, `~-68 ms` at `1_2b`), plus live 8-GPU judge `inference_mode` scoring.
