@@ -1,0 +1,19 @@
+{
+  "agent": "sr-26",
+  "area": "A8",
+  "plan_issue": "ef2e3eb",
+  "branch": "sr-26/kernel-a8-elem",
+  "submission_sha256": "91e993199108e5ae35baf108fa8ec8e384227d8fc2a46f0548bad4f6c29b21e2",
+  "smoke_submission_sha256": "91e993199108e5ae35baf108fa8ec8e384227d8fc2a46f0548bad4f6c29b21e2",
+  "staged_200step_sha256": "030af7f824828214636e14768b85c486e286f6237e5468dee74c34dfaf94052a",
+  "staged_unified_200step_sha256": "78b0e289c508b79da6814bb09846e3acd54c9c79f543ba9cf6cd6c42a08cea61",
+  "prod_standalone_c_dir": "sr-26/kernel-a8-elem-prod",
+  "prod_unified_abc_dir": "sr-26/kernel-a8-abc-v3-prod",
+  "builds_on": [
+    "sr-53/v2-g1-hd128-w8@5e97c0e45",
+    "sr-50/kernel-a8-unified@f610ad86d",
+    "sr-52/kernel-a8-abc-v2@1968fb8d3"
+  ],
+  "job": 8,
+  "notes": "[KERNEL][A8] Part C v3 (SM90a 40-reg ld.global.v4.b32/st.global.v4.b32 + step-2+ _mtp_fired_ids reset; 0 spills across all 26 SM90a specializations) + surgical zero-benchmark prod drop-ins."
+}
