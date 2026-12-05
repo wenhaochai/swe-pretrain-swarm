@@ -666,12 +666,51 @@ def test_dynamic_sconv_suite(sc_mod, device: torch.device, quick: bool = False):
             import inspect
             src_sel = inspect.getsource(sc_mod.select_impl)
             assert "len(item) >= 3" in src_sel, "select_impl must support 4-tuple (N, KV, hd, D) shapes via len(item) >= 3"
+            assert "dka_chk" in src_sel and "F.linear(dka_chk.float()" in src_sel, (
+                "select_impl must compute dki_f32 from dka_chk (ka_chk = F.linear(ki, wk_all_b)), not standalone pk_dk"
+            )
+            for shape_name, cfg in shapes.items():
+                D, KV, hd = cfg["D"], cfg["KV"], cfg["hd"]
+                C = KV * hd
+                N_g = 256
+                s1_g, s2_g, s3_g = make_doc_masks(N_g, avg_doc=13.0, gen=gen, device=device)
+                ki_g = torch.randn(N_g, D, generator=gen).to(device=device, dtype=torch.bfloat16)
+                vi_g = torch.randn(N_g, D, generator=gen).to(device=device, dtype=torch.bfloat16)
+                wk_b = (torch.randn(C, D, generator=gen) * (D ** -0.5)).to(device=device, dtype=torch.bfloat16)
+                wv_b = (torch.randn(C, D, generator=gen) * (D ** -0.5)).to(device=device, dtype=torch.bfloat16)
+                kwp_b = (torch.randn(4 * KV, D, generator=gen) * (D ** -0.5)).to(device=device, dtype=torch.bfloat16)
+                vwp_b = (torch.randn(4 * KV, D, generator=gen) * (D ** -0.5)).to(device=device, dtype=torch.bfloat16)
+                sw_g = (torch.randn(4, 1, C, generator=gen) * 0.25).to(device=device, dtype=torch.float32)
+                vsw_g = (torch.randn(4, 1, C, generator=gen) * 0.25).to(device=device, dtype=torch.float32)
+                gy_g = torch.randn(N_g, C, generator=gen).to(device=device, dtype=torch.bfloat16)
+                vgy_g = torch.randn(N_g, C, generator=gen).to(device=device, dtype=torch.bfloat16)
+                sc_mod.FWD_IMPL[("packed", N_g, KV, hd)] = "1"
+                ki_p = ki_g.detach().clone().requires_grad_(True)
+                vi_p = vi_g.detach().clone().requires_grad_(True)
+                ky_p, vy_p = sc_mod.dynamic_sconv_kv_proj(
+                    ki_p, wk_b.float(), sw_g, kwp_b.float(), vi_p, wv_b.float(), vsw_g, vwp_b.float(), s1_g, s2_g, s3_g, KV
+                )
+                (ky_p * gy_g + vy_p * vgy_g).sum().backward()
+                sc_mod.FWD_IMPL.pop(("packed", N_g, KV, hd), None)
+                wk_all_b = torch.cat((wk_b, kwp_b), dim=0)
+                wv_all_b = torch.cat((wv_b, vwp_b), dim=0)
+                ka_chk = F.linear(ki_g, wk_all_b).detach().requires_grad_(True)
+                va_chk = F.linear(vi_g, wv_all_b).detach().requires_grad_(True)
+                ky_chk, vy_chk = sc_mod.dyn_sconv_kv_packed_fwd(ka_chk, sw_g, va_chk, vsw_g, s1_g, s2_g, s3_g, KV)
+                (ky_chk * gy_g + vy_chk * vgy_g).sum().backward()
+                dki_f32 = F.linear(ka_chk.grad.float(), wk_all_b.float().t())
+                dvi_f32 = F.linear(va_chk.grad.float(), wv_all_b.float().t())
+                pk_rel_f32 = max(
+                    ((ki_p.grad.float() - dki_f32).norm() / dki_f32.norm().clamp(min=1e-12)).item(),
+                    ((vi_p.grad.float() - dvi_f32).norm() / dvi_f32.norm().clamp(min=1e-12)).item(),
+                )
+                assert pk_rel_f32 < 2.5e-3, f"pk_rel_f32={pk_rel_f32:.3e} >= 2.5e-3 ({shape_name})"
             sc_mod.FWD_IMPL[("packed", 65536, 2, 64)] = "0"
             assert sc_mod.use_packed_kv_proj(65536, 2, 64) is False
             sc_mod.FWD_IMPL[("packed", 65536, 2, 64)] = "1"
             assert sc_mod.use_packed_kv_proj(65536, 2, 64) is True
             sc_mod.FWD_IMPL.pop(("packed", 65536, 2, 64), None)
-            print("  PASS select_impl 4-tuple shape guard & stateless FWD_IMPL packed auto-gating")
+            print("  PASS select_impl 4-tuple shape guard, dka_chk pk_rel_f32 < 2.5e-3 gate, & stateless FWD_IMPL packed auto-gating")
 
 
 def audit_sm90_ptx(ss_mod, sc_mod, kv_mod=None):

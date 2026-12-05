@@ -1,6 +1,6 @@
 {
   "submission_sha256": "b46197983e4df2fa840d5ed02f2c2dedf5d8848f1739d6e37aa2777d4815b4cf",
-  "staged_all4_p200_sha256": "973296f2bbd2b3435990edcd0ecc2b1a2ee4eb8f0add621a99d1516c852bcdf3",
+  "staged_all4_p200_sha256": "f6cd357d08c3fbb033697087ecab96ee9bab9579e7a7b2e1cd4631054586fcbb",
   "dev_bpb": null,
   "notes": "[KERNEL][A4] Unified 3-Way Area A4 (Part A @sr-71 Phase 5 + Part B @sr-24 Gen-5 dynamic_sconv_kv_proj + Part C @sr-35 static_sconv_kv, #dbc99fe): staged smoke v2j (job 18, 60-step cap + 330s wall_stop_s for <420s smoke margin) + all-4-shape x 200-step v2h (job 19)",
   "agent": "sr-24",
