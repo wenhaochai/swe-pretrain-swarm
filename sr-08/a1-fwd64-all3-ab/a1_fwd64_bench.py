@@ -1,4 +1,4 @@
-"""sr-08 [KERNEL][A1] Part C (v5): Isolated pre-PG subprocess FP32 unit tests + 8-GPU parallel H100 op benchmark."""
+"""sr-08 [KERNEL][A1] Part C (v6): Isolated pre-PG subprocess FP32 unit tests + 8-GPU parallel H100 op benchmark."""
 import argparse
 import atexit
 import json
