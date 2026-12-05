@@ -1020,8 +1020,6 @@ def main():
                     mtp_flat_buf.zero_()
                     for fv, p in zip(mtp_flat_views, mtp_params):
                         p.grad = fv
-                    if getattr(opt, "_a8_overlap", None) is not None:
-                        opt._a8_overlap.bind_mtp_module(mtp_params, mtp_flat_views, mtp_flat_buf)
                     opt.reset_from_model()
                     opt.zero_grads()
 
@@ -1101,8 +1099,6 @@ def main():
                 mtp_flat_buf.zero_()
                 for fv, p in zip(mtp_flat_views, mtp_params):
                     p.grad = fv
-                if getattr(opt, "_a8_overlap", None) is not None:
-                    opt._a8_overlap.bind_mtp_module(mtp_params, mtp_flat_views, mtp_flat_buf)
             del init_sd_ab, init_mtp_ab
             gc.collect()
             torch.cuda.empty_cache()
