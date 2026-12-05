@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "fc87e1f5373fa575b8b7733e3049ceb4a2ee81a99d6153276b8d4567bd8caaa6",
+  "dev_bpb": 0.909608,
+  "notes": "Job 6 (nanotb/754): Unified Area A3 Part A+B+C all-4-shape 200-step timing & ABBA parity suite + 8-GPU dev scoring (score_seconds=35.58s, causal_check=True, stateless_check=True; 130M 201.90->193.35 ms, 300M 340.04->328.27 ms, 520M 1851.03->1782.94 ms, 1.2B 3655.62->3577.28/3579.79 ms)"
+}

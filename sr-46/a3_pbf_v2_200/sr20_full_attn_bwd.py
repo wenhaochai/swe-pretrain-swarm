@@ -30,6 +30,7 @@ ENABLE_FULL_QSR_FUSE = os.environ.get("SR20_A3_QSR", "0") != "0"
 ENABLE_DUAL_BWD = os.environ.get("SR20_A3_DUAL_BWD", "1") != "0"
 ENABLE_DUAL_FWD = os.environ.get("SR20_A3_DUAL_FWD", "1") != "0"
 ENABLE_SINGLE_SLICE = os.environ.get("SR20_A3_SINGLE_SLICE", "1") != "0"
+STATIC_HOPPER_PLAN = os.environ.get("SR20_A3_STATIC_PLAN", "0") != "0"
 _FORCE_EXEC_FOR_TEST = False
 
 _FAR_STREAMS: dict[int, torch.cuda.Stream] = {}
@@ -423,7 +424,10 @@ def _pick_inplace_bwd_plan(
     n_bkt = _tok_bucket(n_tok)
     mx_bucket = 0 if single_slice else (2 if mx >= 16384 else (1 if mx >= 4096 else 0))
     use_v2 = bool(getattr(_PBF, "USE_V2", False)) if part_b else False
-    key = ("inplace_bwd", n_bkt, h, kv, hd, int(win_left), bool(single_slice), mx_bucket, bool(part_b), bool(empty_alloc), use_v2)
+    key = (
+        "inplace_bwd", n_bkt, h, kv, hd, int(win_left), bool(single_slice),
+        mx_bucket, bool(part_b), bool(empty_alloc), use_v2, bool(STATIC_HOPPER_PLAN),
+    )
     cached = _BWD_PLAN_CACHE.get(key)
     if cached is not None:
         return cached
@@ -434,6 +438,11 @@ def _pick_inplace_bwd_plan(
         return plan
 
     if n_tok <= 4096 or (not single_slice and mx < 2048):
+        plan = (False, 0, "varlen_b1")
+        _BWD_PLAN_CACHE[key] = plan
+        return plan
+
+    if STATIC_HOPPER_PLAN or (not single_slice and not ENABLE_DUAL_BWD):
         plan = (False, 0, "varlen_b1")
         _BWD_PLAN_CACHE[key] = plan
         return plan
@@ -721,7 +730,10 @@ def _pick_inplace_fwd_plan(
     n_bkt = _tok_bucket(n_tok)
     mx_bucket = 0 if single_slice else (2 if mx >= 16384 else (1 if mx >= 4096 else 0))
     use_v2 = bool(getattr(_PBF, "USE_V2", False)) if part_b else False
-    key = ("inplace_fwd", n_bkt, h, kv, hd, int(win_left), bool(single_slice), pack_gqa, mx_bucket, bool(part_b), use_v2)
+    key = (
+        "inplace_fwd", n_bkt, h, kv, hd, int(win_left), bool(single_slice),
+        pack_gqa, mx_bucket, bool(part_b), use_v2, bool(STATIC_HOPPER_PLAN),
+    )
     cached = _FWD_PLAN_CACHE.get(key)
     if cached is not None:
         return cached
@@ -732,6 +744,16 @@ def _pick_inplace_fwd_plan(
         return plan
 
     if n_tok <= 4096 or (not single_slice and mx < 2048):
+        plan = (False, 0, "varlen_b1")
+        _FWD_PLAN_CACHE[key] = plan
+        return plan
+
+    if STATIC_HOPPER_PLAN:
+        plan = (False, 0, "b1_4d" if (single_slice and hd <= 64) else "varlen_b1")
+        _FWD_PLAN_CACHE[key] = plan
+        return plan
+
+    if not single_slice and not ENABLE_DUAL_FWD:
         plan = (False, 0, "varlen_b1")
         _FWD_PLAN_CACHE[key] = plan
         return plan
