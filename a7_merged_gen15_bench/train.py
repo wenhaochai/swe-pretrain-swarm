@@ -979,6 +979,96 @@ def main():
         import test_a7_part3_fp32 as T_A7P3
         import test_a7_merged_e2e as T_A7E2E
 
+        def _bench_part2_gen4_vs_stock() -> dict:
+            surf_specials_b = (
+                *ctok.special_tokens.values(),
+                *getattr(ctok, "system_bodies", {}).values(),
+                ctok.bos_id,
+                ctok.eos_id,
+            )
+            sr_b = LEX.surface_rows(ctok.pb, canon_lut, specials=surf_specials_b).to(device=device, dtype=torch.long)
+            v_b = int(sr_b.shape[0])
+            w0_np, _ = stream.window(0)
+            w1_np, _ = stream.window(min(1, max(0, stream.n - 1)))
+            ids_64k = torch.cat([
+                torch.from_numpy(np.asarray(w0_np, dtype=np.int64)),
+                torch.from_numpy(np.asarray(w1_np, dtype=np.int64)),
+            ], dim=0).to(device=device, dtype=torch.long)
+            if ids_64k.numel() < 65536:
+                ids_64k = ids_64k.repeat((65536 + max(1, ids_64k.numel()) - 1) // max(1, ids_64k.numel()))[:65536].contiguous()
+            ids_32k_m = [
+                ids_64k[:32768].contiguous(),
+                ids_64k[32768:65536].contiguous(),
+                torch.roll(ids_64k[:32768], shifts=137).contiguous(),
+                torch.roll(ids_64k[32768:65536], shifts=509).contiguous(),
+            ]
+
+            def _ev_med_ms(fn_op, warm=15, iters=50):
+                for _ in range(warm):
+                    fn_op()
+                torch.cuda.synchronize(device)
+                st_ev = [torch.cuda.Event(enable_timing=True) for _ in range(iters)]
+                en_ev = [torch.cuda.Event(enable_timing=True) for _ in range(iters)]
+                for i_ev in range(iters):
+                    st_ev[i_ev].record()
+                    fn_op()
+                    en_ev[i_ev].record()
+                torch.cuda.synchronize(device)
+                ts = sorted(s.elapsed_time(e) for s, e in zip(st_ev, en_ev))
+                return round(float(ts[len(ts) // 2]), 4)
+
+            p2_out = {}
+            for s_lbl, d_b, nm_b, ntok_b, k_b in (
+                ("130M", 512, 1, 65536, 3072),
+                ("300M", 768, 1, 65536, 3072),
+                ("520M", 1024, 4, 32768, 768),
+                ("1.2B", 2048, 4, 32768, 768),
+            ):
+                w_emb = (torch.randn((v_b, d_b), device=device, dtype=torch.float32) * 0.04).requires_grad_(True)
+                STOCK_LEX.zero_non_owner_(w_emb.data, sr_b)
+                dy_l = [torch.randn((ntok_b, d_b), device=device, dtype=torch.bfloat16) * 0.02 for _ in range(nm_b)]
+                gw_ref = torch.randn((v_b, d_b), device=device, dtype=torch.float32) * 0.01
+                gw_buf = torch.empty_like(gw_ref)
+                ids_l = [ids_64k] if nm_b == 1 else ids_32k_m
+                tok_step_m = ids_64k[: nm_b * 3 * k_b].contiguous()
+
+                def _stock_step():
+                    w_emb.grad = torch.zeros_like(w_emb)
+                    for mi_b in range(nm_b):
+                        y_s = STOCK_LEX.embed(ids_l[mi_b], w_emb, sr_b)
+                        y_s.backward(dy_l[mi_b])
+                    gw_buf.copy_(gw_ref)
+                    STOCK_LEX.scatter_surface_grad_(gw_buf, sr_b)
+                    emb_d = STOCK_LEX.compose_vocab(w_emb.detach(), sr_b)
+                    _ = emb_d.index_select(0, tok_step_m)
+
+                def _gen4_step():
+                    w_emb.grad = torch.zeros_like(w_emb)
+                    LEX.begin_step_embed_grad(w_emb, sr_b)
+                    for mi_b in range(nm_b):
+                        y_f = LEX.embed(ids_l[mi_b], w_emb, sr_b)
+                        y_f.backward(dy_l[mi_b])
+                    LEX.finish_step_embed_grad()
+                    gw_buf.copy_(gw_ref)
+                    LEX.scatter_surface_grad_(gw_buf, sr_b)
+                    _ = LEX.embed(tok_step_m, w_emb.detach(), sr_b)
+
+                ms_s = _ev_med_ms(_stock_step)
+                ms_g4 = _ev_med_ms(_gen4_step)
+                ms_scat_s = _ev_med_ms(lambda: (gw_buf.copy_(gw_ref), STOCK_LEX.scatter_surface_grad_(gw_buf, sr_b)))
+                ms_scat_g4 = _ev_med_ms(lambda: (gw_buf.copy_(gw_ref), LEX.scatter_surface_grad_(gw_buf, sr_b)))
+                p2_out[s_lbl] = {
+                    "step_stock_ms": ms_s,
+                    "step_gen4_ms": ms_g4,
+                    "step_saved_ms": round(ms_s - ms_g4, 4),
+                    "step_speedup_x": round(ms_s / max(1e-6, ms_g4), 3),
+                    "csr_scatter_stock_ms": ms_scat_s,
+                    "csr_scatter_gen4_ms": ms_scat_g4,
+                }
+                del w_emb, dy_l, gw_ref, gw_buf
+            print("A7_PART2_GEN4_MICRO", json.dumps(p2_out), flush=True)
+            return p2_out
+
         if int(args.a7_all4_bench) == 1 and device.type == "cuda" and T == 32768:
             def _run_merged_unit_and_micro():
                 with torch.random.fork_rng(devices=[device]):
@@ -986,8 +1076,9 @@ def main():
                     T_A7P1.test_part2_and_part3_interfaces(device)
                     T_A7P3.run_all_a7_part3_tests(device=device, verbose=True)
                     T_A7E2E.test_three_way_a7_e2e(device=device)
+                    p2_mb = _bench_part2_gen4_vs_stock() if A7_MICROBENCH else {}
                     mb = T_A7P3.bench_a7_part3_subsystems(device=device) if A7_MICROBENCH else {}
-                return {"ok": True, "p1_p2_p3_unit": True, "part3_microbench": mb}
+                return {"ok": True, "p1_p2_p3_unit": True, "part2_microbench": p2_mb, "part3_microbench": mb}
 
             meta_end = ALB.run_a7_all4_suite(
                 mode="a7_merged",
@@ -1064,8 +1155,9 @@ def main():
                         T_A7P1.test_part2_and_part3_interfaces(device)
                         u = T_A7P3.run_all_a7_part3_tests(device=device, verbose=True)
                         T_A7E2E.test_three_way_a7_e2e(device=device)
+                        p2_mb = _bench_part2_gen4_vs_stock()
                         mb = T_A7P3.bench_a7_part3_subsystems(device=device)
-                    return {"unit_ok": True, "nvrtc": u.get("nvrtc_sm90"), "micro": mb}
+                    return {"unit_ok": True, "nvrtc": u.get("nvrtc_sm90"), "part2_micro": p2_mb, "micro": mb}
 
                 smoke_unit_info = ALB.rank0_try_broadcast(
                     rank, world, _smoke_unit_and_micro, fallback={}, tag="merged_unit_and_micro"
