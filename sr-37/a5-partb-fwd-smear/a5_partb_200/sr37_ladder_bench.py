@@ -336,6 +336,8 @@ def run_rank0_unit_tests_ddp_safe(device: torch.device, rank: int, world: int) -
     if world > 1:
         dist.all_reduce(ok_t, op=dist.ReduceOp.MIN)
     if int(ok_t.item()) == 0:
+        if world > 1 and dist.is_initialized():
+            dist.destroy_process_group()
         raise RuntimeError("SR37 rank-0 SM90 unit test failed; aborting all ranks cleanly")
     return unit_report
 

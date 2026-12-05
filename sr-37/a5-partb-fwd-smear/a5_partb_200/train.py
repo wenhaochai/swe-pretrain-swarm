@@ -72,6 +72,20 @@ except Exception:
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
+
+
+def _is_smoke_lane() -> bool:
+    if os.environ.get("NANOTB_SMOKE") == "1":
+        return True
+    try:
+        bp = os.path.join(HERE, "budget.json")
+        if os.path.isfile(bp):
+            with open(bp, "r", encoding="utf-8") as bf:
+                return bool(json.load(bf).get("smoke", False))
+    except Exception:
+        pass
+    return False
+
 for _p in (os.environ.get("NANOTB_ROOT"), "/task", os.path.dirname(os.path.dirname(HERE))):
     if _p and os.path.isdir(os.path.join(_p, "nanotb")) and _p not in sys.path:
         sys.path.append(_p)
@@ -403,7 +417,7 @@ def main():
     loader = None
     logf = None
     _clean_exit = False
-    is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
+    is_smoke_lane = _is_smoke_lane()
     unit_report = None
     try:
         if device.type == "cuda":

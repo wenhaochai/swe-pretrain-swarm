@@ -20,7 +20,8 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from torch.utils.checkpoint import checkpoint as grad_ckpt
+from torch.utils.checkpoint import checkpoint as _torch_ckpt
+grad_ckpt = _torch_ckpt
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _THIS_DIR not in sys.path:
@@ -985,6 +986,7 @@ _MLP_POST_NORMED = _mlp_normed_and_sconv
 def compile_blocks(**kw):
     """Compile the fixed-shape dense projection/norm/short-conv/gate stages; Triton attention runs directly."""
     global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _MLP_POST_NORMED
+    torch._dynamo.config.cache_size_limit = max(64, int(torch._dynamo.config.cache_size_limit))
     _MLP_POST_NORMED = torch.compile(_mlp_normed_and_sconv, **kw)
     _SLIDE_PRE = torch.compile(_sliding_attn_pre, **kw)
     _FULL_PRE = torch.compile(_full_attn_pre, **kw)
@@ -1149,9 +1151,10 @@ class Block(nn.Module):
             mlp_blocks = normed_blocks
             residual = block_residual.float() + a_f32
 
+        mlp_dt = torch.bfloat16 if hidden_states.is_cuda else dtype
         if messages is None and fused:
             m_h = _IAR2.block_attn_res_rms_norm(
-                mlp_blocks, residual, self.mlp_res_query, self.post_attention_layernorm, self.eps, torch.bfloat16
+                mlp_blocks, residual, self.mlp_res_query, self.post_attention_layernorm, self.eps, mlp_dt
             )
             m_f32 = _MLP_POST_NORMED(
                 m_h, self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
@@ -1168,6 +1171,79 @@ class Block(nn.Module):
             self.post_mlp_scale,
         )
         return (residual + m_f32).to(dtype), normed_br
+
+    def _sr37_split_pre(self, hidden_states: torch.Tensor, normed_blocks: list, meta):
+        doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_sl, _far_or_fl = meta
+        dtype = hidden_states.dtype
+        if self.is_sliding:
+            q_in = k_in = v_in = _IAR2.block_attn_res_rms_norm(
+                normed_blocks, hidden_states, self.attn_res_query, self.input_layernorm, self.eps, dtype,
+            )
+            q, k, v, rel_states, sinks = _SLIDE_PRE(
+                q_in, k_in, v_in,
+                self.q_proj.weight, self.q_scale,
+                self.k_proj.weight, self.k_sconv,
+                self.v_proj.weight, self.v_sconv,
+                self.sink_proj.weight, self.rel_linear.weight, self.rel_scale,
+                same1, same2, same3,
+                self.H, self.KV, self.hd, self.d_rel, self.qk_clip, self.rel_clip, self.eps,
+            )
+        else:
+            q_in, k_in, v_in = _IAR2.block_attn_res_rms_norm_3way(
+                normed_blocks, hidden_states, self.attn_res_query,
+                self.q_input_layernorm, self.k_input_layernorm, self.v_input_layernorm, self.eps, dtype,
+            )
+            q, k, v, rel_states, sinks = _FULL_PRE(
+                q_in, k_in, v_in,
+                self.q_proj.weight, self.q_scale,
+                self.k_proj.weight, self.k_sconv_static, self.k_sconv_proj.weight,
+                self.v_proj.weight, self.v_sconv_static, self.v_sconv_proj.weight,
+                self.sink_proj.weight, self.rel_linear.weight, self.rel_scale,
+                log_scale, same1, same2, same3,
+                self.H, self.KV, self.hd, self.d_rel, self.qk_clip, self.rel_clip, self.eps,
+            )
+        return q, k, v, rel_states, sinks, q_in
+
+    def _sr37_split_post(
+        self,
+        attn_out: torch.Tensor,
+        q_in: torch.Tensor,
+        hidden_states: torch.Tensor,
+        normed_blocks: list,
+        meta,
+    ):
+        doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_sl, _far_or_fl = meta
+        dtype = hidden_states.dtype
+        mlp_dt = torch.bfloat16 if hidden_states.is_cuda else dtype
+        a_f32 = _ATTN_POST(
+            attn_out, q_in, self.o_gate_proj.weight, self.o_proj.weight,
+            self.post_attn_sconv, same1, same2, same3, self.post_attn_scale,
+        )
+        if self.is_block_boundary:
+            normed_br = _IAR2.unweighted_rms_norm_bf16(hidden_states, self.eps, dtype)
+            mlp_blocks = [*normed_blocks, normed_br]
+            residual = a_f32
+        else:
+            normed_br = None
+            mlp_blocks = normed_blocks
+            residual = hidden_states.float() + a_f32
+        m_h = _IAR2.block_attn_res_rms_norm(
+            mlp_blocks, residual, self.mlp_res_query, self.post_attention_layernorm, self.eps, mlp_dt,
+        )
+        m_f32 = _MLP_POST_NORMED(
+            m_h, self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
+            self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.post_mlp_scale,
+        )
+        return (residual + m_f32).to(dtype), normed_br
+
+    def forward_split_ckpt(self, hidden_states: torch.Tensor, normed_blocks: list, meta):
+        q, k, v, rel_states, sinks, q_in = _torch_ckpt(
+            self._sr37_split_pre, hidden_states, normed_blocks, meta, use_reentrant=False
+        )
+        attn_out = _attn_call(self, q, k, v, rel_states, sinks, meta)
+        return _torch_ckpt(
+            self._sr37_split_post, attn_out, q_in, hidden_states, normed_blocks, meta, use_reentrant=False
+        )
 
 
 class Inkling2Mini(nn.Module):
@@ -1337,9 +1413,19 @@ class Inkling2Mini(nn.Module):
         normed_blocks: list = []
 
         use_ckpt = torch.is_grad_enabled() and self.c.get("checkpoint_loop", True)
+        use_sr37_split = bool(
+            use_ckpt
+            and _SR37 is not None
+            and _SR37.ENABLED
+            and ACTIVE_KERNEL_SET != "v2_base"
+            and _fused_ar(hidden_states)
+            and (grad_ckpt is not _torch_ckpt)
+        )
         if n_passes == 1:
             for blk in self.layers:
-                if use_ckpt:
+                if use_sr37_split:
+                    new_h, nbr = blk.forward_split_ckpt(hidden_states, normed_blocks, meta)
+                elif use_ckpt:
                     new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, None, meta, use_reentrant=False)
                 else:
                     new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
@@ -1360,7 +1446,9 @@ class Inkling2Mini(nn.Module):
             num_pre_loop_blocks = len(pre_loop_blocks)
 
             for blk in self.layers[loop_start:loop_end]:
-                if use_ckpt:
+                if use_sr37_split:
+                    new_h, nbr = blk.forward_split_ckpt(hidden_states, normed_blocks, meta)
+                elif use_ckpt:
                     new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, None, meta, use_reentrant=False)
                 else:
                     new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
