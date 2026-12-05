@@ -17,5 +17,6 @@
   "notes": "[KERNEL][A9] Canonical v8 Unified 3-Way SM90 Stack: Part A v4 (sr-54@66ca1f0bdd bucket-balanced RS: -14.20 GiB NVLink & HBM at 1.2B, -5.38 GiB at 520M, 1.03x-1.09x Stock RS bytes + Stock-bijective 9-dict rank_state_dict & slot-indexed export_folded_eval_state_dict) + Part B v7.1 (sr-27: EDF Head-Last/Head-First, 384 MiB Largest-First on 130M/300M + Attention-First on 520M/1.2B, pre-_MLP_POST{,_NORMED,_RES,_RES_K} wait, split bucket0_l0 + bucket0_rest, A6+A10+G2 cross-area hooks, +0.00 GiB HBM, 0.0 ULP exact math) + Part C v2.1 (sr-36@9267f046c).",
   "passed_smoke_job_id": 10,
   "passed_bench_job_id": 11,
-  "prior_queued_job_id": 13
+  "withdrawn_smoke_v7b_job_id": 13,
+  "queued_smoke_v8_job_id": 14
 }

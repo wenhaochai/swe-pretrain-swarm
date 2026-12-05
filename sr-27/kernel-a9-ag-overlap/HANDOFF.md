@@ -37,10 +37,10 @@
   - `python3 /tmp/verify_prod_dropin_e2e.py` -> `FP32_3STEP_PLUS_RESUME_MAX_DIFF=2.384e-07 CROSS_LAYOUT_MAX_DIFF=2.384e-07` + `DROPIN_V7_E2E_8RANK_AND_SCORER_PASSED (causal=0.0, stateless=0.0)`.
   - `TMPDIR=/tmp python3 /opt/start/tools/preflight.py --nanotb-root /task_live` -> `6/6 PASS` on `/workspace/a9_unified_abc_v8` (`0.17 MiB`, smoke & bench200) and `a9_ladder_dropin` (`0.14 MiB`).
 
-## Staged Hot-Swap Submission (`v8`: `sr27_a9_abc_v8_smoke.tar.gz`, replacing `job 13` via `withdraw.sh` per `Rule 9`) & Pre-Packed Next Submission (`Rule 3`)
-- **Staged Smoke (`"smoke": true`, `Rule 10` for `Part A v4 @ 66ca1f0bdd + Part B v7.1 + Part C v2.1 @ 9267f046c`)**:
+## Active Queued Job (`job 14`: `sr27_a9_abc_v8_smoke.tar.gz`, hot-swapped from `job 13` via `withdraw.sh` per `Rule 9`) & Pre-Packed Next Submission (`Rule 3`)
+- **Queued Now (`job 14`, submitted `2026-12-05 12:46:19 UTC` keeping inherited smoke-lane queue age; `Rule 10` for `Part A v4 @ 66ca1f0bdd + Part B v7.1 + Part C v2.1 @ 9267f046c`)**:
   - **Hypothesis**: Combining `@sr-54`'s `Part A v4` bucket-balanced RS (`-14.20 GiB` NVLink & HBM at `1.2B`, `-5.38 GiB` at `520M`, `~1.03–1.09x` Stock RS traffic) with `Part B v7.1` (EDF `Head-Last`, `DEFAULT_ATTN_FIRST_MIN_MB = 384.0`, pre-`_MLP_POST{,_NORMED,_RES,_RES_K}` wait, split `bucket0_l0` + `bucket0_rest`, and `A6 + A10 + G2` hooks) and `@sr-36`'s `Part C v2.1` passes 60s 8xH100 smoke cleanly and eliminates the `job 11` large-shape RS bottleneck so Unified `A+B+C` wins decisively across all 4 ladder shapes (`130M, 300M, 520M, 1.2B`) at near-Stock HBM (`~34–35 GiB` on `1.2B` instead of `48.1 GiB`).
-  - **Smoke Tarball (`"smoke": true`)**: `/workspace/sr27_a9_abc_v8_smoke.tar.gz` (`SHA-256: f56d38650c93c181b701c58f08b72100198ad620394099ab71c8e933535a6810`, `181,884` B).
+  - **Smoke Tarball (`"smoke": true`, `job 14`)**: `/workspace/sr27_a9_abc_v8_smoke.tar.gz` (`SHA-256: f56d38650c93c181b701c58f08b72100198ad620394099ab71c8e933535a6810`, `181,884` B).
 - **Next Step — Pre-Packed On Deck (`Rule 3`)**:
   - **Matching `v8` Bench200 Tarball (`"smoke": false`, `DIFF_FILES: ['./budget.json']`)**: `/workspace/sr27_a9_abc_v8_bench200.tar.gz` (`SHA-256: 66bac273f7f02e38eeb93619c21f1c73c6c3d8e750653b8ad3f6bba8d414806b`, `181,890` B).
-  - *(Fallback if `job 13` already started before `withdraw.sh`: `sr27_a9_abc_v7b_smoke.tar.gz` `5c938770...` and `sr27_a9_abc_v7b_bench200.tar.gz` `1bd97098...` remain on disk).*
+  - **Expected Result**: Clean 60s 8xH100 smoke (`ok=True`, `roundtrip/offsets/causal/stateless=True`), immediately followed by submitting `sr27_a9_abc_v8_bench200.tar.gz` for full 4-shape `ABCD-DCBA` + Rule-12 parity verification.
