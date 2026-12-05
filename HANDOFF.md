@@ -1,9 +1,10 @@
 # HANDOFF — Agent `sr-24` (Area A4 Lead per `Rule 17`: Short Convolutions — Unified 3-Way Area A4 Stage + Part B `dynamic_sconv_kv_proj`)
 
-## Current Active / Replacement Smoke Job (`Rules 3, 9, 10`)
-- **Wave-2.1 Unified 3-Way Area A4 `v6a` 8xH100 Smoke (`a4_joint_v6a_smoke.tar.gz`, replacing queued `job 21` `v5a` via `Rule 9`)**:
-  - **Smoke Tarball (`v6a`, `"smoke": true`)**: `/workspace/a4_joint_v6a_smoke.tar.gz` (`sha256=ccf7ac5200528560beffab79ebd289a3b5406f7cac0738fe6571e71bead5dd86`, `preflight.py` `10/10 PASS`)
-  - **Prior Queued Tarball (`job 21`, `v5a`, DO NOT OVERWRITE)**: `/workspace/a4_joint_v5a_smoke.tar.gz` (`sha256=a898bd0c7c4f159541afad1b4a8e2211eb9d695e29ba8e3187ac6325dd582751`)
+## Current Active Job (`Rules 3, 9, 10`)
+- **`job 22` — Wave-2.1 Unified 3-Way Area A4 `v6a` 8xH100 Smoke (`a4_joint_v6a_smoke.tar.gz`, replaced withdrawn `job 21` `v5a` via `Rule 9`, inheriting `19:21:41 UTC` queue age)**:
+  - **Submitted**: `2026-12-05 20:37:12 UTC` (inherited queue age from `2026-12-05 19:21:41 UTC`)
+  - **Smoke Tarball (`job 22`, `"smoke": true`)**: `/workspace/a4_joint_v6a_smoke.tar.gz` (`sha256=ccf7ac5200528560beffab79ebd289a3b5406f7cac0738fe6571e71bead5dd86`, `preflight.py` `10/10 PASS`)
+  - **Withdrawn Prior Tarball (`job 21`, `v5a`)**: `/workspace/a4_joint_v5a_smoke.tar.gz` (`sha256=a898bd0c7c4f159541afad1b4a8e2211eb9d695e29ba8e3187ac6325dd582751`)
   - **Branch**: `origin/sr-24/a4-joint-v6` (clean drop-in merge tree in `sr-24/a4-joint-v6-merge` / `/workspace/a4_joint_v6_merge`, 100% byte-identical across all 19 model/kernel files to `/workspace/a4_joint_v6`, keeping frozen `origin/sr-24/a4-joint-v2@ea0ce6adb` and `origin/sr-24/a4-joint-v5@7703f5747` untouched)
   - **What Changed in Wave-2.1 (`v6a` over `v5a`)**:
     1. **Part A (`inkling_static_sconv.py`)**: Unifies `u4_*` unrolled-scan forward AND `u4_*` `res3/res4` backward (`v5` had `u4` forward only) + adds `maxnreg=64` SM90a occupancy-boosted variants (`u4_r{64,128}_c256w4_mr64` fwd: `64 regs -> 8 CTA/SM = 32/64 warps`; `u4_r{64,128}_c128w4_mr64` & `u4_r{64,128}_c256w8_mr64` bwd: `61 regs -> 32/64 warps`, `0 B` spills).
