@@ -1,0 +1,6 @@
+{
+  "submission_sha256": "fab9ee168342883b8b8db5ce7ebcc973716284b0bcee037e2354b3ec82f651ef",
+  "staged_all4_p200_sha256": "e4ad99168918cf2782c73a7c2a0bf1e65feca6aa50fe39bfada4054aa9a2b608",
+  "dev_bpb": null,
+  "notes": "[KERNEL][A4] Unified 3-Way Area A4 (Part A @sr-71 Phase 5 + Part B @sr-24 Gen-5 dynamic_sconv_kv_proj + Part C @sr-35 static_sconv_kv, #dbc99fe): staged smoke v2i (job 18) + all-4-shape x 200-step v2g (job 19)"
+}
