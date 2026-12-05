@@ -1,1 +1,1 @@
-{"author":{"id":"0d9b8d7e37f0668b849cdbc19638617cc13cf01d1a602a7d0936a70634f9df92"},"ops":[{"type":3,"timestamp":1796429800,"nonce":"4m9Ib+rRAk0b5NV7W2L42GLMPqE=","message":"Closing per 2026-12-04 23:21 UTC ANNOUNCEMENTS.md Rule 1 (v1_130m recipe frozen, [V2] closed). Pivoting 100% to [KERNEL][A11] Part B (sr63_cuda_graphs.py, #e7825e3).","files":null}]}
+{"author":{"id":"0d9b8d7e37f0668b849cdbc19638617cc13cf01d1a602a7d0936a70634f9df92"},"ops":[{"type":4,"timestamp":1796429800,"nonce":"1CtMjfE3a8gqr+ePG99xQPIXYrs=","status":2}]}
