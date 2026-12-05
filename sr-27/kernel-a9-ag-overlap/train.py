@@ -218,6 +218,18 @@ class InklingLoader:
 
     def stop(self):
         self._stop.set()
+        while True:
+            try:
+                self.q.get_nowait()
+            except queue.Empty:
+                break
+        if self._thr.is_alive():
+            self._thr.join(timeout=1.0)
+        while True:
+            try:
+                self.q.get_nowait()
+            except queue.Empty:
+                break
 
 
 class _MTPHorizonHead(torch.nn.Module):
@@ -765,8 +777,6 @@ def main():
             torch._dynamo.config.cache_size_limit = 256
             if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
                 torch._dynamo.config.accumulated_cache_size_limit = 512
-            init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-            init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
             warm_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
             b_ids, b_cats = warm_loader.next(device)
             warm_loader.stop()
@@ -783,9 +793,10 @@ def main():
                     run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
             del b_ids, b_cats
             torch.cuda.synchronize()
-            model.load_state_dict(init_sd)
-            mtp_mod.load_state_dict(init_mtp_sd)
-            del init_sd, init_mtp_sd
+            model.init_weights(args.seed)
+            LEX.zero_non_owner_(model.embed.weight.data, surf_rows_all)
+            LEX.zero_non_owner_(model.lm_head.weight.data, surf_rows_all)
+            mtp_mod.init_weights(args.seed)
             mtp_opt = _make_mtp_opt()
             mtp_flat_buf.zero_()
             opt.reset_from_model()
@@ -813,9 +824,7 @@ def main():
                 raise RuntimeError(f"SR27 SM90 unit tests failed on rank 0: {unit_err[0]}")
 
             # 200-step `seed=0` stock reference (`RS=False, AG=False, Z1=False`), then restore exact initial state
-            # for Unified `Part A v2 + Part B v5 + Part C` (`RS=True, AG=True, Z1=True`)
-            ref_init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-            ref_init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
+            # for Unified `Part A v2 + Part B v6 + Part C v2` (`RS=True, AG=True, Z1=True`)
             opt.set_a9_mode(rs_overlap=False, ag_overlap=False, zero1_adam=False)
             torch.manual_seed(133700 + args.seed * 100 + rank)
             np.random.seed(133700 + args.seed * 100 + rank)
@@ -858,9 +867,10 @@ def main():
             del ref_loader
 
             torch.cuda.synchronize(device)
-            model.load_state_dict(ref_init_sd)
-            mtp_mod.load_state_dict(ref_init_mtp_sd)
-            del ref_init_sd, ref_init_mtp_sd
+            model.init_weights(args.seed)
+            LEX.zero_non_owner_(model.embed.weight.data, surf_rows_all)
+            LEX.zero_non_owner_(model.lm_head.weight.data, surf_rows_all)
+            mtp_mod.init_weights(args.seed)
             mtp_opt = _make_mtp_opt()
             mtp_flat_buf.zero_()
             opt.set_a9_mode(rs_overlap=True, ag_overlap=True, zero1_adam=True)

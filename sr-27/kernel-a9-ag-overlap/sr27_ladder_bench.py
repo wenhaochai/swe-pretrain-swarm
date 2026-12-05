@@ -687,15 +687,15 @@ def _bench_single_shape(
         return loss_step
 
     model.train()
-    init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-    init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
     cur_mode = "part_abc_v5"
 
     def _restore_exact():
         nonlocal mtp_opt
         torch.cuda.synchronize(device)
-        model.load_state_dict(init_sd)
-        mtp_mod.load_state_dict(init_mtp_sd)
+        model.init_weights(ns.seed)
+        LEX.zero_non_owner_(model.embed.weight.data, surf_rows_all)
+        LEX.zero_non_owner_(model.lm_head.weight.data, surf_rows_all)
+        mtp_mod.init_weights(ns.seed)
         mtp_opt = _make_mtp_opt()
         mtp_flat_buf.zero_()
         opt.reset_from_model()
@@ -737,7 +737,6 @@ def _bench_single_shape(
             parity_losses[m_name].append(float(p_loss.item()))
             del p_ids, p_cats
         p_ld.stop()
-    del init_sd, init_mtp_sd
     gc.collect()
     torch.cuda.empty_cache()
 

@@ -307,12 +307,12 @@ def _worker(rank: int, world: int, init_file: str):
 
         tiny_cfg = dict(
             vocab=64,
-            hidden=64,
-            inter=128,
+            hidden=128,
+            inter=192,
             layers=2,
             heads=4,
             kv_heads=2,
-            head_dim=16,
+            head_dim=32,
             d_rel=4,
             rel_extent=8,
             sliding_window_size=8,
@@ -336,11 +336,14 @@ def _worker(rank: int, world: int, init_file: str):
             f"Expected pure-MLP deferred AG on real Inkling2Mini, got {eng_r._b0_is_pure_mlp}, {eng_r._defer_mlp_ag}"
         )
         assert eng_r.bucket0.all_aligned_64 is True and eng_r.bucket0.any_trans is True, (
-            f"Expected aligned 2D b0 on (64, 128), got {eng_r.bucket0.all_aligned_64}, {eng_r.bucket0.any_trans}"
+            f"Expected aligned 2D b0 on (128, 192), got {eng_r.bucket0.all_aligned_64}, {eng_r.bucket0.any_trans}"
         )
         assert eng_r.bucket1.all_aligned_64 is True and eng_r.bucket1.any_trans is False, (
-            f"Expected aligned 1D b1 on (64, 64), got {eng_r.bucket1.all_aligned_64}, {eng_r.bucket1.any_trans}"
+            f"Expected aligned 1D b1 on (128, 128), got {eng_r.bucket1.all_aligned_64}, {eng_r.bucket1.any_trans}"
         )
+        assert eng_r.bucket2._subplans is not None, "Expected b2 fast+tail subplan split on real Inkling2Mini"
+        assert eng_r.bucket2._subplans[0].all_aligned_64 is True and eng_r.bucket2._subplans[0].any_trans is False
+        assert eng_r.bucket2._subplans[1].block_m == 16 and eng_r.bucket2._subplans[1].block_n == 64
 
         # Verify split wait timeline on BOTH uncheckpointed `Block.forward` AND `inkling_ckpt.split_block`!
         cu_r = torch.tensor([0, 8, 16], dtype=torch.int32)
@@ -488,6 +491,20 @@ cc_b0 = triton.compile(
 )
 ptx_b0 = cc_b0.asm["ptx"]
 assert "ld.global.L1::evict_first.L2::cache_hint.v4.b32" in ptx_b0 and "st.global.v4.b32" in ptx_b0
+
+cc_b2_tail = triton.compile(
+    ASTSource(
+        fn=sr27._bucket_unpack_multitile_kernel,
+        signature=sig,
+        constexprs={
+            "N_MATS": 18, "LOG2_STEPS": 5, "SRC_BF16": True, "ALL_DST_FP32": True,
+            "BLOCK_M": 16, "BLOCK_N": 64, "TILES_PER_CTA": 4, "ALL_ALIGNED_64": True, "ANY_TRANS": True,
+        },
+    ),
+    target=target, options={"num_warps": 4},
+)
+ptx_b2_tail = cc_b2_tail.asm["ptx"]
+assert "st.global.v4.b32" in ptx_b2_tail and cc_b2_tail.metadata.shared == 2048, (cc_b2_tail.metadata.shared, ptx_b2_tail[:400])
 
 cc_fold = triton.compile(
     ASTSource(
