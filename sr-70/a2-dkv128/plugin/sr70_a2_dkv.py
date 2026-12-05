@@ -10,10 +10,10 @@ import sr70_attn_dkv128 as _S70
 
 
 def _dkv_s70(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext, BM=32, NW=4,
-             KVREG=False, PWH=True, TRIM=True, STG=2, PIPE=False):
+             KVREG=False, PWH=True, TRIM=True, STG=2, PIPE=False, TW=4):
     # warps_per_cta=[NW, 1], BN = 16 * NW keys / CTA, BM-query tiles, KVREG: K / V as register A operands of the
     # S^T / dP^T wgmmas, PWH: one Pwin fetch per query block, TRIM: bias rows [64, 256) only at BN = 128,
-    # STG: query-tile buffers, PIPE: dV / dK wgmmas overlap the next tile
+    # STG: query-tile buffers, PIPE: dV / dK wgmmas overlap the next tile, TW: warps along LAGW of the bias tile
     N, H, HD = q.shape
     KV, DR = k.shape[1], r.shape[-1]
     BN = 16 * NW
@@ -24,7 +24,7 @@ def _dkv_s70(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, wind
         q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
         N, HD ** -0.5,
         GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN, LAGW=2 * BN,
-        NW=NW, TW=4, SKEWP=8, KVREG=KVREG, PWH=PWH,
+        NW=NW, TW=TW, SKEWP=8, KVREG=KVREG, PWH=PWH,
         TLO=64 if (TRIM and BN == 128) else 0, STG=STG, PIPE=PIPE, num_warps=NW)
     return dk, dv
 
