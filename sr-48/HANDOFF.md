@@ -37,8 +37,8 @@
   - **Wave-2 SM90 Gen-6r2 4-Shape Rule-12 Bench**: `/workspace/a7_p2_gen6_bench.tar.gz` (`SHA-256: 9401762026c7383c6173711747a4215e2a4043b3ce6ae0179625d06dc6a47675`)
   - **Wave-2 SM90 Gen-6r2 Standalone Prod**: `/workspace/a7_p2_gen6_prod.tar.gz` (`SHA-256: 974a98d6b628d753c440661858b0fbfd500aab05600f0ef13eea197d3407c811` — `0`-byte diff `model.py` & `data_prep.py` vs `v1_130m`)
   - **Wave-2 Synced 3-Way `Gen-17` Prod (`Gen-14r3 + Gen-6r2 + v15r2`)**: `/workspace/a7_merged_gen17_prod.tar.gz` (`SHA-256: ff1285794cc48981a8ff5b37eb6cd571e309bf466427724b54f4ac126894a099` — `0`-byte diff `model.py` & `data_prep.py` vs `v1_130m`)
-  - **Wave-2 Live-`1.2B` (`step 41,980` `gd_a2 + sac_full + A4[scan_r32_u1_w1]`) Smoke (`"smoke": true`)**: `/workspace/a7_p2_gen6_live12b_a4_smoke.tar.gz` (`SHA-256: b360a8467b7b4779b941c290233182a1dc4fb5c60d021fb37c28a232892d3fe3`)
-  - **Wave-2 Live-`1.2B` (`step 41,980` `gd_a2 + sac_full + A4[scan_r32_u1_w1]`) 40-Step `ABCCBA` Suite (`#aad67c1 #37/#38`)**: `/workspace/a7_p2_gen6_live12b_a4_abba.tar.gz` (`SHA-256: 4f722af48d240136aad9da24edcada0ce4bcc3407bdc398f4a1f104624079cb7`)
+  - **Wave-2 Live-`1.2B` (`step 41,980` `gd_a2 + sac_full + A4[scan_r32_u1_w1]`) Smoke (`"smoke": true`)**: `/workspace/a7_p2_gen6_live12b_a4_smoke.tar.gz` (`SHA-256: 7846351fee9acd3b9309d83fceab54ca9f85f918411fd804b2e2e3e26c66a19a`)
+  - **Wave-2 Live-`1.2B` (`step 41,980` `gd_a2 + sac_full + A4[scan_r32_u1_w1]`) 40-Step `ABCCBA` Suite (`#aad67c1 #37/#38`)**: `/workspace/a7_p2_gen6_live12b_a4_abba.tar.gz` (`SHA-256: 6c4595a1e3603352fe3484dffdda69de7e00825b3797e4b66ba73eb4a20a9155`)
   - **Wave-1 Frozen Reference Tarballs**: `/workspace/a7_p2_lex_prod.tar.gz` (`960ebbba...`), `/workspace/a7_merged_gen16_prod.tar.gz` (`ec6b1092...`), `/workspace/a7_merged_gen16_bench.tar.gz` (`aeba74d7...`)
 
 ## Next Step

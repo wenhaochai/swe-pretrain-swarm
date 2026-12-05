@@ -288,10 +288,11 @@ def _configure_live_1_2b_stack(
             inkling_sconv.BWD_IMPL.clear()
             inkling_sconv.BWD_IMPL.update(d_obj[1])
 
-        # Exact `#dbc99fe #25` Note 4 & `#aad67c1 #37/#38` 4-key deterministic Part B backward pin:
+        # Exact `#dbc99fe #25` Note 4 & `#aad67c1 #37/#38` all-keys deterministic Part B backward pin:
         inkling_sconv.BWD_IMPL[("kv", kv_heads, head_dim)] = "scan_r32_u1_w1"
         inkling_sconv.BWD_IMPL[(kv_heads, head_dim)] = "scan_r32_u1_w1"
         inkling_sconv.BWD_IMPL[("kv", int(N_micro), kv_heads, head_dim)] = "scan_r32_u1_w1"
+        inkling_sconv.BWD_IMPL[(int(N_micro), kv_heads, head_dim)] = "scan_r32_u1_w1"
         inkling_sconv.BWD_IMPL[(int(N_micro), kv_heads, head_dim, hid_c)] = "scan_r32_u1_w1"
         info["sconv_dyn_fwd"] = {str(k): v for k, v in inkling_sconv.FWD_IMPL.items()}
         info["sconv_dyn_bwd"] = {str(k): v for k, v in inkling_sconv.BWD_IMPL.items()}
@@ -302,11 +303,6 @@ def _configure_live_1_2b_stack(
     if compile_on and device.type == "cuda":
         if hasattr(torch, "_dynamo") and hasattr(torch._dynamo, "reset"):
             torch._dynamo.reset()
-            torch._dynamo.config.cache_size_limit = max(256, int(getattr(torch._dynamo.config, "cache_size_limit", 8)))
-            if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
-                torch._dynamo.config.accumulated_cache_size_limit = max(
-                    1024, int(torch._dynamo.config.accumulated_cache_size_limit)
-                )
         if hasattr(sr43_sac_ckpt, "reset_sac_compiled_helpers"):
             sr43_sac_ckpt.reset_sac_compiled_helpers()
         if hasattr(sr43_sac_ckpt, "compile_sac_helpers"):
@@ -390,7 +386,7 @@ def run_live_1_2b_abba_suite(
     mcfg = build_model_config_fn(shape_ns, ctok)
     live_total_steps = int(spec["live_total_steps"])
     mtp_cap_micro = max(16, min(int(mtp_cap) // n_micro, N_micro))
-    ce_chunk_eff = min(int(ce_chunk), N_micro)
+    ce_chunk_eff = min(16384 if D >= 2048 else int(ce_chunk), N_micro)
 
     model = M.Inkling2Mini(mcfg).to(device)
     model.init_weights(seed)
