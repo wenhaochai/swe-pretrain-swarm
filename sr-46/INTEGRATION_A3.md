@@ -34,9 +34,10 @@
 
 ## 3. Phase-2 Cross-Area Composability (`git merge-file` `rc = 0`)
 
-- **`A2` (`sr-53/a2-joint` + `sr-19/a2-fwd128-gqa4`)**: **`git merge-file` `rc = 0` (`0` conflicts)** on `inkling_attn_fused.py` against `gd_g1h128` (`sr-53/v2-g1-hd128-w8`). `_band_fwd` natively honors both `_accepts_need_lse` (`A1` `sr-08`) and `_supports_skip_lse` (`A2` `sr-19`) while enforcing `need_lse=True` whenever `desc is not None` (`far_merge_inplace`).
-- **`A1` (`sr-45/a1-dkv64-gen7-merge` + `sr-08/a1-fwd64-all3-ab-v7`)**: Disjoint band-kernel section (`lines <= 765`) vs `A3`'s far-field section (`lines >= 815`). When combining `A1 + A2 + A3`, keep `A3`'s `_attn_fwd(..., cu_seqlens=None, max_seqlen=None, need_bwd=True)` + `InklingAttnFused.forward/backward` + `inkling_attn_fused(...)`; `_band_fwd(..., need_lse=...)` automatically bridges `sr-08`'s `skip_lse` on sliding and 0-far windows under `inference_mode`.
-- **`A4` (`sr-24`), `A5` (`sr-28`), `A6` (`sr-41`), `A7` (`sr-25`/`sr-48`), `A9` (`sr-54`/`sr-36`), `A10` (`sr-42`/`sr-59` Wave-3), `A11` (`sr-63`/`sr-64`), `A12` (`sr-68`)**:
+- **`A1` (`sr-45/a1-dkv64-gen7-merge` + `sr-08/a1-fwd64-all3-ab-v7`) & `A2` (`sr-53/a2-joint`, `sr-53/a2-dq128-w6`, `sr-19/a2-fwd128-gqa4`) & `A11` (`sr-62/a11_unified_abc_merge`)**:
+  - **`git merge-file` `rc = 0` (`0` conflicts)** on `inkling_attn_fused.py` against `gd_g1h128` (`sr-53/v2-g1-hd128-w8`) for **`A1 sr-45 gen7`**, **`A2 sr-53 joint`**, AND **`A11 sr-62 abc`**!
+  - `_band_fwd` is kept verbatim at its stock `gd_g1h128` definition so `A1` (`sr-08`) and `A2` (`sr-19` / `sr-53`) edits to `_band_fwd` merge with `0` conflicts; `_call_band_fwd` right above `_attn_fwd` natively dispatches `need_lse=False` via `_gl_pick("fwd", args)` for both `_accepts_need_lse` (`A1` `sr-08`) and `_supports_skip_lse` (`A2` `sr-19`/`sr-53`) on sliding & 0-far `inference_mode` calls while enforcing `need_lse=True` whenever `desc is not None` (`far_merge_inplace`).
+- **`A4` (`sr-24`), `A5` (`sr-37`/`sr-28`), `A6` (`sr-41`), `A7` (`sr-25`/`sr-48`), `A9` (`sr-54`/`sr-36`), `A10` (`sr-42`/`sr-59` Wave-3.2), `A11` (`sr-62`/`sr-63`/`sr-64` Unified v6), `A12` (`sr-68`)**:
   - **`git merge-file` `rc = 0` (`0` conflicts)** on `model.py` across **all 8 areas (`A4, A5, A6, A7, A9, A10, A11, A12`)**!
   - **`A10` (`inkling_ckpt.py` / `sr43_sac_ckpt.py`)**: Verified `0.0-ULP` bit-exact (`test_a3_cross_area.py`) across `split`, `sac_mm`, `sac_full`, `sac_post`, and `inference_mode` (`hd=64 & 128`).
   - **`A11` (`sr62_a11_pipeline.py` / `sr63_cuda_graphs.py` / `sr64_startup_compile.py`)**:

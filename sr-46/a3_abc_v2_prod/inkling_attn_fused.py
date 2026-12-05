@@ -273,7 +273,7 @@ def _ensure_bounds_owner(doc_start, doc_end):
 
 
 def preseed_bounds_cache(doc_start, doc_end, entries: dict):
-    """Pre-populate `_BOUNDS_CACHE` for `(doc_start, doc_end)` (Area A11 zero-sync hook)."""
+    """Pre-populate `_BOUNDS_CACHE` for `(doc_start, doc_end)` (Area A11 Part A zero-sync hook)."""
     _ensure_bounds_owner(doc_start, doc_end)
     _BOUNDS_CACHE.update(entries)
 
@@ -370,15 +370,9 @@ def _band_fwd_gl2p(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, windo
     return out, lse
 
 
-def _band_fwd(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, need_lse: bool = True):
+def _band_fwd(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext):
     args = (q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext)
-    fn = _gl_pick("fwd", args)
-    if not need_lse and (getattr(fn, "_accepts_need_lse", False) or getattr(fn, "_supports_skip_lse", False)):
-        return fn(*args, need_lse=False)
-    return fn(*args)
-
-
-_band_fwd._accepts_need_lse = True
+    return _gl_pick("fwd", args)(*args)
 
 
 def _dq_v3(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
@@ -801,20 +795,21 @@ def _far_index(doc_start, doc_end, rel_ext):
         CACHE_STATS["far_hits"] += 1
         return _BOUNDS_CACHE[key]
     CACHE_STATS["far_misses"] += 1
-    with torch.inference_mode(False), torch.no_grad():
-        ds = doc_start.clone() if doc_start.is_inference() else doc_start
-        de = doc_end.clone() if doc_end.is_inference() else doc_end
-        cu = torch.unique(torch.cat([ds, de]))
-        s, e = cu[:-1].long(), cu[1:].long()
-        lens = (e - s - rel_ext).clamp(min=0)
-        cu_f = torch.nn.functional.pad(torch.cumsum(lens, 0), (1, 0)).to(torch.int32)
-        tot, mx = cu_f[-1].item(), lens.max().item() if lens.numel() else 0
-        if tot == 0:
-            _BOUNDS_CACHE[key] = None
-            return None
-        pos = torch.arange(tot, device=doc_start.device) - torch.repeat_interleave(cu_f[:-1].long(), lens, output_size=tot)
-        idx_k = pos + torch.repeat_interleave(s, lens, output_size=tot)
-        _BOUNDS_CACHE[key] = res = (idx_k + rel_ext, idx_k, cu_f, int(mx))
+    cu = torch.unique(torch.cat([doc_start, doc_end]))
+    s, e = cu[:-1].long(), cu[1:].long()
+    lens = (e - s - rel_ext).clamp(min=0)
+    cu_f = torch.nn.functional.pad(torch.cumsum(lens, 0), (1, 0)).to(torch.int32)
+    tot, mx = cu_f[-1].item(), lens.max().item() if lens.numel() else 0
+    if tot == 0:
+        _BOUNDS_CACHE[key] = None
+        return None
+    pos = torch.arange(tot, device=doc_start.device) - torch.repeat_interleave(cu_f[:-1].long(), lens, output_size=tot)
+    idx_k = pos + torch.repeat_interleave(s, lens, output_size=tot)
+    idx_q = idx_k + rel_ext
+    if idx_k.is_inference():
+        with torch.inference_mode(False):
+            idx_q, idx_k, cu_f = idx_q.clone(), idx_k.clone(), cu_f.clone()
+    _BOUNDS_CACHE[key] = res = (idx_q, idx_k, cu_f, int(mx))
     return res
 
 
@@ -964,6 +959,25 @@ def _far_bwd(do_f, qf, kf, vf, out_f, lse_f, cu_f, mx, win_left):
     return dq, dk, dv
 
 
+_STOCK_BAND_FWD = _band_fwd
+
+
+def _call_band_fwd(q, k, v, r, P, sinks_f, doc_start, doc_end, b_sliding, b_window, rel_ext, need_lse: bool = True):
+    args = (q, k, v, r, P, sinks_f, doc_start, doc_end, b_sliding, b_window, rel_ext)
+    if not need_lse:
+        if _band_fwd is not _STOCK_BAND_FWD:
+            if (getattr(_band_fwd, "_accepts_need_lse", False)
+                    or getattr(_band_fwd, "_supports_skip_lse", False)
+                    or getattr(getattr(_band_fwd, "__code__", None), "co_argcount", 0) >= 12):
+                return _band_fwd(*args, need_lse=False)
+            return _band_fwd(*args)
+        fn = _gl_pick("fwd", args)
+        if getattr(fn, "_accepts_need_lse", False) or getattr(fn, "_supports_skip_lse", False):
+            return fn(*args, need_lse=False)
+        return fn(*args)
+    return _band_fwd(*args)
+
+
 def _attn_fwd(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext,
               cu_seqlens=None, max_seqlen=None, need_bwd=True):
     """Forward of the band (+ far field). Returns out, lse, the tensors backward needs, and the band config."""
@@ -987,10 +1001,9 @@ def _attn_fwd(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sli
     if fa is not None:
         desc = _far_desc(doc_start, doc_end, cu_seqlens, q.shape[0], rel_ext, max_seqlen, need_bwd=need_bwd)
         if desc is None:
-            if not need_bwd and getattr(_band_fwd, "_accepts_need_lse", False):
-                out, lse = _band_fwd(q, k, v, r, P, sinks_f, doc_start, doc_end, b_sliding, b_window, rel_ext, need_lse=False)
-            else:
-                out, lse = _band_fwd(q, k, v, r, P, sinks_f, doc_start, doc_end, b_sliding, b_window, rel_ext)
+            out, lse = _call_band_fwd(
+                q, k, v, r, P, sinks_f, doc_start, doc_end, b_sliding, b_window, rel_ext, need_lse=bool(need_bwd),
+            )
         elif A.A3_PARTC_BWD and _SR20.ENABLE_SR20_A3:
             cu_q, cu_k, used, mx, far_rows = desc
             win_left = -1 if not is_sliding else window - rel_ext - 1
@@ -1026,10 +1039,10 @@ def _attn_fwd(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sli
                 saved_far = (cu_q, cu_k, used)
                 far_cfg = (mx, win_left, "inplace")
     else:
-        if not (need_bwd or (far is not None)) and getattr(_band_fwd, "_accepts_need_lse", False):
-            out, lse = _band_fwd(q, k, v, r, P, sinks_f, doc_start, doc_end, b_sliding, b_window, rel_ext, need_lse=False)
-        else:
-            out, lse = _band_fwd(q, k, v, r, P, sinks_f, doc_start, doc_end, b_sliding, b_window, rel_ext)
+        out, lse = _call_band_fwd(
+            q, k, v, r, P, sinks_f, doc_start, doc_end, b_sliding, b_window, rel_ext,
+            need_lse=bool(need_bwd or (far is not None)),
+        )
         if far is not None:
             idx_q, idx_k, cu_f, mx = far
             win_left = -1 if not is_sliding else window - rel_ext - 1
