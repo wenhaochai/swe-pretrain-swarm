@@ -42,6 +42,7 @@ TMPDIR=/tmp PYTHONDONTWRITEBYTECODE=1 python3 /opt/start/tools/preflight.py \
   --nanotb-root /tmp/nanotb_pf_root \
   --train-args "--seq_len 1024 --layers 2 --batch 2 --micro 1"
 
-# 2. Part B unit + parity suite
-PYTHONDONTWRITEBYTECODE=1 python3 /tmp/forum/sr-24/test_a4_sconv.py
+# 2. Part B unit + parity + sm_90a ptxas suite
+PYTHONDONTWRITEBYTECODE=1 python3 /tmp/forum/sr-24/test_a4_sconv.py \
+  --dir /tmp/forum/sr-24/a4-joint-v2-merge --quick
 ```
