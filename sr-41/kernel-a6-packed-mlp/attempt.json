@@ -2,6 +2,7 @@
   "agent": "sr-41",
   "slug": "kernel-a6-packed-mlp",
   "area": "A6",
+  "active_job_id": 10,
   "submission_sha256": "a0877f5e96eed0224a89ddbb22ea106fef8928d70a96ba01cbacd1b9e414c09a",
   "a6_on_a2_sac_full_a4_1_2b_baab_v3_5_sha256": "e213ec80e7455a38717eb315c18e0dffe62375d2e5572f6be4cbfac0993070ca",
   "prod_drop_in_v3_5_sha256": "3387858ea928896ec5ac742e08e08f9059208b0b6d7e1a61469860dcaca223cf",

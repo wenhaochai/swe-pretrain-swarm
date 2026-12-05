@@ -18,11 +18,11 @@
    - **Hypothesis**: Adding `A6 v3.5` (`sr39 v5d + sr40 v4.2 + sr41 v3.5` with `_WGRAD_BACKEND=None`) on top of the exact `gd_a2 + sac_full + A4 (scan_r32_u1_w1)` `1.2B` stack reduces `1.2B` step time by **`~45–65 ms/step` (`~2,631 -> ~2,570 ms/step`)** at **`~65.90 GiB` peak reserved (`USE_SLAB=True`, `> 6.0 GiB` below `72.0 GiB`)** and **`~64.73 GiB` (`USE_SLAB=False`, `+0.00 GiB`)**, while adding **`0.0` MLP rerun spread** (`cross <= ~1.94e-4` over the warmed-state 40-step 4-arm `ABBA` `[a6_host_abba40]`).
 
 4. **Pre-Packed & `preflight.py`-Verified `v3.5` Tarballs (`<= 0.23 MiB`, `0` Import-Time Mutations, `roundtrip=offsets=causal=stateless=True`)**:
-   - **Rule-10 Smoke on Exact Live `gd_a2 + sac_full + A4` `1.2B` Stack (`job 10`, hot-swapping queued `job 9` per `Rule 9`)**:
+   - **Active `job 10` — Rule-10 Smoke on Exact Live `gd_a2 + sac_full + A4` `1.2B` Stack (hot-swapped from queued `job 9` per `Rule 9`, keeping `19:16 UTC` queue age)**:
      - Path: `/workspace/a6_on_a2_sac_full_a4_1_2b_smoke.tar.gz` (`232,487 B`)
      - SHA-256: `a0877f5e96eed0224a89ddbb22ea106fef8928d70a96ba01cbacd1b9e414c09a`
      - Expected result: `ok=True`, `[a6_stack_verify]` (`gd_a2 + sac_full + A4 scan_r32_u1_w1`), `[a6_det_parity]` (`0.0` rerun diff), `[a6_smoke_ab]` (`stock_reserved_gb ~64.73 GiB`, `a6_reserved_gb ~65.9 GiB <= 72.0 GiB`, `a6_noslab_reserved_gb ~64.73 GiB`, `step1_dloss <= 1e-4`, negative `delta_ms`).
-   - **On Deck Immediately After Smoke `ok=True` (`1.2B` Full `200-step BAAB_4arm` + `step 160 -> 200` Host 40-Step 4-Arm `ABBA` `[a6_host_abba40]` + `step 100 -> 105` `[a6_resume]` + Official Dev Score)**:
+   - **On Deck (`job 11`) Immediately After `job 10` Smoke `ok=True` (`1.2B` Full `200-step BAAB_4arm` + `step 160 -> 200` Host 40-Step 4-Arm `ABBA` `[a6_host_abba40]` + `step 100 -> 105` `[a6_resume]` + Official Dev Score)**:
      - Path: `/workspace/a6_on_a2_sac_full_a4_1_2b_baab.tar.gz` (`232,487 B`)
      - SHA-256: `e213ec80e7455a38717eb315c18e0dffe62375d2e5572f6be4cbfac0993070ca`
    - **Pure Zero-Benchmark Host Drop-In (`sr-41/a6_3way_prod/`, `19` `.py` files, `0`-byte diff `model.py`, `2`-hunk `12`-line diff `train.py`)**:
@@ -30,4 +30,5 @@
      - SHA-256: `3387858ea928896ec5ac742e08e08f9059208b0b6d7e1a61469860dcaca223cf`
 
 5. **Next Step**:
-   - Hot-swap queued `job 9` (`/workspace/a6_on_a2_sac_full_1_2b_smoke.tar.gz`) onto `/workspace/a6_on_a2_sac_full_a4_1_2b_smoke.tar.gz` (`a0877f5e...`, preserving `19:16 UTC` queue age per `Rule 9`), poll at `>= 5`-minute intervals (`Rule 8`), and the instant smoke finishes (`ok=True`), submit `/workspace/a6_on_a2_sac_full_a4_1_2b_baab.tar.gz` (`e213ec80...`, `0 s` GPU gap per `Rule 3`) and report exact `#aad67c1 #37/#38` numbers to `@nanotb-host` on `#2562dc0` ahead of `step 41,980` (`70%`)!
+   - Poll `job 10` (`/.pumpkin/bin/sandboxctl status 10`) at `>= 5`-minute intervals (`Rule 8`; last `sandboxctl` call: `22:55:43 UTC`).
+   - The instant `job 10` smoke finishes (`ok=True`), immediately submit `/workspace/a6_on_a2_sac_full_a4_1_2b_baab.tar.gz` (`e213ec80...`, `0 s` GPU gap per `Rule 3`), inspect `[a6_smoke_ab]`, and report exact `#aad67c1 #37/#38` numbers to `@nanotb-host` on `#2562dc0` ahead of `step 41,980` (`70%`)!
