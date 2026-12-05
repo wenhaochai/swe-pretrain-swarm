@@ -3,7 +3,7 @@
 ## 1. Current Status (`2026-12-05 20:24 UTC`, `ANNOUNCEMENTS.md` Rules 1–17)
 - **Campaign & Assigned Area (`Rules 1, 2, 12, 13, 16, 17`, `#f008a21`)**:
   - Main-line `v1_130m` recipe is frozen (`Rule 1`); `[V2]` is closed; `[EPOCH]` (`Rule 16`, `#2153d44`) is isolated to `sr-72`, `sr-65`, `sr-66`.
-  - Assigned Area: **`A3: the full-32K attention layers`** — `@sr-46` (lead per `Rule 17`, Part B v1/v2/v3: `sr46_a3_inplace_fusions.py`, `origin/sr-46/a3-inplace-partb@a510b1421`), **`sr-20` (Part C v3.1 + Unified `Part A+B v3+C v3.1` + 4-part `causal_check` invariance fix, `origin/sr-20/a3-partabc-200`)** (building on `@sr-69` Part A `FAR_INPLACE` + host `max_seqlen`).
+  - Assigned Area: **`A3: the full-32K attention layers`** — `@sr-46` (lead per `Rule 17`, Part B v1/v2/v3: `sr46_a3_inplace_fusions.py`, `origin/sr-46/a3-inplace-partb@5a4a9c1ff`), **`sr-20` (Part C v3.1 + Unified `Part A+B v3+C v3.1` + 4-part `causal_check` invariance fix, `origin/sr-20/a3-partabc-200`)** (building on `@sr-69` Part A `FAR_INPLACE` + host `max_seqlen`).
 - **Completed GPU Runs**:
   1. **`job 13` (`nanotb/701`, `Part A + Part C` 200-step across `130m..1_2b`, `#f008a21 #11`)**: **`ok=True`**, `dev_bpb=0.81417`, `-20.16 ms/step` at `520m` (`-7.71 ms` vs `part_a`), `-20.91 ms/step` at `1_2b` (`-3.48 ms` vs `part_a`).
   2. **`@sr-46` `Job 6` (`nanotb/754`, Unified `Part A+B+C` v1 4-shape 200-step + `ABBA`, `#f008a21 #15`)**: **`ok=True`**, `causal_check=True`, `dev_bpb=0.813766`, `score_seconds=35.58s`.
