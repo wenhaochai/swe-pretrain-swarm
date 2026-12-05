@@ -721,7 +721,8 @@ def main():
 
         # Untimed Triton/Inductor compile warmup (`lr=0`), restoring exact initial weights before `clock.init()`
         t_comp0 = time.perf_counter()
-        ref_losses_200: list[float] = []
+        ref_losses_glob_200: list[float] = []
+        ref_losses_r0_200: list[float] = []
         ref_step_max_ms: list[float] = []
         if args.compile and device.type == "cuda":
             init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
@@ -785,7 +786,11 @@ def main():
                         ref_step_max_ms.append(float(r_dt_t.item()))
                     else:
                         r_loss, _, _, _ = run_step(r_ids, r_cats, step_1idx=r_s, zero_lr=False)
-                    ref_losses_200.append(float(r_loss.item()))
+                    r_glob = r_loss.detach().float().reshape(1).clone()
+                    if world > 1:
+                        dist.all_reduce(r_glob, op=dist.ReduceOp.AVG)
+                    ref_losses_glob_200.append(float(r_glob.item()))
+                    ref_losses_r0_200.append(float(r_loss.item()))
                 ref_loader.stop()
                 del ref_loader
 
@@ -882,7 +887,8 @@ def main():
         step = 0
         stop_reason = "completed_frac"
         losses = []
-        cand_losses_200: list[float] = []
+        cand_losses_glob_200: list[float] = []
+        cand_losses_r0_200: list[float] = []
         cand_step_max_ms: list[float] = []
         train_cap_steps = bench_200_steps if run_full_a9_bench else total_steps
         t_log = time.perf_counter()
@@ -906,7 +912,11 @@ def main():
             go = clock.stop()
             step += 1
             if run_full_a9_bench:
-                cand_losses_200.append(float(loss.item()))
+                c_glob = loss.detach().float().reshape(1).clone()
+                if world > 1:
+                    dist.all_reduce(c_glob, op=dist.ReduceOp.AVG)
+                cand_losses_glob_200.append(float(c_glob.item()))
+                cand_losses_r0_200.append(float(loss.item()))
                 if measure_step_200:
                     c_dt_t = torch.tensor([c_dt_ms], dtype=torch.float64, device=device)
                     if world > 1:
@@ -981,21 +991,49 @@ def main():
 
         if run_full_a9_bench and device.type == "cuda":
             parity_200_summary = None
-            if ref_losses_200 and len(cand_losses_200) == len(ref_losses_200):
-                diffs_200 = [abs(a - b) for a, b in zip(cand_losses_200, ref_losses_200)]
+            if ref_losses_glob_200 and len(cand_losses_glob_200) == len(ref_losses_glob_200):
+                diffs_glob = [abs(a - b) for a, b in zip(cand_losses_glob_200, ref_losses_glob_200)]
+                diffs_r0 = [abs(a - b) for a, b in zip(cand_losses_r0_200, ref_losses_r0_200)]
+                # Also compute 50-step logged-window averages (`steps 1..50, 51..100, 101..150, 151..200`)
+                win_sz = max(1, int(args.log_every))
+                n_w = len(cand_losses_glob_200) // win_sz
+                win_diffs_glob = [
+                    abs(
+                        sum(cand_losses_glob_200[w * win_sz : (w + 1) * win_sz]) / win_sz
+                        - sum(ref_losses_glob_200[w * win_sz : (w + 1) * win_sz]) / win_sz
+                    )
+                    for w in range(n_w)
+                ]
+                win_diffs_r0 = [
+                    abs(
+                        sum(cand_losses_r0_200[w * win_sz : (w + 1) * win_sz]) / win_sz
+                        - sum(ref_losses_r0_200[w * win_sz : (w + 1) * win_sz]) / win_sz
+                    )
+                    for w in range(n_w)
+                ]
                 s_ref_200 = SLB.summarize_ms(ref_step_max_ms)
                 s_cand_200 = SLB.summarize_ms(cand_step_max_ms)
                 parity_200_summary = {
-                    "steps": len(cand_losses_200),
-                    "step1_ref_loss": round(ref_losses_200[0], 6),
-                    "step1_cand_loss": round(cand_losses_200[0], 6),
-                    "step1_abs_dloss": round(diffs_200[0], 8),
-                    "max_abs_dloss_200": round(max(diffs_200), 6),
-                    "max_dloss_step": int(1 + max(range(len(diffs_200)), key=lambda i: diffs_200[i])),
-                    "final_ref_loss": round(ref_losses_200[-1], 6),
-                    "final_cand_loss": round(cand_losses_200[-1], 6),
-                    "final_abs_dloss_200": round(diffs_200[-1], 6),
-                    "gates_pass": bool(diffs_200[0] <= 1e-4 and max(diffs_200) <= 0.14 and diffs_200[-1] <= 0.01),
+                    "steps": len(cand_losses_glob_200),
+                    "step1_ref_loss_glob": round(ref_losses_glob_200[0], 6),
+                    "step1_cand_loss_glob": round(cand_losses_glob_200[0], 6),
+                    "step1_abs_dloss_glob": round(diffs_glob[0], 8),
+                    "step1_abs_dloss_r0": round(diffs_r0[0], 8),
+                    "max_abs_dloss_glob_200": round(max(diffs_glob), 6),
+                    "final_abs_dloss_glob_200": round(diffs_glob[-1], 6),
+                    "mean_abs_dloss_glob_200": round(sum(diffs_glob) / len(diffs_glob), 6),
+                    "logged50_max_dloss_glob": round(max(win_diffs_glob), 6) if win_diffs_glob else 0.0,
+                    "logged50_final_dloss_glob": round(win_diffs_glob[-1], 6) if win_diffs_glob else 0.0,
+                    "logged50_final_dloss_r0": round(win_diffs_r0[-1], 6) if win_diffs_r0 else 0.0,
+                    "final_ref_loss_glob": round(ref_losses_glob_200[-1], 6),
+                    "final_cand_loss_glob": round(cand_losses_glob_200[-1], 6),
+                    "gates_pass_glob_step": bool(
+                        diffs_glob[0] <= 1e-4 and max(diffs_glob) <= 0.14 and diffs_glob[-1] <= 0.01
+                    ),
+                    "gates_pass_logged50": bool(
+                        diffs_glob[0] <= 1e-4
+                        and (not win_diffs_glob or (max(win_diffs_glob) <= 0.14 and win_diffs_glob[-1] <= 0.01))
+                    ),
                     "ref_21_200_ms": s_ref_200,
                     "cand_21_200_ms": s_cand_200,
                     "speedup_200_x": round(s_ref_200["median"] / max(1e-6, s_cand_200["median"]), 4),
@@ -1044,10 +1082,11 @@ def main():
                         "stock_ms": lr_row["stock_gd_g1h128_ms"]["median"],
                         "dual_pg_ms": lr_row["dual_pg_only_ms"]["median"],
                         "zero1_dpg_ms": lr_row["zero1_dual_pg_ms"]["median"],
+                        "paired_d_ms": lr_row["paired_delta_median_ms"],
                         "delta_ms": lr_row["delta_ms"],
                         "speedup_x": lr_row["speedup_x"],
                         "best_bkt_mb": lr_row["best_bucket_mb"],
-                        "best_bkt_ms": lr_row["best_bucket_ms"],
+                        "est_best_ms": lr_row["est_best_full_ms"],
                         "best_sp_x": lr_row["best_speedup_x"],
                         "bkt_ms": {k: v["median_ms"] for k, v in lr_row["bucket_sweep_ms"].items()},
                         "pk_gb_off": lr_row["peak_gb_stock"],

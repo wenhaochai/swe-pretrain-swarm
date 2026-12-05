@@ -618,61 +618,87 @@ def _bench_single_shape(
         o_p = _make_opt(zero1_adam=z_flag, dual_pg=z_flag, bucket_mb=0.0, do_warmup_helpers=False)
         torch.manual_seed(133700 + ns.seed * 100 + rank)
         np.random.seed(133700 + ns.seed * 100 + rank)
-        torch.cuda.manual_seed(133700 + ns.seed * 100 + rank)
-        p_ld = loader_cls(stream, B, rank, world, 42 + ns.seed, start_step=0, pin=True)
+        if device.type == "cuda":
+            torch.cuda.manual_seed(133700 + ns.seed * 100 + rank)
+        p_ld = loader_cls(stream, B, rank, world, 42 + ns.seed, start_step=0, pin=(device.type == "cuda"))
         for p_s in range(1, 4):
             p_ids, p_cats = p_ld.next(device)
             p_loss = run_step_shape(o_p, p_ids, p_cats, step_1idx=p_s, zero_lr=False)
-            parity_losses[z_flag].append(float(p_loss.item()))
+            p_glob = p_loss.detach().float().reshape(1).clone()
+            if world > 1:
+                dist.all_reduce(p_glob, op=dist.ReduceOp.AVG)
+            parity_losses[z_flag].append(float(p_glob.item()))
         p_ld.stop()
         o_p.close()
         del o_p, p_ld
         gc.collect()
-        torch.cuda.empty_cache()
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
 
     d_steps = [abs(a - b) for a, b in zip(parity_losses[True], parity_losses[False])]
 
-    # 2. Helper to run a clean arm (`n_warm` warmup steps + `n_timed` timed steps) and measure standalone Peak HBM
-    t_ld = loader_cls(stream, B, rank, world, 42 + ns.seed, start_step=0, pin=True)
-    step_counter = 0
+    # 2. Pre-fetch `warm_n + leg_n` pinned CPU batches (`start_step=0`) so every arm (`A1`, `B`, `A2`, `Dual-PG`,
+    # and `Bucket 16..256 MB`) replays the EXACT same variable-doc `(cu, mx)` windows (`0.0` doc-length variance).
+    n_cached = warm_n + leg_n
+    t_ld = loader_cls(stream, B, rank, world, 42 + ns.seed, start_step=0, pin=(device.type == "cuda"))
+    cached_batches: list[tuple[torch.Tensor, torch.Tensor]] = []
+    for _ in range(n_cached):
+        ids_c, cats_c = t_ld.q.get()
+        cached_batches.append((ids_c, cats_c))
+    t_ld.stop()
+    del t_ld
 
-    def _run_arm_leg(zero1_adam: bool, dual_pg: bool, bucket_mb: float, n_warm: int, n_timed: int) -> tuple[list[float], float, float]:
-        nonlocal step_counter
+    def _get_batch(idx: int) -> tuple[torch.Tensor, torch.Tensor]:
+        ids_c, cats_c = cached_batches[idx]
+        non_blk = (device.type == "cuda")
+        return ids_c.to(device, non_blocking=non_blk), cats_c.to(device, non_blocking=non_blk)
+
+    def _run_arm_leg(
+        zero1_adam: bool, dual_pg: bool, bucket_mb: float, warm_indices: list[int], timed_indices: list[int]
+    ) -> tuple[list[float], float, float]:
         _restore_exact_weights()
         gc.collect()
-        torch.cuda.empty_cache()
-        torch.cuda.reset_peak_memory_stats(device)
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
+            torch.cuda.reset_peak_memory_stats(device)
+
+        torch.manual_seed(133700 + ns.seed * 100 + rank)
+        np.random.seed(133700 + ns.seed * 100 + rank)
+        if device.type == "cuda":
+            torch.cuda.manual_seed(133700 + ns.seed * 100 + rank)
 
         cur_opt = _make_opt(zero1_adam=zero1_adam, dual_pg=dual_pg, bucket_mb=bucket_mb, do_warmup_helpers=False)
-        for _ in range(n_warm):
-            b_ids, b_cats = t_ld.next(device)
-            step_counter += 1
-            run_step_shape(cur_opt, b_ids, b_cats, step_1idx=step_counter, zero_lr=False)
+        for b_idx in warm_indices:
+            b_ids, b_cats = _get_batch(b_idx)
+            run_step_shape(cur_opt, b_ids, b_cats, step_1idx=b_idx + 1, zero_lr=False)
 
         if world > 1:
             dist.barrier()
-        torch.cuda.synchronize(device)
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
         t_win0 = time.perf_counter()
 
         step_ms_list: list[float] = []
-        for _ in range(n_timed):
-            b_ids, b_cats = t_ld.next(device)
-            step_counter += 1
+        for b_idx in timed_indices:
+            b_ids, b_cats = _get_batch(b_idx)
             if world > 1:
                 dist.barrier()
-            torch.cuda.synchronize(device)
+            if device.type == "cuda":
+                torch.cuda.synchronize(device)
             t0 = time.perf_counter()
-            run_step_shape(cur_opt, b_ids, b_cats, step_1idx=step_counter, zero_lr=False)
-            torch.cuda.synchronize(device)
+            run_step_shape(cur_opt, b_ids, b_cats, step_1idx=b_idx + 1, zero_lr=False)
+            if device.type == "cuda":
+                torch.cuda.synchronize(device)
             dt_ms = (time.perf_counter() - t0) * 1000.0
             dt_t = torch.tensor([dt_ms], dtype=torch.float64, device=device)
             if world > 1:
                 dist.all_reduce(dt_t, op=dist.ReduceOp.MAX)
             step_ms_list.append(float(dt_t.item()))
 
-        torch.cuda.synchronize(device)
-        win_ms = (time.perf_counter() - t_win0) * 1000.0 / max(1, n_timed)
-        pk_gb = torch.cuda.max_memory_allocated(device) / (2 ** 30)
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
+        win_ms = (time.perf_counter() - t_win0) * 1000.0 / max(1, len(timed_indices))
+        pk_gb = (torch.cuda.max_memory_allocated(device) / (2 ** 30)) if device.type == "cuda" else 0.0
         agg = torch.tensor([win_ms, pk_gb], dtype=torch.float64, device=device)
         if world > 1:
             dist.all_reduce(agg, op=dist.ReduceOp.MAX)
@@ -680,40 +706,55 @@ def _bench_single_shape(
         cur_opt.close()
         del cur_opt
         gc.collect()
-        torch.cuda.empty_cache()
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
         return step_ms_list, round(float(agg[0].item()), 2), round(float(agg[1].item()), 2)
 
-    # Temporally-centered ABBA (`A1` post-20-warmup -> `B` post-20-warmup -> `A2` post-5-warmup)
-    ms_a1, win_a1, pk_off1 = _run_arm_leg(False, False, 0.0, warm_n, leg_n)
-    ms_b, win_b, pk_on = _run_arm_leg(True, True, 0.0, warm_n, 2 * leg_n)
-    ms_a2, win_a2, pk_off2 = _run_arm_leg(False, False, 0.0, 5, leg_n)
+    full_warm_idx = list(range(warm_n))
+    short_warm_idx = list(range(max(0, warm_n - 5), warm_n))
+    sw_warm_idx = list(range(max(0, warm_n - sw_warm), warm_n))
+    timed_idx = list(range(warm_n, warm_n + leg_n))
+    sw_timed_idx = list(range(warm_n, warm_n + min(leg_n, sw_n)))
+
+    # Temporally-centered paired-batch ABBA (`A1` post-20-warmup -> `B1+B2` post-20-warmup -> `A2` post-5-warmup)
+    ms_a1, win_a1, pk_off1 = _run_arm_leg(False, False, 0.0, full_warm_idx, timed_idx)
+    ms_b, win_b, pk_on = _run_arm_leg(True, True, 0.0, full_warm_idx, timed_idx + timed_idx)
+    ms_a2, win_a2, pk_off2 = _run_arm_leg(False, False, 0.0, short_warm_idx, timed_idx)
     ms_off = ms_a1 + ms_a2
     pk_off = max(pk_off1, pk_off2)
+    paired_deltas = [b_v - a_v for b_v, a_v in zip(ms_b, ms_off)]
 
-    # Factor ablation (`Dual-PG` stream isolation alone) + `{16, 32, 64, 128, 256} MB` bucket sweep
-    ms_dpg, _, pk_dpg = _run_arm_leg(False, True, 0.0, sw_warm, sw_n)
-    bucket_results = {"0": {"median_ms": summarize_ms(ms_b)["median"], "peak_gb": pk_on}}
+    # Factor ablation (`Dual-PG` stream isolation alone) + `{16, 32, 64, 128, 256} MB` bucket sweep on exact `sw_timed_idx`
+    ms_dpg, _, pk_dpg = _run_arm_leg(False, True, 0.0, sw_warm_idx, sw_timed_idx)
+    ms_b_sub = ms_b[: len(sw_timed_idx)]
+    bucket_results = {"0": {"median_ms": summarize_ms(ms_b_sub)["median"], "peak_gb": pk_on}}
     for b_mb in BUCKET_SWEEP_MBS:
-        ms_bk, _, pk_bk = _run_arm_leg(True, True, float(b_mb), sw_warm, sw_n)
+        ms_bk, _, pk_bk = _run_arm_leg(True, True, float(b_mb), sw_warm_idx, sw_timed_idx)
         bucket_results[str(b_mb)] = {"median_ms": summarize_ms(ms_bk)["median"], "peak_gb": pk_bk}
 
-    t_ld.stop()
+    cached_batches.clear()
+    del cached_batches
     pc = model.param_counts()
 
     del init_sd, init_mtp_sd
-    run_step_shape = _restore_exact_weights = _make_mtp_opt = _make_opt = _run_arm_leg = None
+    run_step_shape = _restore_exact_weights = _make_mtp_opt = _make_opt = _run_arm_leg = _get_batch = None
     del model, mtp_mod, mtp_opt, mtp_ws, ce_ws, gW_acc, mtp_flat_buf, mtp_flat_views
     gc.collect()
-    torch.cuda.empty_cache()
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
     set_a9_env(zero1_adam=True, dual_pg=True, bucket_mb=0.0)
 
     s_off = summarize_ms(ms_off)
     s_on = summarize_ms(ms_b)
     s_dpg = summarize_ms(ms_dpg)
+    s_off_sub = summarize_ms(ms_a1[: len(sw_timed_idx)])
     med_off = s_off["median"]
     med_on = s_on["median"]
     best_bucket_mb = min(bucket_results.items(), key=lambda kv: kv[1]["median_ms"])[0]
     best_bucket_ms = bucket_results[best_bucket_mb]["median_ms"]
+    b0_sub_ms = bucket_results["0"]["median_ms"]
+    bucket_gain_ms = max(0.0, b0_sub_ms - best_bucket_ms)
+    est_best_full_ms = round(med_on - bucket_gain_ms, 2)
 
     return {
         "shape": name,
@@ -721,12 +762,15 @@ def _bench_single_shape(
         "params_m": round(pc["total_params"] / 1e6, 1),
         "stock_gd_g1h128_ms": s_off,
         "dual_pg_only_ms": s_dpg,
+        "stock_sub_ms": s_off_sub["median"],
         "zero1_dual_pg_ms": s_on,
+        "paired_delta_median_ms": summarize_ms(paired_deltas)["median"],
         "delta_ms": round(med_on - med_off, 2),
         "speedup_x": round(med_off / max(1e-6, med_on), 4),
         "best_bucket_mb": int(best_bucket_mb),
         "best_bucket_ms": best_bucket_ms,
-        "best_speedup_x": round(med_off / max(1e-6, best_bucket_ms), 4),
+        "est_best_full_ms": est_best_full_ms,
+        "best_speedup_x": round(med_off / max(1e-6, est_best_full_ms), 4),
         "bucket_sweep_ms": bucket_results,
         "peak_gb_stock": pk_off,
         "peak_gb_zero1": pk_on,
