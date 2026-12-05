@@ -521,6 +521,7 @@ def verify_gpu_quick(device: torch.device):
         IAF._BOUNDS_OWNER = (None, None, -1, -1)
         if hasattr(IAF, "_BOUNDS_DOC"):
             IAF._BOUNDS_DOC = None
+    return {"status": "ok"}
 
 
 def main():

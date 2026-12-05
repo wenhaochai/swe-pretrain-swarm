@@ -392,6 +392,7 @@ def preselect_gl_state_rank0(
         torch.cuda.synchronize()
     if hasattr(ia_mod, "_BOUNDS_CACHE"):
         ia_mod._BOUNDS_CACHE.clear()
+        ia_mod._BOUNDS_OWNER = (None, None, -1, -1)
         ia_mod._BOUNDS_DOC = None
     del q, k, v, r, sinks, do, cu_w, meta_w, doc_start, doc_end
     return export_gl_state_names(ia_mod)

@@ -80,6 +80,8 @@ def _clear_triton_inmem_caches() -> None:
         IAF._GL_STATE.clear()
     if hasattr(IAF, "_BOUNDS_CACHE") and isinstance(IAF._BOUNDS_CACHE, dict):
         IAF._BOUNDS_CACHE.clear()
+    if hasattr(IAF, "_BOUNDS_OWNER"):
+        IAF._BOUNDS_OWNER = (None, None, -1, -1)
     if hasattr(IAF, "_BOUNDS_DOC"):
         IAF._BOUNDS_DOC = None
     if hasattr(inkling_static_sconv, "BWD_IMPL") and isinstance(inkling_static_sconv, object):
