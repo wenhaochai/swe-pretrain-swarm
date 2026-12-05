@@ -379,6 +379,31 @@ class StaticTrunkMeta:
         )
 
 
+def _maybe_refresh_a6_mlp_cache(M_mod, model: nn.Module, is_cuda: bool) -> None:
+    """Refresh Area A6 (`sr41_mlp_packed`) in-place BF16 weight slab when present (`A6_MODE >= 2`)."""
+    _a6_mlp = getattr(M_mod, "_A6_MLP", None)
+    if (
+        _a6_mlp is not None
+        and is_cuda
+        and model.training
+        and int(getattr(M_mod, "A6_MODE", 0)) >= 2
+        and getattr(M_mod, "ACTIVE_KERNEL_SET", "") != "v2_base"
+        and not torch.is_inference_mode_enabled()
+    ):
+        _a6_mlp.refresh_model_mlp_cache(model)
+
+
+def _sync_a5_g8_live(M_mod, use_ckpt: bool) -> None:
+    """Synchronize Area A5 (`_G8_LIVE`) flag before super-segment execution/capture when present."""
+    if hasattr(M_mod, "_G8_LIVE"):
+        M_mod._G8_LIVE = bool(
+            getattr(M_mod, "G8_ACCUM", False)
+            and (not use_ckpt)
+            and getattr(M_mod, "_IAR2", None) is not None
+            and getattr(M_mod, "_SLIDE_PRE", None) is not getattr(M_mod, "_sliding_attn_pre", None)
+        )
+
+
 def _stem_forward(M_mod, model, ids: torch.Tensor, same1: torch.Tensor) -> torch.Tensor:
     """Exact `Inkling2Mini.hidden` embedding + RMSNorm + SmearGate stem (`emb_drop == 0.0`)."""
     eps = model.c["eps"]
@@ -387,6 +412,11 @@ def _stem_forward(M_mod, model, ids: torch.Tensor, same1: torch.Tensor) -> torch
         x_emb = M_mod.LEX.embed(ids, model.embed.weight, model.surface_rows)
     else:
         x_emb = model.embed(ids)
+    _sr37 = getattr(M_mod, "_SR37", None)
+    if _sr37 is not None and _sr37.use_triton(x_emb, 0):
+        return _sr37.embed_norm_and_smear(
+            x_emb, model.embed_norm, model.smear_proj, model.smear_bias, same1, eps, act_dt
+        )
     hidden_states = M_mod.rms_norm(x_emb, model.embed_norm, eps).to(act_dt)
     if model.smear_proj is not None:
         g_sm = 0.20 * torch.sigmoid(
@@ -518,41 +548,71 @@ def _full_block_post(
         _, _, _, same1, same2, same3, _, _, _ = meta
         dtype = hidden_states.dtype
         block_residual = hidden_states
-        a_f32 = M_mod._ATTN_POST(
-            attn_out, q_in, blk.o_gate_proj.weight, blk.o_proj.weight,
-            blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale,
-        )
         fused = M_mod._fused_ar(hidden_states)
-        if blk.is_block_boundary:
-            if fused:
+        if (
+            fused
+            and getattr(M_mod, "G2_EPILOGUE", False)
+            and hasattr(M_mod, "_ATTN_POST_RES")
+            and hasattr(M_mod, "_MLP_POST_RES")
+        ):
+            if blk.is_block_boundary:
+                residual = M_mod._ATTN_POST(
+                    attn_out, q_in, blk.o_gate_proj.weight, blk.o_proj.weight,
+                    blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale,
+                )
                 normed_br = M_mod._IAR2.unweighted_rms_norm_bf16(block_residual, blk.eps, dtype)
+                mlp_blocks = [*normed_blocks, normed_br]
             else:
-                normed_br = M_mod.unweighted_rms_norm_f32(block_residual, blk.eps).to(dtype)
-            mlp_blocks = [*normed_blocks, normed_br]
-            residual = a_f32
-        else:
-            normed_br = None
-            mlp_blocks = normed_blocks
-            residual = block_residual.float() + a_f32
-
-        if fused:
+                residual = M_mod._ATTN_POST_RES(
+                    attn_out, q_in, blk.o_gate_proj.weight, blk.o_proj.weight,
+                    blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale, block_residual,
+                )
+                normed_br = None
+                mlp_blocks = normed_blocks
             m_h = M_mod._IAR2.block_attn_res_rms_norm(
-                mlp_blocks, residual, blk.mlp_res_query, blk.post_attention_layernorm, blk.eps, torch.bfloat16
+                mlp_blocks, residual, blk.mlp_res_query, blk.post_attention_layernorm, blk.eps, torch.bfloat16,
             )
-            m_f32 = M_mod._MLP_POST_NORMED(
+            new_h = M_mod._MLP_POST_RES(
                 m_h, blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
                 blk.post_mlp_sconv, same1, same2, same3, blk.gate_cap, blk.up_cap, blk.post_mlp_scale,
+                residual, dtype,
             )
-            new_h, nbr = (residual + m_f32).to(dtype), normed_br
+            nbr = normed_br
         else:
-            m_in = M_mod._BLOCK_AR(mlp_blocks, residual, blk.mlp_res_query, blk.eps)
-            m_f32 = M_mod._MLP_POST(
-                m_in, blk.post_attention_layernorm,
-                blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
-                blk.post_mlp_sconv, same1, same2, same3, blk.gate_cap, blk.up_cap, blk.eps,
-                blk.post_mlp_scale,
+            a_f32 = M_mod._ATTN_POST(
+                attn_out, q_in, blk.o_gate_proj.weight, blk.o_proj.weight,
+                blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale,
             )
-            new_h, nbr = (residual + m_f32).to(dtype), normed_br
+            if blk.is_block_boundary:
+                if fused:
+                    normed_br = M_mod._IAR2.unweighted_rms_norm_bf16(block_residual, blk.eps, dtype)
+                else:
+                    normed_br = M_mod.unweighted_rms_norm_f32(block_residual, blk.eps).to(dtype)
+                mlp_blocks = [*normed_blocks, normed_br]
+                residual = a_f32
+            else:
+                normed_br = None
+                mlp_blocks = normed_blocks
+                residual = block_residual.float() + a_f32
+
+            if fused:
+                m_h = M_mod._IAR2.block_attn_res_rms_norm(
+                    mlp_blocks, residual, blk.mlp_res_query, blk.post_attention_layernorm, blk.eps, torch.bfloat16
+                )
+                m_f32 = M_mod._MLP_POST_NORMED(
+                    m_h, blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
+                    blk.post_mlp_sconv, same1, same2, same3, blk.gate_cap, blk.up_cap, blk.post_mlp_scale,
+                )
+                new_h, nbr = (residual + m_f32).to(dtype), normed_br
+            else:
+                m_in = M_mod._BLOCK_AR(mlp_blocks, residual, blk.mlp_res_query, blk.eps)
+                m_f32 = M_mod._MLP_POST(
+                    m_in, blk.post_attention_layernorm,
+                    blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
+                    blk.post_mlp_sconv, same1, same2, same3, blk.gate_cap, blk.up_cap, blk.eps,
+                    blk.post_mlp_scale,
+                )
+                new_h, nbr = (residual + m_f32).to(dtype), normed_br
     if nbr is not None:
         normed_blocks = [*normed_blocks, nbr]
     return new_h, normed_blocks
@@ -823,6 +883,8 @@ class GraphedTrunkEngine:
         prebuilt_meta: Optional[tuple] = None,
     ) -> torch.Tensor:
         """Execute the exact Super-Segment decomposition eagerly (used by CPU `fp32` unit tests & verification)."""
+        _maybe_refresh_a6_mlp_cache(self.M, self.model, ids.is_cuda)
+        _sync_a5_g8_live(self.M, self.use_ckpt)
         meta_full = self.meta_engine.refresh(cu_seqlens, prebuilt_meta=prebuilt_meta)
         K = len(self.full_indices)
         if K == 0:
@@ -863,12 +925,16 @@ class GraphedTrunkEngine:
         self.model.train()
 
         try:
+            _maybe_refresh_a6_mlp_cache(self.M, self.model, is_cuda or _dryrun_cpu_capture)
+            _sync_a5_g8_live(self.M, self.use_ckpt)
             if is_cuda:
                 torch.cuda.synchronize(self.device)
             capture_stream = torch.cuda.Stream(device=self.device) if is_cuda else None
 
             if sample_cu is None:
                 sample_cu, _ = self.M.doc_boundaries(sample_ids_1d.view(1, self.captured_N), self.eos_id)
+            elif isinstance(sample_cu, tuple):
+                sample_cu = sample_cu[0]
 
             # 1. Capture `meta_prep_graph` and seed static bounds cache for segment capture
             if is_cuda:
@@ -1112,6 +1178,8 @@ class GraphedTrunkEngine:
             self.opt.zero_grads()
             _IAF._BOUNDS_CACHE.clear()
             _IAF._BOUNDS_OWNER = (None, None, -1, -1)
+            if hasattr(_IAF, "_BOUNDS_DOC"):
+                _IAF._BOUNDS_DOC = None
             if not was_training:
                 self.model.eval()
             torch.set_rng_state(cpu_rng)
@@ -1128,6 +1196,7 @@ class GraphedTrunkEngine:
         """Replay captured trunk Super-Segments separated only by eager varlen full-attention calls."""
         self.in_flight = True
         try:
+            _maybe_refresh_a6_mlp_cache(self.M, self.model, ids.is_cuda or (self.device.type == "cpu"))
             meta_full = self.meta_engine.refresh(cu_seqlens, prebuilt_meta=prebuilt_meta)
             K = len(self.full_indices)
             if K == 0:
@@ -1203,3 +1272,5 @@ def uninstall_graphed_trunk(model: nn.Module, opt=None) -> None:
         opt.zero_grads()
     _IAF._BOUNDS_CACHE.clear()
     _IAF._BOUNDS_OWNER = (None, None, -1, -1)
+    if hasattr(_IAF, "_BOUNDS_DOC"):
+        _IAF._BOUNDS_DOC = None

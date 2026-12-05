@@ -19,12 +19,15 @@ import gc
 import math
 import os
 import shutil
+import sys
 import tempfile
 import time
+import types
 from typing import Callable
 
 ORIG_JUDGE_TMP: str = os.environ.get("TMPDIR") or ""
 _ORIG_TRITON_CACHE_DIR: str = ""
+_ACTIVE_JIT_ENV: dict[str, str] = {}
 
 # Exact Rule-12 main-line ladder shapes (`ANNOUNCEMENTS.md` Rule 12 & `KERNEL_NEXT.md`)
 SHAPE_PRESETS: dict[str, dict[str, int | float]] = {
@@ -141,15 +144,21 @@ def setup_jit_env(prefer_shm: bool = True, parallel_ranks: bool = True) -> str:
             pass
     atexit.register(shutil.rmtree, jit_root, True)
 
-    if base_root == "/dev/shm":
+    if base_root == "/dev/shm" or os.environ.get("SR64_JIT_BASE_DIR", "").strip():
         os.environ["TMPDIR"] = tmp_dir
         os.environ["TEMP"] = tmp_dir
         os.environ["TMP"] = tmp_dir
         tempfile.tempdir = tmp_dir
+        _ACTIVE_JIT_ENV["TMPDIR"] = tmp_dir
+        _ACTIVE_JIT_ENV["TEMP"] = tmp_dir
+        _ACTIVE_JIT_ENV["TMP"] = tmp_dir
 
     os.environ["TRITON_CACHE_DIR"] = triton_dir
     os.environ["TORCHINDUCTOR_CACHE_DIR"] = inductor_dir
     os.environ["TORCH_EXTENSIONS_DIR"] = ext_dir
+    _ACTIVE_JIT_ENV["TRITON_CACHE_DIR"] = triton_dir
+    _ACTIVE_JIT_ENV["TORCHINDUCTOR_CACHE_DIR"] = inductor_dir
+    _ACTIVE_JIT_ENV["TORCH_EXTENSIONS_DIR"] = ext_dir
     os.environ.setdefault("TORCHINDUCTOR_FX_GRAPH_CACHE", "1")
     os.environ.setdefault("TORCHINDUCTOR_AUTOGRAD_CACHE", "1")
     os.environ["TORCHINDUCTOR_COMPILE_THREADS"] = str(_optimal_compile_threads(world_size))
@@ -157,8 +166,33 @@ def setup_jit_env(prefer_shm: bool = True, parallel_ranks: bool = True) -> str:
     return jit_root
 
 
+def reassert_jit_env() -> dict[str, str]:
+    """Restore `/dev/shm` JIT & TMPDIR paths if an imported module (`A4`/`A5`/`A6`/`A12`) overwrote them to `/tmp`."""
+    if not _ACTIVE_JIT_ENV:
+        return {}
+    target_tc = _ACTIVE_JIT_ENV.get("TRITON_CACHE_DIR", "")
+    cur_tc = os.environ.get("TRITON_CACHE_DIR", "")
+    for k in ("TRITON_CACHE_DIR", "TORCHINDUCTOR_CACHE_DIR", "TORCH_EXTENSIONS_DIR", "TMPDIR"):
+        v = _ACTIVE_JIT_ENV.get(k, "")
+        if v:
+            _makedirs_chmod(v, 0o755)
+    if target_tc and cur_tc and os.path.abspath(cur_tc) != os.path.abspath(target_tc) and os.path.isdir(cur_tc):
+        if not _ORIG_TRITON_CACHE_DIR or os.path.abspath(cur_tc) != os.path.abspath(_ORIG_TRITON_CACHE_DIR):
+            try:
+                _hardlink_seed_tree(cur_tc, target_tc)
+            except Exception:
+                pass
+    for k, v in _ACTIVE_JIT_ENV.items():
+        if v:
+            os.environ[k] = v
+    if "TMPDIR" in _ACTIVE_JIT_ENV and _ACTIVE_JIT_ENV["TMPDIR"]:
+        tempfile.tempdir = _ACTIVE_JIT_ENV["TMPDIR"]
+    return dict(_ACTIVE_JIT_ENV)
+
+
 def configure_inductor_post_import() -> None:
-    """Disable Inductor PCH `header_CxxBuild` binary execution and enforce right-sized `compile_threads`."""
+    """Re-assert `/dev/shm` JIT env after imports, disable Inductor PCH binary exec, and bound `compile_threads`."""
+    reassert_jit_env()
     try:
         import torch._inductor.config as icfg
 
@@ -170,23 +204,35 @@ def configure_inductor_post_import() -> None:
         pass
 
 
-def seed_back_to_harness_cache() -> tuple[int, int]:
-    """Copy Rank 0's compiled Triton cubins back to judge's `TRITON_CACHE_DIR` for fast `nanotb.score`."""
-    cur_tc = os.environ.get("TRITON_CACHE_DIR", "")
-    if not _ORIG_TRITON_CACHE_DIR or not cur_tc:
+def seed_back_to_harness_cache(extra_src_dirs: list[str] | tuple[str, ...] | None = None) -> tuple[int, int]:
+    """Copy Rank 0's compiled Triton cubins (plus optional `A12` prewarm dirs) to judge's `TRITON_CACHE_DIR`."""
+    if not _ORIG_TRITON_CACHE_DIR:
         return 0, 0
-    if os.path.abspath(_ORIG_TRITON_CACHE_DIR) == os.path.abspath(cur_tc):
+    src_dirs: list[str] = []
+    if extra_src_dirs:
+        src_dirs.extend(d for d in extra_src_dirs if d)
+    cur_tc = _ACTIVE_JIT_ENV.get("TRITON_CACHE_DIR") or os.environ.get("TRITON_CACHE_DIR", "")
+    if cur_tc:
+        src_dirs.append(cur_tc)
+    if not src_dirs:
         return 0, 0
+    total_f, total_b = 0, 0
     try:
         _makedirs_chmod(_ORIG_TRITON_CACHE_DIR, 0o755)
-        # Never copy `.so` (`cuda_utils.so`) onto judge's `noexec` FUSE/GPFS `_ORIG_TRITON_CACHE_DIR`.
-        return _hardlink_seed_tree(
-            cur_tc,
-            _ORIG_TRITON_CACHE_DIR,
-            allowed_exts=(".cubin", ".json", ".ptx", ".ttgir", ".ttir", ".llir"),
-        )
+        for sd in src_dirs:
+            if os.path.abspath(_ORIG_TRITON_CACHE_DIR) == os.path.abspath(sd):
+                continue
+            # Never copy `.so` (`cuda_utils.so`) onto judge's `noexec` FUSE/GPFS `_ORIG_TRITON_CACHE_DIR`.
+            nf, nb = _hardlink_seed_tree(
+                sd,
+                _ORIG_TRITON_CACHE_DIR,
+                allowed_exts=(".cubin", ".json", ".ptx", ".ttgir", ".ttir", ".llir"),
+            )
+            total_f += nf
+            total_b += nb
+        return total_f, total_b
     except Exception:
-        return 0, 0
+        return total_f, total_b
 
 
 def apply_shape_preset(args, raw_argv: list[str] | None = None) -> None:
@@ -316,17 +362,61 @@ def export_gl_state_names(ia_mod) -> dict[tuple, str]:
 
 
 def import_gl_state_names(ia_mod, gl_names: dict[tuple, str]) -> int:
-    """Populate `inkling_attn_fused._GL_STATE` on follower ranks from Rank-0 broadcast selections."""
-    if not gl_names:
+    """Populate `inkling_attn_fused._GL_STATE` on follower ranks across stock, `A1` (`sr-72`/`sr-45`/`sr-08`), and `A2` (`sr-53`/`sr-19`/`sr-70`)."""
+    if not gl_names or ia_mod is None:
         return 0
     gl_state = getattr(ia_mod, "_GL_STATE", None)
     if not isinstance(gl_state, dict):
         return 0
     fn_by_name: dict[str, Callable] = {}
+
+    def _reg(fn) -> None:
+        if callable(fn) and hasattr(fn, "__name__"):
+            fn_by_name[str(fn.__name__)] = fn
+
     for impls in getattr(ia_mod, "_GL_IMPLS", {}).values():
-        for fn in impls:
-            if fn is not None and hasattr(fn, "__name__"):
-                fn_by_name[fn.__name__] = fn
+        if isinstance(impls, (list, tuple)):
+            for fn in impls:
+                _reg(fn)
+
+    # Area A2 (`sr19_a2_fwd`, `sr70_a2_dkv`) dynamic candidates registered into `_A2_EXTRA_CANDS`
+    a2_extra = getattr(ia_mod, "_A2_EXTRA_CANDS", None)
+    if isinstance(a2_extra, dict):
+        for pairs in a2_extra.values():
+            if isinstance(pairs, (list, tuple)):
+                for item in pairs:
+                    if isinstance(item, tuple) and len(item) >= 2:
+                        _reg(item[1])
+
+    # Area A1 (`sr-72/dq-v4-ws`) closure factories (`_dq_a1_cfg`, `_dq_a2_cfg`, `_dq_ws_cfg`) -> `_A1_FNS`
+    attn_cls = getattr(ia_mod, "InklingAttnFused", None)
+    if attn_cls is not None:
+        for attr_cfg, factory_name in (
+            ("A1_DQ", "_dq_a1_cfg"),
+            ("A2_DQ", "_dq_a2_cfg"),
+            ("WS_DQ", "_dq_ws_cfg"),
+        ):
+            factory = getattr(ia_mod, factory_name, None)
+            cfgs = getattr(attn_cls, attr_cfg, None) or ()
+            if callable(factory):
+                for c in cfgs:
+                    try:
+                        _reg(factory(c))
+                    except Exception:
+                        pass
+    a1_fns = getattr(ia_mod, "_A1_FNS", None)
+    if isinstance(a1_fns, dict):
+        for fn in a1_fns.values():
+            _reg(fn)
+
+    # Module-level callables on `ia_mod` and its imported kernel submodules (`_DKV64`, `_GL2H`, `_GL128`, etc.)
+    for val in list(vars(ia_mod).values()):
+        if isinstance(val, types.ModuleType):
+            for sub_v in list(vars(val).values()):
+                _reg(sub_v)
+        else:
+            _reg(val)
+
     populated = 0
     for k, fn_name in gl_names.items():
         fn = fn_by_name.get(fn_name) or getattr(ia_mod, fn_name, None)
@@ -334,6 +424,67 @@ def import_gl_state_names(ia_mod, gl_names: dict[tuple, str]) -> int:
             gl_state[k] = fn
             populated += 1
     return populated
+
+
+def export_aux_selector_state(ia_mod) -> dict:
+    """Export device-agnostic `A1` (`_WS_PROBE`) and `A3` (`sr20_full_attn_bwd` plan caches) from Rank 0."""
+    out: dict = {}
+    if ia_mod is not None:
+        ws_probe = getattr(ia_mod, "_WS_PROBE", None)
+        if isinstance(ws_probe, dict) and ws_probe:
+            ws_items = []
+            for k, v in list(ws_probe.items()):
+                if isinstance(k, tuple) and len(k) >= 2 and isinstance(v, tuple) and len(v) == 2:
+                    ok_set, msg = v
+                    ser_ok = sorted(ok_set) if isinstance(ok_set, set) else ok_set
+                    ws_items.append((tuple(k[1:]), (ser_ok, str(msg))))
+            if ws_items:
+                out["ws_probe"] = ws_items
+
+    sr20_mod = sys.modules.get("sr20_full_attn_bwd")
+    if sr20_mod is not None:
+        fwd_pc = getattr(sr20_mod, "_FWD_PLAN_CACHE", None)
+        bwd_pc = getattr(sr20_mod, "_BWD_PLAN_CACHE", None)
+        if isinstance(fwd_pc, dict) and fwd_pc:
+            out["sr20_fwd_plan"] = dict(fwd_pc)
+        if isinstance(bwd_pc, dict) and bwd_pc:
+            out["sr20_bwd_plan"] = dict(bwd_pc)
+    return out
+
+
+def import_aux_selector_state(ia_mod, aux_state: dict | None, device=None) -> int:
+    """Import Rank-0 `A1` `_WS_PROBE` (remapped to follower GPU index) and `A3` FA3 plan caches."""
+    if not isinstance(aux_state, dict) or not aux_state:
+        return 0
+    imported = 0
+    dev_idx = 0
+    if device is not None and getattr(device, "type", None) == "cuda" and getattr(device, "index", None) is not None:
+        dev_idx = int(device.index)
+    else:
+        try:
+            dev_idx = int(os.environ.get("LOCAL_RANK", "0") or "0")
+        except ValueError:
+            dev_idx = 0
+
+    if ia_mod is not None and "ws_probe" in aux_state:
+        ws_probe = getattr(ia_mod, "_WS_PROBE", None)
+        if isinstance(ws_probe, dict):
+            for shape_tail, (ser_ok, msg) in aux_state["ws_probe"]:
+                ok_val = set(tuple(x) for x in ser_ok) if isinstance(ser_ok, list) else ser_ok
+                ws_probe[(dev_idx,) + tuple(shape_tail)] = (ok_val, str(msg))
+                imported += 1
+
+    sr20_mod = sys.modules.get("sr20_full_attn_bwd")
+    if sr20_mod is not None:
+        fwd_pc = getattr(sr20_mod, "_FWD_PLAN_CACHE", None)
+        if isinstance(fwd_pc, dict) and isinstance(aux_state.get("sr20_fwd_plan"), dict):
+            fwd_pc.update(aux_state["sr20_fwd_plan"])
+            imported += len(aux_state["sr20_fwd_plan"])
+        bwd_pc = getattr(sr20_mod, "_BWD_PLAN_CACHE", None)
+        if isinstance(bwd_pc, dict) and isinstance(aux_state.get("sr20_bwd_plan"), dict):
+            bwd_pc.update(aux_state["sr20_bwd_plan"])
+            imported += len(aux_state["sr20_bwd_plan"])
+    return imported
 
 
 def preselect_gl_state_rank0(
@@ -354,6 +505,7 @@ def preselect_gl_state_rank0(
     """
     import torch
 
+    reassert_jit_env()
     if ia_mod is None:
         return {}
     if not _force_cpu_dryrun:
@@ -386,10 +538,13 @@ def preselect_gl_state_rank0(
         blocks = getattr(model, "blocks")
     seen_cfgs: list[tuple[bool, int, int, int]] = []
     split_far = bool(getattr(ia_mod.InklingAttnFused, "SPLIT_FAR", True))
+    sr20_mod = sys.modules.get("sr20_full_attn_bwd")
+    warm_a3_full = bool(sr20_mod is not None and getattr(sr20_mod, "ENABLE_SR20_A3", False))
     for bi, blk in enumerate(blocks):
+        collapse_band = split_far and (not blk.is_sliding or blk.window > blk.rel_ext) and (not warm_a3_full)
         key_cfg = (
-            True if (split_far and (not blk.is_sliding or blk.window > blk.rel_ext)) else bool(blk.is_sliding),
-            int(blk.rel_ext) if (split_far and (not blk.is_sliding or blk.window > blk.rel_ext)) else int(blk.window),
+            True if collapse_band else bool(blk.is_sliding),
+            int(blk.rel_ext) if collapse_band else int(blk.window),
             int(blk.rel_ext),
         )
         if not any(c[:3] == key_cfg for c in seen_cfgs):
@@ -506,6 +661,8 @@ class GpuStateSnapshot:
         if self._cuda_rng_state is not None and self._device is not None and self._device.type == "cuda":
             torch.cuda.set_rng_state(self._cuda_rng_state, self._device)
         model._ws_dirty = True
+        if hasattr(model, "mark_weights_dirty") and callable(model.mark_weights_dirty):
+            model.mark_weights_dirty()
         self._model_tensors.clear()
         self._mtp_tensors.clear()
         self._cpu_rng_state = None
@@ -550,6 +707,7 @@ def run_two_phase_compile_warmup(
     import torch.distributed as dist
 
     t0 = time.perf_counter()
+    reassert_jit_env()
     try:
         import inkling_attn_fused as ia_mod
     except Exception:
@@ -579,22 +737,23 @@ def run_two_phase_compile_warmup(
                 try:
                     mb_ids = b_ids[:micro].contiguous()
                     gl_names = preselect_gl_state_rank0(ia_mod, model, model_mod, mb_ids, mcfg, device)
+                    aux_state = export_aux_selector_state(ia_mod)
                     del mb_ids
                     opt.warmup_compiled_helpers()
-                    payload = [gl_names, os.environ.get("TRITON_CACHE_DIR", ""), None]
+                    payload = [gl_names, aux_state, os.environ.get("TRITON_CACHE_DIR", ""), None]
                 except BaseException as exc:  # noqa: BLE001
                     import traceback
 
                     traceback.print_exc()
-                    payload = [{}, "", f"Stage-1 rank-0 preselect/warmup error: {exc!r}"]
+                    payload = [{}, {}, "", f"Stage-1 rank-0 preselect/warmup error: {exc!r}"]
             else:
                 # Overlap optimizer Inductor helper compilation on Ranks 1..7 while Rank 0 runs `_gl_check`!
                 opt.warmup_compiled_helpers()
-                payload = [None, "", None]
+                payload = [None, None, "", None]
 
             dist.broadcast_object_list(payload, src=0)
             stage1_s = time.perf_counter() - t_s1
-            gl_names_rx, r0_triton_dir, r0_err = payload
+            gl_names_rx, aux_rx, r0_triton_dir, r0_err = payload
             if r0_err:
                 raise RuntimeError(r0_err)
             gl_bcast_keys = len(gl_names_rx) if isinstance(gl_names_rx, dict) else 0
@@ -603,6 +762,7 @@ def run_two_phase_compile_warmup(
                 t_seed = time.perf_counter()
                 if ia_mod is not None and isinstance(gl_names_rx, dict):
                     import_gl_state_names(ia_mod, gl_names_rx)
+                import_aux_selector_state(ia_mod, aux_rx, device)
                 my_triton_dir = os.environ.get("TRITON_CACHE_DIR", f"{jit_root}/triton")
                 nf, nb = _hardlink_seed_tree(r0_triton_dir, my_triton_dir)
                 seeded_files += nf
@@ -685,6 +845,7 @@ def run_parallel_compile_warmup(
     import torch.distributed as dist
 
     t0 = time.perf_counter()
+    reassert_jit_env()
     if model_mod is None:
         import model as model_mod  # type: ignore[no-redef]
     try:
@@ -723,20 +884,21 @@ def run_parallel_compile_warmup(
                         gl_names = preselect_gl_state_rank0(
                             ia_mod, model, model_mod, sample_ids_2d.contiguous(), mcfg, device
                         )
+                        aux_state = export_aux_selector_state(ia_mod)
                         opt.warmup_compiled_helpers()
-                        payload = [gl_names, os.environ.get("TRITON_CACHE_DIR", ""), None]
+                        payload = [gl_names, aux_state, os.environ.get("TRITON_CACHE_DIR", ""), None]
                     except BaseException as exc:  # noqa: BLE001
                         import traceback
 
                         traceback.print_exc()
-                        payload = [{}, "", f"Stage-1 rank-0 preselect/warmup error: {exc!r}"]
+                        payload = [{}, {}, "", f"Stage-1 rank-0 preselect/warmup error: {exc!r}"]
                 else:
                     opt.warmup_compiled_helpers()
-                    payload = [None, "", None]
+                    payload = [None, None, "", None]
 
                 dist.broadcast_object_list(payload, src=0)
                 stage1_s = time.perf_counter() - t_s1
-                gl_names_rx, r0_triton_dir, r0_err = payload
+                gl_names_rx, aux_rx, r0_triton_dir, r0_err = payload
                 if r0_err:
                     raise RuntimeError(r0_err)
                 gl_bcast_keys = len(gl_names_rx) if isinstance(gl_names_rx, dict) else 0
@@ -744,6 +906,7 @@ def run_parallel_compile_warmup(
                     t_seed = time.perf_counter()
                     if ia_mod is not None and isinstance(gl_names_rx, dict):
                         import_gl_state_names(ia_mod, gl_names_rx)
+                    import_aux_selector_state(ia_mod, aux_rx, device)
                     my_triton_dir = os.environ.get("TRITON_CACHE_DIR", f"{jit_root}/triton")
                     nf, nb = _hardlink_seed_tree(r0_triton_dir, my_triton_dir)
                     seeded_files += nf

@@ -1,12 +1,12 @@
 {
   "submission_sha256": "266e3a840821674b1e79bdb10d96e4a64035cb84d5aa8c101c1659102e833ab9",
-  "staged_unified_abc_200step_sha256": "40c08211ee9a1243ebbde91142114016f9b8ad5ead9cb25c37281fcca56f2cad",
-  "staged_partc_200step_sha256": "e9bda0ddc93ad6aa4bede8a4f85d0e67cc523cfe50ce17c927863b1b7953ce1b",
+  "staged_unified_abc_200step_sha256": "548f26fb81c89cf368eb953fd87da652c56f8abeea339d3638027239e4865fec",
+  "staged_partc_200step_sha256": "e61f2719263dd60a2cae5433ff043f1b6f32ebb4e4b577ddea9aad3ac0cfac02",
   "completed_partc_job3_sha256": "398286bfb9428f79c52f09208aae008a14232adadcf5b2618ecf48ec919eea2f",
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@5e97c0e4",
     "sr-62/kernel-a11-input-sync@f916177e0",
-    "sr-63/kernel-a11-cudagraphs@7da1e3750"
+    "sr-63/kernel-a11-cudagraphs@069f389bf"
   ],
-  "notes": "[KERNEL][A11] Part C (/dev/shm data_prep 88.35s = 2.226x, Stage-1 overlapped _GL_STATE + cubin hardlink, GpuStateSnapshot, StepTimingAndGcGuard, _makedirs_chmod 0o755) + Unified 3-Way A+B+C v5 (build_preseed_cu_gpu 5-slice tuple unpack fix, smear_bias 1-scalar guard, A8/A9 post_accumulate_grad_hook + A10 dispatch_block)"
+  "notes": "[KERNEL][A11] Part C (/dev/shm data_prep 88.35s = 2.226x, Stage-1 overlapped _GL_STATE + A1/A2/A3 selector broadcast + cubin hardlink, reassert_jit_env against A4/A5/A6/A12 import-time /tmp clobbers, GpuStateSnapshot, StepTimingAndGcGuard, _makedirs_chmod 0o755) + Unified 3-Way A+B+C (sr-62@f916177e0 + sr-63@069f389bf full A1-A12 composability)"
 }

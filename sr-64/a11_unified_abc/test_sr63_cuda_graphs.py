@@ -477,7 +477,6 @@ def verify_gpu_quick(device: torch.device) -> dict:
             _iaf_clean._GL_STATE.update(saved_gl)
             _iaf_clean._BOUNDS_CACHE.clear()
             _iaf_clean._BOUNDS_OWNER = (None, None, -1, -1)
-            _iaf_clean._BOUNDS_DOC = None
         except Exception:
             pass
         torch._dynamo.reset()
@@ -605,6 +604,96 @@ def test_post_accumulate_hooks_and_a10_dispatch_cpu() -> None:
         inkling_ckpt.STATS.pop("direct_visits", None)
 
 
+def test_a5_a6_and_tuple_cu_compat_cpu() -> None:
+    """Verify Area A5 (`_SR37` / `_G8_LIVE`), Area A6 (`_A6_MLP.refresh_model_mlp_cache`), and `(cu, mx)` tuple `sample_cu`."""
+    device = torch.device("cpu")
+    cfg = _make_test_cfg(layers=6, hidden=64, inter=96, heads=4, kv_heads=2, head_dim=64, act_ckpt=False, seq_len=128)
+    N_micro = 2 * 128
+    m_cg = M.Inkling2Mini(cfg).to(device=device, dtype=torch.float32)
+    m_cg.init_weights(seed=88)
+    opt_cg = OZ.ShardedInklingMuonH(m_cg, rank=0, world=1, horizon_b2=True, mom_warm_steps=10)
+
+    refresh_calls = [0]
+    sr37_calls = [0]
+
+    class _MockA6:
+        @staticmethod
+        def refresh_model_mlp_cache(mdl):
+            assert mdl is m_cg
+            refresh_calls[0] += 1
+
+    class _MockSR37:
+        @staticmethod
+        def use_triton(_x, _flag):
+            return True
+
+        @staticmethod
+        def embed_norm_and_smear(x_emb, embed_norm, smear_proj, smear_bias, same1, eps, act_dt):
+            sr37_calls[0] += 1
+            hs = M.rms_norm(x_emb, embed_norm, eps).to(act_dt)
+            if smear_proj is not None:
+                g_sm = 0.20 * torch.sigmoid(
+                    torch.nn.functional.linear(hs, smear_proj.unsqueeze(0).to(act_dt)).float() + smear_bias.float()
+                )
+                prev_h = torch.nn.functional.pad(hs[:-1].float() * same1, (0, 0, 1, 0))
+                hs = ((1.0 - g_sm) * hs.float() + g_sm * prev_h).to(act_dt)
+            return hs
+
+    had_a6 = hasattr(M, "_A6_MLP")
+    old_a6 = getattr(M, "_A6_MLP", None)
+    had_mode = hasattr(M, "A6_MODE")
+    old_mode = getattr(M, "A6_MODE", 0)
+    had_sr37 = hasattr(M, "_SR37")
+    old_sr37 = getattr(M, "_SR37", None)
+    had_g8 = hasattr(M, "_G8_LIVE")
+    old_g8 = getattr(M, "_G8_LIVE", False)
+    had_g8_acc = hasattr(M, "G8_ACCUM")
+    old_g8_acc = getattr(M, "G8_ACCUM", False)
+
+    M._A6_MLP = _MockA6
+    M.A6_MODE = 3
+    M._SR37 = _MockSR37
+    M.G8_ACCUM = True
+    M._G8_LIVE = False
+    try:
+        s_ids, s_cu, s_mx = _sample_varlen_batch(2, 128, cfg["vocab"], cfg["eos_id"], seed=601, device=device)
+        # Pass `(s_cu, s_mx)` 2-tuple directly to verify belt-and-suspenders tuple unwrapping
+        eng = CG.install_graphed_trunk(
+            M, m_cg, opt_cg, N_micro=N_micro, eos_id=cfg["eos_id"],
+            sample_ids_1d=s_ids, sample_cu=(s_cu, s_mx), warmup_iters=1, _dryrun_cpu_capture=True,
+        )
+        assert refresh_calls[0] == 1, f"Expected 1 A6 cache refresh during capture, got {refresh_calls[0]}"
+        assert sr37_calls[0] >= 1, f"Expected _SR37.embed_norm_and_smear calls during capture, got {sr37_calls[0]}"
+        _ = eng.meta_engine.refresh((s_cu, s_mx))
+
+        opt_cg.zero_grads()
+        h = eng.run_hidden(s_ids, s_cu, s_mx)
+        assert refresh_calls[0] == 2, f"Expected A6 cache refresh on run_hidden, got {refresh_calls[0]}"
+        h.sum().backward()
+        CG.uninstall_graphed_trunk(m_cg, opt_cg)
+    finally:
+        if had_a6:
+            M._A6_MLP = old_a6
+        else:
+            delattr(M, "_A6_MLP")
+        if had_mode:
+            M.A6_MODE = old_mode
+        else:
+            delattr(M, "A6_MODE")
+        if had_sr37:
+            M._SR37 = old_sr37
+        else:
+            delattr(M, "_SR37")
+        if had_g8:
+            M._G8_LIVE = old_g8
+        else:
+            delattr(M, "_G8_LIVE")
+        if had_g8_acc:
+            M.G8_ACCUM = old_g8_acc
+        else:
+            delattr(M, "G8_ACCUM")
+
+
 if __name__ == "__main__":
     test_static_trunk_meta_bit_exact(torch.device("cpu"))
     print("[PASS] test_static_trunk_meta_bit_exact (CPU, 0.0 ULP)")
@@ -614,6 +703,8 @@ if __name__ == "__main__":
     print("[PASS] test_compiled_donated_buffers_cpu (AOTAutograd donated_buffer=True, act_ckpt=0/1)")
     test_post_accumulate_hooks_and_a10_dispatch_cpu()
     print("[PASS] test_post_accumulate_hooks_and_a10_dispatch_cpu (Area A8/A9 post_accumulate_grad_hooks + Area A10 dispatch_block)")
+    test_a5_a6_and_tuple_cu_compat_cpu()
+    print("[PASS] test_a5_a6_and_tuple_cu_compat_cpu (Area A5 _SR37/_G8_LIVE + Area A6 _A6_MLP cache refresh + tuple sample_cu)")
     if torch.cuda.is_available():
         res = verify_gpu_quick(torch.device("cuda", 0))
         print("[PASS] verify_gpu_quick:", res)

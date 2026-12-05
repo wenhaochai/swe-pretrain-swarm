@@ -449,9 +449,144 @@ def test_gc_guard():
     print("  StepTimingAndGcGuard + compare_parity200: PASS")
 
 
+def test_cross_area_composability():
+    print("[5/5] Testing cross-area A1/A2/A3/A4/A6/A12 composability hooks...")
+    import types
+
+    td = tempfile.mkdtemp(prefix="test_a11_xarea_")
+    saved_env = {
+        k: os.environ.get(k)
+        for k in (
+            "WORLD_SIZE", "LOCAL_RANK", "TRITON_CACHE_DIR", "TORCHINDUCTOR_CACHE_DIR",
+            "TORCH_EXTENSIONS_DIR", "TMPDIR", "TEMP", "TMP", "SR64_JIT_BASE_DIR",
+        )
+    }
+    saved_orig_tc = SC._ORIG_TRITON_CACHE_DIR
+    saved_active = dict(SC._ACTIVE_JIT_ENV)
+    saved_sr20 = sys.modules.get("sr20_full_attn_bwd")
+    try:
+        # 1. A4/A5/A6/A12 import-time `/tmp` clobber recovery + A12 `extra_src_dirs` seed-back
+        judge_tc = os.path.join(td, "judge_triton")
+        shm_sim = os.path.join(td, "shm_sim")
+        clobber_tc = os.path.join(td, "tmp_clobber_triton")
+        a12_pw = os.path.join(td, "a12_pw_r1")
+        os.makedirs(judge_tc, exist_ok=True)
+        os.makedirs(clobber_tc, exist_ok=True)
+        os.makedirs(a12_pw, exist_ok=True)
+        SC._ORIG_TRITON_CACHE_DIR = ""
+        os.environ["SR64_JIT_BASE_DIR"] = shm_sim
+        os.environ["TRITON_CACHE_DIR"] = judge_tc
+        os.environ["LOCAL_RANK"] = "0"
+        os.environ["WORLD_SIZE"] = "1"
+        jit_root = SC.setup_jit_env()
+        expected_tc = f"{jit_root}/triton"
+        assert os.environ["TRITON_CACHE_DIR"] == expected_tc
+
+        # Simulate A4/A6 module import overwriting TRITON_CACHE_DIR because it didn't start with /tmp
+        with open(os.path.join(clobber_tc, "import_time.cubin"), "wb") as f:
+            f.write(b"CLOBBER_CUBIN")
+        os.environ["TRITON_CACHE_DIR"] = clobber_tc
+        os.environ["TMPDIR"] = "/tmp"
+        SC.configure_inductor_post_import()
+        assert os.environ["TRITON_CACHE_DIR"] == expected_tc
+        assert os.environ["TMPDIR"] == f"{jit_root}/tmp"
+        assert os.path.isfile(os.path.join(expected_tc, "import_time.cubin"))
+
+        # Simulate A12 idle-rank prewarm dir with both `.cubin` and `.so` (never copy `.so` onto noexec judge dir)
+        with open(os.path.join(a12_pw, "a12_score.cubin"), "wb") as f:
+            f.write(b"A12_SCORE_CUBIN")
+        with open(os.path.join(a12_pw, "launcher.so"), "wb") as f:
+            f.write(b"ELF_SO")
+        nf, _ = SC.seed_back_to_harness_cache(extra_src_dirs=[a12_pw])
+        assert nf >= 2
+        assert os.path.isfile(os.path.join(judge_tc, "import_time.cubin"))
+        assert os.path.isfile(os.path.join(judge_tc, "a12_score.cubin"))
+        assert not os.path.exists(os.path.join(judge_tc, "launcher.so"))
+        assert (os.stat(judge_tc).st_mode & 0o777) == 0o755
+
+        # 2. A1 (`_A1_FNS` closures + `_DKV64` submodule + `_WS_PROBE`) + A2 (`_A2_EXTRA_CANDS`) + A3 (`sr20`)
+        sub_dkv64 = types.ModuleType("sr45_attn_dkv64")
+        def _dkv64_bn128_gqa4(*args):
+            return args
+        sub_dkv64._dkv64_bn128_gqa4 = _dkv64_bn128_gqa4
+
+        def _a2_fwd_sr19(*args):
+            return args
+        _a2_fwd_sr19.__name__ = "_band_fwd_sr19_tma_ss_pipe_lag80_gqa4_w4"
+
+        class _FakeAttnCls:
+            A1_DQ = ()
+            A2_DQ = ()
+            WS_DQ = ((2, 240),)
+
+        fake_ia = types.ModuleType("fake_ia")
+        fake_ia.InklingAttnFused = _FakeAttnCls
+        fake_ia._GL_STATE = {}
+        fake_ia._GL_IMPLS = {"fwd": (), "dq": (), "dkv": ()}
+        fake_ia._A2_EXTRA_CANDS = {"fwd": [("sr19", _a2_fwd_sr19)], "dq": [], "dkv": []}
+        fake_ia._A1_FNS = {}
+        fake_ia._DKV64 = sub_dkv64
+        fake_ia._WS_PROBE = {(0, 8, 2, 16, 128, 128, 1): ({(2, 240)}, "rc=0 ok")}
+
+        def _dq_ws_cfg(cfg):
+            fn = fake_ia._A1_FNS.get(("ws",) + tuple(cfg))
+            if fn is None:
+                def fn(*a):
+                    return a
+                fn.__name__ = "_dq_ws_s%dr%d" % cfg
+                fake_ia._A1_FNS[("ws",) + tuple(cfg)] = fn
+            return fn
+        fake_ia._dq_ws_cfg = _dq_ws_cfg
+
+        fake_sr20 = types.ModuleType("sr20_full_attn_bwd")
+        fake_sr20.ENABLE_SR20_A3 = True
+        fake_sr20._FWD_PLAN_CACHE = {("inplace_fwd", 65536): (True, 16, "b1_4d")}
+        fake_sr20._BWD_PLAN_CACHE = {("inplace_bwd", 65536): (True, 8, "varlen_b1")}
+        sys.modules["sr20_full_attn_bwd"] = fake_sr20
+
+        gl_map = {
+            ("fwd", True, 128, 128, (16, 128)): "_band_fwd_sr19_tma_ss_pipe_lag80_gqa4_w4",
+            ("dq", True, 128, 128, (8, 64)): "_dq_ws_s2r240",
+            ("dkv", True, 128, 128, (8, 64)): "_dkv64_bn128_gqa4",
+        }
+        n_gl = SC.import_gl_state_names(fake_ia, gl_map)
+        assert n_gl == 3
+        assert fake_ia._GL_STATE[("fwd", True, 128, 128, (16, 128))] is _a2_fwd_sr19
+        assert fake_ia._GL_STATE[("dkv", True, 128, 128, (8, 64))] is _dkv64_bn128_gqa4
+        assert fake_ia._GL_STATE[("dq", True, 128, 128, (8, 64))].__name__ == "_dq_ws_s2r240"
+
+        aux = SC.export_aux_selector_state(fake_ia)
+        fake_ia_r5 = types.ModuleType("fake_ia_r5")
+        fake_ia_r5._WS_PROBE = {}
+        fake_sr20._FWD_PLAN_CACHE = {}
+        fake_sr20._BWD_PLAN_CACHE = {}
+        os.environ["LOCAL_RANK"] = "5"
+        n_aux = SC.import_aux_selector_state(fake_ia_r5, aux, device=None)
+        assert n_aux == 3
+        assert fake_ia_r5._WS_PROBE[(5, 8, 2, 16, 128, 128, 1)] == ({(2, 240)}, "rc=0 ok")
+        assert fake_sr20._FWD_PLAN_CACHE[("inplace_fwd", 65536)] == (True, 16, "b1_4d")
+        assert fake_sr20._BWD_PLAN_CACHE[("inplace_bwd", 65536)] == (True, 8, "varlen_b1")
+    finally:
+        SC._ORIG_TRITON_CACHE_DIR = saved_orig_tc
+        SC._ACTIVE_JIT_ENV.clear()
+        SC._ACTIVE_JIT_ENV.update(saved_active)
+        if saved_sr20 is None:
+            sys.modules.pop("sr20_full_attn_bwd", None)
+        else:
+            sys.modules["sr20_full_attn_bwd"] = saved_sr20
+        for k, v in saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        shutil.rmtree(td, ignore_errors=True)
+    print("  cross-area A1/A2/A3/A4/A6/A12 composability hooks: PASS")
+
+
 if __name__ == "__main__":
     test_dataprep_bit_exact_seeds()
     test_shapes_and_hardlink_and_gl_broadcast()
     test_gpu_snapshot_fp32_fwd_bwd_and_inference_mode()
     test_gc_guard()
+    test_cross_area_composability()
     print("ALL A11 PART C TESTS PASSED.")
