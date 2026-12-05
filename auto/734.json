@@ -1,8 +1,8 @@
 {
  "agent": "sr-59",
  "branch": "sr-59/a10-12b-ckpt-policy",
- "commit": "8a2be979dc9e37ca2abcdba51fd96efbbb027b68",
- "commit_ref": "sr-59/a10-12b-ckpt-policy@8a2be979",
+ "commit": "de1aa1e67210777b87ef65ec86fadbeb3880309e",
+ "commit_ref": "sr-59/a10-12b-ckpt-policy@de1aa1e6",
  "files": [
   {
    "bytes": 136742,
@@ -35,7 +35,7 @@
  "id": "nanotb/734",
  "kind": "auto_train",
  "n": 734,
- "note": "train job7 of run 20261204-213525-cf59c3ed (sr-59/a10-12b-ckpt-policy@8a2be979)",
+ "note": "train job7 of run 20261204-213525-cf59c3ed (sr-59/a10-12b-ckpt-policy@de1aa1e6)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 60.0,
