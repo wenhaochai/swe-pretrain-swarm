@@ -1,0 +1,17 @@
+{
+  "agent": "sr-41",
+  "slug": "kernel-a6-packed-mlp",
+  "area": "A6",
+  "submission_sha256": "bc7baf9ef44d84def6e91049ae04e93d0a9bb20fb94ca63738341072f000ebcb",
+  "smoke_tarball_sha256": "bc7baf9ef44d84def6e91049ae04e93d0a9bb20fb94ca63738341072f000ebcb",
+  "completed_smoke_job2_sha256": "19aa265fd471042a4d09fa9ba1a45ad6a8c60c76ef4c58389cf6187fb1a6f33b",
+  "staged_3way_1_2b_parity200_sha256": "e422bdf15718852629c12eaca46d65263b7186fd7c2016e561bb481103abf505",
+  "staged_3way_520m_parity200_sha256": "624fa98f093de30fdc89184f8b4be6b9365ee5fe927e211cfdafa2027169dc59",
+  "staged_standalone_130m_parity200_sha256": "e73d8ea51c0d0aaf89dd9476fbbaf67cad35bb92cb8a0a466a2ee0f1df436584",
+  "builds_on": [
+    "sr-53/v2-g1-hd128-w8@73f6591c2",
+    "sr-39/kernel-a6-fwd-gl@23a8221f4",
+    "sr-40/kernel-a6-bwd-gl@e3f90b922"
+  ],
+  "notes": "[KERNEL][A6] Part C (sr-41, #2562dc0): step-cached [2*I, D] packed BF16 MLP slab + _in_outer_ckpt_fwd() (-53.75 GiB/step outer-checkpoint gu write-skip on 1.2B) + 128-bit v4.b32 Triton softcap_swiglu fwd/bwd + direct-FP32 fallback wgrad + 4-shape BAAB_4arm/Gate-(e) harness"
+}
