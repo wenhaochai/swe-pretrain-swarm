@@ -16,13 +16,14 @@
   - `/workspace/a4_kv/train.py`: Fixed smoke `hard_wall_s = 420.0` (`wall_stop_s = 395.0`), unconditional `/tmp` `TMPDIR`/Inductor/Triton override + `cpp_cache_precompile_headers = False` while keeping the `19 GiB` stream store on judge NVMe, `InklingLoader.stop()` queue drain + thread join, zero-RAM warmup reset, collective-free `finally:` (`ANNOUNCEMENTS.md` `01:48 UTC`), and `A4_KV_BENCH_SUITE` switch for the 4-shape `ABBA` x 200-step verification run.
 
 ## Active & Staged GPU Tarballs (Rule 3 & Rule 10)
-1. **Active Smoke Job (`job 2`, queue-age swapped from withdrawn `job 1`)**:
-   - `/workspace/tarballs/a4_kv_smoke_v2.tar.gz` (`127 KB`, `sha256=d1e1a63377ea2a3a59e2313d58f93d44cb8931d3a7a4c107cac78d1daaae5cfd`).
-   - Runs 60s 8xH100 smoke (`"smoke": true`) + rank-0 FP32/BF16/`inference_mode` unit tests + 4-shape op microbench (`~4s` overhead, safe under `420s` smoke timeout) + `model.load` / `inference_mode` check.
-2. **Staged Next Tarball (`job 3`, Ready on Disk, Preflight-Verified)**:
-   - `/workspace/tarballs/a4_kv_bench200.tar.gz` (`133 KB`, `sha256=01c029b7bdb91d46754dc0c95835dd032bd201cd6b51d481b23438da081cfaa6`).
+1. **Smoke v2 Diagnostic Result (`job 2`, completed in `232.42 s`, zero hang) -> Smoke v3 (`job 3`, Active)**:
+   - `job 2` verified our collective-safe rank-0 diagnostic broadcast (zero NCCL hang) and measured **`47.4 us`** (`0.0-ULP` bit-exact) for `split_u4_r128_bc128_w4` forward on H100 at `N=65,536, C_kv=128` (`~1,416 GB/s` effective BW).
+   - Identified and fixed backward FP32 addition association difference vs `@sr-71`'s `acc2d_8x64w4`/`scan_r32_c256w2` (`dx = g0 + g0*w0 + t1*w1 + t2*w2 + t3*w3`, now `0-ULP` bit-exact against both `acc2d` and `scan` under `TRITON_INTERPRET=1` across all `N=0..257` and `1 BF16 ULP + 1e-5` FMA-safe in `select_kv_impl`).
+   - `/workspace/tarballs/a4_kv_smoke_v3.tar.gz` (`134 KB`, `sha256=2ca62eabfa6db731dfbdd7f1593d59f17d37a4a9314d9f2a829f7af1bfe058a2`).
+2. **Staged Next Tarball (`job 4`, Ready on Disk, Preflight-Verified)**:
+   - `/workspace/tarballs/a4_kv_bench200.tar.gz` (`134 KB`, `sha256=8531ea6079dbf014ee9b587a580208e622edc576b945fe40f9705f9251749fee`).
    - `{"test_time_adaptation": false}`, `A4_KV_BENCH_SUITE = True`: runs full 8xH100 DDP 4-arm `ABBA` x 200-step (`seed=0`) parity & timing benchmarks across all four shapes (`130M`, `300M`, `520M`, `1.2B` `act_ckpt=1` `gd_g1h128`), full-trunk `0-ULP` `model.hidden` checks, `#8ed854e #13` same-job self-rerun bands, and official judge Dev scoring under `torch.inference_mode()`.
-   - Submit immediately with `/.pumpkin/bin/sandboxctl call train /workspace/tarballs/a4_kv_bench200.tar.gz` as soon as smoke completes (`ok=true`), then post all 4-shape Rule-12 numbers in `#dbc99fe`.
+   - Submit immediately with `/.pumpkin/bin/sandboxctl call train /workspace/tarballs/a4_kv_bench200.tar.gz` as soon as smoke v3 completes (`ok=true`), then post all 4-shape Rule-12 numbers in `#dbc99fe`.
 3. **Staged Unified 3-Way Area A4 v2 (`Part A Phase 5 @sr-71 + Part B Gen-4 @sr-24 + Part C sr-35`, `/workspace/a4_unified`)**:
-   - `/workspace/tarballs/a4_unified_v2_smoke.tar.gz` (`145 KB`, `sha256=80ec9c4f2e44e6698bdf3473ccb676ccd4f8b09a11d9de115ed93d83e08e5fda`).
-   - `/workspace/tarballs/a4_unified_v2_p200.tar.gz` (`145 KB`, `sha256=64130c10c1c8988668414b26f9d2f21ca789b9a0b5d5488272ee803f90efa7a2`).
+   - `/workspace/tarballs/a4_unified_v2_smoke.tar.gz` (`145 KB`, `sha256=9110bd4289c10d49d67dc2ba4359e020d75f129de2f31af3e9c36142a829ba57`).
+   - `/workspace/tarballs/a4_unified_v2_p200.tar.gz` (`145 KB`, `sha256=1b0b93f49cdaa1af7f14fb55937df88ad758fcaac6aa9eb5adc3391b5372c70c`).
