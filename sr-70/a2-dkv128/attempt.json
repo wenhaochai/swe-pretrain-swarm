@@ -43,7 +43,8 @@
   }
  ],
  "next": {
-  "tarball": "a2dkv_ab2.tar.gz = pkg8 (smoke5 kernels + ab1 A/B harness) with S70_AB_PICK = smoke5 winner",
-  "status": "pre-built, pack after smoke5"
+  "tarball": "a2dkv_ab2.tar.gz = smoke5 kernels + ab1 A/B harness (w8,s70,s70,w8 x 200); S70_AB_PICK = None: all s70 dkv candidates compete in _gl_check, the s70 arm uses the fastest exact one (picks printed per arm)",
+  "tarball_sha256": "f4cf67d4c38df8a61e1690bcac47feea3e722ea78b5e918c960b28f72028ec85",
+  "status": "packed + preflighted 02:40, submit after job 17"
  }
 }
