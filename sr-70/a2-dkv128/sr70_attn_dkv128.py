@@ -43,15 +43,20 @@ def _bwd_dkv_kernel_s70(Q, K, V, R, PB, DO, LSE, DELTA, DE, QHI, DK, DV,
                         GQA: gl.constexpr, HD: gl.constexpr, DR: gl.constexpr, REL: gl.constexpr,
                         WINDOW: gl.constexpr, IS_SLIDING: gl.constexpr, BM: gl.constexpr, BN: gl.constexpr,
                         LAGW: gl.constexpr, NW: gl.constexpr, TW: gl.constexpr, SKEWP: gl.constexpr,
-                        KVREG: gl.constexpr, PWH: gl.constexpr):
+                        KVREG: gl.constexpr, PWH: gl.constexpr,
+                        TLO: gl.constexpr):
     gl.static_assert(BN == 16 * NW)
     gl.static_assert(LAGW >= 2 * BN)
     gl.static_assert(LAGW % (16 * TW) == 0)
+    # TLO > 0: only t^T rows >= TLO (as [TLO, BN) + [BN, 2 BN)) are computed; the view reads rows > BN - BM only
+    gl.static_assert(TLO == 0 or (BN - TLO == 64 and LAGW == 2 * BN and BN - BM >= TLO))
     mma_kt: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, BM, 16])
     mma_o: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, HD, 16])
     # t^T [LAGW, BM]: TW warps along LAGW, NW // TW along the BM query columns
     mma_t: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[TW, NW // TW],
                                                     instr_shape=[16, BM // (NW // TW), 16])
+    mma_tl: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[4, NW // 4],
+                                                     instr_shape=[16, BM // (NW // 4), 16])
     a_o: gl.constexpr = gl.DotOperandLayout(0, mma_o, 2)
     ld_l: gl.constexpr = _ld_layout(BM, HD, NW)
     kv_l: gl.constexpr = _ld_layout(BN, HD, NW)
@@ -107,7 +112,7 @@ def _bwd_dkv_kernel_s70(Q, K, V, R, PB, DO, LSE, DELTA, DE, QHI, DK, DV,
     n_it = gl.cdiv(hi - lo, BM) * GQA
     _fetch_q(Q, DO, R, q_smem.index(0), do_smem.index(0), r_smem.index(0), lo, pid_kv * GQA, hi, sqn, sqh, srn,
              srh, lm, ld_d, rm, rc)
-    _fetch_pw(PB, pw_smem.index(0), lo, n0, hi, pj, pc, BN, DR, REL)
+    _fetch_pw(PB, pw_smem.index(0), lo, n0, hi, pj, pc, BN, DR, REL, TLO)
     cp.commit_group()
     for it in range(0, n_it):
         buf = it % 2
@@ -121,10 +126,10 @@ def _bwd_dkv_kernel_s70(Q, K, V, R, PB, DO, LSE, DELTA, DE, QHI, DK, DV,
             # window goes into buffer (b + 1) % 2 at the first head of block b, after block b - 1 (same buffer) is done
             pbuf = (it // GQA) % 2
             if it % GQA == 0:
-                _fetch_pw(PB, pw_smem.index(1 - pbuf), m0 + BM, n0, hi, pj, pc, BN, DR, REL)
+                _fetch_pw(PB, pw_smem.index(1 - pbuf), m0 + BM, n0, hi, pj, pc, BN, DR, REL, TLO)
         else:
             pbuf = buf
-            _fetch_pw(PB, pw_smem.index(1 - buf), lo + ((it + 1) // GQA) * BM, n0, hi, pj, pc, BN, DR, REL)
+            _fetch_pw(PB, pw_smem.index(1 - buf), lo + ((it + 1) // GQA) * BM, n0, hi, pj, pc, BN, DR, REL, TLO)
         cp.commit_group()
         cp.wait_group(1)
         fence_async_shared()
@@ -137,9 +142,18 @@ def _bwd_dkv_kernel_s70(Q, K, V, R, PB, DO, LSE, DELTA, DE, QHI, DK, DV,
         delta = gl.load(DELTA + offs_m.to(gl.int64) * ssn + h, mask=mask_m, other=0.0)
         band = n0 + BN > m0 - REL + 1
         if band:
-            tt = warpgroup_mma(pw_smem.index(pbuf), r_smem.index(buf).permute([1, 0]),
-                               gl.zeros([LAGW, BM], gl.float32, mma_t), use_acc=False)
-            t_smem.store(tt)
+            if TLO > 0:
+                rt = r_smem.index(buf).permute([1, 0])
+                tt_hi = warpgroup_mma(pw_smem.index(pbuf).slice(BN, BN, dim=0), rt,
+                                      gl.zeros([BN, BM], gl.float32, mma_kt), use_acc=False)
+                tt_lo = warpgroup_mma(pw_smem.index(pbuf).slice(TLO, BN - TLO, dim=0), rt,
+                                      gl.zeros([BN - TLO, BM], gl.float32, mma_tl), use_acc=False)
+                t_smem.slice(BN, BN, dim=0).store(tt_hi)
+                t_smem.slice(TLO, BN - TLO, dim=0).store(tt_lo)
+            else:
+                tt = warpgroup_mma(pw_smem.index(pbuf), r_smem.index(buf).permute([1, 0]),
+                                   gl.zeros([LAGW, BM], gl.float32, mma_t), use_acc=False)
+                t_smem.store(tt)
             gl.thread_barrier()
         # S^T and dP^T in flight together; the bias / mask / exp of S^T overlap dP^T
         if KVREG:
@@ -187,8 +201,9 @@ def _fetch_q(Q, DO, R, q_dst, do_dst, r_dst, m0, h, hi, sqn, sqh, srn, srh, lm, 
 
 
 @gluon.jit
-def _fetch_pw(PB, pw_dst, m0, n0, hi, pj, pc, BN: gl.constexpr, DR: gl.constexpr, REL: gl.constexpr):
+def _fetch_pw(PB, pw_dst, m0, n0, hi, pj, pc, BN: gl.constexpr, DR: gl.constexpr, REL: gl.constexpr,
+              TLO: gl.constexpr):
     # Pwin row j holds the lag m0 - n0 + BN - j, so t^T[BN + n - m, m] is the bias of key n0 + n, query m0 + m
     lag = m0 - n0 + BN - pj
     cp.async_copy_global_to_shared(pw_dst, PB + lag[:, None] * DR + pc[None, :],
-                                   mask=((lag >= 0) & (lag < REL) & (m0 < hi))[:, None])
+                                   mask=((lag >= 0) & (lag < REL) & (m0 < hi) & (pj >= TLO))[:, None])

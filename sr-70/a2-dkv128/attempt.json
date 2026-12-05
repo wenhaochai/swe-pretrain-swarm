@@ -21,6 +21,12 @@
       "job": 14,
       "kind": "smoke (hd128_verify per-op dkv timing + fp32 unit tests); candidates s70_n8m32/n4m32/n4m16/n8m16/n8m16k/n4m16k (all PWH) + s70_n8m32_nopwh",
       "tarball_sha256": "d84ab8c5763b7bbb98f145978e9de16924f0b28195889cf346feb666b9bfc2a4",
+      "status": "withdrawn (replaced by job 15, superset: + TRIM bias rows)"
+    },
+    {
+      "job": 15,
+      "kind": "smoke (hd128_verify per-op dkv timing + fp32 unit tests); candidates s70_n8m32/n4m32/n4m16/n8m16/n8m16k/n4m16k (PWH, TRIM at BN=128) + s70_n8m32_nopwh + s70_n8m32_notrim",
+      "tarball_sha256": "86f26b0649c9d99e1cafacb8cdfed03bcc4a9c3bff4b6f6b00f4ca7b659de080",
       "status": "queued"
     }
   ]
