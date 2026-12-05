@@ -663,7 +663,7 @@ def _gl_check(op, args):
             N, H, HD = q.shape
             if HD != 64 or r.shape[-1] % 16 or H % k.shape[1] or (H // k.shape[1]) % A.GL_HP:
                 return impls[0]
-            if op == "dkv" and A.GL_DKV64 and _DKV64 is not None:
+            if op == "dkv" and A.A1_DKV and A.GL_DKV64 and _DKV64 is not None:
                 cands = list(cands) + _DKV64.get_dkv64_candidates(H, k.shape[1], HD)
             # bias with std ~2 (the scores' scale) on these r
             rs = r[: min(N, 4096)].float().reshape(-1, r.shape[-1])
@@ -682,13 +682,14 @@ def _gl_check(op, args):
                 ca = (dot, q, k, v, r, Ps, lse_r, dl, doc_start, doc_end, is_sliding, window, rel_ext)
                 ref = impls[0](*ca)
                 names = ("dq", "dr", "dP") if op == "dq" else ("dk", "dv")
-            best, best_ms = impls[0], _ms(lambda: impls[0](*args), 5)
+            reps = max(1, int(A.GL_REPS))
+            best, best_ms = impls[0], _ms(lambda: impls[0](*args), reps)
             msg = f"[gl] {op} sl={int(is_sliding)} w={window} N={N} bias_x{sc:.0f} ms v3={best_ms:.2f}"
             for name, f in cands:
                 try:
                     errs = [_cmp(g, rr) for g, rr in zip(f(*ca), ref)]
                     ok = all(rms < A.GL_TOL[0] and mx < A.GL_TOL[1] for rms, mx in errs)
-                    t = _ms(lambda: f(*args), 5)
+                    t = _ms(lambda: f(*args), reps)
                     es = " ".join(f"{n}={rms:.1e}/{mx:.1e}" for n, (rms, mx) in zip(names, errs))
                     msg += f" | {name} {'OK' if ok else 'MISMATCH'} {es} ms={t:.2f}"
                     if ok and t < best_ms:
@@ -895,6 +896,8 @@ class InklingAttnFused(torch.autograd.Function):
     A1_DQ = ((0, 1, 64, 0), (1, 1, 64, 0), (0, 0, 64, 0), (1, 0, 64, 0), (0, 0, 64, 1))  # None = off; DSB fixed (job 19: 1.05x op)
     GL_DKV64 = True  # sr-45 [KERNEL][A1] Part B: sr45_attn_dkv64 dkv candidates at head_dim 64
     A1_FWD = True   # sr-08 [KERNEL][A1] Part C: HD=64 multi-head KV-sharing + async wgmma forward kernels
+    A1_DKV = True   # sr-45 harness toggle (with GL_DKV64)
+    GL_REPS = 8     # _gl_pick timing reps (sr-45 harness)
     GL_TILE = (64, 64, 4)
     GL_TOL = (2e-2, 1e-1)
 

@@ -1,6 +1,0 @@
-{
-  "status": "kernel protocol PASS (job 22, 8xH100, 130M v1 recipe, seed 0, sha 57e0108f): 200-step in-run A/B (arms a1,g1,g1,a1) with all three A1 hd64 kernels on in the a1 arms: step-1 |dLoss| 0.0, max |dLoss| 0.0376 (<=0.14; bf16 rerun band a1 0.059 / g1 0.039), final |dLoss| 0.0050 (<=0.01); median ms/step after 20 warm-up a1 194.37/194.51 vs g1 202.02/201.98 = 1.0389 times faster at 130M; judge ok=True, causal/stateless/roundtrip checks true, checkpoint keys unchanged (kernel-only change)",
-  "closest": "sr-72 G1 gl2 band attention (v1_130m recipe, frozen); sr-72/a1-dq64 (job 20, dq only, 1.0066x)",
-  "new": "A1 integration: _gl_pick candidates for all three hd64 band-attention ops. fwd = sr-08 sr08_attn_fwd64 (picked _band_fwd_a1, 0.95 vs gl2 1.21 ms), dq = sr-72 sr72_attn_dq64 DSB (picked _dq_a1_l0a0s64d1, 1.75 vs 1.84 ms), dkv = sr-45 sr45_attn_dkv64 62fd5911c (picked _dkv64_s3, 1.18 vs 1.47 ms). Each candidate is self-checked against v3 on first call. train.py assigns per-rank /tmp JIT cache dirs (judge pre-sets one shared dir).",
-  "notes": "Exact math (no FP8/TF32/approx). Timing-harness flags: --ab_steps 200 --max_steps 100 --a1_bench 0; for a real run use ab_steps 0, max_steps 0. Smoke: job 21 (sha 3a1d423b) ok=True, 30-step A/B 1.0381x."
-}
