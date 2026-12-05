@@ -3162,6 +3162,7 @@ class FusedDualMTPHorizonOp(torch.autograd.Function):
         w_gc3_cached: Optional[torch.Tensor],
         w_proj3_cached: Optional[torch.Tensor],
         eps: float,
+        comm_pack: Optional[tuple] = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         dt = h2_sel.dtype
         K2, D = h2_sel.shape
@@ -3310,6 +3311,7 @@ class FusedDualMTPHorizonOp(torch.autograd.Function):
             ctx.has_e2_1 = need_e2_1
             ctx.has_e3_1 = need_e3_1
             ctx.has_e3_2 = need_e3_2
+            ctx.comm_pack = comm_pack
             saved = [
                 h2_c,
                 h3_c,
@@ -3494,6 +3496,36 @@ class FusedDualMTPHorizonOp(torch.autograd.Function):
                 [part_dw, dst_lnh2, dst_lnh3, G2, G3, D],
             )
 
+        # Launch async NVLink `all_reduce(mtp_flat_buf)` at the very top of the final microbatch's backward,
+        # overlapping 100% of `mtp_flat_buf` (`100.66 MiB` at `1.2B`) with `model.hidden.backward()` (`170-950 ms`).
+        if (
+            ctx.comm_pack is not None
+            and d_ln_h2 is None
+            and d_w_gate2 is None
+            and d_w_cand2 is None
+            and d_w_proj2 is None
+            and d_out_ln2 is None
+            and d_ln_h3 is None
+            and d_w_gate3 is None
+            and d_w_cand3 is None
+            and d_w_proj3 is None
+            and d_out_ln3 is None
+        ):
+            mtp_flat_buf, mtp_works = ctx.comm_pack
+            if (
+                mtp_flat_buf is not None
+                and mtp_works is not None
+                and len(mtp_works) == 0
+                and torch.distributed.is_available()
+                and torch.distributed.is_initialized()
+                and torch.distributed.get_world_size() > 1
+            ):
+                mtp_works.append(
+                    torch.distributed.all_reduce(
+                        mtp_flat_buf, op=torch.distributed.ReduceOp.AVG, async_op=True
+                    )
+                )
+
         if dh3_out is not None and dh3_out.dtype != ctx.orig_h3_dtype:
             dh3_out = dh3_out.to(ctx.orig_h3_dtype)
 
@@ -3548,6 +3580,7 @@ class FusedDualMTPHorizonOp(torch.autograd.Function):
             d_w_cand3,
             d_w_proj3,
             d_out_ln3,
+            None,
             None,
             None,
             None,
@@ -3688,6 +3721,7 @@ def horizon_heads_dual_forward(
     e2_1: torch.Tensor,
     e3_1: torch.Tensor,
     e3_2: torch.Tensor,
+    comm_pack: Optional[tuple] = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Joint exact-math `(head2, head3)` forward & backward (`0.0 ULP` vs separate `horizon_head_forward`)."""
     head2 = mtp_mod.head2
@@ -3731,6 +3765,7 @@ def horizon_heads_dual_forward(
         w_gc3_c,
         w_proj3_c,
         float(head2.eps),
+        comm_pack,
     )
 
 

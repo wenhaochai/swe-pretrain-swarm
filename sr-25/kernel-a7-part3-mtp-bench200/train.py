@@ -481,6 +481,7 @@ def build_part3_shape_runner(args, ctok, canon_lut, phi_arr, stream, device, ran
         torch.zeros((), dtype=torch.float32, device=device),
     ]
     head_works: list = []
+    mtp_works: list = []
 
     w_tc_shell = 0.36
     w_reply = 0.28
@@ -674,6 +675,7 @@ def build_part3_shape_runner(args, ctok, canon_lut, phi_arr, stream, device, ran
                 if p.grad is not fv:
                     p.grad = fv
         head_works.clear()
+        mtp_works.clear()
         if gW_acc is not None:
             gW_acc.zero_()
 
@@ -759,6 +761,11 @@ def build_part3_shape_runner(args, ctok, canon_lut, phi_arr, stream, device, ran
                     m2 = idx2.numel() if do_m2 else 0
                     m3 = idx3.numel() if do_m3 else 0
                     if do_m2 and do_m3:
+                        mtp_comm = (
+                            (mtp_flat_buf, mtp_works)
+                            if (is_last and world > 1 and dist.get_backend() != "gloo")
+                            else None
+                        )
                         z2, z3 = MK.horizon_heads_dual_forward(
                             mtp_mod,
                             h2_in,
@@ -766,6 +773,7 @@ def build_part3_shape_runner(args, ctok, canon_lut, phi_arr, stream, device, ran
                             e_all[:m2],
                             e_all[m2 : m2 + m3],
                             e_all[m2 + m3 : m2 + 2 * m3],
+                            mtp_comm,
                         )
                         loss2 = CK.FusedDenseBF16CE.apply(
                             z2, W_det, tgt2_pre, w2_sel, mtp_zero_amask[:m2],
@@ -824,8 +832,8 @@ def build_part3_shape_runner(args, ctok, canon_lut, phi_arr, stream, device, ran
 
             tot_m.backward()
 
-        mtp_work = None
-        if mtp_active and world > 1:
+        mtp_work = mtp_works[0] if mtp_works else None
+        if mtp_work is None and mtp_active and world > 1:
             for fv, p in zip(mtp_flat_views, mtp_params):
                 if p.grad is not fv:
                     if p.grad is not None:
@@ -1005,12 +1013,14 @@ def main():
                         is_smoke = bool(json.load(bf).get("smoke", False))
                 except Exception:
                     is_smoke = False
+            is_smoke = is_smoke or (os.environ.get("NANOTB_SMOKE") == "1")
             if is_smoke or raw_budget_s <= 120.0:
-                hard_wall_s = 3600.0
+                hard_wall_s = 395.0
             else:
                 job_s = 23400.0 if raw_budget_s > 9000.0 else 10800.0
                 hard_wall_s = max(raw_budget_s, job_s - 600.0)
-            wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
+            eff_reserve_s = min(20.0, float(args.wall_reserve_s)) if (is_smoke or raw_budget_s <= 120.0) else float(args.wall_reserve_s)
+            wall_stop_s = max(30.0, hard_wall_s - eff_reserve_s)
 
             smoke_unit_info = {}
             if device.type == "cuda" and (A7_MICROBENCH or is_smoke):
@@ -1137,7 +1147,7 @@ def main():
                 if step >= total_steps:
                     stop_reason = "completed_frac"
                     break
-                if step % 10 == 0:
+                if (is_smoke and step % 2 == 0) or step % 10 == 0:
                     w_flag = torch.tensor(
                         [1 if (rank == 0 and (time.perf_counter() - t_proc0) >= wall_stop_s) else 0],
                         dtype=torch.int32,

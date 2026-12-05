@@ -243,6 +243,7 @@ def test_horizon_heads_fp32_and_bf16(device: torch.device) -> dict:
             all_ref_p = list(ref2.parameters()) + list(ref3.parameters())
             for p in all_ref_p:
                 p.grad = torch.zeros_like(p)
+            flat_dual = None
             if D in (512, 1024):
                 flat_dual = torch.zeros(sum(p.numel() for p in all_fus_p), dtype=torch.float32, device=device)
                 off = 0
@@ -298,7 +299,13 @@ def test_horizon_heads_fp32_and_bf16(device: torch.device) -> dict:
             z2_mr = ref2(h2_mb, e_cat_fp32[:K2])
             z3_mr = ref3(h3_mb, e_cat_fp32[K2 : K2 + K3], e_cat_fp32[K2 + K3 :])
             z2_mf, z3_mf = MK.horizon_heads_dual_forward(
-                fus_dual, h2_mf, h3_mf, e_cat_fp32[:K2], e_cat_fp32[K2 : K2 + K3], e_cat_fp32[K2 + K3 :]
+                fus_dual,
+                h2_mf,
+                h3_mf,
+                e_cat_fp32[:K2],
+                e_cat_fp32[K2 : K2 + K3],
+                e_cat_fp32[K2 + K3 :],
+                (flat_dual, None) if flat_dual is not None else None,
             )
             max_dual_mixed_fwd = max(
                 max_dual_mixed_fwd,

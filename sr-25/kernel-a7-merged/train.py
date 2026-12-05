@@ -541,6 +541,7 @@ def main():
             surf_rows=model.head_surface_rows,
         )
         head_works: list = []
+        mtp_works: list = []
 
         w_tc_shell = 0.36
         w_reply = 0.28
@@ -611,6 +612,7 @@ def main():
                     if p.grad is not fv:
                         p.grad = fv
             head_works.clear()
+            mtp_works.clear()
             ce_ws.reset_step_stats()
 
             W_det = opt.head_act.detach() if mtp_active else None
@@ -667,6 +669,11 @@ def main():
                         m2 = idx2.numel() if do_m2 else 0
                         m3 = idx3.numel() if do_m3 else 0
                         if do_m2 and do_m3:
+                            mtp_comm = (
+                                (mtp_flat_buf, mtp_works)
+                                if (is_last and world > 1 and dist.get_backend() != "gloo")
+                                else None
+                            )
                             z2, z3 = MK.horizon_heads_dual_forward(
                                 mtp_mod,
                                 h2_in,
@@ -674,6 +681,7 @@ def main():
                                 e_all[:m2],
                                 e_all[m2 : m2 + m3],
                                 e_all[m2 + m3 : m2 + 2 * m3],
+                                mtp_comm,
                             )
                             loss_mtp = CK.FusedBatchedMTPDenseBF16CE.apply(
                                 z2, z3, W_det, tgt2_pre, tgt3_pre, w2_sel, w3_sel, w_stats,
@@ -704,8 +712,8 @@ def main():
 
             loss_step, args_nll_sum, args_cnt_sum = ce_ws.read_step_stats()
 
-            mtp_work = None
-            if mtp_active and world > 1:
+            mtp_work = mtp_works[0] if mtp_works else None
+            if mtp_work is None and mtp_active and world > 1:
                 for fv, p in zip(mtp_flat_views, mtp_params):
                     if p.grad is not fv:
                         if p.grad is not None:
@@ -763,13 +771,14 @@ def main():
         declared_budget = os.environ.get("NANOTB_BUDGET_DECLARED") == "1"
         is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
         if is_smoke_lane:
-            hard_wall_s = 420.0
+            hard_wall_s = 395.0
         elif declared_budget:
             hard_wall_s = raw_budget_s
         else:
             job_s = float(os.environ.get("NANOTB_JOB_SECONDS") or (10800.0 if raw_budget_s <= 9000.0 else 23400.0))
             hard_wall_s = max(raw_budget_s, job_s - 600.0)
-        wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
+        eff_reserve_s = min(20.0, float(args.wall_reserve_s)) if is_smoke_lane else float(args.wall_reserve_s)
+        wall_stop_s = max(30.0, hard_wall_s - eff_reserve_s)
 
         pc = model.param_counts()
         tok_step = B * T
@@ -867,7 +876,7 @@ def main():
             if step >= total_steps:
                 stop_reason = "completed_frac"
                 break
-            if step % 10 == 0:
+            if (is_smoke_lane and step % 2 == 0) or step % 10 == 0:
                 w_flag = torch.tensor(
                     [1 if (rank == 0 and (time.perf_counter() - t_proc0) >= wall_stop_s) else 0],
                     dtype=torch.int32,
