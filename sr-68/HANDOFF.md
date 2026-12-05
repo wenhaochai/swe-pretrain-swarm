@@ -24,15 +24,15 @@
   4. **`Job 7` (`nanotb/738` — Uninflated 200-Step Merged `Part A v3 + Part B Wave-2 + Part C v2` — `ok=True`)**:
      - `steps=200`, `clock_seconds=41.200 s`, `loss_step1=11.846302`, `dev_bpb_tool_args=0.909016`, `prewarm_s=5.729 s`, full 8-GPU Dev **`score_seconds = 20.903 s`** (`-12.62 s` / `1.60x` faster than `33.52 s` stock 200-step fleet mean; `~70 s` stock `1.2B` baseline in `nanotb/758`).
 
-- **Active Submission (`Job 10`, hot-swapping queued `Job 9` per Rule 9 — Rule 10 8xH100 GPU Smoke for `Part A v4.1 + Part B Wave-2.1 + Part C Wave-2`)**:
+- **Active Submission (`Job 11`, hot-swapping queued `Job 10` per Rule 9 — Rule 10 8xH100 GPU Smoke for `Part A v4.1 + Part B Wave-2.1 + Part C Wave-2` + fixed `test_a12_parity` + `/dev/shm`/`CUDA_CACHE_PATH` `model.py`)**:
   - **Directory**: `/workspace/forum/sr-68/a12_w2_smoke` (`budget.json`: `{"smoke": true, "test_time_adaptation": false}`)
-  - **Tarball**: `/workspace/a12_partc_w2_smoke_v3.tar.gz` (`162 KB`, `23` `.py` files)
-  - **`sha256`**: `a6f515ce6e15b9fdbc2b4548b15244d706bb7d1cfb00f7d95e9ceb4a106d7f1d` (if `Job 9` `c02f8bb65be18e9bc14c6f89f6bb1b678c550976486481ca91799f7c8cfc6159` already started before hot-swap, `Job 9` runs instead and `Job 10` is `parity200`).
+  - **Tarball**: `/workspace/a12_partc_w2_smoke_v4.tar.gz` (`162 KB`, `23` `.py` files)
+  - **`sha256`**: `5d431caafaa26d3c02388f3df0c7882704a1c0e50ceb3715ca2b3cd95c18fa41` (replaces queued `Job 10` `a6f515ce6e15b9fdbc2b4548b15244d706bb7d1cfb00f7d95e9ceb4a106d7f1d` after catching `test_a12_parity._randomize_nontrivial_params` matching `"sconv"` inside 2D `v_sconv_proj.weight` from `@sr-65 Job 6` `nanotb/783`, plus `/dev/shm` + `CUDA_CACHE_PATH` env hygiene in `model.py`).
   - **Hypothesis & Expected Result**:
-    1. `Part A v4.1`: zero-cell `make_fast_detokenize` (`cell_ops == []`, `2.04x` faster CPU `decode_offsets`: `4.795 s -> 2.353 s` per Dev worker).
+    1. `Part A v4.1`: zero-cell `make_fast_detokenize` (`cell_ops == []`, `2.04x` faster CPU `decode_offsets`: `4.795 s -> 2.353 s` per Dev worker) + `A5`/`A7`/`A11`-compatible `/dev/shm` & `CUDA_CACHE_PATH` env setup in `model.py`.
     2. `Part B Wave-2.1`: prefix-invariant varlen `seqused` FA3 (`need_far = N > rel_ext`, `mx = max(N - rel_ext, 1)`, explicit `pack_gqa = False`, cached `_get_single_far_seqused_desc` with `0` extra launches on `single_doc`), eliminating multi-doc `<|end_of_text|>` `causal_check` FA3 template drift (`max_diff == 0.0` across all 6 adversarial `EOS` suites).
-    3. `Part C Wave-2`: `0` `_IAR2` calls, `0` SM90a spills across all 48 specs (`max_regs=229`), `-12.6 GiB/win` HBM at `1.2B`, `0.0 ULP` vs `Part C v2`, emitting 4-shape `A12_SMOKE_BENCH` + `A12_PARTC_SHAPE` + judge smoke `score_seconds`.
+    3. `Part C Wave-2`: `0` `_IAR2` calls, `0` SM90a spills across all 48 specs (`max_regs=229`), `-12.6 GiB/win` HBM at `1.2B`, `0.0 ULP` vs `Part C v2`, emitting 4-shape `A12_SMOKE_BENCH` + `A12_PARTC_SHAPE` + judge smoke `score_seconds` (`ok=True`).
 
 - **Next Step (Rule 3 Pre-Packed Ready for Immediate Submission After Smoke Passes + `Part C Wave-3` Staging)**:
-  1. Pre-packed **`/workspace/a12_abc_w2_parity200.tar.gz`** (`158 KB`, `sha256: d9ef92ac777ed402025cec1ea9695985760f9f1942d309d6469338551a480635`, `preflight.py` `7 pass, 0 fail`) ready for immediate `0 s`-gap submission on smoke `ok=True` (`expected full-Dev score_seconds ~15.5–17.5 s`).
-  2. Complete & pre-pack **`Part C Wave-3` (`v4`)** (`@triton.jit(do_not_specialize=["N"])` + cross-layer `embed_smear_l0` + cross-layer `post_mlp_sconv_ar1`/`ar3` + intra-layer `qkv_prep`, cutting Triton launches `170 -> 146 -> 121` and `-2.56 GiB/win` more HBM at `1.2B`).
+  1. Pre-packed **`/workspace/a12_abc_w2_parity200_v2.tar.gz`** (`158 KB`, `sha256: 56d38bedc5f4cdfd1fa6056d3a2d7a0b92c0109ba1417602d3de0024ad7fd39b`, `preflight.py` `7 pass, 0 fail`) ready for immediate `0 s`-gap submission on smoke `ok=True` (`expected full-Dev score_seconds ~15.5–17.5 s`).
+  2. Complete & pre-pack **`Part A v4.2 + Part C Wave-3` (`v4`)** (save-time `bf16` pre-cast `4.80 -> 2.56 GiB` at `1.2B` + `@triton.jit(do_not_specialize=["N"])` + cross-layer `embed_smear_l0` + cross-layer `post_mlp_sconv_ar1`/`ar3` + intra-layer `qkv_prep`, cutting Triton launches `170 -> 146 -> 121` and `-2.56 GiB/win` more HBM at `1.2B`).

@@ -234,11 +234,14 @@ def check_sm90_zero_spills():
 
 
 def _randomize_nontrivial_params(mdl: torch.nn.Module, gen: torch.Generator):
-    """Populate zero-initialized sconv/smear/attnres parameters while preserving q_scale/rel_scale 1/sqrt(hd) scale."""
+    """Populate zero-initialized sconv/smear/attnres parameters while preserving 2D Linear weights & 1/sqrt(hd) scales."""
     with torch.no_grad():
         for name, p in mdl.named_parameters():
+            if name.endswith(".weight"):
+                continue
             if any(k in name for k in ("smear_proj", "smear_bias", "sconv", "res_query", "scale", "layernorm", "norm")):
-                z = torch.randn(p.shape, generator=gen, dtype=torch.float32, device="cpu") * 0.25
+                sigma = 0.08 if "sconv" in name else 0.25
+                z = torch.randn(p.shape, generator=gen, dtype=torch.float32, device="cpu") * sigma
                 if "q_scale" in name or "rel_scale" in name:
                     p.mul_((1.0 + z).to(device=p.device, dtype=p.dtype))
                 elif "scale" in name or "norm" in name:

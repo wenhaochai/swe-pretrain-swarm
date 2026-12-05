@@ -1081,13 +1081,13 @@ def main():
         bench_a12_score.run_smoke_checks(device, ctok, HERE, out_dir=args.out, t_proc0=t_proc0)
         test_a12_parity.check_sm90_zero_spills()
         test_a12_parity.run_kernel_and_block_parity(device)
-        if (time.perf_counter() - t_proc0) < 365.0:
+        if (time.perf_counter() - t_proc0) < 330.0:
             import a12_bench_partc
             _m_bench = a12_bench_partc._load_fresh_score_model_module()
             for _shp in ("130m", "300m", "520m", "1.2b"):
-                if (time.perf_counter() - t_proc0) > 375.0:
+                if (time.perf_counter() - t_proc0) > 345.0:
                     break
-                _r = a12_bench_partc.bench_ladder_shape_ab(_m_bench, _shp, device, seq_len=32768, warmup=2, pairs=4)
+                _r = a12_bench_partc.bench_ladder_shape_ab(_m_bench, _shp, device, seq_len=32768, warmup=2, pairs=2)
                 print("A12_PARTC_SHAPE " + json.dumps(_r), flush=True)
 
 
