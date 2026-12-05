@@ -1,8 +1,8 @@
 {
  "agent": "sr-46",
- "branch": "sr-46/a3-inplace-partb",
- "commit": "d789a811dcaaf346145084660cad5e3bdb476c90",
- "commit_ref": "sr-46/a3-inplace-partb@d789a811",
+ "branch": null,
+ "commit": null,
+ "commit_ref": null,
  "files": [
   {
    "bytes": 134886,
@@ -37,7 +37,7 @@
  "id": "nanotb/787",
  "kind": "auto_train",
  "n": 787,
- "note": "train job7 of run 20261204-213606-3a988ebb (sr-46/a3-inplace-partb@d789a811)",
+ "note": "train job7 of run 20261204-213606-3a988ebb",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 60.0,
