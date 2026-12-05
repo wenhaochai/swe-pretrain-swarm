@@ -766,9 +766,9 @@ def _bench_single_shape(
 
     d_steps = [abs(a - b) for a, b in zip(parity_losses[True], parity_losses[False])]
 
-    # 3. 20 warmup steps + interleaved `ABBA` (`STOCK -> SR38 -> SR38 -> STOCK`) timing (`max over all 8 ranks`)
-    # Consecutive steps within each leg run with natural production CPU-GPU pipelining (no per-step sync);
-    # CUDA events recorded on every rank are resolved at the end of each leg and MAX-reduced across all 8 ranks.
+    # 3. 20 warmup steps + paired-batch interleaved `ABBA` (`STOCK -> SR38 -> SR38 -> STOCK`) timing (`max over all 8 ranks`)
+    # Every ABBA leg runs on the exact same `leg_n` pinned CPU batches (`paired_cpu[0..leg_n-1]`), eliminating
+    # variable-document-length / far-field `m_far` variance while preserving exact async H2D + CPU-GPU pipelining.
     t_ld = loader_cls(stream, B, rank, world, 42 + ns.seed, start_step=0, pin=True)
     step_counter = 0
 
@@ -778,29 +778,31 @@ def _bench_single_shape(
         step_counter += 1
         run_step_shape(b_ids, b_cats, step_1idx=step_counter, zero_lr=False)
         del b_ids, b_cats
+    paired_cpu = [t_ld.q.get() for _ in range(leg_n)]
+    t_ld.stop()
     if world > 1:
         dist.barrier()
     torch.cuda.synchronize(device)
 
-    ms_off: list[float] = []
-    ms_on: list[float] = []
+    legs_step_ms: list[list[float]] = []
     wall_leg_off: list[float] = []
     wall_leg_on: list[float] = []
+    leg_modes = (False, True, True, False)
 
-    for leg_mode in (False, True, True, False):
+    for leg_mode in leg_modes:
         set_sr38_mode(leg_mode)
         if world > 1:
             dist.barrier()
         torch.cuda.synchronize(device)
         t_leg0 = time.perf_counter()
         leg_events = []
-        for _ in range(leg_n):
-            b_ids, b_cats = t_ld.next(device)
-            step_counter += 1
+        for k_idx, (ids_cpu, cats_cpu) in enumerate(paired_cpu):
+            b_ids = ids_cpu.to(device, non_blocking=True)
+            b_cats = cats_cpu.to(device, non_blocking=True)
             e0 = torch.cuda.Event(enable_timing=True)
             e1 = torch.cuda.Event(enable_timing=True)
             e0.record()
-            run_step_shape(b_ids, b_cats, step_1idx=step_counter, zero_lr=False)
+            run_step_shape(b_ids, b_cats, step_1idx=warm_n + k_idx + 1, zero_lr=False)
             e1.record()
             leg_events.append((e0, e1))
             del b_ids, b_cats
@@ -814,12 +816,19 @@ def _bench_single_shape(
         if world > 1:
             dist.all_reduce(step_vec, op=dist.ReduceOp.MAX)
         vals = step_vec.cpu().tolist()
-        bucket = ms_on if leg_mode else ms_off
+        legs_step_ms.append(vals[:-1])
         wbucket = wall_leg_on if leg_mode else wall_leg_off
-        bucket.extend(vals[:-1])
         wbucket.append(round(vals[-1], 2))
 
-    t_ld.stop()
+    del paired_cpu
+    ms_off = legs_step_ms[0] + legs_step_ms[3]
+    ms_on = legs_step_ms[1] + legs_step_ms[2]
+    paired_deltas = [
+        0.5 * (legs_step_ms[1][k] + legs_step_ms[2][k]) - 0.5 * (legs_step_ms[0][k] + legs_step_ms[3][k])
+        for k in range(leg_n)
+    ]
+    paired_delta_med = round(statistics.median(paired_deltas), 2)
+    paired_delta_mean = round(statistics.mean(paired_deltas), 2)
     set_sr38_mode(True)
     peak_gb = round(torch.cuda.max_memory_allocated(device) / (2 ** 30), 2)
     pc = model.param_counts()
@@ -845,6 +854,8 @@ def _bench_single_shape(
         "stock_off_ms": s_off,
         "sr38_on_ms": s_on,
         "delta_ms": delta_ms,
+        "paired_delta_med_ms": paired_delta_med,
+        "paired_delta_mean_ms": paired_delta_mean,
         "speedup_x": speedup,
         "leg_wall_ms": {"stock": wall_off_mean, "sr38": wall_on_mean, "delta_ms": round(wall_on_mean - wall_off_mean, 2)},
         "step1_abs_dloss": round(d_steps[0], 8),

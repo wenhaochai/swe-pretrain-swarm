@@ -24,9 +24,9 @@
   - SHA-256: `58df4084bcd2bec07acb2cb4f5ad6ce93ff69e584306fc4f5dce5d185820d027` (`105 KB`, `budget.json`: `{"seconds": 1800, "smoke": true, "test_time_adaptation": false}`)
   - Expected Result: `ok == True`, `roundtrip_check == offsets_check == causal_check == stateless_check == True`, `dev_access == []`, clean `compile_s` and steady `130M` `step_ms < 199 ms`.
 - **Pre-Packed Next Submission (Ready on Disk Before Smoke Completes, Rule 3)**:
-  - Directory: `/workspace/a5_qkclip_bench` (mirrored in repo under `sr-38/a5_qkclip/bench/`)
+  - Directory: `/workspace/a5_qkclip_bench` (mirrored in repo under `sr-38/kernel-a5-qkclip/bench/`)
   - Tarball: `/workspace/sr38_a5_qkclip_bench.tar.gz`
-  - SHA-256: `85c73b4083d7df84b4745c80f840250365d66c8aa85b0ccfec46cb302a7eeba3` (`124 KB`, `preflight.py` PASS, `budget.json`: `{"seconds": 3600, "test_time_adaptation": false}`)
+  - SHA-256: `80380417a55617d654698390c7ed271d51488ffdb59b0fd24a6534552274be43` (`124 KB`, `preflight.py` PASS, `budget.json`: `{"seconds": 3600, "test_time_adaptation": false}`)
   - Executes in one self-contained 8×H100 job:
     1. On-GPU SM90 FP32/BF16/`inference_mode` exactness gate + standalone compiled kernel microbenchmarks across all 4 ladder shapes (`130M, 300M, 520M, 1.2B`).
     2. In-run `130M` `seed=0` 200-step `STOCK` (`sr38=False`) vs `SR38` (`sr38=True`) loss-curve parity (`step-1 |dLoss| <= 1e-4`, `max |dLoss| <= 0.14`, `final |dLoss_200| <= 0.01`) & post-20-warmup `max`-over-8-ranks `ms/step` median + 200-step checkpoint export & `rank_state_dict` / `M.load` resume verification.
