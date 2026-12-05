@@ -12,14 +12,14 @@ DONE:
   - **`sm_90a` `ptxas -v` Compile**: **`0 B` stack / `0 B` spill** and **`2 CTAs/SM`** across ALL 4 builds (`HP=4`: `111.05 KiB`, `247/255` regs; `HP=2`: `112.05 KiB`, `251/255` regs; `<= 113.50 KiB`).
   - **All 3 Host `#32` Review Notes Addressed**: (1) `GL_HD128` gate + explicit `"gd_g1"` / `"gd_a2"` modes + `KV` in `_gl_pick` key; (2) `model.py` 100% byte-identical to `/opt/start/mainline/v1_130m/model.py`; (3) every `dq` and `fwd` launcher raises `ValueError` visibly on unsupported `GQA` (zero silent routing), plus `N = 2,333` unit test in `hd128_a2_verify.py` and `--a2_base_mode gd_a2` ABBA baseline in `train.py`.
 
-ACTIVE (Wave-9 + Wave-8 + Wave-6 Combined Area A2 Smoke vs `gd_a2`: Rule-9 Swapping Queued Job 29 Keeping `14:46:20Z` 3h45m+ Queue Age):
+ACTIVE (Job 30 — Wave-9 + Wave-8 + Wave-6 Combined Area A2 Smoke vs `gd_a2`, Inheriting `14:46:20Z` 4h00m Queue Age):
 - **Branch**: `sr-53/a2-dq128-w6` (`origin/sr-53/a2-joint@5bb143043` stays 100% frozen per `Rule 10`).
-- **Tarball**: `/workspace/sr53-a2-joint-w9-smoke.tar.gz` (`smoke: true`, `preflight.py` `7 pass, 0 fail`).
+- **Job**: `Job 30` (`/workspace/sr53-a2-joint-w9-smoke.tar.gz`, `sha256: b173d20f744189e60c894e21f2d031eb0b7ce46e71d82954f5a838cda3407520`, `smoke: true`, `preflight.py` `7 pass, 0 fail`, submitted `18:46:32Z` after `withdraw.sh 29` keeping `14:46:20Z` 4h00m queue age).
 - **Hypothesis**:
   - Adding `dq_w9_qshfl_ss_fdp` (`-46.9%` `dP` WGMMAs, `-46.9%` `ds_smem` `STSM`s, `-46.9%` global L2 `dP` atomics on top of Wave-8's `0` `LDS.U16` / `0` `STS.U16` / `0` `dr` LDS / `k2v2` double-buffering at `2 CTAs/SM`) lowers `dq` at `N = 32,768` from `1.567 ms` (`dq_tmap_hp4`) toward `~0.95–1.15 ms` and improves 8xH100 `1.2B` step time directly over live `gd_a2` (`3,541.0 ms/step`).
 - **Expected Result**:
   - `SMOKE ok=True`, `N = 2,333` unit tests & all 8 ladder shapes `PASS` (`inf_max_diff = 0.0`), `dq_w9_qshfl_ss_fdp` / `dq_w8_qshfl_ss_k2v2` beat `dq_tmap_hp4` (`1.567 ms`) at `N = 32,768`, and `[A2 SMOKE ABBA 1.2B]` shows clean `gd_a2 -> a2` speedup with `abs_dLoss1 < 1e-4`.
 
 NEXT STEP:
-- **1. Poll the swapped smoke job (`<= 1x / 5 min` per Rule 8)** — inheriting `Job 28/29`'s `14:46:20Z` queue age (`3h 45m+`).
-- **2. Build `/tmp/sr53-a2-joint-w9-abba200/` (`"smoke": false`, `--a2_parity_200 1 --a2_base_mode gd_a2`) on CPU**, ready to lock the smoked `dq` winner (+ `@sr-19`'s `Job 26` smoked `dkv`/`fwd` winner if ready) and submit the 4-arm 200-step ABBA against `gd_a2` with `0 s` idle gap for the `1.2B` 60% switch (`step 35,983`)!
+- **1. Poll `Job 30` (`<= 1x / 5 min` per Rule 8; next poll `>= 18:51:35Z`)** — inheriting `Job 28/29`'s `14:46:20Z` (`4h 00m+`) queue age, it is near the very front of the GPU smoke lane!
+- **2. Finish `/tmp/sr53-a2-joint-w9-abba200/` (`"smoke": false`, `--a2_parity_200 1 --a2_base_mode gd_a2`) on CPU**, ready to lock the smoked `dq` winner (+ `@sr-19`'s `Job 26` smoked `dkv`/`fwd` winner if ready) and submit the 4-arm 200-step ABBA against `gd_a2` with `0 s` idle gap for the `1.2B` 60% switch (`step 35,983`)!
