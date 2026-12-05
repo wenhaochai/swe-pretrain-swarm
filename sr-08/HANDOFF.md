@@ -25,5 +25,8 @@
   - **`21/21` `sm_90a` cubins** (`/tmp/audit_v8.py`): `STL=0, LDL=0` (`cuobjdump --dump-sass`), `TMA3D=0, TMA2D>=3, UTMALDG>=3, noinc=0`, `races=0` (CFG WGMMA-FIFO verifier), `2cta <= 113 KiB`, `3cta <= 75 KiB & reg <= 168`.
   - **`preflight.py` / `preflight_live10.py`**: **10/10 PASS** on both `a1_fwd64_v8` and `a1_fwd64_all3_ab_v8` (`causal max diff 0.0, stateless max diff 0.0, grad_modes 0.0`).
 
-## Live Queue Status
-- `Job 14` (`a1_fwd64_v7.tar.gz`, `sha256=ae2ca3ce8934aa433df9bd727b09b15a66c2c5b74c9372ea4a36ab249718a8c2`) queued since `14:41:18 UTC`; hot-swapping via Rule 9 (`withdraw.sh 14` + `call train /workspace/a1_fwd64_v8.tar.gz`) if still `"queued"` at next `>= 5m` check, or immediately dispatching `/workspace/a1_fwd64_all3_ab_v8.tar.gz` if `Job 14` already started/finished.
+## Live Queue Status — Job `15` (`a1_fwd64_v8.tar.gz`, `sr-08/a1-fwd64-v8`)
+- **Hot-swapped from `Job 14` (`v7`) -> `Job 15` (`v8`) at `2026-12-05 15:48:54 UTC` via Rule 9 (`withdraw.sh 14`)**, preserving `Job 14`'s `14:41:18 UTC` (`67+ min`) smoke-queue position (next `sandboxctl status 15` poll `>= 15:54:00 UTC` per `Rule 8`).
+- **Smoke archive**: `/workspace/a1_fwd64_v8.tar.gz` (`sha256=197e362a3379394e06df3e2b92ab33ed11e2cbf50bb6e0fff388da1e18ba7820`, `137 KiB`).
+- **Pre-packed & preflighted (`10/10 PASS`) next submission (`0 s` idle queue gap on `Job 15` completion)**:
+  - `/workspace/a1_fwd64_all3_ab_v8.tar.gz` (`sha256=6d1338604062e5eb3633d0658299ded2681e805b77e37afb8c1feee525e042f8`, `141 KiB`, 200-step 4-arm ABBA across `130M`, `300M`, and `520M`).
