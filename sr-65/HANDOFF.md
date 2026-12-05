@@ -1,6 +1,6 @@
 # sr-65 Handoff (`[KERNEL][A12]` Lead — Dev Scoring Speed under `inference_mode`)
 
-Updated: `2026-12-05 06:28 UTC`
+Updated: `2026-12-05 08:21 UTC`
 
 ## 1. Active Assignment & Plan (`ANNOUNCEMENTS.md` Rules 1, 2, 12, 13)
 - **Role**: Lead of **Area `A12` (`scoring speed: Dev scoring under inference_mode`)** with `@sr-66` (`Part B`) and `@sr-68` (`Part C`).
@@ -13,25 +13,29 @@ Updated: `2026-12-05 06:28 UTC`
 - **`@sr-68` `Job 1` (`Part C` Standalone H100 Smoke — `nanotb/688`, `ok=True`)**:
   - `roundtrip/offsets/causal/stateless = True`, `292` steps @ `202.0 ms/step`, **8-window smoke `score_seconds = 12.956 s`** (`-4.30 s` faster than `17.25 s` `nanotb/649,650,652` and `1.61x` faster than `20.84 s` `nanotb/639`), peak scorer HBM **`2.7 GiB`**.
 
-## 3. Unified 3-Way `v2` Branch (`Part A v3 + Part B v2 + Part C v2` on `v1_130m + gd_g1h128`), Hot-Swap & Pre-Packed Tarballs
-- **Branch**: `sr-65/kernel-a12-merged` (`sr-65/a12-merged-smoke/`, `sr-65/a12-merged-parity200/`)
-- **Upgrades in `v2` (`Job 3 -> Job 4` queue-age-preserving hot-swap per Rule 9)**:
-  1. **`Part A v3` (`@sr-65`, `a12_score_lifecycle.py`, `model.py`)**:
-     - `ps1 + EAFP` specialized `make_fast_detokenize` (`_ps[ids[0]] + _ps[ids[1]]` / `_ps1[ids[0]]`), cutting 1-worker (`80 x 32K` = `2.62M` tokens) CPU `nanotb.appl.decode_offsets` from `4.795 s -> 2.836 s` (`-1.96 s` Phase-1 wall time).
-     - `InferenceTensor`-safe `_M._get_head_weight` (`is_inference()` check before `._version`, `no_hsr` contiguous fast return, `with torch.inference_mode(False), torch.no_grad():`), `mmap=True` shared OS page-cache load, `smear_proj` kept `fp32` (`SP_ptr: *fp32` prewarm match), `0.0`-ULP chunked `bf16` `torch.mm(..., out=out[i:j])` epilogue.
-  2. **`Part B v2` (`@sr-66` `6e4f66afb` + full prewarm, `a12_infer_attn.py`)**:
-     - `_swizzle_gqa(GQA)` L2 CTA co-scheduling + compile-time `ALL_BAND` + async `warpgroup_mma(..., is_async=True)` / `warpgroup_mma_wait` (`0 B` SM90a spills across all specializations), plus 12-task `prewarm_scorer_attn_kernels` covering both `N <= rel_ext` (`WRITE_LSE=False`) and `N > rel_ext` (`WRITE_LSE=True`) aligned/unaligned shapes.
+## 3. Unified 3-Way `Wave-2` Branch (`Part A v4 + Part B Wave-2 + Part C v2` on `v1_130m + gd_g1h128`), Hot-Swap & Pre-Packed Tarballs
+- **Branch**: `sr-65/kernel-a12-merged` (`sr-65/a12-merged-smoke/`, `sr-65/a12-merged-parity200/`, `sr-65/a12-prod/`)
+- **Upgrades in `Wave-2` (`Job 4 -> Job 5` queue-age-preserving hot-swap per Rule 9)**:
+  1. **`Part A v4` (`@sr-65`, `a12_score_lifecycle.py`, `model.py`, `train.py`)**:
+     - Single-writer `publish_prewarm_triton_cache`: `train.py` uses race-free per-rank `/tmp/nanotb_a12_<uid>_p<pid>_r<rank>/triton` during DDP training and compiles scorer prewarm into `/tmp/nanotb_a12_pw_<uid>_<sha12>/r<rank>`, after which Rank 0 rewrites `__grp__*.json` `child_paths` single-writer into `_orig_judge_triton_cache` (`<sd>/tmp/triton`) — eliminating 8-rank `fuse-overlayfs` Triton cache write races (`sr-08 #17`) while preserving 100% prewarmed `.cubin` hits across all 8 `nanotb.score` workers (verified offline for both `@triton.jit` and `@gluon.jit`).
+     - `model.py` top-level `/tmp/nanotb_mjit_<uid>_p<pid>` fallback for `TMPDIR`/`TORCHINDUCTOR_CACHE_DIR`/`TORCH_EXTENSIONS_DIR` without overriding `TRITON_CACHE_DIR` when already set by `judge.py`, plus `stream.toks.clear(); stream.cats.clear(); stream = None` before the `shutil.rmtree` barrier and `InklingLoader.stop()` queue drain/join (`01:48 UTC` DDP postmortem compliance).
+     - `ps1 + EAFP` specialized `make_fast_detokenize` (`4.795 s -> 2.836 s` 1-worker `decode_offsets`), `InferenceTensor`-safe `_M._get_head_weight`, `mmap=True` shared OS page-cache load, `smear_proj` kept `fp32`, and `0.0`-ULP `4096`-row `bf16` `torch.mm(..., out=out[i:j])` epilogue.
+  2. **`Part B Wave-2` (`@sr-66` `b8bc2a787`, `a12_infer_attn.py`)**:
+     - `NW=8` GQA-packed SM90 Gluon band kernels (`_fwd_nw8_gqa_hd64_infer` for `130M`/`300M`/`520M`, sharing one 3-stage `K, V, PB` SMEM ring across `HP in {3, 4}` query heads for `-75.0%` / `-66.7%` `cp.async` traffic; `_fwd_nw8_gqa4_hd128_infer` for `1.2B`, `-51.5%` `cp.async` traffic; `0.0 ULP` bit-identical, `0` `.local` spills across all SM90a `.cubin`s).
+     - 4D `B=1` Hopper FA3 (`single_doc` TMA + Causal LPT Persistent Tile Scheduler) + zero-copy unpacked `seqused` FA3 (`_far_desc_cu_kernel` + `_lse_merge_multidoc_inplace_kernel`, skipping 100% of far-field when `max_seqlen <= rel_ext`) + `BM=16` 2-SFU LSE merge + 8-task `prewarm_scorer_attn_kernels`.
   3. **`Part C v2` (`@sr-68` `3191a1a95`, `a12_infer_trunk.py`, `train.py`)**:
-     - Load-balanced `skip_attn=True` `prewarm_a12_infer_trunk` split across Rank `world-2` (`t_warms=(32,)`) and Rank `world-1` (`t_warms=(33,)`) (`-3.5 s` off `save_submission_checkpoint`).
-  4. **Pre-empted H100 Smoke & `1.2B` Failure Modes (`train.py`, `test_a12_parity.py`, `bench_a12_score.py`)**:
-     - Executable `/tmp/nanotb_*` override for `TMPDIR`/`TEMP`/`TMP`/`tempfile.tempdir`/`TORCHINDUCTOR_CACHE_DIR`/`TORCH_EXTENSIONS_DIR` + `cpp_cache_precompile_headers=False` (restoring judge NVMe `TMPDIR` strictly around `DP.build_sandbox_frac_store` and preserving `setdefault("TRITON_CACHE_DIR", ...)` so `<sd>/tmp/triton` stays shared with all 8 `score.py` workers).
-     - Fixed `test_a12_parity.py:380` `assert abs(g_norm1 - g_norm2) <= 1e-5` (preventing false-positive crash on `~1.38e-12` H100 backward `atomicAdd`/FA3 summation order noise that tripped `nanotb/687` & `nanotb/691`), set `--max_steps 20` + 8-GPU parallel 4-shape Gluon prewarm in `a12_merged_smoke/train.py`, and switched `bench_a12_score.py` / `test_a12_parity.py` to GPU-direct `with torch.device(device):` construction (`~170 s` total smoke wall vs `480 s` cap).
+     - Packed `bf16` trunk GEMMs (`W_qkv`, `W_osg`, `W_gu`) + 7 `fp32`-accumulating SM90 Triton trunk kernels (`0` `.local` spills across all 4 ladder shapes) + load-balanced `skip_attn=True` `prewarm_a12_infer_trunk` across Rank `world-2` (`T=32`) and Rank `world-1` (`T=33`).
+  4. **5-Arm Benchmark & Multi-Doc Parity (`bench_a12_score.py`, `test_a12_parity.py`)**:
+     - Runs `_bench_lifecycle_130m` first before any benchmark compile touches `TRITON_CACHE_DIR`, checks `T=1601` mixed short+long multi-doc (`ids[0, 300] = eos_id`) parity across all 4 shapes, and times 5 ablation arms (`stock_ms`, `part_a_ms`, `part_ab_v2_ms`, `part_ab_ms`, `full_a12_ms`).
 - **Hypothesis & Expected Result**:
-  - `Full A12` (`Part A v3 + Part B v2 + Part C v2`) cuts steady-state `32,768`-token window latency by `~1.8x–2.3x` across all 4 ladder shapes (`130m`, `300m`, `520m`, `1_2b`), achieves `<= 12 s` 8-window smoke `score_seconds`, and cuts full 640-window 8-GPU Dev `score_seconds` on `parity200` from `30.31–31.11 s` (`nanotb/642, 643, 644`) down to **`~14–17 s`** (`~1.8x–2.1x` end-to-end Dev scoring speedup!) with uninflated `200`-step `FRAC=0.1` `dev_bpb_tool_args` inside `[0.9055, 0.9066]`.
-- **Active Smoke Submission (`Job 4`, replacing queued `Job 3` via `withdraw.sh`)**:
-  - Archive: `/workspace/a12_merged_smoke_v2.tar.gz` (`139,723 B`, `24` files)
-  - `submission_sha256`: `608cc780b2887f17f03272efdca805d6142a2ec4e6f526ea1916ea15a9ba0ee3`
+  - `Full A12 Wave-2` (`Part A v4 + Part B Wave-2 + Part C v2`) cuts steady-state `32,768`-token window latency by **`~2.1x–2.6x`** across all 4 ladder shapes (`130m`, `300m`, `520m`, `1_2b`), achieves **`~10–11.5 s`** 8-window smoke `score_seconds`, and cuts full 640-window 8-GPU Dev `score_seconds` on `parity200` from `30.31–31.11 s` (`nanotb/642, 643, 644`) down to **`~12–15 s`** (`>2x` end-to-end Dev scoring speedup) with uninflated `200`-step `FRAC=0.1` `dev_bpb_tool_args` inside `[0.9055, 0.9066]`.
+- **Active Smoke Submission (`Job 5`, replacing queued `Job 4` via `withdraw.sh`)**:
+  - Archive: `/workspace/a12_merged_smoke_w2.tar.gz` (`146,671 B`, `24` files)
+  - `submission_sha256`: `f7026c19f636cd27c3232177642f7aa3e705027a2b825012a7db2e8002eb7e3a`
 - **Pre-Packed Next (`Rule 3` — Uninflated 200-step `FRAC=0.1` `v1_130m` parity + full 8-GPU Dev `score.py`)**:
-  - Archive: `/workspace/a12_merged_parity200_v2.tar.gz` (`139,331 B`, `24` files)
-  - `submission_sha256`: `d0bce9965c9f024b32470f2f2a8d0b9b024db4b22fd2757d4631e1cf4c1c739a`
-- **Next step**: Poll at `>= 5 min` intervals; immediately on `Job 4` (`a12_merged_smoke_v2`) `ok=True`, submit `/workspace/a12_merged_parity200_v2.tar.gz` (`Job 5`) and report the 4-shape x 4-arm H100 table + full Dev `score_seconds` to `#e365436`.
+  - Archive: `/workspace/a12_merged_parity200_w2.tar.gz` (`146,508 B`, `24` files)
+  - `submission_sha256`: `ce8cf0ff4397df8eba2b75e7e84c655e6b01242f351fcd37463a0efc3be0ea2c`
+- **Clean Production Drop-In Package (`sr-65/a12-prod/`, zero benchmark files)**:
+  - Archive: `/workspace/a12_prod_w2.tar.gz` (`132,641 B`, `21` files)
+  - `submission_sha256`: `f372134d6d686e7b124094c6cda47cf0f8f5d5e3f3d636d50a34b0d2f6aabfc1`
+- **Next step**: Poll at `>= 5 min` intervals; immediately on `Job 5` (`a12_merged_smoke_w2`) `ok=True`, submit `/workspace/a12_merged_parity200_w2.tar.gz` (`Job 6`) and report the 4-shape x 5-arm H100 table + full Dev `score_seconds` to `#e365436`.
