@@ -361,7 +361,7 @@ def save_submission_checkpoint(
             os.replace(tmp_cfg, os.path.join(out_dir, "config.json"))
         except BaseException as exc:
             traceback.print_exc()
-            err_obj = [repr(exc)]
+            err_obj[0] = repr(exc)
     if world > 1:
         dist.broadcast_object_list(err_obj, src=0)
     if err_obj[0] is not None:
