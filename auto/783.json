@@ -1,0 +1,69 @@
+{
+ "agent": "sr-65",
+ "branch": "sr-65/kernel-a12-merged",
+ "commit": "c2ffd6d7ca04578d3de0d0c190f940b58d774576",
+ "commit_ref": "sr-65/kernel-a12-merged@c2ffd6d7",
+ "files": [
+  {
+   "bytes": 148750,
+   "path": "nanotb/auto/submissions/5f49cd4d2f0ced68be7dbf86104359643f5b7a9be9bd619412ac43182f204871.tar.gz",
+   "sha256": "5f49cd4d2f0ced68be7dbf86104359643f5b7a9be9bd619412ac43182f204871"
+  }
+ ],
+ "files_sha256": {
+  "README.md": "f54b152dffc0a46d2bbb87580a8b1cb4824037f1892e54ed320903da707f349a",
+  "a12_infer_attn.py": "00f86bbead30180ceef617450be0a9879f5b4233e555295e457e94139b20ff81",
+  "a12_infer_trunk.py": "d121fa47bb4fcbc6677cb42b0058720cb4538cfbb4e597a54b09a482fb3dcd0c",
+  "a12_score_lifecycle.py": "5d75c6b01be887c023203d47ce1dc32ed7060a55827121cab6b112c4a0b48a9b",
+  "bench_a12_score.py": "bce1ced0083e6c34de2fd68cf183847c40e9680a6482a56ab283f8fb02252889",
+  "budget.json": "719f45e146a18421a8ff831eb9370d3160add219c0e093759fbc3ec247636db1",
+  "cuda_kernels.py": "ac60e44b4d661b6243d696fb150c94b734b35d8da76beed4d00813f411a55c72",
+  "data_prep.py": "5b33ec2c4c1990d3bdd835d3dded497f88fad977e0a99a4e85f8a47ab988a42d",
+  "inkling_attn_fused.py": "cb4ef00a1e446bcd9c29edfdda48c89aafc6a6df00c30b6a9b46cbc827b64ecf",
+  "inkling_attnres_v2.py": "ee6c0c45801e07b1ca6df878ad72e8f4d16815fa8465684938cd48d340ca1533",
+  "inkling_ckpt.py": "c53feded764df62c32f146e926de6fc6da51d1507074896bd94a8413f400234f",
+  "inkling_sconv.py": "fb08ad3ee8f2ea3f36f2284d179661a20da41b607d4cf3935b090be488acc59d",
+  "inkling_static_sconv.py": "a5e02516084390db650e97801851cb93150c24178dc713c4470ddc8f72148502",
+  "lexical.py": "36606c480698bd17ab498b7709bd8f3898659128e12cd882099308417be564bd",
+  "model.py": "f22aad94a8f1fdbb6a405e6cbde277e32eb2fbc9c97aa5786260efff539864d5",
+  "optim_zero1.py": "a70c87443e2243dc8a73aaa9672189e73fffea7437e3830a6972be63196ecf62",
+  "source_bytes.py": "29759ec8be041483caef63170549e97cab306838d00a1032a2ca155fa716370c",
+  "sr53_attn_gl128.py": "4c57577cba24ec4f4ff1279247ad6575bc17133efa653782d8646729d462ffb9",
+  "sr72_attn_gl.py": "ebb5239b618759f73f7999566be5734fe83904c971d957794dd322126442089e",
+  "sr72_attn_gl2.py": "5c0712db07449a364ab37d4ae24ff8517793fa686da59eaab12186017028d03e",
+  "sr72_attn_gl2h.py": "92a10698095f8c88a7243f705f5fa3940a842a7a7b2648fcea37ad9c10ce6163",
+  "test_a12_parity.py": "52a08e10944d4ea1d03d58efbdaf905db6062a9d2a8410f0510cf4ffc46666c7",
+  "test_a12_partb_fp32.py": "a5a796ae1ddf3a87a86b5099bf322786db1e67d4dcf619b1affd2e4a2c836ea5",
+  "train.py": "353f40f555230186f9ebaf22c35a10e2e7101dee783042d80ad3a72e27cc379c"
+ },
+ "id": "nanotb/783",
+ "kind": "auto_train",
+ "n": 783,
+ "note": "train job6 of run 20261204-213537-8aafc3a5 (sr-65/kernel-a12-merged@c2ffd6d7)",
+ "numbers": {
+  "budget_declared": true,
+  "budget_seconds": 60.0,
+  "error": "RuntimeError: train.py exited with code 1 after 212.75 s (see /workspace/out/judge/seed0/run/train.log)",
+  "killed": false,
+  "mode": "speedrun-smoke",
+  "ok": false,
+  "over_budget": false,
+  "reached": false,
+  "score_seconds": null,
+  "steps": 40,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": null,
+  "train_wall_seconds": 212.74707975704223,
+  "wall_seconds": 214.32114720344543
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:5f49cd4d2f0ced68be7dbf86104359643f5b7a9be9bd619412ac43182f204871",
+  "grant": "train",
+  "job": 6,
+  "key": "job6",
+  "run": "20261204-213537-8aafc3a5"
+ },
+ "time": "2026-12-05T14:08:52Z"
+}
