@@ -13,10 +13,10 @@
 - **Active Submitted GPU Job (`job 11` — True Gen-16 `v14 + lexical r2` 4-Shape x 200-Step Rule-12 Suite, Rules 3, 9, 12)**:
   - **Active Benchmark Tarball**: `/workspace/sr47_a7_merged_gen16_bench200_r3.tar.gz` (`186 KiB`, `sha256=b2d7f5325e61f99a6d4a8b2e80a706ca95d2c848072486164adc68f71e4a39e0`, `"smoke": false`, `seconds=7200` — runs Gate (a) 4-width FP32/BF16 unit + Part-2/Part-3 microbenches, Gate (b) 200-step `seed=0` parity across `300M -> 520M -> 1.2B -> 130M` with `qk_l2_clip=16.0`, Gate (c) 180 post-20-warmup real-loader `ms/step` + counterbalanced paired-batch `AB-BA`, Gate (d) `130M` step-200 Dev judge scoring under `torch.inference_mode()`, and Gate (e) `step-201` `ShardedInklingMuonH` resume `|dLoss|=0.0`).
   - **Expected Result**: `ok=True`, `resume_step201_abs_dloss=0.0`, `roundtrip=True, offsets=True, causal=True, stateless=True, dev_access=[]`, and 4-shape Area A7 speedups improving past Gen-13's `+1.23 / +2.30 / +17.55 / +24.98 ms/step` across `130M / 300M / 520M / 1.2B`.
-  - **Pre-Staged Preflighted `r3` Tarballs (`preflight.py` `7 pass, 0 fail`)**:
-    - Clean 17-file Rule-15 production package: `/workspace/sr47_a7_merged_gen16_prod_r3.tar.gz` (`149 KiB`, `sha256=fd7246f07b99a7dbc14dfb21adb1c85cbc2c886c725213401394413aca1d8649`, `seconds=5400`).
+  - **Pre-Staged Preflighted `r4`/`r3` Tarballs (`preflight.py` `7 pass, 0 fail`)**:
+    - Clean 17-file Rule-15 `#8ed854e #32`-aligned production package (`0`-byte diff `model.py` & `data_prep.py` vs `v1_130m`, `17/17 .py` byte-identical with `sr-25/kernel-a7-merged`): `/workspace/sr47_a7_merged_gen16_prod_r4.tar.gz` (`148 KiB`, `sha256=461ee95617e1ea67b960aed6322794f6f8e35fcd94d3c0d0068966f31bcc1098`, `seconds=5400`).
     - Smoke package (`"smoke": true`): `/workspace/sr47_a7_merged_gen16_smoke_r3.tar.gz` (`186 KiB`, `sha256=0a0a103de00858e9e00103bcb8def6d636d0332e3fd38bf319857d9c30a1e982`, `seconds=60`).
-  - **Canonical Area A7 True Gen-16 `r3` Kernel Triplet (byte-identical with `sr-48/a7_merged_gen16` per Rule 13)**:
+  - **Canonical Area A7 True Gen-16 `r4` Kernel Triplet (byte-identical with `sr-48/a7_merged_gen16` & `sr-25/kernel-a7-merged` per Rule 13)**:
     - `cuda_kernels.py` (`@sr-47` Gen-13): `71daaf668774c5262b55afac14948ca2eec96c4283409f337121d6bb3e21b538`
     - `lexical.py` (`@sr-48` SM90 Gen-5 `r2`): `ca2a2fccf30b5790c0d8c150eea9d7b53a809ecfe218a3f926e32f4138003885`
     - `mtp_kernels.py` (`@sr-25` SM90 Gen-3 `v14`): `7d33f6316a47a11bc77abe3eb0d3fc19dca41e6efbcb7cec3ba3826a6d405263`

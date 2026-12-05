@@ -1,5 +1,5 @@
 {
-  "submission_sha256": "fd7246f07b99a7dbc14dfb21adb1c85cbc2c886c725213401394413aca1d8649",
+  "submission_sha256": "461ee95617e1ea67b960aed6322794f6f8e35fcd94d3c0d0068966f31bcc1098",
   "bench200_sha256": "b2d7f5325e61f99a6d4a8b2e80a706ca95d2c848072486164adc68f71e4a39e0",
   "smoke_sha256": "0a0a103de00858e9e00103bcb8def6d636d0332e3fd38bf319857d9c30a1e982",
   "passed_130m_speedrun_job_id": 9,
@@ -7,11 +7,11 @@
   "dev_bpb_tool_args": 0.1517427664261311,
   "total_seconds": 2592.0,
   "budget_seconds": 5400,
-  "notes": "[KERNEL][A7] Clean Rule-15 Unified Area A7 True Gen-16 r3 (Part 1 Gen-13 71daaf66 + Part 2 SM90 Gen-5 r2 ca2a2fcc + Part 3 SM90 Gen-3 v14 7d33f631)",
+  "notes": "[KERNEL][A7] Clean Rule-15 #8ed854e-#32-aligned Unified Area A7 True Gen-16 r4 (0-byte diff model.py & data_prep.py vs v1_130m; 17/17 .py byte-identical with sr-25/kernel-a7-merged; 71daaf66 + ca2a2fcc + 7d33f631)",
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@5e97c0e45",
-    "sr-47/a7-merged@3d8ddc857",
+    "sr-47/a7-merged@8ebf71672",
     "sr-48/kernel-a7-p2-lexical@01166c11d",
-    "sr-25/kernel-a7-part3-mtp@4b22e4fff"
+    "sr-25/kernel-a7-part3-mtp@d9b9fc215"
   ]
 }

@@ -1,42 +1,26 @@
-"""Main Line v2 baseline submission (`v1_130m`) with Gen-16 3-Way Area A7 (`#90c1a4b`):
+"""Main Line v2 baseline submission (`v1_130m`) with True Gen-16 3-Way Area A7 (`#90c1a4b`):
   - Part 1 (`@sr-47`, Gen-13 `cuda_kernels.py`): zero-spill SM90 `reg1024`/`smem256` auto-selected CE,
     `out_dtype=torch.float32` Hopper `addmm`, cross-micro `gW_fp32_pad`, `FusedBatchedMTPDenseBF16CE`,
     zero-copy `unit_grad_out=True` backward, and `ws.world > 1` DDP guard.
-  - Part 2 (`@sr-48`, SM90 Gen-5 `lexical.py`): `128`-bit vectorized `MLP=4` multi-row CTA `DualSurface` `embed`/compose/fold,
-    wide-1024 `ATOMG.E.ADD.F32x4` sorted `embed` bwd, zero-split `BLOCK_D=512` `ALIGN16` CSR `scatter_surface_grad_`, and
+  - Part 2 (`@sr-48`, SM90 Gen-5 `lexical.py`): `100%` `LDG.E.128`/`STG.E.128` + `MLP=4` `DualSurface` `embed`/compose/fold,
+    `BLOCK_D=1024` + `ATOMG.E.ADD.F32x4` sorted `embed` bwd, zero-split `BLOCK_D=512` CSR `scatter_surface_grad_`, and
     direct cross-micro `begin_step_embed_grad` / `finish_step_embed_grad` (`0.0 ULP` bit-exact).
-  - Part 3 (`@sr-25`, SM90 Gen-3 `v14` `mtp_kernels.py` + 1-shot detached `LEX.embed` MTP gather): 44 zero-spill SM90
-    NVRTC kernels (2-stage tile-parallel `doc_boundaries` + `defer_doc_sync=True`, batched `2*n_micro` `topk`,
+  - Part 3 (`@sr-25`, SM90 Gen-3 `mtp_kernels.py` + 1-shot detached `LEX.embed` MTP gather): 44 zero-spill SM90
+    NVRTC kernels (`StepMTPPrepWorkspace` with 2-stage tile-parallel `doc_boundaries` + batched `2*n_micro` `topk`,
     single-alloc `MTPForkGather`, `FusedDualMTPHorizonOp` `horizon_heads_dual_forward` + co-located `w_proj_both` `bmm`
     + `comm_pack` NVLink `all_reduce` overlap, and vectorized `FusedMTPAdamW(..., zero_grad_after_step=True)`).
 """
 from __future__ import annotations
 
-import atexit
 import os
-import shutil
-import tempfile
-import traceback
 
-_orig_judge_tmp = os.environ.get("TMPDIR") or ""
-_local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
-_run_tag_env = os.environ.get("NANOTB_RUN_TAG", f"local_{os.getppid()}")
-_shared_tmp = f"/tmp/nanotb_tmp_{os.getuid()}_{_run_tag_env}"
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_p{os.getpid()}_r{_local_rank_env}"
-os.makedirs(_shared_tmp, mode=0o755, exist_ok=True)
-for _jit_sub in ("triton", "inductor", "torch_ext", "nvrtc"):
-    os.makedirs(f"{_jit_root}/{_jit_sub}", mode=0o755, exist_ok=True)
-os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
-os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
-os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
-os.environ["CUDA_CACHE_PATH"] = f"{_jit_root}/nvrtc"
-os.environ["TMPDIR"] = _shared_tmp
-os.environ["TEMP"] = _shared_tmp
-os.environ["TMP"] = _shared_tmp
+_local_rank_env = os.environ.get("LOCAL_RANK", "0")
+_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
+os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
+os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
+os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+os.environ.setdefault("CUDA_CACHE_PATH", f"{_jit_root}/nvrtc")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
-os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
-tempfile.tempdir = _shared_tmp
-atexit.register(shutil.rmtree, _jit_root, True)
 
 FRAC = float(os.environ.get("V2_FRAC", "0.1"))
 
@@ -45,9 +29,11 @@ import datetime
 import json
 import math
 import queue
+import shutil
 import sys
 import threading
 import time
+import traceback
 import warnings
 
 import numpy as np
@@ -404,23 +390,18 @@ def main():
     loader = None
     logf = None
     try:
-        _store_tmp_base = _orig_judge_tmp if (_orig_judge_tmp and os.path.isdir(_orig_judge_tmp)) else _shared_tmp
-        tempfile.tempdir = _store_tmp_base
-        try:
-            ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
-                data_dir=args.data,
-                out_dir=args.out,
-                seed=args.seed,
-                frac=float(args.frac),
-                T=T,
-                B=B,
-                rank=rank,
-                world=world,
-                use_ddp=use_ddp,
-                is_cpu_only=(device.type == "cpu"),
-            )
-        finally:
-            tempfile.tempdir = _shared_tmp
+        ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
+            data_dir=args.data,
+            out_dir=args.out,
+            seed=args.seed,
+            frac=float(args.frac),
+            T=T,
+            B=B,
+            rank=rank,
+            world=world,
+            use_ddp=use_ddp,
+            is_cpu_only=(device.type == "cpu"),
+        )
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
 

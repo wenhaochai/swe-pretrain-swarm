@@ -9,54 +9,12 @@ SPLIT_FAR (exact Triton relative-lag band + FA3 far field, "hyb" bias gradient) 
 
 Spec 8.2 interface: load(out_dir, device) -> M with tokenize / detokenize / token_offsets / bos_id / context / logits.
 """
-import atexit
 import base64
 import json
 import math
 import os
 import re
-import shutil
 import sys
-import tempfile
-
-
-def _is_exec_jit_dir(_p: str, _allow_any_exec: bool = False) -> bool:
-    if not _p or "/.claude-code/" in _p:
-        return False
-    if _p.startswith(("/tmp/", "/dev/shm/")):
-        return True
-    if not _allow_any_exec:
-        return False
-    try:
-        _pr = _p
-        while _pr and not os.path.exists(_pr):
-            _nx = os.path.dirname(_pr)
-            if _nx == _pr:
-                break
-            _pr = _nx
-        return bool(_pr) and (os.statvfs(_pr).f_flag & getattr(os, "ST_NOEXEC", 8)) == 0
-    except OSError:
-        return False
-
-
-_score_jit_root = f"/tmp/nanotb_score_jit_{os.getuid()}_p{os.getpid()}"
-for _ek, _sub in (
-    ("TRITON_CACHE_DIR", "triton"),
-    ("TORCHINDUCTOR_CACHE_DIR", "inductor"),
-    ("TORCH_EXTENSIONS_DIR", "torch_ext"),
-    ("CUDA_CACHE_PATH", "nvrtc"),
-    ("TMPDIR", "tmp"),
-    ("TEMP", "tmp"),
-    ("TMP", "tmp"),
-):
-    if not _is_exec_jit_dir(os.environ.get(_ek) or "", _allow_any_exec=(_ek == "TRITON_CACHE_DIR")):
-        os.makedirs(f"{_score_jit_root}/{_sub}", mode=0o755, exist_ok=True)
-        os.environ[_ek] = f"{_score_jit_root}/{_sub}"
-if not _is_exec_jit_dir(tempfile.tempdir or ""):
-    os.makedirs(f"{_score_jit_root}/tmp", mode=0o755, exist_ok=True)
-    tempfile.tempdir = f"{_score_jit_root}/tmp"
-if os.path.isdir(_score_jit_root):
-    atexit.register(shutil.rmtree, _score_jit_root, True)
 
 import numpy as np
 import torch
@@ -560,21 +518,6 @@ def doc_boundaries(ids_2d: torch.Tensor, eos_id: int = EOS_ID):
     return cu, max_len
 
 
-def doc_boundaries_no_max(ids_2d: torch.Tensor, eos_id: int = EOS_ID):
-    """Sync-free `cu_seqlens` builder for `model.hidden` (which never consumes `max_seqlen`)."""
-    B, T = ids_2d.shape
-    N = B * T
-    if N == 0:
-        return torch.zeros(1, dtype=torch.int32, device=ids_2d.device), 0
-    starts = torch.zeros(B, T, dtype=torch.bool, device=ids_2d.device)
-    starts[:, 0] = True
-    if T > 1:
-        starts[:, 1:] = ids_2d[:, :-1] == int(eos_id)
-    pos = torch.nonzero(starts.reshape(-1)).reshape(-1).to(torch.int32)
-    cu = F.pad(pos, (0, 1), value=int(N))
-    return cu, 0
-
-
 def doc_boundaries_and_pos(ids_2d: torch.Tensor, eos_id: int = EOS_ID):
     """ids [B, T] -> (cu_seqlens int32, max_len int, pos_ids long [B*T], doc_keep bool [B*T])."""
     B, T = ids_2d.shape
@@ -750,8 +693,6 @@ def resolve_kernel_set(kernel_set: str = "auto", size: str | None = None) -> str
             ks = SIZE_KERNEL_SET[size]
         else:
             ks = DEFAULT_KERNEL_SET
-    if ks in ("gd_g1", "gd_g1h128"):
-        ks = "gd_joint_opt"
     if ks not in KERNEL_SETS:
         raise ValueError(f"Unknown kernel_set {ks!r}; expected 'auto' or one of {KERNEL_SETS}")
     return ks
