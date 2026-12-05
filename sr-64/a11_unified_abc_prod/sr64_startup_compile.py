@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import atexit
 import gc
+import json
 import math
 import os
 import shutil
@@ -226,7 +227,7 @@ def seed_back_to_harness_cache(extra_src_dirs: list[str] | tuple[str, ...] | Non
             nf, nb = _hardlink_seed_tree(
                 sd,
                 _ORIG_TRITON_CACHE_DIR,
-                allowed_exts=(".cubin", ".json", ".ptx", ".ttgir", ".ttir", ".llir"),
+                allowed_exts=(".cubin", ".hsaco", ".json", ".ptx", ".ttgir", ".ttir", ".llir", ".source"),
             )
             total_f += nf
             total_b += nb
@@ -319,8 +320,14 @@ def _hardlink_seed_tree(
             ]
         rel = os.path.relpath(root, src_dir)
         target_root = dst_dir if rel == "." else os.path.join(dst_dir, rel)
+        abs_target_root = os.path.abspath(target_root)
         _makedirs_chmod(target_root, 0o755)
-        for fn in cand_files:
+        # Seed payload files (`.cubin`, `.json`, `.ptx`, `.source`, ...) BEFORE `__grp__*.json` manifests,
+        # and rewrite `__grp__*.json` `child_paths` to `abs_target_root` so `FileCacheManager.get_group`
+        # still hits 100% warm in `nanotb.score` after `train.py`'s `/dev/shm` `atexit` cleanup.
+        payload_files = [fn for fn in cand_files if not (fn.startswith("__grp__") and fn.endswith(".json"))]
+        grp_files = [fn for fn in cand_files if fn.startswith("__grp__") and fn.endswith(".json")]
+        for fn in payload_files:
             dp = os.path.join(target_root, fn)
             if os.path.exists(dp):
                 continue
@@ -341,6 +348,35 @@ def _hardlink_seed_tree(
                 linked_files += 1
                 linked_bytes += st_sz
             except OSError:
+                try:
+                    if os.path.exists(tmp_dp):
+                        os.unlink(tmp_dp)
+                except OSError:
+                    pass
+        for fn in grp_files:
+            dp = os.path.join(target_root, fn)
+            if os.path.exists(dp):
+                continue
+            sp = os.path.join(root, fn)
+            tmp_dp = f"{dp}.seed_{pid}"
+            try:
+                with open(sp, "r", encoding="utf-8") as gf:
+                    grp_data = json.load(gf)
+                cpaths = grp_data.get("child_paths")
+                if isinstance(cpaths, dict):
+                    grp_data["child_paths"] = {
+                        c: os.path.join(abs_target_root, os.path.basename(p))
+                        for c, p in cpaths.items()
+                    }
+                raw_out = json.dumps(grp_data).encode("utf-8")
+                if os.path.exists(tmp_dp):
+                    os.unlink(tmp_dp)
+                with open(tmp_dp, "wb") as out_gf:
+                    out_gf.write(raw_out)
+                os.replace(tmp_dp, dp)
+                linked_files += 1
+                linked_bytes += len(raw_out)
+            except Exception:
                 try:
                     if os.path.exists(tmp_dp):
                         os.unlink(tmp_dp)

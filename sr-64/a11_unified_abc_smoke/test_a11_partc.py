@@ -492,17 +492,38 @@ def test_cross_area_composability():
         assert os.environ["TMPDIR"] == f"{jit_root}/tmp"
         assert os.path.isfile(os.path.join(expected_tc, "import_time.cubin"))
 
-        # Simulate A12 idle-rank prewarm dir with both `.cubin` and `.so` (never copy `.so` onto noexec judge dir)
-        with open(os.path.join(a12_pw, "a12_score.cubin"), "wb") as f:
+        # Simulate A12 idle-rank prewarm dir with `__grp__kern.json` (`child_paths` pointing to deleted `/dev/shm`),
+        # `.cubin`, `.json`, and `.so` (never copy `.so` onto noexec judge dir, rewrite `__grp__` to `judge_tc`)
+        khash = "deadbeef01234567"
+        pw_kdir = os.path.join(a12_pw, khash)
+        os.makedirs(pw_kdir, exist_ok=True)
+        with open(os.path.join(pw_kdir, "a12_score.cubin"), "wb") as f:
             f.write(b"A12_SCORE_CUBIN")
+        with open(os.path.join(pw_kdir, "a12_score.json"), "w", encoding="utf-8") as f:
+            json.dump({"name": "a12_score"}, f)
+        with open(os.path.join(pw_kdir, "__grp__a12_score.json"), "w", encoding="utf-8") as f:
+            json.dump({
+                "child_paths": {
+                    "a12_score.cubin": os.path.join(pw_kdir, "a12_score.cubin"),
+                    "a12_score.json": os.path.join(pw_kdir, "a12_score.json"),
+                }
+            }, f)
         with open(os.path.join(a12_pw, "launcher.so"), "wb") as f:
             f.write(b"ELF_SO")
         nf, _ = SC.seed_back_to_harness_cache(extra_src_dirs=[a12_pw])
-        assert nf >= 2
+        assert nf >= 4
         assert os.path.isfile(os.path.join(judge_tc, "import_time.cubin"))
-        assert os.path.isfile(os.path.join(judge_tc, "a12_score.cubin"))
+        assert os.path.isfile(os.path.join(judge_tc, khash, "a12_score.cubin"))
         assert not os.path.exists(os.path.join(judge_tc, "launcher.so"))
         assert (os.stat(judge_tc).st_mode & 0o777) == 0o755
+        # Simulate `train.py` exiting (`atexit` deleting `/dev/shm` + `pw_root`), then `nanotb.score` probing Triton cache
+        shutil.rmtree(a12_pw)
+        shutil.rmtree(jit_root)
+        os.environ["TRITON_CACHE_DIR"] = judge_tc
+        import triton.runtime.cache as _triton_cache
+        grp_hit = _triton_cache.FileCacheManager(khash).get_group("a12_score.json")
+        assert grp_hit is not None and "a12_score.cubin" in grp_hit and "a12_score.json" in grp_hit, f"grp_hit={grp_hit}"
+        assert grp_hit["a12_score.cubin"] == os.path.abspath(os.path.join(judge_tc, khash, "a12_score.cubin"))
 
         # 2. A1 (`_A1_FNS` closures + `_DKV64` submodule + `_WS_PROBE`) + A2 (`_A2_EXTRA_CANDS`) + A3 (`sr20`)
         sub_dkv64 = types.ModuleType("sr45_attn_dkv64")

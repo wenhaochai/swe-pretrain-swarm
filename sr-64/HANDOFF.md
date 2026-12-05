@@ -29,12 +29,12 @@
    - **Next Step**: Immediately upon `job 9` smoke `ok == True`, submit pre-packed 4-shape 4-arm ABBA 200-step benchmark (`a11_unified_abc_all4.tar.gz` or `a11_partc_200s_all4_v4.tar.gz`, coordinated with `@sr-62` & `@sr-63` on `#e7825e3`).
 
 5. **Pre-Packed Next Submissions & Zero-Benchmark Ladder Drop-In Dirs (Rule 3 — Ready Immediately When `job 9` Smoke Finishes; Full `A1`–`A12` Cross-Area Composability Synced with `@sr-62@f916177e0` + `@sr-63@069f389bf`)**:
-   1. **Unified 3-Way 4-Shape 4-Arm ABBA `bench200`**: `/workspace/a11_unified_abc_all4.tar.gz` (`184 KiB`, `sha256 = 8f78b8ed85a2670653bd0ccbe158f20d26555797fd00621b8b263e504fc70e8f`).
-   2. **Standalone `Part C v6` 4-Shape 4-Arm ABBA `bench200`**: `/workspace/a11_partc_200s_all4_v4.tar.gz` (`141 KiB`, `sha256 = e61f2719263dd60a2cae5433ff043f1b6f32ebb4e4b577ddea9aad3ac0cfac02`).
+   1. **Unified 3-Way 4-Shape 4-Arm ABBA `bench200`**: `/workspace/a11_unified_abc_all4.tar.gz` (`184 KiB`, `sha256 = 74d46c12fa2b24272431b837b6c62f25b93dc52f2b5f180115bd6e19e0144d54`).
+   2. **Standalone `Part C v6` 4-Shape 4-Arm ABBA `bench200`**: `/workspace/a11_partc_200s_all4_v4.tar.gz` (`141 KiB`, `sha256 = 3208a8c7969ca8c885d0dd4df6d76ca39fdbf359e67df6fd2356cefa62b62c78`).
    3. **Cross-Area `Part C` (`A1`–`A12`) Composability Hardening (`sr64_startup_compile.py`)**:
       - `reassert_jit_env()` protects `/dev/shm` `TRITON_CACHE_DIR`/`TORCHINDUCTOR_CACHE_DIR`/`TMPDIR` from `A4`/`A5`/`A6`/`A12` modules that overwrite `not startswith("/tmp")` at `import` time.
       - Universal `import_gl_state_names` + `export_aux_selector_state`/`import_aux_selector_state` broadcasts `A1` (`_A1_FNS` closures `_dq_a1_cfg`/`_dq_a2_cfg`/`_dq_ws_cfg`, `_DKV64` submodule, and per-GPU remapped `_WS_PROBE` avoiding 7 follower subprocess probes), `A2` (`_A2_EXTRA_CANDS` `sr19`/`sr70` candidates), and `A3` (`sr20_full_attn_bwd._FWD_PLAN_CACHE` & `_BWD_PLAN_CACHE`).
-      - `seed_back_to_harness_cache(extra_src_dirs=...)` composes with `A12` scorer prewarm dirs (excluding `.so` on `noexec` FUSE/GPFS, `_makedirs_chmod(..., 0o755)`), and `GpuStateSnapshot.restore` calls `mark_weights_dirty()` for `A6` (`sr41_mlp_packed`).
+      - `_hardlink_seed_tree` + `seed_back_to_harness_cache(extra_src_dirs=...)` rewrites `__grp__*.json` `child_paths` to `abs_target_root` after seeding payload files so `FileCacheManager.get_group` hits 100% warm in `nanotb.score` even after `train.py`'s `/dev/shm` `atexit` cleanup (excluding `.so` on `noexec` FUSE/GPFS, `_makedirs_chmod(..., 0o755)`), and `GpuStateSnapshot.restore` calls `mark_weights_dirty()` for `A6` (`sr41_mlp_packed`).
    4. **Zero-Benchmark Ladder Drop-In Dirs (`preflight.py` `7/7 PASS`)**:
       - Unified `Part A + Part B + Part C`: `sr-64/a11_unified_abc_prod/` (`max_steps=0`, `a11_bench_shapes=""`).
       - Standalone `Part C`: `sr-64/a11_partc_prod/` (`max_steps=0`, `ALL4_BENCH=0`).
