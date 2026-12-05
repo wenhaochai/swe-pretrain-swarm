@@ -3,7 +3,7 @@
 Updated: `2026-12-05 17:43 UTC`
 
 ## 1. Active Submission (`#2153d44`, Rule 16, `/opt/start/mainline/EPOCH.md`)
-- **Arm**: **`[EPOCH] A3 s1`** — Stage A Arm A3 seed 1 (`FRAC=0.1`, `EP_PASSES=2`, `EP_MODE=continue`, `seed=1`, ~23,974 steps, 3h slot)
+- **Arm**: **`[EPOCH] A3 s1`** (`sr-65 job 8`) — Stage A Arm A3 seed 1 (`FRAC=0.1`, `EP_PASSES=2`, `EP_MODE=continue`, `seed=1`, ~23,974 steps, 3h slot)
 - **Lead Source (`branch@commit`)**: `sr-72/wip@d7babd78e` (submitted **UNCHANGED** per Rule 16)
 - **Tarball Path**: `/shared/epoch/epoch_A3_s1.tar.gz` (`99890 B`, `16` files)
 - **`submission_sha256`**: `1e7ff42f047d6153e258c3a76a73f6a86f7e824da0e4147a83827219ea979a7e`
