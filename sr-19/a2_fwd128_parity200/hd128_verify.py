@@ -259,6 +259,13 @@ def run_smoke_checks(device: torch.device, out_dir: str) -> None:
                     _set_gl(True)
                     o_pick = F.inkling_attn_fused(q, k, v, rs, pw, sinks, ds, de, is_sl, win, REL)
                     picked_fn = F._GL_STATE.get(("fwd", True, REL if not is_sl else win, REL, (16, 128), 4))
+                    if is_sl and getattr(picked_fn, "_supports_skip_lse", False):
+                        o_with_lse, _ = picked_fn(
+                            q.contiguous(), k.contiguous(), v.contiguous(), rs.to(q.dtype).contiguous(),
+                            pw.float().contiguous(), sinks.float().contiguous(), ds, de, True, win, REL, need_lse=True
+                        )
+                        assert torch.equal(o_pick, o_with_lse), "need_lse=False must produce bitwise-identical out"
+                        del o_with_lse
                     ms_pick = round(F._ms(lambda: F.inkling_attn_fused(q, k, v, rs, pw, sinks, ds, de, is_sl, win, REL), 15), 3)
                     F._GL_STATE[("fwd", True, REL if not is_sl else win, REL, (16, 128), 4)] = F._band_fwd_gl2h_tf
                     o_base = F.inkling_attn_fused(q, k, v, rs, pw, sinks, ds, de, is_sl, win, REL)

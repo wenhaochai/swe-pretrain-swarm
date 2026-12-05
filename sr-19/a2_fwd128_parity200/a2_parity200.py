@@ -305,9 +305,12 @@ def _run_single_arm_200(
 
     seg_res = {"checked": False}
     if seg_step is not None and seg_snap is not None:
-        model.load_state_dict({k: v.to(device) for k, v in seg_snap["model_sd"].items()})
+        with torch.no_grad():
+            for k, t in model.state_dict().items():
+                t.copy_(seg_snap["model_sd"][k])
+            for k, t in mtp_mod.state_dict().items():
+                t.copy_(seg_snap["mtp_sd"][k])
         opt.load_rank_state_dict(seg_snap["rank_sd"], seg_snap["shared_sd"])
-        mtp_mod.load_state_dict({k: v.to(device) for k, v in seg_snap["mtp_sd"].items()})
         new_mtp_opt = make_mtp_opt_fn()
         new_mtp_opt.load_state_dict(_dev_move_tree(seg_snap["mtp_opt_sd"], device))
         for st_v in new_mtp_opt.state.values():

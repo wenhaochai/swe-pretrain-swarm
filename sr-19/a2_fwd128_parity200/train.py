@@ -272,6 +272,13 @@ class InklingLoader:
 
     def stop(self):
         self._stop.set()
+        while True:
+            try:
+                self.q.get_nowait()
+            except queue.Empty:
+                break
+        if self._thr.is_alive():
+            self._thr.join(timeout=2.0)
 
 
 class _MTPHorizonHead(torch.nn.Module):
@@ -827,15 +834,16 @@ def main():
         gl_locks = None
         base_parity = None
         if device.type == "cuda":
-            init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-            init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
-
             def _restore_seed0():
                 nonlocal mtp_opt
-                model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
-                mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
+                model.init_weights(args.seed)
+                LEX.zero_non_owner_(model.embed.weight.data, surf_rows_all)
+                LEX.zero_non_owner_(model.lm_head.weight.data, surf_rows_all)
+                mtp_mod.init_weights(args.seed)
                 mtp_opt = _make_mtp_opt()
                 mtp_flat_buf.zero_()
+                if gW_acc is not None:
+                    gW_acc.zero_()
                 opt.reset_from_model()
                 opt.zero_grads()
                 torch.manual_seed(133700 + args.seed * 100 + rank)
@@ -889,7 +897,6 @@ def main():
                     torch.cuda.synchronize()
                     _restore_seed0()
                 compile_s = round(time.perf_counter() - t_comp0, 2)
-            del init_sd, init_mtp_sd
         else:
             compile_s = round(time.perf_counter() - t_comp0, 2)
 
@@ -1091,6 +1098,10 @@ def main():
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
         if rank == 0:
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+        if stream is not None:
+            stream.toks.clear()
+            stream.cats.clear()
+            stream = None
         if use_ddp and dist.is_initialized():
             dist.barrier()
         if rank == 0:
