@@ -1515,7 +1515,7 @@ def run_all_shapes_suite(
             rule12_p1_lines.append(p1_line)
         mrg_sum, mrg_line = _build_pair_summary(
             sname, n_steps, res_stock, res_mrg, a7_iso_results.get(sname),
-            "Area A7 Gen-14 3-Way Merged (Part1 Gen-12c + Part2 Gen-3 DualSurface + Part3 Gen-2 SM90 MTP)",
+            "Area A7 True Gen-14 3-Way Merged (Part1 Gen-12c + Part2 Gen-4 DualSurface + Part3 Gen-2 SM90 MTP)",
         )
         if res_p1 is not None:
             mrg_sum["p1_med_ms_post20"] = res_p1["med_step_ms_post20"]

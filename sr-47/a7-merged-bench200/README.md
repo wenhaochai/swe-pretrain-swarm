@@ -2,7 +2,7 @@
 
 Unified exact-math **Area A7** production submission combining:
 - **Part 1 (`sr-47`, `cuda_kernels.py`)**: 4-way zero-spill SM90 `FusedDenseBF16CE` (`smem256`, `86.2%` HBM peak) + `FusedBatchedMTPDenseBF16CE` + `unit_grad_out=True` + zero-sync `read_step_stats()`.
-- **Part 2 (`sr-48`, `lexical.py`)**: SM90 Gen-3 DualSurface forward/backward + `begin_step_embed_grad`/`finish_step_embed_grad` + `fold_surface_rows_`.
+- **Part 2 (`sr-48`, `lexical.py`)**: SM90 Gen-4 DualSurface forward/backward (`ROWS_PER_CTA=8` multi-row tiling, LPT Wave-0 + `MLP=4` heavy/light-split CSR `scatter_surface_grad_`, wide-512 `MLP=4` sorted `embed` backward) + `begin_step_embed_grad`/`finish_step_embed_grad` + `fold_surface_rows_`.
 - **Part 3 (`sr-25`, `mtp_kernels.py`)**: Gen-2 `37`-kernel zero-spill SM90a MTP suite (`FusedDualMTPHorizonOp` `horizon_heads_dual_forward`, mixed `(h: bf16, e: fp32)` kernels, 1-launch `doc_boundaries_all_micro_kernel` + `defer_doc_sync=True` + `resolve_doc_slices`, `MTPForkGather`, and post-65% `if mtp_active:` zero-memset skip), plus `noexec` FUSE `TMPDIR` JIT hardening and `_rank0_checked` DDP collective guards.
 - **Attention base**: `gd_g1` (`sr-72` Gluon `hd=64` + `sr-53` `hd=128` `w8` auto-selected when `head_dim == 128`).
 
