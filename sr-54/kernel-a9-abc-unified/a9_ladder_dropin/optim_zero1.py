@@ -212,6 +212,19 @@ def compile_optim_helpers(**kw):
 enable_compiled_helpers = compile_optim_helpers
 
 
+class _Zero1GradBufProxy:
+    """Zero-allocation grad-buffer proxy so Area A11 (`GraphedTrunkEngine`) composes seamlessly with Part C."""
+
+    __slots__ = ("_z1",)
+
+    def __init__(self, z1):
+        self._z1 = z1
+
+    def zero_(self):
+        self._z1.zero_grads()
+        return self
+
+
 def _parse_bool_flag(val: bool | None, env_name: str, default: bool) -> bool:
     if val is not None:
         return bool(val)
@@ -513,12 +526,12 @@ class ShardedInklingMuonH:
                 pg_adam=self._pg_adam_raw,
             )
         self._adam_groups_spec = []
-        self.adam_flat_buf = None
+        self.adam_flat_buf = _Zero1GradBufProxy(self.zero1_adam)
         self._adam_flat_views = [self.zero1_adam.emb_g_view] + list(self.zero1_adam._non2d_grad_views)
         self._adam_clip_slices = []
 
     def _ensure_unsharded_adam(self):
-        if not self._adam_groups_spec:
+        if not isinstance(self.adam_flat_buf, torch.Tensor):
             if self.emb_wd > 0.0:
                 self._adam_groups_spec = [
                     {"params": [self.emb], "lr": 0.0, "lr_scale": 1.0, "weight_decay": self.emb_wd},
@@ -528,7 +541,6 @@ class ShardedInklingMuonH:
                 self._adam_groups_spec = [
                     {"params": [self.emb] + self.non_2d, "lr": 0.0, "lr_scale": 1.0},
                 ]
-        if self.adam_flat_buf is None:
             self.adam_flat_buf = torch.zeros(self.adam_flat_numel, dtype=torch.float32, device=self.dev)
             self._adam_flat_views = []
             off = 0
@@ -590,7 +602,8 @@ class ShardedInklingMuonH:
                 rs_cfg_changed = True
 
         self.use_rs_overlap = bool(rs_overlap)
-        self._ag_engine.enable_async_overlap = bool(ag_overlap)
+        self.use_ag_overlap = bool(ag_overlap)
+        self._ag_engine.set_async_overlap(self.use_ag_overlap)
 
         if self.use_rs_overlap:
             self.g_tot_buf.clear()

@@ -41,7 +41,7 @@ _C_INCREMENT_VERSION = getattr(torch._C, "_increment_version", None)
 def _bump_param_versions(params) -> None:
     """Increment `TensorImpl::_version` in C++ (`0` GPU kernels, `data_ptr()`-invariant, `inference_mode`-safe)
     so zero-copy `non_2d` / `emb` slab `AllGather` updates invalidate any `_version`-keyed weight caches."""
-    if _C_INCREMENT_VERSION is not None and params:
+    if _C_INCREMENT_VERSION is not None and params and not params[0].is_inference():
         _C_INCREMENT_VERSION(params)
 
 
