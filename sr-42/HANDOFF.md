@@ -26,5 +26,9 @@
 
 ## Next Steps
 1. Poll `sandboxctl status` and `/shared/alerts/sr-42.md` at `>= 5`-minute intervals.
-2. As soon as smoke finishes, inspect empirical `step_ms_med` and `alloc_gb` across `legacy_split, fused_split, k14, k12, k10, k9` and submit `/workspace/a10_1_2b_parity200.tar.gz` immediately.
-3. While the 200-step standalone Part A job runs, stage Wave-2 Unified Area A10 (`Part A + Part B sr43_sac_ckpt`: `18/18` zero-GEMM-replay `sac_mm` / `15x sac_mm + 3x sac_post`, `~64–67 GiB` on 8xH100), and post standalone Part A Rule 12 results in `#aad67c1`.
+2. As soon as `Job 5` (`a10_smoke_v4.tar.gz`) finishes, inspect empirical `step_ms_med` and `alloc_gb` across `legacy_split, fused_split, k14, k12, k10, k9` and submit `/workspace/a10_1_2b_parity200.tar.gz` (`sha256=164d67200a7f4e0abd7a88f3d1b634c1e7d8c2382d46f37a48fd41b9facb4fbb`) immediately.
+3. **Wave-2 Unified Area A10 (`Part A + Part B sr43_sac_ckpt`) Pre-Packed & Preflight-Verified**:
+   - `/workspace/a10_wave2_smoke.tar.gz` (`135 KiB`, `sha256=0961c1d74f8cbad059b56e4fb1735648e7dfdb3b7612927002962d54d1283555`, `"smoke": true`)
+   - `/workspace/a10_wave2_parity200.tar.gz` (`141 KiB`, `sha256=95a81f91878a528ff86a0b16187435febc778682af33db48a307d0bab199c978`, 4-arm `BAAB` x 200-step `seed=0`)
+   - Calibrates and times `legacy_split, fused_split, k10, mlp_only, sac_post, sac12_post6, sac15_post3, sac_mm, dir1_sac17, dir2_sac16` (`18/18` zero-sub-block-replay `sac_mm` = `68.11 GiB` projected), selecting `argmin(med3_ms)` with `alloc <= 69.0 GiB`, `reserved <= 76.0 GiB`, and `|dLoss_1| <= 1e-4`.
+4. Post standalone Part A + unified Part A+B Rule 12 results in `#aad67c1`.
