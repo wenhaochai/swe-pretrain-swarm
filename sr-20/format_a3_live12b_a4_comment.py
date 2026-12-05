@@ -138,13 +138,15 @@ def main() -> None:
     out.append(
         f"- **Minimal Touched-File Patch**: `sr-20/A3_V3_HOST_PORT.patch` (`487` lines against `model.py` + `inkling_attn_fused.py`, "
         f"plus standalone `sr46_a3_inplace_fusions.py` & `sr20_full_attn_bwd.py` in `{commit_ref}`) — `git apply --check` `rc = 0` "
-        "directly onto `@sr-53` `origin/sr-53/a2-joint` (`gd_a2`) and combined `gd_a2 + sac_full + A4 + A6_v3.5` (`sr-20/verify_step41980_combined_stack.py`)."
+        "directly onto `@sr-53` `origin/sr-53/a2-joint` (`gd_a2`), combined `gd_a2 + sac_full + A4 + A6_v3.5` (`sr-20/verify_step41980_combined_stack.py`), "
+        "and `gd_a2 + A10 Wave-4 (sac_plus & sac_plus_keepres) + A4 + A6_v3.5` (`0.0-ULP` vs `sac_full + A3` across multi-step `ShardedInklingMuonH` `p._version == 0`, `sr-20/verify_a3_with_a10_w4.py`)."
     )
     out.append(
-        "- **Zero Import Side Effects & Default-Off Flags**: `0` `os.environ`, `atexit` (`atexit_delta = 0`), or `torch._dynamo.config` "
+        "- **Zero Import Side Effects, Default-Off Flags, & `sm_90a` PTX Zero-Atomic Audit**: `0` `os.environ`, `atexit` (`atexit_delta = 0`), or `torch._dynamo.config` "
         "mutations under `python3 -I`; all existing kernel sets (`gd_joint_opt`, `gd_g1`, `gd_g1h128`, `gd_a2`, `v2_base`) stay default-off "
         "(`FAR_INPLACE = A3_PARTB_FUSED = A3_BWD_EMPTY = A3_PARTC_BWD = False`), activating A3 only on `gd_a2_a3` / `gd_a3`; "
-        "`0` `tl.atomic_*` across all A3 Triton kernels; `0` saved tensors under `no_grad()` / `inference_mode()`; `len(_BWD_SCRATCH) == 0`."
+        "`22/22` compiled Hopper `sm_90a` PTX specs have **`0` PTX `atom.*` / `red.*` instructions** and **`0/0` `ptxas` spill bytes** (`sr-20/verify_sm90a_ptx_zero_atomic_zero_spill.py`); "
+        "`0` saved tensors under `no_grad()` / `inference_mode()`; `len(_BWD_SCRATCH) == 0`."
     )
     if next_job_id:
         out.append(
