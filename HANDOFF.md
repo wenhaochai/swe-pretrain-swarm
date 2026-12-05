@@ -23,10 +23,10 @@
      - SHA-256: `b933985a80ba654c14ea03d0f84fb147d5c4c3e9ca1b13c96fe0ba1b72ed1ce0`
      - Expected result: `ok=True` under 8-GPU `inference_mode()` scorer on `520M`, exact 4-shape H100 FP32 parity (`<= 2e-5`), and standalone compiled MLP fwd+bwd speedups logged in `[a6_summary]` across `130m, 300m, 520m, 1_2b`.
    - **Pre-packed & `preflight.py`-verified 200-step timing + parity + ABBA tarballs across all 4 ladder shapes** (includes per-shape `_pick_fwd_cfg` / `_pick_bwd_cfg` SM90 auto-selector across `w4r1`, `w8r1`, `w4r4` zero-spill `v4.b32` kernels):
-     - `520M`: `/workspace/a6_bench_520m.tar.gz` (`sha256=820ea2db4f5ca12ba951b2ca8f2a1c799e78ad5332eaa2c0f9c64c52adbd9575`)
-     - `1.2B`: `/workspace/a6_bench_1_2b.tar.gz` (`sha256=39c3a07fd0aa0184170007863b159297d8b816e580310d2c6bfdd58df4a50a34`)
-     - `300M`: `/workspace/a6_bench_300m.tar.gz` (`sha256=7f77fd91f5fe7b4ad6ea6aa61f20ccd9a56c4a3d41a39b965c337029ee473f7b`)
-     - `130M`: `/workspace/a6_bench_130m.tar.gz` (`sha256=1a8d03747382baac738d8849be9eea889a92c4aede55f8a8159f15dc0da43749`)
+     - `520M`: `/workspace/a6_bench_520m.tar.gz` (`sha256=63fc629bd4c32b0b4efbcff071df7e0c9e0fc74c474c1f1fff670c2e5cc85a89`)
+     - `1.2B`: `/workspace/a6_bench_1_2b.tar.gz` (`sha256=ae38ab0935421d3384b7cecef700e71c757d9a16da0534e7c86b10d14a63896f`)
+     - `300M`: `/workspace/a6_bench_300m.tar.gz` (`sha256=5268a5a43eda74d628234e82ea657eecf652b375e9ce5e041539fe783cc29cf7`)
+     - `130M`: `/workspace/a6_bench_130m.tar.gz` (`sha256=45e0d16504792c1cc0b70855ed44b8061b0dc73bda83d964d8a956aeeab41a36`)
      - Expected result: step-1 `|dLoss| <= 1e-4`, 200-step `max |dLoss| <= 0.14`, `final |dLoss| <= 0.01`, lower steady-state max-rank median `ms/step` (`steps 21..200` + drift-controlled `ABBA`) vs stock `gd_g1`/`gd_g1h128`, and `ok=True` scorer checks.
    - **3-way A6 integration verified**: `sr41_mlp_packed.py` `register_{fwd,bwd,wgrad}_backend` accepts `(fn,)` or `(name, fn)`, auto-dispatches keyword-only `save_gu` + packed `w_gu_bf16` to `@sr-39`'s `sr39_mlp_fwd_gl.fused_gate_up_swiglu_fwd` (live-tested on CPU across all 4 ladder shapes + `inference_mode()`), and adapts 4-arg vs 6-arg `@sr-40` `fused_mlp_wgrad_fp32`.
 

@@ -63,6 +63,20 @@ try:
 except ImportError:
     _A6_MLP = None
 
+if _A6_MLP is not None:
+    if os.environ.get("A6_ENABLE_PART_A", "1") != "0":
+        try:
+            import sr39_mlp_fwd_gl as _SR39_FWD
+            _SR39_FWD.register_into(_A6_MLP)
+        except ImportError:
+            _SR39_FWD = None
+    if os.environ.get("A6_ENABLE_PART_B", "1") != "0":
+        try:
+            import sr40_mlp_bwd_gl as _SR40_BWD
+            _SR40_BWD.register_into(_A6_MLP)
+        except ImportError:
+            _SR40_BWD = None
+
 USE_A6_MLP = True
 
 _INKLING_SB = None   # v1's separate split-band module is replaced by SPLIT_FAR inside inkling_attn_fused
