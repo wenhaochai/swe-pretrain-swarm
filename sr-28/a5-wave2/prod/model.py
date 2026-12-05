@@ -859,11 +859,14 @@ def install_a10_g8_bridge() -> None:
     sac = sys.modules.get("sr43_sac_ckpt")
     layer_fns = getattr(ic, "LAYER_FNS", None)
     if sac is not None and isinstance(layer_fns, dict):
+        has_save_sc = "save_sc" in sac._sac_attn_post_and_residual.__code__.co_varnames
+
         def _make_sac_g8_fn(orig_fn, stat_key: str, ckpt_pre: bool, save_sc: bool, mlp_ckpt: bool):
             def _wrapped(M_mod, blk, hidden_states, normed_blocks, messages, meta):
                 if not _a5_g8_ready(M_mod, blk, hidden_states, messages):
                     return orig_fn(M_mod, blk, hidden_states, normed_blocks, messages, meta)
-                sac.SAC_STATS[stat_key] = sac.SAC_STATS.get(stat_key, 0) + 1
+                eff_key = stat_key if stat_key in sac.SAC_STATS else "sac_full_visits"
+                sac.SAC_STATS[eff_key] = sac.SAC_STATS.get(eff_key, 0) + 1
                 IAR = M_mod._IAR2
                 dtype = hidden_states.dtype
                 _, _, _, same1, same2, same3, _, _, _ = meta
@@ -881,8 +884,9 @@ def install_a10_g8_bridge() -> None:
                 attn_out = ic._attn(M_mod, blk, q, k, v, rel_states, sinks, meta)
                 q_g = IAR.g8_tap(q_in, tap_q)
                 br_g = IAR.g8_tap(hidden_states, tap_h)
+                sc_kw = {"save_sc": save_sc} if has_save_sc else {"sconv_ckpt": not save_sc}
                 residual, mlp_blocks, normed_br = sac._sac_attn_post_and_residual(
-                    M_mod, blk, attn_out, q_g, br_g, normed_blocks, same1, same2, same3, dtype, True, save_sc=save_sc
+                    M_mod, blk, attn_out, q_g, br_g, normed_blocks, same1, same2, same3, dtype, True, **sc_kw
                 )
                 if blk.is_block_boundary and normed_br is not None:
                     normed_br = IAR.g8_sink(normed_br)
@@ -903,7 +907,7 @@ def install_a10_g8_bridge() -> None:
                     out = (residual_g + m_f32).to(dtype)
                 else:
                     out = sac._sac_mlp_sac_mm_exec(
-                        M_mod, blk, m_h, residual_g, same1, same2, same3, dtype, save_sc=save_sc
+                        M_mod, blk, m_h, residual_g, same1, same2, same3, dtype, **sc_kw
                     )
                 return out, normed_br
             _wrapped._a5_g8_wrapped = True
@@ -912,6 +916,7 @@ def install_a10_g8_bridge() -> None:
         for k_name, st_key, ck_p, sv_sc, m_ck in (
             ("sac_mm", "sac_mm_visits", False, False, False),
             ("sac_full", "sac_full_visits", False, True, False),
+            ("sac_mm_ns", "sac_mm_ns_visits", False, True, False),
             ("sac_post", "sac_post_visits", True, False, False),
             ("mlp_only", "mlp_only_visits", False, False, True),
         ):

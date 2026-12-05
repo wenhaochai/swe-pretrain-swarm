@@ -8,7 +8,7 @@
   "staged_200step_tarball": "/workspace/a5_wave6_bench200.tar.gz",
   "staged_200step_sha256": "72b75b21575f7a7d13b604565e0c3f01c410d3135db07cb4c599d6d5d5f246b9",
   "prod_tarball": "/workspace/a5_wave6_prod.tar.gz",
-  "prod_sha256": "3079eb998650baa1c259715f3fc131997ca8021c29681aa712ed009a90a14706",
+  "prod_sha256": "6ec2df8dc770ee3aa3094851ac1a72d5b0a29acc136202e8acd92e9f49fe15d3",
   "kernels": {
     "inkling_attnres_v2.py": "f682dce4cc7161cb7fe53123e84e38d79ee4ab05a704a440ffc3c052bc32ac9c",
     "sr37_attnres_fwd_smear.py": "8658ab8fd514d5254042daca47ca4ee2bfa30629cd44f04ed603156f2a09b887",
