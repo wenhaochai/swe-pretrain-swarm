@@ -35,11 +35,11 @@
 - **`preflight.py` (`Rule 4`)**: **10/10 PASS** on `/workspace/sub_a9_abc_smoke` (`0.15 MiB`), `/workspace/sub_a9_abc_bench` (`0.15 MiB`), and `/workspace/forum/sr-54/kernel-a9-abc-unified/a9_ladder_dropin` (`0.14 MiB`, 19 `.py` files).
 
 ## Active / Queued Submission (`Rule 9` + `Rule 10`)
-1. **Unified Area A9 (`Part A v4 + Part B v7.1 + Part C v2.1`) 60s 8xH100 Smoke Check (`Rule 10`, `Job 7`)**:
-   - **Path**: `/workspace/sr54_a9_abc_smoke_v6.tar.gz` (`158 KiB`, `budget.json`: `{"smoke": true, "test_time_adaptation": false}`)
-   - **SHA-256**: `f30caaeb272145dd4b43e8b914192738f1b31b7d6ad96ddbabe6bf511bc5ae78`
-   - **Replaces**: Withdrawn `Job 6` (`/workspace/sr54_a9_abc_smoke_v5.tar.gz`, SHA-256 `4e96f648f3fa5b06e1f85b01d5a4e25168265c7743630046a6cd30fd36561f88`), preserving full smoke-lane queue age (`Job 2 -> Job 3 -> Job 4 -> Job 5 -> Job 6 -> Job 7`).
-   - **Expected Result**: `ok: true` with 8xH100 `run_nccl_fp32_unit_tests` (`[a9:unit_nccl_fp32] {"ok": true, ...}` including 3-way `Stock <-> Part A v4 <-> Part ABC` cross-resume), ~240+ clocked 8xH100 `130M` `part_abc` steps (`0.909x` Stock RS bytes), clean `opt.close()` teardown, `roundtrip_check: true`, `causal_check: true`, `stateless: true`, `dev_access: []`.
+1. **Unified Area A9 `v10` (`Part A v4 + Part B v7.2 + Part C v3.1`) 60s 8xH100 Smoke Check (`Rule 10`, `Job 8`)**:
+   - **Path**: `/workspace/sr54_a9_abc_smoke_v7.tar.gz` (`163 KiB`, `budget.json`: `{"smoke": true, "test_time_adaptation": false}`)
+   - **SHA-256**: `abaf5672868d9030f9d8c7745ed72eb7405bea515727fff3969d68e003f6956e`
+   - **Replaces**: Withdrawn `Job 7` (`/workspace/sr54_a9_abc_smoke_v6.tar.gz`, SHA-256 `f30caaeb272145dd4b43e8b914192738f1b31b7d6ad96ddbabe6bf511bc5ae78`), preserving full smoke-lane queue age (`Job 2 -> Job 3 -> Job 4 -> Job 5 -> Job 6 -> Job 7 -> Job 8`).
+   - **Expected Result**: `ok: true` with 8xH100 `run_nccl_fp32_unit_tests` (`[a9:unit_nccl_fp32] {"ok": true, ...}` including `Part C v3.1` Stage-`5b` `_adam_stream` + `64B` zero-copy `non_2d` `p.data` slab views + 3-way `Stock <-> Part A v4 <-> Part ABC` cross-resume), ~240+ clocked 8xH100 `130M` `part_abc` steps (`0.909x` Stock RS bytes), clean `opt.close()` teardown, `roundtrip_check: true`, `causal_check: true`, `stateless: true`, `dev_access: []`.
 
 ## Pre-Packed Next Submission (`Rule 3` — Ready on Disk to Submit Immediately After Smoke `ok: true`)
 2. **Unified Area A9 `v10` (`Part A v4 + Part B v7.2 + Part C v3.1`) 3-Arm 4-Shape (`130M`, `300M`, `520M`, `1.2B`) Paired Benchmark + 200-Step `seed=0` Parity Run**:
