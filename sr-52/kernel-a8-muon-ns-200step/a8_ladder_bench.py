@@ -78,14 +78,26 @@ def verify_checkpoint_resume_gpu(model, opt, mcfg: dict, rank: int, world: int, 
         if rank == 0:
             assert expected_r0_keys.issubset(got_keys), f"Missing rank-0 shared keys: {expected_r0_keys - got_keys}"
 
-        # Mirror real disk resume: broadcast rank-0 shared optimizer state + rank-0 model state dict across ranks
+        # Mirror real disk resume (`torch.load(..., map_location="cpu")`): convert all tensors in `shared_sd_r0`
+        # to CPU before `broadcast_object_list` so ranks 1..7 never open CUDA contexts on `cuda:0`!
+        def _to_cpu_tree(obj):
+            if torch.is_tensor(obj):
+                return obj.detach().cpu().clone()
+            if isinstance(obj, dict):
+                return {k: _to_cpu_tree(v) for k, v in obj.items()}
+            if isinstance(obj, list):
+                return [_to_cpu_tree(v) for v in obj]
+            if isinstance(obj, tuple):
+                return tuple(_to_cpu_tree(v) for v in obj)
+            return copy.deepcopy(obj)
+
         bcast_payload = [None, None, None]
         if rank == 0:
             try:
-                shared_sd_r0 = {
+                shared_sd_r0 = _to_cpu_tree({
                     k: rsd[k]
                     for k in ("w_act_tot", "head_act_pad", "adam_state", "swa_adam", "swa_late_adam", "ema_fast_adam", "ema_slow_adam")
-                }
+                })
                 model_sd_r0 = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
                 bcast_payload = [shared_sd_r0, model_sd_r0, None]
             except BaseException as exc:
