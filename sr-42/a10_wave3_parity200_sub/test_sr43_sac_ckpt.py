@@ -562,7 +562,9 @@ def run_unit_tests(device: torch.device) -> dict:
         # Verify Part C (`sr59_ckpt_policy`) auto-discovery hook `register_modes`
         reg_test: dict = {}
         SAC.register_modes(lambda k, fn: reg_test.setdefault(k, fn), M)
-        assert set(reg_test.keys()) == {"sac_full", "sac_mm", "sac_mm_ckpt", "sac_post", "mlp_only", "sac_ctx"}
+        assert set(reg_test.keys()) == {
+            "sac_full", "sac_mm_ns", "sac_mm", "sac_mm_ckpt", "sac_post", "mlp_only", "sac_ctx"
+        }
 
         inkling_ckpt.set_mode("auto")
         return results

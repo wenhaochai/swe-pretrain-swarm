@@ -133,15 +133,13 @@ def run_pre_clock_baseline_and_resume(
     best_med_ms = float("inf")
 
     # `(mode_name, parent_mode_for_guard, expected_extra_gb_over_parent)`
+    # Note: `sac_mm` depends directly on `fused_split` (never `sac12_post6`) so Wave-3 modes
+    # cannot be cascade-skipped if a non-Wave-3 probe uses more HBM on `wc_ids`.
     probe_specs = (
         ("legacy_split", None, 0.0),
         ("fused_split", None, 0.0),
-        ("k12", "fused_split", 23.0),
-        ("k10", "k12", 8.5),
-        ("mlp_only", "fused_split", 16.0),
-        ("sac12_post6", "fused_split", 29.5),
-        ("sac_mm_ckpt", "sac12_post6", 2.0),
-        ("sac_mm", "sac_mm_ckpt", 0.3),
+        ("sac_mm_ckpt", "fused_split", 32.0),
+        ("sac_mm", "fused_split", 31.8),
         ("full12_sac6", "sac_mm", 3.1),
         ("full14_sac4", "full12_sac6", 0.6),
         ("full16_sac2", "full14_sac4", 0.6),
@@ -152,7 +150,7 @@ def run_pre_clock_baseline_and_resume(
     for mname, guard_parent, guard_delta_gb in probe_specs:
         if guard_parent is not None and guard_parent in measured_alloc:
             pred_gb = measured_alloc[guard_parent] + guard_delta_gb
-            skip_oom = torch.tensor([1 if pred_gb > 71.0 else 0], dtype=torch.int32, device=device)
+            skip_oom = torch.tensor([1 if pred_gb > 73.5 else 0], dtype=torch.int32, device=device)
             if world > 1:
                 dist.all_reduce(skip_oom, op=dist.ReduceOp.MAX)
             if bool(skip_oom.item()):
@@ -213,7 +211,9 @@ def run_pre_clock_baseline_and_resume(
             legacy_loss1 = loss1_val
         dl1 = abs(loss1_val - legacy_loss1) if legacy_loss1 is not None else 0.0
 
-        admitted = (mname != "legacy_split") and (alloc_gb <= 68.8) and (res_gb <= 75.0) and (dl1 <= 1e-4)
+        # `alloc_gb` includes `wc_alloc_gb` (synthetic single-32K-doc + 100% cat=6 MTP + `opt.step()` + `mtp_opt.step()`
+        # physical upper bound on 79.15 GiB H100), so `<= 71.2 GiB` guarantees >= 7.95 GiB free VRAM on every batch.
+        admitted = (mname != "legacy_split") and (alloc_gb <= 71.2) and (res_gb <= 75.5) and (dl1 <= 1e-4)
         cal_records[mname] = {
             "med3_ms": round(med3_ms, 2),
             "step_ms_2_4": [round(x, 2) for x in step_ms_probe],

@@ -334,6 +334,9 @@ def sac_mm_linear_swiglu(
     gate_cap: float,
     up_cap: float,
 ) -> torch.Tensor:
+    cb = getattr(wg, "_sr27_pre_mlp_cb", None)
+    if cb is not None:
+        cb()
     if not torch.is_grad_enabled():
         dt = h.dtype
         gate_dt = F.linear(h, wg.to(dt))
@@ -742,9 +745,18 @@ def _sac_mlp_sac_mm_exec(
     save_sc: bool = False,
     use_ckpt_epilogue: bool = False,
 ) -> torch.Tensor:
-    mlp_out = sac_mm_linear_swiglu(
-        m_h, blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight, blk.gate_cap, blk.up_cap
-    )
+    a6 = getattr(M, "_A6_MLP", None)
+    if a6 is not None and hasattr(a6, "mlp_core"):
+        cb = getattr(blk.gate_proj.weight, "_sr27_pre_mlp_cb", None)
+        if cb is not None:
+            cb()
+        mlp_out = a6.mlp_core(
+            m_h, blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight, blk.gate_cap, blk.up_cap
+        )
+    else:
+        mlp_out = sac_mm_linear_swiglu(
+            m_h, blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight, blk.gate_cap, blk.up_cap
+        )
     sconv_res_fn = _get_g2_sconv_res(M)
     g2k = (
         getattr(M, "G2_EPILOGUE", False)
@@ -957,9 +969,11 @@ def estimate_plan_peak_bytes(
     KV: int,
     hd: int,
     N: int,
+    a6_saves_act: bool = False,
 ) -> int:
     """Calibrated peak `max_memory_allocated` estimate anchored to live 8xH100 `1.2B` 200-step measurements
-    (`nanotb/747`: `legacy_split = 33.70 GiB`, `fused_split = 33.49 GiB`, `12x sac_full + 6x sac_post_full = 67.18 GiB`):
+    (`nanotb/747` & `nanotb/758`: `legacy_split = 33.70 GiB`, `fused_split = 33.49 GiB`, `sac_mm = 64.51 GiB`,
+    `12x sac_full + 6x sac_post_full = 67.18 GiB`):
       - `fused_split` (`18/18`): `~35.2 GiB`
       - `mlp_only` (`18/18`):    `~49.5 GiB`
       - `sac_post` (`18/18`):    `~57.0 GiB`
@@ -983,7 +997,8 @@ def estimate_plan_peak_bytes(
     bpt_pre_fl = 10 * D + 20 * KV * hd + 128
     bpt_sac_attn_and_res = 4 * D  # gate_raw_dt (2D) + proj (2D) + residual_f32 (4D) - attn_out/q_in overlap (4D)
     bpt_mlp_only = 2 * D          # m_h (2D)
-    bpt_sac_mm_mlp = 2 * D + 4 * I + 2 * D  # m_h (2D) + gate_dt (2I) + up_dt (2I) + mlp_out (2D)
+    bpt_a6_act = (2 * I) if a6_saves_act else 0
+    bpt_sac_mm_mlp = 2 * D + 4 * I + 2 * D + bpt_a6_act  # m_h (2D) + gate_dt (2I) + up_dt (2I) + mlp_out (2D) [+ act (2I)]
     bpt_save_sc = 4 * D                     # pa_sc_out (2D) + pm_sc_out (2D) = +256 MiB/layer at N=32,768, D=2048
     bpt_direct_mlp = 6 * D + 14 * I         # 3x FP32 [N, I] (12I) + act (2I) + m_h/out/sconv (6D)
 
@@ -998,7 +1013,7 @@ def estimate_plan_peak_bytes(
             extra += int(1.03 * N * (b_pre + bpt_sac_attn_and_res + bpt_mlp_only))
         elif m in ("sac_mm", "sac_mm_ckpt", "sac_ctx"):
             extra += int(1.03 * N * (b_pre + bpt_sac_attn_and_res + bpt_sac_mm_mlp))
-        elif m == "sac_full":
+        elif m in ("sac_full", "sac_mm_ns"):
             extra += int(1.03 * N * (b_pre + bpt_sac_attn_and_res + bpt_sac_mm_mlp + bpt_save_sc))
         elif m == "direct":
             extra += int(1.05 * N * (b_pre + 10 * D + bpt_direct_mlp))
@@ -1044,6 +1059,7 @@ def auto_select_sac_plan(
     hd: int,
     N: int,
     budget_bytes: int,
+    a6_saves_act: bool = False,
 ) -> tuple[str, ...]:
     """Knapsack-ordered selector maximizing saved GEMM & `sconv` replay within `budget_bytes`:
     1. Try `0..L` early sliding layers on `sac_mm` and remaining top/full layers on `sac_full` (`save_sc=True`).
@@ -1052,19 +1068,19 @@ def auto_select_sac_plan(
     """
     for k_sac in range(0, L + 1):
         cand = build_hybrid_plan(L, is_sliding, "sac_full", "sac_mm", k_sac)
-        if estimate_plan_peak_bytes(cand, is_sliding, D, I, H, KV, hd, N) <= budget_bytes:
+        if estimate_plan_peak_bytes(cand, is_sliding, D, I, H, KV, hd, N, a6_saves_act=a6_saves_act) <= budget_bytes:
             return cand
     for k_post in range(1, L + 1):
         cand = build_hybrid_plan(L, is_sliding, "sac_mm", "sac_post", k_post)
-        if estimate_plan_peak_bytes(cand, is_sliding, D, I, H, KV, hd, N) <= budget_bytes:
+        if estimate_plan_peak_bytes(cand, is_sliding, D, I, H, KV, hd, N, a6_saves_act=a6_saves_act) <= budget_bytes:
             return cand
     for k_mlp in range(1, L + 1):
         cand = build_hybrid_plan(L, is_sliding, "sac_post", "mlp_only", k_mlp)
-        if estimate_plan_peak_bytes(cand, is_sliding, D, I, H, KV, hd, N) <= budget_bytes:
+        if estimate_plan_peak_bytes(cand, is_sliding, D, I, H, KV, hd, N, a6_saves_act=a6_saves_act) <= budget_bytes:
             return cand
     for k_sp in range(1, L + 1):
         cand = build_hybrid_plan(L, is_sliding, "mlp_only", "fused_split", k_sp)
-        if estimate_plan_peak_bytes(cand, is_sliding, D, I, H, KV, hd, N) <= budget_bytes:
+        if estimate_plan_peak_bytes(cand, is_sliding, D, I, H, KV, hd, N, a6_saves_act=a6_saves_act) <= budget_bytes:
             return cand
     return ("fused_split",) * L
 
@@ -1087,6 +1103,8 @@ def _sac_policy_fn(IC):
         if mode.startswith("k") and mode[1:].isdigit():
             cset = IC.select_ckpt_layers(L, is_sl, int(mode[1:]))
             return tuple("fused_split" if i in cset else "direct" for i in range(L))
+        if mode == "sac_mm_ns":
+            return ("sac_full",) * L
         if mode in ("sac_full", "sac_mm", "sac_mm_ckpt", "sac_post", "mlp_only", "sac_ctx"):
             return (mode,) * L
         if mode.startswith("full") and "_sac" in mode:
@@ -1116,13 +1134,17 @@ def _sac_policy_fn(IC):
             return ("sac_mm",) * L
         if n_passes > 1 or messages is not None:
             return ("sac_post",) * L
+        a6 = getattr(M, "_A6_MLP", None)
+        a6_saves_act = bool(a6 is not None and hasattr(a6, "mlp_core") and getattr(a6, "SAVES_ACT", True))
         N = int(hidden_states.shape[0])
         total_vram = IC._device_total_vram(hidden_states.device)
-        key = (mode, IC.VRAM_UTIL_CAP, L, is_sl, D, I, int(blk.H), int(blk.KV), int(blk.hd), N, total_vram)
+        key = (mode, IC.VRAM_UTIL_CAP, L, is_sl, D, I, int(blk.H), int(blk.KV), int(blk.hd), N, total_vram, a6_saves_act)
         cached = _SAC_PLAN_CACHE.get(key)
         if cached is None:
             budget_bytes = int(IC.VRAM_UTIL_CAP * total_vram)
-            cached = auto_select_sac_plan(L, is_sl, D, I, int(blk.H), int(blk.KV), int(blk.hd), N, budget_bytes)
+            cached = auto_select_sac_plan(
+                L, is_sl, D, I, int(blk.H), int(blk.KV), int(blk.hd), N, budget_bytes, a6_saves_act=a6_saves_act
+            )
             _SAC_PLAN_CACHE[key] = cached
         return cached
 
@@ -1145,6 +1167,7 @@ def register_modes(register_fn, model_mod=None) -> None:
     if torch.cuda.is_available():
         compile_sac_helpers()
     register_fn("sac_full", lambda blk, h, nb, msg, meta, _M=model_mod: sac_full_block(_M, blk, h, nb, msg, meta))
+    register_fn("sac_mm_ns", lambda blk, h, nb, msg, meta, _M=model_mod: sac_full_block(_M, blk, h, nb, msg, meta))
     register_fn("sac_mm", lambda blk, h, nb, msg, meta, _M=model_mod: sac_mm_block(_M, blk, h, nb, msg, meta))
     register_fn(
         "sac_mm_ckpt", lambda blk, h, nb, msg, meta, _M=model_mod: sac_mm_ckpt_block(_M, blk, h, nb, msg, meta)
@@ -1155,7 +1178,7 @@ def register_modes(register_fn, model_mod=None) -> None:
 
 
 def install(inkling_ckpt_mod, compile_helpers: bool = True) -> None:
-    """Register `"sac_full"`, `"sac_mm"`, `"sac_mm_ckpt"`, `"sac_post"`, `"mlp_only"`, and `"sac_ctx"` into `inkling_ckpt`."""
+    """Register `"sac_full"`, `"sac_mm_ns"`, `"sac_mm"`, `"sac_mm_ckpt"`, `"sac_post"`, `"mlp_only"`, and `"sac_ctx"` into `inkling_ckpt`."""
     try:
         import torch._dynamo as _dynamo
         _dynamo.config.recompile_limit = max(int(getattr(_dynamo.config, "recompile_limit", 8)), 64)
@@ -1168,6 +1191,7 @@ def install(inkling_ckpt_mod, compile_helpers: bool = True) -> None:
     if compile_helpers and torch.cuda.is_available():
         compile_sac_helpers()
     inkling_ckpt_mod.register_layer_fn("sac_full", sac_full_block)
+    inkling_ckpt_mod.register_layer_fn("sac_mm_ns", sac_full_block)
     inkling_ckpt_mod.register_layer_fn("sac_mm", sac_mm_block)
     inkling_ckpt_mod.register_layer_fn("sac_mm_ckpt", sac_mm_ckpt_block)
     inkling_ckpt_mod.register_layer_fn("sac_post", sac_post_block)

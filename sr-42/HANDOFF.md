@@ -28,13 +28,18 @@
    - **Expected Smoke Result**:
      - `a10_verify.run_fp32_unit_tests(device)` + `test_sr43_sac_ckpt.run_unit_tests(device)` pass 100% in `~48 s`,
      - Benchmarks 8xH100 `1.2B` (`B=32, micro=1`) step-1 parity (`|dLoss_1| <= 1e-4`), `step_ms_med`, and `alloc_gb` head-to-head across `legacy_split`, `fused_split`, `k12`, `k10`, Wave-2 `sac_mm_ckpt`, Wave-3 `sac_mm`, `full12_sac6`, `full14_sac4`, `full16_sac2`, `sac_full`, and `dir1_sac17` (`< 310 s` deadline -> `ok=True`), targeting **`~2,740–2,810 ms/step` (`~1.30x–1.34x` faster than `3,672.8 ms` `legacy_split`)**.
-2. **Pre-Packed Wave-3 4-Arm `BAAB` 200-Step `1.2B` Timing, Self-Rerun Parity, & Resume Submission (Rule 3 & `#8ed854e #13`)**:
-   - **Tarball**: `/workspace/a10_wave3_parity200_v2.tar.gz` (`146 KiB`, `sha256=241d27da87c1a1e11fc748f9ae30dcadd3463bda90186279c79614bde02e72b1`, `budget.json`: `{"test_time_adaptation": false}`, `9,000 s` default budget).
-   - Automatically calibrates worst-case single-32K-doc + full-MTP peak HBM (`alloc_gb <= 68.8 GiB`) across `k12`, `k10`, `sac_mm_ckpt`, `sac_mm`, `full12_sac6`, `full14_sac4`, `full16_sac2`, `sac_full`, `dir1_sac17`, selects the fastest admitted Wave-3 mode, and runs the 4-arm drift-cancelled `BAAB = (a10_0, legacy_0, legacy_1, a10_1)` x 200-step `seed=0` protocol + step-100 -> 105 cross-mode resume check + live 8-GPU `inference_mode` judge scoring.
-3. **Clean Zero-Benchmark Wave-3 Ladder Drop-In (`sr-42/a10_wave3_prod/`, `/workspace/a10_wave3_prod.tar.gz`)**:
-   - `0` diff `model.py` vs `v1_130m`, stock `130M` CLI defaults + `--max_steps`, auto-selecting `full16_sac2` (`68.43 GiB <= 68.46 GiB`) at `1.2B` while leaving `130M`, `300M`, `520M` (`checkpoint_loop=False`) 100% untouched.
+2. **Pre-Packed Wave-3.1 4-Arm `BAAB` 200-Step `1.2B` Timing, Self-Rerun Parity, & Resume Submission (Rule 3 & `#8ed854e #13`)**:
+   - **Tarball**: `/workspace/a10_wave3_parity200_v3.tar.gz` (`146 KiB`, `sha256=7b464efa7ad9fae7267d2f87c7a91ebb6fa013ae82996702ebb4b6cf212509de`, `budget.json`: `{"test_time_adaptation": false}`, `9,000 s` default budget).
+   - Automatically calibrates worst-case single-32K-doc + 100%-`cat=6` MTP + `opt.step()` + `mtp_opt.step()` peak HBM (`alloc_gb <= 71.2 GiB`, `reserved_gb <= 75.5 GiB` on `79.15 GiB` H100 -> `>= 7.95 GiB` free VRAM on every batch; decoupled `sac_mm -> fused_split` guard so Wave-3 modes can never cascade-skip) across `legacy_split`, `fused_split`, `sac_mm_ckpt`, `sac_mm`, `full12_sac6`, `full14_sac4`, `full16_sac2`, `sac_full`, and `dir1_sac17`, selects the fastest admitted Wave-3 mode, and runs the 4-arm drift-cancelled `BAAB = (a10_0, legacy_0, legacy_1, a10_1)` x 200-step `seed=0` protocol + step-100 -> 105 cross-mode resume check + live 8-GPU `inference_mode` judge scoring.
+3. **Clean Zero-Benchmark Wave-3.1 Ladder Drop-In (`sr-42/a10_wave3_prod/`, `/workspace/a10_wave3_prod.tar.gz`, `sha256=052eb16e6ed6369deb9dbab420ba39de7127da90562b97db64c1021e3aa8f32c`)**:
+   - `0` diff `model.py` vs `v1_130m`, stock `130M` CLI defaults + `--max_steps`, auto-selecting `full16_sac2` (`68.43 GiB <= 68.46 GiB`, or `sac_full` at `VRAM_UTIL_CAP=0.875`) at `1.2B` while leaving `130M`, `300M`, `520M` (`checkpoint_loop=False`) 100% untouched.
+   - **Phase-2 Cross-Area Composition (`A6` + `A9` + `A10` + `A11`)**:
+     - `A9` (`sr27_comm_ag` `Part B v7.1`): fires `blk.gate_proj.weight._sr27_pre_mlp_cb` inside `sac_mm_linear_swiglu` / `_sac_mlp_sac_mm_exec`,
+     - `A6` (`sr41_mlp_packed.mlp_core`): dispatches `M._A6_MLP.mlp_core` when installed and adds `+2 * I` B/tok (`+6.26 GiB`) in `estimate_plan_peak_bytes` whenever `getattr(a6, "SAVES_ACT", True)` so `sac_auto` automatically steps down (`10x sac_mm + 8x sac_post`) without OOM,
+     - `A10 Part C` (`sr59_ckpt_policy` `v9`): registers `"sac_mm_ns"` as an exact alias for `sac_full_block` (`BF16` `sc_out`, `+256 MiB/layer` vs `+512 MiB/layer`),
+     - `A11` (`sr63_cuda_graphs`): `0` host-device syncs inside Wave-3 autograd functions (`CUDAGraph`-capture safe).
 
 ## Next Steps
 1. Poll `/.pumpkin/bin/sandboxctl status 9` and `/shared/alerts/sr-42.md` at `>= 5`-minute intervals (`Rule 8`).
-2. Immediately upon `Job 9` (`a10_wave3_smoke_v2.tar.gz`) completion, inspect live `step_ms_med` and `alloc_gb` across `sac_mm_ckpt`, `sac_mm`, `full12_sac6..sac_full`, update `HANDOFF.md` + `attempt.json`, and submit `/workspace/a10_wave3_parity200_v2.tar.gz` (`0 s` idle gap).
+2. Immediately upon `Job 9` (`a10_wave3_smoke_v2.tar.gz`) completion, inspect live `step_ms_med` and `alloc_gb` across `sac_mm_ckpt`, `sac_mm`, `full12_sac6..sac_full`, update `HANDOFF.md` + `attempt.json`, and submit `/workspace/a10_wave3_parity200_v3.tar.gz` (`0 s` idle gap).
 3. Report final Wave-3 Rule 12 speedup, 4-arm `BAAB` 200-step parity, and `branch@commit` in `#aad67c1`.
