@@ -92,6 +92,9 @@ def parse():
     ap.add_argument("--mtp_cap", type=int, default=3072)
     ap.add_argument("--log_every", type=int, default=50)
     ap.add_argument("--wall_reserve_s", type=float, default=90.0)
+    ap.add_argument("--ab_steps", type=int, default=0,
+                    help="[KERNEL][A1] in-run A/B before the clock: this many steps per arm (a1, g1, g1, a1), 0 = off")
+    ap.add_argument("--max_steps", type=int, default=0, help="stop the clocked loop after this many steps (0 = off)")
     ap.add_argument(
         "--kernel_set",
         default="auto",
@@ -722,6 +725,74 @@ def main():
             opt.zero_grads()
         compile_s = round(time.perf_counter() - t_comp0, 2)
 
+        # [KERNEL][A1] in-run A/B (sr-72), untimed, before the clock: ab_steps steps per arm from the same initial
+        # weights, data order and RNG. "a1": the A1 dq candidate enabled (_gl_pick takes it if it is the fastest exact
+        # dq), "g1": without it (the G1 baseline). Step losses on rank 0, step ms = max over ranks. Then the initial
+        # state is restored as after the compile warmup.
+        if args.ab_steps > 0 and device.type == "cuda":
+            import inkling_attn_fused as IAF
+            a1_cfg = IAF.InklingAttnFused.A1_DQ
+            ab_sd = {k: v.detach().clone() for k, v in model.state_dict().items()}
+            ab_mtp_sd = {k: v.detach().clone() for k, v in mtp_mod.state_dict().items()}
+
+            def _ab_reset(a1_on):
+                new_mtp_opt = _make_mtp_opt()
+                IAF.InklingAttnFused.A1_DQ = a1_cfg if a1_on else None
+                for key in [key for key in IAF._GL_STATE if key[0] == "dq"]:
+                    del IAF._GL_STATE[key]
+                model.load_state_dict(ab_sd)
+                mtp_mod.load_state_dict(ab_mtp_sd)
+                mtp_flat_buf.zero_()
+                opt.reset_from_model()
+                opt.zero_grads()
+                torch.manual_seed(133700 + args.seed * 100 + rank)
+                np.random.seed(133700 + args.seed * 100 + rank)
+                torch.cuda.manual_seed(133700 + args.seed * 100 + rank)
+                return new_mtp_opt
+
+            ab = {}
+            for arm in ("a1", "g1", "g1", "a1"):
+                mtp_opt = _ab_reset(arm == "a1")
+                ab_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
+                ls, ts = [], []
+                for s_ab in range(args.ab_steps):
+                    ids_bl, cats_bl = ab_loader.next(device)
+                    torch.cuda.synchronize()
+                    t_ab = time.perf_counter()
+                    loss, _, _, _ = run_step(ids_bl, cats_bl, step_1idx=s_ab + 1, zero_lr=False)
+                    ls.append(float(loss.item()))
+                    ts.append(time.perf_counter() - t_ab)
+                ab_loader.stop()
+                tt = torch.tensor(ts, dtype=torch.float64, device=device)
+                if world > 1:
+                    dist.all_reduce(tt, op=dist.ReduceOp.MAX)
+                ab.setdefault(arm, []).append((ls, [x * 1000.0 for x in tt.tolist()]))
+                if rank == 0:
+                    picks = sorted(f"{k[0]}:{f.__name__}" for k, f in IAF._GL_STATE.items())
+                    print(f"[ab] arm {arm} done: median ms {float(np.median(ab[arm][-1][1][20:])):.2f} "
+                          f"loss@1 {ls[0]:.6f} loss@end {ls[-1]:.6f} picks {picks}", flush=True)
+            mtp_opt = _ab_reset(True)
+            for key in [key for key in IAF._GL_STATE if key[0] == "dq"]:
+                del IAF._GL_STATE[key]
+            if rank == 0:
+                n = args.ab_steps
+                la, lg = np.array([r[0] for r in ab["a1"]]), np.array([r[0] for r in ab["g1"]])
+                ma = [float(np.median(r[1][20:])) for r in ab["a1"]]
+                mg = [float(np.median(r[1][20:])) for r in ab["g1"]]
+                d = np.abs(la[0] - lg[0])
+                rep_ = {"steps": n, "a1_cfg": list(a1_cfg) if a1_cfg else None,
+                        "median_ms_a1": [round(x, 2) for x in ma], "median_ms_g1": [round(x, 2) for x in mg],
+                        "speedup": round(float(np.mean(mg) / np.mean(ma)), 4),
+                        "dloss_step1": float(d[0]), "max_dloss": float(d.max()), "final_dloss": float(d[-1]),
+                        "rerun_a1_max": float(np.abs(la[0] - la[1]).max()),
+                        "rerun_g1_max": float(np.abs(lg[0] - lg[1]).max()),
+                        "loss_a1_every20": [round(float(x), 5) for x in la[0][::20]],
+                        "loss_g1_every20": [round(float(x), 5) for x in lg[0][::20]]}
+                print("[ab] RESULT " + json.dumps(rep_), flush=True)
+                os.makedirs(args.out, exist_ok=True)
+                with open(os.path.join(args.out, "ab_result.json"), "w", encoding="utf-8") as f:
+                    json.dump({"summary": rep_, "arms": ab}, f)
+
         # Deterministic per-rank training RNG (`train_ot_ink.py` exact seed formula)
         torch.manual_seed(133700 + args.seed * 100 + rank)
         np.random.seed(133700 + args.seed * 100 + rank)
@@ -829,6 +900,9 @@ def main():
                 break
             if step >= total_steps:
                 stop_reason = "completed_frac"
+                break
+            if args.max_steps and step >= args.max_steps:
+                stop_reason = "max_steps"
                 break
             if step % 10 == 0:
                 w_flag = torch.tensor(
