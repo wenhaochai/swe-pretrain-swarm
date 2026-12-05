@@ -29,11 +29,11 @@
      - Path: `/workspace/a6_3way_smoke_1_2b.tar.gz`
      - SHA-256: `7f0d52dc1218aa4f0c033b810e5acc6380830730f732e3491a7095722a6e67cc`
      - Expected result: `ok=True` under 8-GPU `inference_mode()` scorer on `1.2B` (`gd_g1h128` + `qk_l2_clip=16.0` + `split_block` + `_in_outer_ckpt_fwd()`), exact 4-shape H100 FP32/BF16 parity, and 3-way `A+B+C` (`sr39 + sr40 v2 + sr41`) compiled sublayer speedups across `130m, 300m, 520m, 1_2b`.
-   - **Pre-packed next (200-step `BAAB_4arm` timing + self-rerun parity + Gate-(e) resume, upgraded with `@1148d100c` rank-0 `select_fwd_impl` `FWD_IMPL` broadcast for `save_gu in (True, False)` + `Dynamo cache_size_limit=64`, `10/10 preflight.py` PASS)**:
-     - 3-Way `A+B+C` `1.2B`: `/workspace/a6_3way_bench_1_2b.tar.gz` (`sha256=aa1b744ed1b0c158b52f6cf0906888c848003885bf84c4d08339ea789764f29b`)
-     - 3-Way `A+B+C` `520M` (+ post-ckpt `130m, 300m, 1_2b` sweep): `/workspace/a6_3way_bench_520m.tar.gz` (`sha256=792edc2d985533f276d29642dacd379c140cf86aa21371408c7579f21f0ae8ad`)
-     - Standalone Part C `130M` (where standalone Part C won `1.142x` on H100): `/workspace/a6_bench_130m.tar.gz` (`sha256=d31ab999c30c4d784fb91c9fc8ccce1b628922732faae676def1e095c4e945c0`)
-     - Standalone Part C `300M / 520M / 1.2B`: `/workspace/a6_bench_{300m,520m,1_2b}.tar.gz` (`ed97f7f5...`, `60c1477f...`, `2a6c2837...`)
+   - **Pre-packed next (200-step `BAAB_4arm` timing + self-rerun parity + Gate-(e) resume, synced with `@sr-39` `@06e9c4c49` `2 CTAs/SM` fwd tiles + `_EXT_SWICAP_PACKED_FWD` + rank-0 `select_fwd_impl` `FWD_IMPL` broadcast + `sr41` direct-FP32 `aten.mm.dtype` fallback `wgrad` & `n_bkt` `_pick_fwd_cfg` bucketing + `Dynamo cache_size_limit=64`, `10/10 preflight.py` PASS)**:
+     - 3-Way `A+B+C` `1.2B` (`LADDER_SHAPE="1_2b"`, `A6_BENCH=1`, `A6_BENCH_4ARM=1`): `/workspace/a6_3way_bench_1_2b.tar.gz` (`sha256=16b762029d9045c7d106a3038208de09de2295896bb7dd67cb0dbb8e318ac2a1`)
+     - 3-Way `A+B+C` `520M` (+ post-ckpt `130m, 300m, 1_2b` sweep, `LADDER_SHAPE="520m"`, `A6_BENCH=1`, `A6_SWEEP_OTHERS=1`): `/workspace/a6_3way_bench_520m.tar.gz` (`sha256=f023dd3d07763b1e55858233856b104832a77802be20f6c386b2f7ab84c81e99`)
+     - Standalone Part C `130M` (`LADDER_SHAPE="130m"`, `A6_BENCH=1`, direct-FP32 `aten.mm.dtype` `wgrad` + `v4.b32` `softcap_swiglu`, where standalone Part C won `1.142x` on H100): `/workspace/a6_bench_130m.tar.gz` (`sha256=e73d8ea51c0d0aaf89dd9476fbbaf67cad35bb92cb8a0a466a2ee0f1df436584`)
+     - Standalone Part C `300M / 520M / 1.2B`: `/workspace/a6_bench_{300m,520m,1_2b}.tar.gz` (`f315abea...`, `9e2a99ee...`, `06f57082...`)
 
 5. **Next Step**:
-   - Poll `job 3` (`/workspace/a6_3way_smoke_1_2b.tar.gz`) at `>= 5 min` intervals (Rule 8), and immediately launch `/workspace/a6_3way_bench_1_2b.tar.gz` (`sha256=aa1b744e...`) upon `ok=True` with zero GPU idle gap.
+   - Poll `job 3` (`/workspace/a6_3way_smoke_1_2b.tar.gz`) at `>= 5 min` intervals (Rule 8), and immediately launch `/workspace/a6_3way_bench_1_2b.tar.gz` (`sha256=16b76202...`) upon `ok=True` with zero GPU idle gap (complementing `@sr-39`'s `Job 6` `300M` 4-shape suite and `@sr-40`'s `job 3` standalone Part B suite).

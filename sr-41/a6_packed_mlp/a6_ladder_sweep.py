@@ -60,6 +60,8 @@ def _run_one_shape(
         torch._dynamo.reset()
     if hasattr(inkling_attn_fused, "_BOUNDS_CACHE"):
         inkling_attn_fused._BOUNDS_CACHE.clear()
+    if hasattr(M, "_A6_MLP") and M._A6_MLP is not None and hasattr(M._A6_MLP, "_PTR_TO_PACKED"):
+        M._A6_MLP._PTR_TO_PACKED.clear()
     if device.type == "cuda":
         gc.collect()
         torch.cuda.empty_cache()
