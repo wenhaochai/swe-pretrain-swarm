@@ -170,6 +170,8 @@ def check_compile_and_trunk_invariants() -> dict:
     import model as M
     import optim_zero1 as OZ
 
+    A6.patch(M)
+
     # 1. aot_eager fullgraph=True check on sr41::mlp_core
     fn_comp = torch.compile(A6.mlp_core, backend="aot_eager", fullgraph=True)
     h = torch.randn((16, 128), dtype=torch.float32, requires_grad=True)

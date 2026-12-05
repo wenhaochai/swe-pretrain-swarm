@@ -28,6 +28,9 @@ import inkling_static_sconv
 import lexical as LEX
 import model as M
 import optim_zero1 as OZ
+import sr41_mlp_packed
+
+sr41_mlp_packed.patch(M)
 
 
 def _run_one_shape(
@@ -505,14 +508,18 @@ def _run_one_shape(
     resume_s = min(100, n_run - 1) if n_run >= 2 else 0
     resume_snap = None
 
+    arm_mem_stats: dict[str, tuple[float, float]] = {}
+
     def _run_arm(arm_name: str, use_a6: bool, capture_resume: bool = False) -> tuple[list[float], list[float]]:
         nonlocal resume_snap
         _reset_init()
+        M.set_a6_mlp_enabled(use_a6)
+        if not use_a6 and hasattr(M, "_A6_MLP") and M._A6_MLP is not None:
+            M._A6_MLP.clear_model_mlp_cache(model)
+        model.mark_weights_dirty()
         if device.type == "cuda":
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats(device)
-        M.set_a6_mlp_enabled(use_a6)
-        model.mark_weights_dirty()
         ldr = InklingLoader(stream, B, rank, world, 42 + seed, start_step=0, pin=(device.type == "cuda"))
         arm_ms: list[float] = []
         arm_gl: list[float] = []
@@ -562,6 +569,20 @@ def _run_one_shape(
                     flush=True,
                 )
         ldr.stop()
+        if device.type == "cuda":
+            _mv = torch.tensor(
+                [
+                    torch.cuda.max_memory_allocated(device) / (2 ** 30),
+                    torch.cuda.max_memory_reserved(device) / (2 ** 30),
+                ],
+                dtype=torch.float64,
+                device=device,
+            )
+            if world > 1:
+                dist.all_reduce(_mv, op=dist.ReduceOp.MAX)
+            arm_mem_stats[arm_name] = (float(_mv[0].item()), float(_mv[1].item()))
+        else:
+            arm_mem_stats[arm_name] = (0.0, 0.0)
         return arm_ms, arm_gl
 
     if four_arm:
@@ -597,6 +618,10 @@ def _run_one_shape(
             c_self = []
         dg = [abs(c - r) for c, r in zip(cnd_gl, ref_gl)]
         mem_gb = (torch.cuda.max_memory_allocated(device) / (2 ** 30)) if device.type == "cuda" else 0.0
+        st_m_key = "stock_2" if "stock_2" in arm_mem_stats else ("stock_1" if "stock_1" in arm_mem_stats else "stock")
+        a6_m_key = "a6_2" if "a6_2" in arm_mem_stats else ("a6_1" if "a6_1" in arm_mem_stats else "a6")
+        st_alloc_gb, st_res_gb = arm_mem_stats.get(st_m_key, (0.0, 0.0))
+        a6_alloc_gb, a6_res_gb = arm_mem_stats.get(a6_m_key, (mem_gb, 0.0))
         rec = {
             "shape": shape_name,
             "order": ("BAAB_4arm" if four_arm else "AB_2arm"),
@@ -611,6 +636,10 @@ def _run_one_shape(
             "step1_dloss_global": round(dg[0], 8),
             "max_dloss_global": round(max(dg), 6),
             "final_dloss_global": round(dg[-1], 6),
+            "stock_mem_gb": round(st_alloc_gb, 2),
+            "stock_reserved_gb": round(st_res_gb, 2),
+            "a6_mem_gb": round(a6_alloc_gb, 2),
+            "a6_reserved_gb": round(a6_res_gb, 2),
             "mem_gb": round(mem_gb, 2),
         }
         if four_arm:

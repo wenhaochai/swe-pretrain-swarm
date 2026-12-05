@@ -9,34 +9,12 @@ SPLIT_FAR (exact Triton relative-lag band + FA3 far field, "hyb" bias gradient) 
 
 Spec 8.2 interface: load(out_dir, device) -> M with tokenize / detokenize / token_offsets / bos_id / context / logits.
 """
-import atexit
 import base64
 import json
 import math
 import os
 import re
-import shutil
 import sys
-import tempfile
-
-# Guard standalone model.py import during judge scoring against noexec TMPDIR (preserving /tmp and /dev/shm)
-if os.path.isdir("/tmp") and not os.environ.get("TMPDIR", "").startswith(("/tmp", "/dev/shm")):
-    _orig_mdl_tmp = os.environ.get("TMPDIR", "")
-    if _orig_mdl_tmp and os.path.isdir(_orig_mdl_tmp):
-        os.environ.setdefault("NANOTB_DATA_TMPDIR", _orig_mdl_tmp)
-    _mdl_jit = f"/tmp/nanotb_mdl_{os.getuid()}_{os.getpid()}_r{os.environ.get('LOCAL_RANK', '0')}"
-    os.makedirs(f"{_mdl_jit}/tmp", mode=0o755, exist_ok=True)
-    os.makedirs(f"{_mdl_jit}/triton", mode=0o755, exist_ok=True)
-    os.makedirs(f"{_mdl_jit}/inductor", mode=0o755, exist_ok=True)
-    atexit.register(shutil.rmtree, _mdl_jit, True)
-    os.environ["TMPDIR"] = f"{_mdl_jit}/tmp"
-    os.environ["TEMP"] = f"{_mdl_jit}/tmp"
-    os.environ["TMP"] = f"{_mdl_jit}/tmp"
-    tempfile.tempdir = f"{_mdl_jit}/tmp"
-    if not os.environ.get("TRITON_CACHE_DIR", "").startswith(("/tmp", "/dev/shm")):
-        os.environ["TRITON_CACHE_DIR"] = f"{_mdl_jit}/triton"
-    if not os.environ.get("TORCHINDUCTOR_CACHE_DIR", "").startswith(("/tmp", "/dev/shm")):
-        os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_mdl_jit}/inductor"
 
 import numpy as np
 import torch
@@ -79,32 +57,6 @@ try:
     import inkling_static_sconv
 except ImportError:
     inkling_static_sconv = None
-
-try:
-    import sr41_mlp_packed as _A6_MLP
-except ImportError:
-    _A6_MLP = None
-
-_SR39_FWD = None
-_SR40_BWD = None
-if _A6_MLP is not None:
-    if os.environ.get("A6_ENABLE_PART_A", "1") != "0":
-        try:
-            import sr39_mlp_fwd_gl as _SR39_FWD
-            _SR39_FWD.register_into(_A6_MLP)
-        except ImportError:
-            _SR39_FWD = None
-    if os.environ.get("A6_ENABLE_PART_B", "1") != "0":
-        try:
-            import sr40_mlp_bwd_gl as _SR40_BWD
-            _SR40_BWD.register_into(_A6_MLP)
-            if os.environ.get("SR40_ALLOW_ATOMIC_FP32_WGRAD") != "1":
-                _A6_MLP.register_wgrad_backend(None)
-        except ImportError:
-            _SR40_BWD = None
-
-USE_A6_MLP = True
-A6_MODE = 3
 
 _INKLING_SB = None   # v1's separate split-band module is replaced by SPLIT_FAR inside inkling_attn_fused
 
@@ -741,8 +693,6 @@ def resolve_kernel_set(kernel_set: str = "auto", size: str | None = None) -> str
             ks = SIZE_KERNEL_SET[size]
         else:
             ks = DEFAULT_KERNEL_SET
-    if ks in ("gd_g1", "gd_g1h128"):
-        ks = "gd_joint_opt"
     if ks not in KERNEL_SETS:
         raise ValueError(f"Unknown kernel_set {ks!r}; expected 'auto' or one of {KERNEL_SETS}")
     return ks
@@ -966,7 +916,7 @@ def _attn_out_and_sconv(
     return out * pa_scale.float() if pa_scale is not None else out
 
 
-def _mlp_and_sconv_stock(
+def _mlp_and_sconv(
     mlp_in_f32: torch.Tensor,
     ln_w: torch.Tensor,
     wg: torch.Tensor,
@@ -991,7 +941,7 @@ def _mlp_and_sconv_stock(
     return res * pm_scale.float() if pm_scale is not None else res
 
 
-def _mlp_normed_and_sconv_stock(
+def _mlp_normed_and_sconv(
     h: torch.Tensor,
     wg: torch.Tensor,
     wu: torch.Tensor,
@@ -1014,113 +964,22 @@ def _mlp_normed_and_sconv_stock(
     return res * pm_scale.float() if pm_scale is not None else res
 
 
-def _mlp_and_sconv(
-    mlp_in_f32: torch.Tensor,
-    ln_w: torch.Tensor,
-    wg: torch.Tensor,
-    wu: torch.Tensor,
-    wd: torch.Tensor,
-    pm_sconv_w: torch.Tensor,
-    same1: torch.Tensor,
-    same2: torch.Tensor,
-    same3: torch.Tensor,
-    gate_cap: float,
-    up_cap: float,
-    eps: float,
-    pm_scale: torch.Tensor = None,
-):
-    if _A6_MLP is None or ACTIVE_KERNEL_SET == "v2_base":
-        return _mlp_and_sconv_stock(
-            mlp_in_f32, ln_w, wg, wu, wd, pm_sconv_w, same1, same2, same3, gate_cap, up_cap, eps, pm_scale
-        )
-    dt = torch.bfloat16 if mlp_in_f32.is_cuda else torch.float32
-    h = rms_norm_f32(mlp_in_f32, ln_w, eps).to(dt)
-    out = _A6_MLP.mlp_core(h, wg, wu, wd, gate_cap, up_cap)
-    res = static_sconv(out, pm_sconv_w, same1, same2, same3).float()
-    return res * pm_scale.float() if pm_scale is not None else res
-
-
-def _mlp_normed_and_sconv(
-    h: torch.Tensor,
-    wg: torch.Tensor,
-    wu: torch.Tensor,
-    wd: torch.Tensor,
-    pm_sconv_w: torch.Tensor,
-    same1: torch.Tensor,
-    same2: torch.Tensor,
-    same3: torch.Tensor,
-    gate_cap: float,
-    up_cap: float,
-    pm_scale: torch.Tensor = None,
-):
-    """`_mlp_and_sconv` after its RMSNorm (h is the bf16 output of the fused block-AR + RMSNorm kernel)."""
-    if _A6_MLP is None or ACTIVE_KERNEL_SET == "v2_base":
-        return _mlp_normed_and_sconv_stock(
-            h, wg, wu, wd, pm_sconv_w, same1, same2, same3, gate_cap, up_cap, pm_scale
-        )
-    out = _A6_MLP.mlp_core(h, wg, wu, wd, gate_cap, up_cap)
-    res = static_sconv(out, pm_sconv_w, same1, same2, same3).float()
-    return res * pm_scale.float() if pm_scale is not None else res
-
-
 _SLIDE_PRE = _sliding_attn_pre
 _FULL_PRE = _full_attn_pre
 _ATTN_POST = _attn_out_and_sconv
-_MLP_POST_A6 = _mlp_and_sconv
-_MLP_POST_NORMED_A6 = _mlp_normed_and_sconv
-_MLP_POST_STOCK = _mlp_and_sconv_stock
-_MLP_POST_NORMED_STOCK = _mlp_normed_and_sconv_stock
-_MLP_POST = _MLP_POST_A6
-_MLP_POST_NORMED = _MLP_POST_NORMED_A6
+_MLP_POST = _mlp_and_sconv
+_MLP_POST_NORMED = _mlp_normed_and_sconv
 
 
-def set_a6_mlp_enabled(enabled: bool) -> None:
-    global USE_A6_MLP, A6_MODE, _MLP_POST, _MLP_POST_NORMED
-    USE_A6_MLP = bool(enabled)
-    A6_MODE = 3 if USE_A6_MLP else 0
-    _MLP_POST = _MLP_POST_A6 if USE_A6_MLP else _MLP_POST_STOCK
-    _MLP_POST_NORMED = _MLP_POST_NORMED_A6 if USE_A6_MLP else _MLP_POST_NORMED_STOCK
-
-
-def set_a6_mode(mode: int) -> None:
-    """Set A6 mode: 0 = stock, 1 = Part A, 2 = Part A + C, 3 = Full A + B + C."""
-    global A6_MODE
-    m = int(mode)
-    if m <= 0:
-        set_a6_mlp_enabled(False)
-        return
-    set_a6_mlp_enabled(True)
-    A6_MODE = m
-    if _A6_MLP is not None:
-        if _SR39_FWD is not None:
-            _SR39_FWD.register_into(_A6_MLP)
-        if m >= 3 and _SR40_BWD is not None:
-            _SR40_BWD.register_into(_A6_MLP)
-            if os.environ.get("SR40_ALLOW_ATOMIC_FP32_WGRAD") != "1":
-                _A6_MLP.register_wgrad_backend(None)
-        else:
-            _A6_MLP.register_bwd_backend(None)
-            _A6_MLP.register_wgrad_backend(None)
-
-
-def compile_blocks(also_stock: bool = False, **kw):
+def compile_blocks(**kw):
     """Compile the fixed-shape dense projection/norm/short-conv/gate stages; Triton attention runs directly."""
     global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _MLP_POST_NORMED
-    global _MLP_POST_A6, _MLP_POST_NORMED_A6, _MLP_POST_STOCK, _MLP_POST_NORMED_STOCK
-    try:
-        torch._dynamo.config.cache_size_limit = max(64, int(getattr(torch._dynamo.config, "cache_size_limit", 8)))
-    except Exception:
-        pass
-    _MLP_POST_NORMED_A6 = torch.compile(_mlp_normed_and_sconv, **kw)
+    _MLP_POST_NORMED = torch.compile(_mlp_normed_and_sconv, **kw)
     _SLIDE_PRE = torch.compile(_sliding_attn_pre, **kw)
     _FULL_PRE = torch.compile(_full_attn_pre, **kw)
     _ATTN_POST = torch.compile(_attn_out_and_sconv, **kw)
-    _MLP_POST_A6 = torch.compile(_mlp_and_sconv, **kw)
+    _MLP_POST = torch.compile(_mlp_and_sconv, **kw)
     _MSG_GATE = torch.compile(_msg_gate_fn, **kw)
-    if also_stock:
-        _MLP_POST_NORMED_STOCK = torch.compile(_mlp_normed_and_sconv_stock, **kw)
-        _MLP_POST_STOCK = torch.compile(_mlp_and_sconv_stock, **kw)
-    set_a6_mlp_enabled(USE_A6_MLP)
 
 
 class Block(nn.Module):
@@ -1332,7 +1191,6 @@ class Inkling2Mini(nn.Module):
         self.register_buffer("head_surface_rows", None, persistent=False)
         self.emb_drop_p = float(self.c.get("emb_drop", 0.0))
         self._ws_dirty = True
-        self.register_load_state_dict_post_hook(lambda mod, _ik: mod.mark_weights_dirty())
 
     def set_dropout(self, emb_p: float = 0.0):
         self.emb_drop_p = max(0.0, float(emb_p))
@@ -1399,7 +1257,6 @@ class Inkling2Mini(nn.Module):
             if blk.use_sublayer_scale:
                 blk.post_attn_scale.fill_(a_scale_init)
                 blk.post_mlp_scale.fill_(m_scale_init)
-        self._ws_dirty = True
 
     def param_counts(self):
         total = sum(p.numel() for p in self.parameters())
@@ -1436,8 +1293,6 @@ class Inkling2Mini(nn.Module):
 
     def hidden(self, ids: torch.Tensor, cu_seqlens: torch.Tensor, max_seqlen: int = 0, num_passes=None):
         """ids [N] (flattened windows) -> final-normed hidden states [N, D] (bf16 on CUDA, fp32 on CPU)."""
-        if ids.is_cuda and _A6_MLP is not None and USE_A6_MLP and ACTIVE_KERNEL_SET != "v2_base":
-            _A6_MLP.refresh_model_mlp_cache(self)
         n_passes = self.c["loop_num_passes"] if num_passes is None else int(num_passes)
         eps = self.c["eps"]
         doc_start, doc_end, log_scale, same1, same2, same3 = build_doc_meta(

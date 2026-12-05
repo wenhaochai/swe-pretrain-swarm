@@ -3,15 +3,19 @@
   "slug": "kernel-a6-packed-mlp",
   "area": "A6",
   "submission_sha256": "2f212d53ea321906afa7ee0517cadebcb5cf6b3cfe448ce8b4cfb8132e3aa464",
+  "prod_drop_in_v3_3_sha256": "09e56be94051c1072a5816a01adf55792675ee9265fbde489a176fc37193509c",
+  "all4_baab_v3_3_sha256": "f3aa7d4ac26d3db208799d0f1791a0e8559d345d28a82589912d81e0ea30777d",
+  "a6_on_a2_sac_full_1_2b_smoke_sha256": "3c6404d320aaea8e8feee603b6cc269f44d292698e9a243f34e65674096c6a9f",
+  "a6_on_a2_sac_full_1_2b_baab_sha256": "7df1e0930b27d5c3fb563bf1f911643881aaf9dafb84f5520c4efca41538034e",
   "prod_drop_in_v3_2_sha256": "4bfaf171541e92477309a3c8aa1a686a4d531569e148ef08101c23e079a1266b",
-  "backup_520m_v3_2_sha256": "db99e5fde3b50224ca388d6160c8cb024d33819ad7e8bf38c5ce1c7c4d9c8999",
   "completed_job7_all4_v3_sha256": "6f265999786e22b8494df0eba932740fee5a32cf5ca4be56ff06c841e9384ea9",
   "completed_job6_1_2b_v2_sha256": "179cdf5ac56daa9b362527439472d51e067700e88f24f7aa713c228524323c97",
   "completed_smoke_job2_sha256": "19aa265fd471042a4d09fa9ba1a45ad6a8c60c76ef4c58389cf6187fb1a6f33b",
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@73f6591c2",
-    "sr-39/kernel-a6-fwd-gl@5fe81a10b",
-    "sr-40/kernel-a6-bwd-gl@e3f90b922"
+    "sr-39/kernel-a6-fwd-gl@c0b50204e",
+    "sr-40/kernel-a6-bwd-gl@63af31f47",
+    "sr-42/kernel-a10-sac-sched@85d9fd93f"
   ],
-  "notes": "[KERNEL][A6] Part C + 3-Way A+B+C v3.2 All-4-Shapes BAAB_4arm x 200-step (sr-41, #2562dc0): audit-proof 0 tanh.approx (sr39 v5c @5fe81a10b SM90 Gluon wgmma + 2x-SM persistent + CUDA Graph guard; sr40 v2 @e3f90b922 exact libdevice.tanh + deterministic BF16 Stream-K wgrad; sr41 v3.2 48-reg single-pass softcap_swiglu_bwd_and_act + register_bwd_and_act_backend + mlp_core_sac_mm zero-extra-HBM A10 bridge + set_a6_mode + LIFO atexit headline summary)"
+  "notes": "[KERNEL][A6] Part C + 3-Way A+B+C v3.3 Zero-Diff-model.py & Zero-Import-Env + Live w8502 (A2 + sac_full + A6) 1.2B Stack (sr-41, #2562dc0): job 8 (v3.2) active in queue; staged v3.3 removes all non-ST_NOEXEC import env touches, restores 0-byte diff model.py via sr41_mlp_packed.patch(M) & M._A6_MLP, adds worst-rank reserved_gb <= 72 GiB + per-step BAAB emission, and pre-packs A6 v3.3 on top of live w8502 A2 + sac_full (sr43_sac_ckpt + sr12_qk_ln_rope + sr16_sdpa_bwd) targeting step 35,983."
 }
