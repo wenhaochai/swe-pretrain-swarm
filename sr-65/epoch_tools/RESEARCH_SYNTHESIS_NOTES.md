@@ -87,4 +87,16 @@
     - `1.2B - 520M`: `-0.0234` (`10%`) $\to$ `-0.0225` (`20%`) $\to$ `-0.0218` (`30%`) $\to$ `-0.0199` (`40%`) $\to$ **`-0.0176` (`50%`)** (matching `#42`'s same-batch train-loss narrowing `-0.117 -> -0.107` nats from `step 18k -> 29k`, and projecting `-0.0104 BPB` at `100%` — right on `Qwen3 1.2B - 520M = -0.0094 BPB`!).
   - **Consequence**: Larger models drop by **fewer** absolute BPB per data doubling on `Dev AgenticBPB` (`10%->90%`: `130M = -0.0930`, `300M = -0.0886`, `520M = -0.0848`) because they sit closer to the irreducible floor $E_\infty$. Even **fresh** doubling $U: 1 \to 2$ on `300M` (`0.1061`) is therefore bounded by `<= +0.0029 BPB` (`>= 0.1032 > 0.100`), while higher $r(U_{\text{eq}})$ at larger $N$ still makes a 2nd epoch retrieve a *larger fraction* $r$ (`~0.80–0.90` on `520M`/`1.2B` vs `~0.65–0.75` on `130M`) of that model's fresh-data ceiling!
 
+## 8. WSD-Shortened Single-Pass Speedrun Pareto Frontier (`epoch_speedrun_pareto.py`)
+- **Stage-B Pre-Registrations on `130M` WSD Cooldown Factor (`L_cooled(U) / L_uncooled_traj(U)`)**:
+  - `U = 0.05` (`B1 s0`): predicted **`0.16542`**
+  - `U = 0.10` (`A1 s0` measured `0.15278` vs un-cooled `10% = 0.2357`): **`ratio = 0.6482`** (`-0.08292 BPB` cooldown gain — `A1` in `10%` of steps matches `80.4%` of the un-shortened `130M` epoch, an **`8.0x` step speedup**!)
+  - `U = 0.20` (`A4` mean `0.14377` vs interp un-cooled `20% = 0.2237`): **`ratio = 0.6427`** (`-0.07993 BPB` cooldown gain — matches `89.0%` of the un-shortened `130M` epoch, a **`4.45x` step speedup**!)
+  - `U = 0.40` (`B4 s0`): predicted **`0.13735`** vs un-cooled `40% = 0.1997` (**`ratio = 0.6878`**, `-0.06235 BPB` cooldown gain)
+- **Minimum `total_seconds` to Cross `Dev AgenticBPB <= 0.100` (`<= 0.0985` buffered)**:
+  - Why **`1.2B` (`gd_a2 + sac_full + A4`, live `2.631 s/step`, `#aad67c1 #37`) with WSD-shortened `FRAC ~ 0.08–0.13` (`4,800–7,600` steps)** beats `520M` across **all three** scaling laws:
+    - Live `1.2B` hits un-cooled `0.1551` at `t = 0.10` (`6,000` steps = `15,786 s`), whereas `520M` requires `t = 0.313` (`18,770` steps = `25,039 s` at `1.334 s/step`, or `32,322 s` at `1.722 s/step`) to reach `0.1551` (`3.13x` fewer steps at only `1.97x` step time!).
+    - Across Submodular (`U* = 0.068`, `3.15 h`), Additive Chinchilla (`U* = 0.080`, `3.70 h`), and Direct `traj * cooldown_ratio` (`U* = 0.106`, `4.83 h` for `<= 0.1000`; `U* = 0.127`, `5.72 h` for `<= 0.0985`), WSD-shortened `1.2B` crosses `<= 0.100` in **`3.2–4.8 hours` (`11.3k–17.4k s`)** — fitting cleanly inside a single `6.5 h` speedrun slot!
+
+
 
