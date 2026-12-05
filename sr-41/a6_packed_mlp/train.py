@@ -436,6 +436,7 @@ def main():
     loader = None
     logf = None
     _clean_exit = False
+    a6_summary_lines: list[str] = []
 
     def _deep_cpu_clone(obj):
         if torch.is_tensor(obj):
@@ -506,13 +507,22 @@ def main():
                 torch.cuda.reset_peak_memory_stats(device)
             else:
                 inkling_static_sconv.BWD_IMPL.clear()
+            _is_smoke_env = os.environ.get("NANOTB_SMOKE") == "1"
+            sr39_mod = getattr(M, "_SR39_FWD", None)
+            if sr39_mod is not None and _is_smoke_env:
+                sr39_mod.PICK_REPS = 6
             sr40_mod = getattr(M, "_SR40_BWD", None)
             if sr40_mod is not None and hasattr(sr40_mod, "select_bwd_impl"):
                 bwd40_obj = [None, [], None]
                 if rank == 0:
                     try:
+                        bwd40_shapes = (
+                            [(65536, 512, 576), (65536, 768, 2688), (32768, 1024, 3328), (32768, 2048, 5696)]
+                            if _is_smoke_env
+                            else [(N_micro, int(args.hidden), int(args.inter))]
+                        )
                         ch40, ln40 = sr40_mod.select_bwd_impl(
-                            device, [(N_micro, int(args.hidden), int(args.inter))], packed_modes=(True,), iters=20
+                            device, bwd40_shapes, packed_modes=(True,), iters=(6 if _is_smoke_env else 20)
                         )
                         bwd40_obj = [ch40, ln40, None]
                     except BaseException:
@@ -526,6 +536,7 @@ def main():
                 if rank == 0:
                     for line in bwd40_obj[1]:
                         print(line, flush=True)
+                        a6_summary_lines.append(line)
                 torch.cuda.empty_cache()
                 torch.cuda.reset_peak_memory_stats(device)
         if os.environ.get("NANOTB_SMOKE") == "1" and device.type == "cuda":
@@ -533,7 +544,11 @@ def main():
             if rank == 0:
                 try:
                     import test_a6_mlp
-                    test_a6_mlp.run_cuda_smoke_suite(device)
+                    smoke_res = test_a6_mlp.run_cuda_smoke_suite(device)
+                    for r_u in smoke_res.get("fp32", []):
+                        a6_summary_lines.append("[a6_unit_fp32] " + json.dumps(r_u))
+                    for r_b in smoke_res.get("bench", []):
+                        a6_summary_lines.append("[a6_microbench] " + json.dumps(r_b))
                 except BaseException:
                     smoke_err[0] = traceback.format_exc()
             if world > 1:
@@ -950,7 +965,6 @@ def main():
         model.train()
         step = 0
         stop_reason = "completed_frac"
-        a6_summary_lines: list[str] = []
         resume_snap: dict | None = None
 
         if run_a6_bench:
@@ -1392,6 +1406,11 @@ def main():
                     print("[a6_ladder_shape] post-ckpt sweep warning:\n" + traceback.format_exc(), flush=True)
 
         if rank == 0:
+            sr39_rep = getattr(getattr(M, "_SR39_FWD", None), "_FWD_REPORT", None)
+            if sr39_rep:
+                for r_ln in sr39_rep:
+                    if r_ln not in a6_summary_lines:
+                        a6_summary_lines.append(r_ln)
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
             for ln_s in a6_summary_lines:
                 print("[a6_summary] " + ln_s, flush=True)

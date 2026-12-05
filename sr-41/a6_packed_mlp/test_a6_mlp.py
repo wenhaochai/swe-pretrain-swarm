@@ -435,9 +435,11 @@ def run_cuda_smoke_suite(device: torch.device) -> dict:
                 yi_c = A6.mlp_core(h.detach(), wg.detach(), wu.detach(), wd.detach())
                 inf_max = float((yi_c.float() - yi_r.float()).abs().max().item())
 
-            def _time_fn(fn, iters: int = 16, warmup: int = 4) -> float:
+            def _time_fn(fn, iters: int = 10, warmup: int = 3) -> float:
+                from torch.utils.checkpoint import checkpoint as _tckpt
+
                 for _ in range(warmup):
-                    out = fn(h, wg, wu, wd)
+                    out = _tckpt(fn, h, wg, wu, wd, use_reentrant=False) if act_ckpt else fn(h, wg, wu, wd)
                     out.backward(do)
                     h.grad = wg.grad = wu.grad = wd.grad = None
                 torch.cuda.synchronize(device)
@@ -445,10 +447,7 @@ def run_cuda_smoke_suite(device: torch.device) -> dict:
                 ev1 = torch.cuda.Event(enable_timing=True)
                 ev0.record()
                 for _ in range(iters):
-                    if act_ckpt:
-                        with torch.no_grad():
-                            _ = fn(h.detach(), wg, wu, wd)
-                    out = fn(h, wg, wu, wd)
+                    out = _tckpt(fn, h, wg, wu, wd, use_reentrant=False) if act_ckpt else fn(h, wg, wu, wd)
                     out.backward(do)
                     h.grad = wg.grad = wu.grad = wd.grad = None
                 ev1.record()
