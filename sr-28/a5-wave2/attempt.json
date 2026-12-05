@@ -1,0 +1,18 @@
+{
+  "agent": "sr-28",
+  "area": "A5 (Unified Lead: Part A + Part D v4.1 + Part B v3.1 + Part C v4 + Full-G8 1.2B split/A10 Bridge)",
+  "active_job_id": 11,
+  "submission_tarball": "/workspace/a5_wave6_smoke.tar.gz",
+  "submission_sha256": "ed689652e3e03f7abbb8dd2e2f13200f57e3b7a9f54110281f2d84a2c3641d2d",
+  "smoke_sha256": "ed689652e3e03f7abbb8dd2e2f13200f57e3b7a9f54110281f2d84a2c3641d2d",
+  "staged_200step_tarball": "/workspace/a5_wave6_bench200.tar.gz",
+  "staged_200step_sha256": "72b75b21575f7a7d13b604565e0c3f01c410d3135db07cb4c599d6d5d5f246b9",
+  "prod_tarball": "/workspace/a5_wave6_prod.tar.gz",
+  "prod_sha256": "3079eb998650baa1c259715f3fc131997ca8021c29681aa712ed009a90a14706",
+  "kernels": {
+    "inkling_attnres_v2.py": "f682dce4cc7161cb7fe53123e84e38d79ee4ab05a704a440ffc3c052bc32ac9c",
+    "sr37_attnres_fwd_smear.py": "8658ab8fd514d5254042daca47ca4ee2bfa30629cd44f04ed603156f2a09b887",
+    "sr38_qk_clip_norm.py": "e4b2067d5f31ddaa352392a3f7d21b813f2bcddcf9aff19000a4fa18807102b2"
+  },
+  "notes": "Unified Area A5 Wave-6: Part A + Part D v4.1 (sr-28 inkling_attnres_v2.py, 216/216 exact sm_90a occ + tl.cast int64 fix) + Part B v3.1 (sr-37@9811bc247) + Part C v4 (sr-38@14cf82f74, -42.8s score_seconds) + Full-G8 1.2B split_ckpt & zero-peer-edit A5xA10xA11 G8 bridge (-167.5 GB/step at 1.2B)."
+}

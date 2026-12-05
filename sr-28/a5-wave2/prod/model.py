@@ -78,6 +78,16 @@ except ImportError:
     _IAR2 = None
     _HAS_TRITON = False
 
+try:
+    import sr37_attnres_fwd_smear as _SR37
+except ImportError:
+    _SR37 = None
+
+try:
+    import sr38_qk_clip_norm
+except ImportError:
+    sr38_qk_clip_norm = None
+
 # Kernel sets:
 # - "gd_joint_opt" (default): sr-72 v3 register-tiled band bias (`BIAS_MODE="tile"`, `nanotb/566`) +
 #   sr-71 2-pass Triton `static_sconv` backward (`select_bwd_impl`, `nanotb/518`) + sr-53 tail-only zero (`nanotb/560`).
@@ -98,16 +108,6 @@ try:
     import inkling_static_sconv
 except ImportError:
     inkling_static_sconv = None
-
-try:
-    import sr37_attnres_fwd_smear as _SR37
-except ImportError:
-    _SR37 = None
-
-try:
-    import sr38_qk_clip_norm
-except ImportError:
-    sr38_qk_clip_norm = None
 
 _INKLING_SB = None   # v1's separate split-band module is replaced by SPLIT_FAR inside inkling_attn_fused
 
@@ -1269,20 +1269,21 @@ _MLP_POST_RES = _mlp_normed_sconv_res
 
 def compile_blocks(**kw):
     """Compile the fixed-shape dense projection/norm/short-conv/gate stages; Triton attention runs directly."""
-    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _MLP_POST_NORMED, _ATTN_POST_RES, _MLP_POST_RES
     try:
         import torch._dynamo as _dyn
         _dyn.config.cache_size_limit = max(64, int(_dyn.config.cache_size_limit))
     except Exception:
         pass
-    _ATTN_POST_RES = torch.compile(_attn_out_sconv_res, **kw)
-    _MLP_POST_RES = torch.compile(_mlp_normed_sconv_res, **kw)
+    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _MLP_POST_NORMED
     _MLP_POST_NORMED = torch.compile(_mlp_normed_and_sconv, **kw)
     _SLIDE_PRE = torch.compile(_sliding_attn_pre, **kw)
     _FULL_PRE = torch.compile(_full_attn_pre, **kw)
     _ATTN_POST = torch.compile(_attn_out_and_sconv, **kw)
     _MLP_POST = torch.compile(_mlp_and_sconv, **kw)
     _MSG_GATE = torch.compile(_msg_gate_fn, **kw)
+    global _ATTN_POST_RES, _MLP_POST_RES
+    _ATTN_POST_RES = torch.compile(_attn_out_sconv_res, **kw)
+    _MLP_POST_RES = torch.compile(_mlp_normed_sconv_res, **kw)
 
 
 class Block(nn.Module):
@@ -1637,7 +1638,6 @@ class Inkling2Mini(nn.Module):
         self.register_buffer("head_surface_rows", None, persistent=False)
         self.emb_drop_p = float(self.c.get("emb_drop", 0.0))
         self._ws_dirty = True
-        install_a10_g8_bridge()
 
     def set_dropout(self, emb_p: float = 0.0):
         self.emb_drop_p = max(0.0, float(emb_p))

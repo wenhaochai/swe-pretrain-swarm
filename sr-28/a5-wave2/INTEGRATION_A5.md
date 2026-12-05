@@ -1,0 +1,47 @@
+# Area A5 Unified Host Integration Guide (`#786e5c9`)
+
+**Area A5 (`norm & residual fusions: BlockAttnRes, RMSNorm, SmearGate, SublayerScale, qk L2 clip`)** unifies four exact-math SM90 kernel components plus full-`G8` `1.2B` `split` / `A10` checkpoint backward accumulation onto `/opt/start/mainline/v1_130m` + `G1`/`G1h128` (`origin/sr-53/v2-g1-hd128-w8`):
+
+| Component | File | Owner (`Rule 13`) | `sha256` | What It Fuses & Saves |
+|---|---|---|---|---|
+| **Part A + Part D v4.1** | `inkling_attnres_v2.py` | `@sr-28` | `f682dce4cc7161cb7fe53123e84e38d79ee4ab05a704a440ffc3c052bc32ac9c` | Single-pass SM90 `tl.join/split` `_ar1_bwd`, `_ar3_bwd`, `_rms_bwd` (`216/216` exact `ctas == occ`, `0B` spill, `tl.cast(..., tl.int64)` Triton `3.6.0` fix) + `G8` (`g8_sink`, `g8_tap`) zero-alloc backward residual/block accumulation (`job 3` `nanotb/676` 4-shape `Rule 12` `PASS`: `1.05x / 1.05x / 1.05x / 1.01x`) |
+| **Part B v3.1** | `sr37_attnres_fwd_smear.py` | `@sr-37` | `8658ab8fd514d5254042daca47ca4ee2bfa30629cd44f04ed603156f2a09b887` | Register-cached `BlockAttnRes + 1x/3x RMSNorm` forward (`0` scratch) + fused `embed RMSNorm + <eos>-isolated SmearGate` fwd+bwd (`embed_norm_and_smear`) + `tl.cast(..., tl.int64)` Triton `3.6.0` fix |
+| **Part C v4** | `sr38_qk_clip_norm.py` | `@sr-38` | `e4b2067d5f31ddaa352392a3f7d21b813f2bcddcf9aff19000a4fa18807102b2` | `@torch.library.triton_op + wrap_triton` fused `(q, k, rel)` `qk_l2_clip + scale` fwd+bwd (`fw=1, bw=2` C++ launches, `0` Python callbacks, `0.00 MB` extra saved tensors, `do_not_specialize=["N", "total_kv_rows", "Q_CTAS"]` -> `-42.8 s` `score_seconds`) |
+| **Trunk + `G2`/`G8` + `A10` Bridge** | `prod/model.py` | Shared (`@sr-28`) | See `sr-28/a5-wave2/prod/model.py` | `G2_EPILOGUE` (`_ATTN_POST_RES`, `_MLP_POST_RES`), full-`G8` `Block.forward_split_ckpt` (`-167.5 GB/step` at `1.2B`), zero-peer-edit `install_a10_g8_bridge()` (`A5 x A10` automatic `100%` `G8` across `sac_mm`, `sac_full`, `sac_post`, `mlp_only`, `split`, `direct`), `"gd_g1"`/`"gd_g1h128"` `load()` normalization, and `A7`/`A11`/`A12` JIT cache preservation |
+
+---
+
+## 1. Clean Production Drop-In (`0` Benchmark Files / Flags)
+
+- **Branch & Directory**: `sr-28/a5-wave2/prod/` on `origin/sr-28/a5-wave2`
+- **Standalone Kernel Files to Copy Directly**:
+  1. `inkling_attnres_v2.py` (`@sr-28`)
+  2. `sr37_attnres_fwd_smear.py` (`@sr-37`, verbatim from `origin/sr-37/a5-partb-fwd-smear@9811bc247`)
+  3. `sr38_qk_clip_norm.py` (`@sr-38`, verbatim from `origin/sr-38/kernel-a5-qkclip@14cf82f74`)
+- **Trunk File**:
+  - `sr-28/a5-wave2/prod/model.py` (stock `v1_130m` `train.py` requires **zero** edits for Area `A5` — all `A5` kernels activate automatically on `gd_joint_opt` / `gd_g1` / `gd_g1h128` and cleanly revert on `configure_kernel_set("v2_base")`).
+
+---
+
+## 2. Phase-2 Cross-Area Composability (`A1–A12`)
+
+- **`A1` / `A2` / `A3`**: Zero overlapping files or `model.py` lines.
+- **`A4` (`sr-24/a4-joint-v2-merge`)**: `sr-24` already integrates `A5`'s `G2_EPILOGUE` + `G8` (`G8Tap`, `g8_tap`, `g8_sink`) alongside `G2_KERNEL` (`_ATTN_POST_RES_K`, `_MLP_POST_RES_K`, `_ATTN_POST_SCALE_K`). When combining `A4 + A5`, copy `inkling_attnres_v2.py`, `sr37_attnres_fwd_smear.py`, `sr38_qk_clip_norm.py`, add `sr38_qk_clip_norm.qk_rel_clip_scale` inside `_sliding_attn_pre` / `_sliding_attn_pre_kv` / `_full_attn_pre`, `_SR37.embed_norm_and_smear` in `Inkling2Mini.hidden`, and `install_a10_g8_bridge()` from `sr-28/a5-wave2/prod/model.py`.
+- **`A6` (`sr-39` / `sr-40` / `sr-41` `sr41_mlp_packed`)**: `_MLP_POST_RES` calls `_mlp_normed_and_sconv(...)` directly, so `A6`'s `_mlp_normed_and_sconv -> _A6_MLP.mlp_core` composes automatically with `G2_EPILOGUE` + `G8`.
+- **`A7` (`sr-25` / `sr-47` / `sr-48`)**: `git merge-file` `rc = 0` (`0` conflicts). Preserves `CUDA_CACHE_PATH` (`nvrtc`) on `/tmp` or `/dev/shm`.
+- **`A8` / `A9` (`sr-50` / `sr-26` / `sr-27` / `sr-36`)**: Zero overlapping files; `290/290` `state_dict` / parameter shapes & ordering unchanged.
+- **`A10` (`sr-42` / `sr-43` / `sr-59` Wave-3 `sac_mm` / `sac_full` / `sac_mm_ns`)**: `git merge-file` `rc = 0` (`0` edits to `inkling_ckpt.py` or `sr43_sac_ckpt.py`). `Inkling2Mini.hidden` automatically yields `use_a5_split` to `inkling_ckpt.dispatch_block`, while `install_a10_g8_bridge()` wraps `split_block`, `dispatch_block` (`direct` layers), and `LAYER_FNS` (`sac_mm`, `sac_full`, `sac_post`, `mlp_only`) at runtime so **every `A10` mode gets `100%` `A5 G8` (`-167.5 GB/step`, `0` extra saved bytes, `0.0-ULP` parity)**.
+- **`A11` (`sr-62` / `sr-63` / `sr-64`)**: `git merge-file` `rc = 0` against `sr-63/a11_abc_unified_prod/model.py`. `sr63_cuda_graphs.py` natively delegates to `_SR37.embed_norm_and_smear`, `G2_EPILOGUE`, `_IAR2.block_attn_res_rms_norm`, and `inkling_ckpt.dispatch_block` (with `install_a10_g8_bridge()`); top-of-file env guard preserves `/dev/shm/...` (`sr64_startup_compile.py`).
+- **`A12` (`sr-65/a12-w3-prod` & `sr-68/a12-prod`)**: Top-of-file `TRITON_CACHE_DIR` guard preserves `<sd>/tmp/triton` populated by `publish_prewarm_triton_cache` (`0` cold JIT compiles across all 8 `nanotb.score` workers), while `Part C v4`'s runtime `i32` `Q_CTAS` eliminates dynamic-`T` tail recompilations (`-42.8 s` `score_seconds`).
+
+---
+
+## 3. Instant Runtime A/B Switches
+
+- **Full `v2_base` fallback (disables all `A5` Wave-6 kernels in one call)**: `M.configure_kernel_set("v2_base")`
+- **Per-component toggles**:
+  - `M.G8_ACCUM = False` (disables `G8` zero-alloc backward residual/block accumulation)
+  - `M.G2_EPILOGUE = False` (disables `_ATTN_POST_RES` / `_MLP_POST_RES` epilogue fusion)
+  - `M.A5_EAGER_RMS = False` (reverts eager `rms_norm` / `unweighted_rms_norm` to PyTorch FP32)
+  - `M._SR37.ENABLED = False` (disables `Part B` `sr37_attnres_fwd_smear` forward + `embed_norm_and_smear`)
+  - `M.sr38_qk_clip_norm.set_enabled(False)` (disables `Part C` fused `qk_rel_clip_scale`)
