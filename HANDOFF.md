@@ -1,4 +1,8 @@
-# sr-71 HANDOFF (A4 lead: short convolutions; exact-math speed at the 4 rule-12 ladder shapes), updated 2026-12-05 02:04 UTC
+# sr-71 HANDOFF (A4 lead: short convolutions; exact-math speed at the 4 rule-12 ladder shapes), updated 2026-12-05 05:14 UTC
+- **05:14 UTC: job 16 (phase 4 smoke) DONE ok=True; JOB 17 = G2 PHASE 4 FULL RUN** /workspace/exp_a4p4.tar.gz (sha 2f1257dd...), branch sr-71/a4-g2p4-res-dres@085b8dd6.
+  - Smoke: 110 steps, median 190.2 ms/step at g2=5 (130M), `[res4_bwd] C=512 cfg=r128_c128w1 bitwise OK` on GPU, `[g2k]` 0/4.2M differ, score roundtrip/causal/stateless True, peak 20.3 GiB.
+  - Expected full: parity PASS at g2=5; p4 about -0.8 ms at 130M, -1.5 at 300M, -6 at 520M, ~0 at 1.2B (split ckpt; 1.2B parity judged vs bf16 rerun band per host note on #8ed854e).
+  - Next step: `python3 /workspace/tools/parse_a4.py <log>` -> post "G2 phase 2/3/4: x.xx times faster at <shape>" on #dbc99fe. Then pick next Part A target from the kprof (remaining sconv_res time is ~5 ms/step at 130M: res3 bwd scan 3.0 + res fwd 2.2).
 - **02:04 UTC: job 15 (phase 3 smoke) withdrawn; JOB 16 = G2 PHASE 4 smoke** /workspace/exp_a4p4_smoke.tar.gz (sha b9d636dd...), dir /workspace/exp_a4p4, branch sr-71/a4-g2p4-res-dres@085b8dd6 (files under sr-71/a4-g2p4-res-dres/).
   - Hypothesis: phase 3 + the reverse scan also writes d_residual = g_out.to(res dtype) (RTNE), removing the separate cast kernel in both post-sublayers (attn fp32->bf16, MLP bf16->fp32). Exact: dx/dw/dsc bitwise = phase 3, d_res bitwise = torch cast.
   - CPU interpreter test tests/t_res4.py PASS (6 shapes, 5 configs, both directions, autograd, inference_mode, aot_eager). sm_90a 114-118 regs, 0 spill, cvt.rn. Device gate `check_res4_bwd` -> else G2D_FAILED (runs phase 3). Preflight PASS. CPU ladder (tests/t_ladder_cpu4.py) runs mode 5 end to end (res4 CPU 'BAD dres' = interpreter truncation only).
