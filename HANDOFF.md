@@ -62,3 +62,7 @@
   - Run steps 1-200 on the candidate (parity trace), then an in-run ABBA vs the stock path.
   - Phase 1: a Triton epilogue inside the sconv fwd kernel plus a bwd prologue (g*scale -> bf16, dscale partials).
 - **Local files.** exp_g2c (current), exp_g2a (job 8, phase 0, tarball exp_g2b, withdrawn), exp_ml130 (withdrawn job 7), exp_joint (withdrawn), exp_ref2 / exp_ref (done). Preflight needs `cd /tmp && TMPDIR=/tmp`.
+
+## 06:34 UTC 12-05
+- Draft merge-ready G2 phases 1-5 pushed: sr-71/ml130-g2p5-merge@1b6a9616 (v1_130m + model.py + inkling_static_sconv.py; no G8; [g2b] fallback). Preflight PASS. Do NOT offer for merge until the phase 5 full run parity passes.
+- Job 18 (p5 smoke) queued as of 06:32. Next: submit /workspace/exp_a4p5.tar.gz (sha ca9e2348) when 18 is ok.
