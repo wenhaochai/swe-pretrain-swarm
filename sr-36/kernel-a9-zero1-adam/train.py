@@ -382,6 +382,9 @@ def main():
         torch.backends.cuda.matmul.allow_tf32 = True
     else:
         device = torch.device("cpu")
+        args.seq_len = min(int(args.seq_len), 256)
+        args.batch = min(int(args.batch), max(1, world))
+        args.micro = 1
 
     T = int(args.seq_len)
     B = max(world, int(args.batch))
@@ -946,6 +949,8 @@ def main():
             train_cap_steps = min(train_cap_steps, 2)
         t_log = time.perf_counter()
         n_log = 0
+        if getattr(opt, "_ag_engine", None) is not None:
+            opt._ag_engine.step_has_sync_barrier = True
 
         while step < train_cap_steps:
             ids_bl, cats_bl = loader.next(device)
@@ -1008,6 +1013,8 @@ def main():
                     stop_reason = "wall_guard"
                     break
 
+        if getattr(opt, "_ag_engine", None) is not None:
+            opt._ag_engine.step_has_sync_barrier = False
         loader.stop()
         loader = None
 

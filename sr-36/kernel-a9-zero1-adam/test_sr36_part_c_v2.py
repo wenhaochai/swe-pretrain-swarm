@@ -355,11 +355,13 @@ def _worker(rank: int, world: int, store_path: str):
                 rs_overlap=True, ag_overlap=True, zero1_adam=True,
                 rs_layers_per_bucket=lpb_cfg, rs_tail_l0=tail_cfg,
             )
+            o_sw._ag_engine.step_has_sync_barrier = (lpb_cfg == 6)
             for s in (1, 2, 3):
                 ls, _ = _step_model(m_sw, o_sw, rank, world, s, n_micro=1, pure_fp32=False)
                 assert abs(ls - ref_bf16_losses[s - 1]) <= 1e-6, (
                     f"lpb={lpb_cfg} tail={tail_cfg} step={s}: {ls} vs {ref_bf16_losses[s - 1]}"
                 )
+            o_sw._ag_engine.step_has_sync_barrier = False
 
         folded_sd = o_sw.export_folded_eval_state_dict(use_ema_slow=False)
         o_sw.close()
@@ -384,7 +386,64 @@ def _worker(rank: int, world: int, store_path: str):
             dist.destroy_process_group()
 
 
+def test_sm90_ptx_vectorization():
+    """Compile Part C v2 (`sr36_zero1_adam`) and Part B v5 (`sr27_comm_ag`) kernels offline for Hopper `sm_90a`
+    and verify 128-bit `v4.b32` global loads/stores and `L1::evict_first` streaming hints.
+    """
+    import subprocess
+    code = (
+        "import re, sys\n"
+        "sys.path.insert(0, '/workspace/a9_part_c_v2')\n"
+        "import triton\n"
+        "from triton.backends.compiler import GPUTarget\n"
+        "from triton.compiler import ASTSource\n"
+        "import sr36_zero1_adam as Z1\n"
+        "import sr27_comm_ag as AG\n"
+        "tgt = GPUTarget('cuda', 90, 64)\n"
+        "sq_fn = Z1._sr36_partial_sq_2group_kernel\n"
+        "sq_ty = ['*fp32', '*fp32', '*fp64', 'i32', 'i32']\n"
+        "cc_sq = triton.compile(ASTSource(\n"
+        "    fn=sq_fn,\n"
+        "    signature=dict(zip(sq_fn.arg_names[:len(sq_ty)], sq_ty)),\n"
+        "    constexprs={'N_TILES_EMB': 256, 'TILE': 16384, 'BLOCK': 1024},\n"
+        "), target=tgt, options={'num_warps': 4})\n"
+        "ptx_sq = cc_sq.asm['ptx']\n"
+        "assert 'ld.global.v4.b32' in ptx_sq, 'missing v4.b32 in _sr36_partial_sq_2group_kernel'\n"
+        "up_fn = Z1._sr36_clipped_adamw_2group_kernel\n"
+        "up_ty = ['*fp64', '*fp32', '*fp32', '*fp32', 'fp32', 'fp32',\n"
+        "         '*fp32', '*fp32', '*fp32', '*fp32', 'i32', 'fp32', 'fp32', 'fp32',\n"
+        "         '*fp32', '*fp32', '*fp32', '*fp32', 'i32', 'fp32', 'fp32',\n"
+        "         'fp32', 'fp32', 'fp32', 'fp32', 'fp32', 'fp32']\n"
+        "cc_up = triton.compile(ASTSource(\n"
+        "    fn=up_fn,\n"
+        "    signature=dict(zip(up_fn.arg_names[:len(up_ty)], up_ty)),\n"
+        "    constexprs={'N_UPD_EMB': 8192, 'HAS_N2D': True, 'WRITE_STEP_GPU': True, 'BLOCK_UPD': 1024},\n"
+        "), target=tgt, options={'num_warps': 4})\n"
+        "ptx_up = cc_up.asm['ptx']\n"
+        "assert 'ld.global.L1::evict_first.L2::cache_hint.v4.b32' in ptx_up, 'missing evict_first v4.b32 in _sr36_clipped_adamw_2group_kernel'\n"
+        "assert 'ld.global.v4.b32' in ptx_up and 'st.global.v4.b32' in ptx_up, 'missing v4.b32 load/store in _sr36_clipped_adamw_2group_kernel'\n"
+        "cc_b1 = triton.compile(ASTSource(\n"
+        "    fn=AG._bucket_unpack_multitile_kernel,\n"
+        "    signature={'SRC_PTRS': '*i64', 'DST_PTRS': '*i64', 'CUM_TILES': '*i32', 'MAT_META': '*i32', 'TOTAL_TILES': 'i32'},\n"
+        "    constexprs={'N_MATS': 36, 'LOG2_STEPS': 6, 'SRC_BF16': True, 'ALL_DST_FP32': True, 'BLOCK_M': 64, 'BLOCK_N': 64, 'TILES_PER_CTA': 4, 'ALL_ALIGNED_64': True, 'ANY_TRANS': False},\n"
+        "), target=tgt, options={'num_warps': 4})\n"
+        "assert cc_b1.metadata.shared == 0 and 'st.global.v4.b32' in cc_b1.asm['ptx'], 'Part B v5 1D unpack check failed'\n"
+        "cc_b0 = triton.compile(ASTSource(\n"
+        "    fn=AG._bucket_unpack_multitile_kernel,\n"
+        "    signature={'SRC_PTRS': '*i64', 'DST_PTRS': '*i64', 'CUM_TILES': '*i32', 'MAT_META': '*i32', 'TOTAL_TILES': 'i32'},\n"
+        "    constexprs={'N_MATS': 54, 'LOG2_STEPS': 6, 'SRC_BF16': True, 'ALL_DST_FP32': True, 'BLOCK_M': 64, 'BLOCK_N': 64, 'TILES_PER_CTA': 4, 'ALL_ALIGNED_64': True, 'ANY_TRANS': True},\n"
+        "), target=tgt, options={'num_warps': 4})\n"
+        "assert 'ldmatrix' in cc_b0.asm['ptx'] and 'st.global.v4.b32' in cc_b0.asm['ptx'], 'Part B v5 2D unpack check failed'\n"
+        "print('SM90_PTX_V4_B32_AND_EVICT_FIRST_OK', flush=True)\n"
+    )
+    env = dict(os.environ)
+    env.pop("TRITON_INTERPRET", None)
+    env["TMPDIR"] = "/tmp"
+    subprocess.check_call([sys.executable, "-c", code], env=env)
+
+
 if __name__ == "__main__":
+    test_sm90_ptx_vectorization()
     test_triton_2group_kernels_direct()
     with tempfile.TemporaryDirectory() as td:
         sp = os.path.join(td, "gloo_store")
