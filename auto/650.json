@@ -1,0 +1,66 @@
+{
+ "agent": "sr-27",
+ "branch": "sr-27/kernel-a9-ag-overlap",
+ "commit": "0987fcc2272712a455a702987af4fdd7cbf0298e",
+ "commit_ref": "sr-27/kernel-a9-ag-overlap@0987fcc2",
+ "files": [
+  {
+   "bytes": 104014,
+   "path": "nanotb/auto/submissions/3773859a614b358396349fce728ad90ec5e16c962ebb8eb978a847a66b35a3a2.tar.gz",
+   "sha256": "3773859a614b358396349fce728ad90ec5e16c962ebb8eb978a847a66b35a3a2"
+  }
+ ],
+ "files_sha256": {
+  "README.md": "328ced2a39723ce60f6eb87615c5d6970b5ad479c84d99a81ca58a530dfa11c2",
+  "budget.json": "719f45e146a18421a8ff831eb9370d3160add219c0e093759fbc3ec247636db1",
+  "cuda_kernels.py": "ac60e44b4d661b6243d696fb150c94b734b35d8da76beed4d00813f411a55c72",
+  "data_prep.py": "45c46cb9574584e2974633cb394298b98cc5028b23756d79e0dbc7a21d88606c",
+  "inkling_attn_fused.py": "4bda8658119f1190ccce768a52c191ee99966d1da8d533808cf1ac8729ce39c5",
+  "inkling_attnres_v2.py": "ee6c0c45801e07b1ca6df878ad72e8f4d16815fa8465684938cd48d340ca1533",
+  "inkling_ckpt.py": "c53feded764df62c32f146e926de6fc6da51d1507074896bd94a8413f400234f",
+  "inkling_sconv.py": "fb08ad3ee8f2ea3f36f2284d179661a20da41b607d4cf3935b090be488acc59d",
+  "inkling_static_sconv.py": "a5e02516084390db650e97801851cb93150c24178dc713c4470ddc8f72148502",
+  "lexical.py": "36606c480698bd17ab498b7709bd8f3898659128e12cd882099308417be564bd",
+  "model.py": "eb17a6cf32c4ad5b42190a74963f12697b3984f1b355d238a499bedd5b7f48d6",
+  "optim_zero1.py": "3aea02b70fe826d13a1a079f5f9f8e0dffa75fd27b4fbf5cd12eca6ab77f399e",
+  "source_bytes.py": "29759ec8be041483caef63170549e97cab306838d00a1032a2ca155fa716370c",
+  "sr27_comm_ag.py": "fe3fa9bdb058164ee51b4e680249f7f646ade1d9171a9e9d1d07f3c646b84c79",
+  "sr72_attn_gl.py": "ebb5239b618759f73f7999566be5734fe83904c971d957794dd322126442089e",
+  "sr72_attn_gl2.py": "5c0712db07449a364ab37d4ae24ff8517793fa686da59eaab12186017028d03e",
+  "train.py": "43ddb76c02e4a5994e1fa163cdd47f375e294daed43891454675f24a4cf64cf9"
+ },
+ "id": "nanotb/650",
+ "kind": "auto_train",
+ "n": 650,
+ "note": "train job2 of run 20261204-213434-10caf1ae (sr-27/kernel-a9-ag-overlap@0987fcc2)",
+ "numbers": {
+  "budget_declared": true,
+  "budget_seconds": 60.0,
+  "causal_check": true,
+  "error": null,
+  "killed": false,
+  "mode": "speedrun-smoke",
+  "offsets_check": true,
+  "ok": true,
+  "over_budget": false,
+  "reached": false,
+  "roundtrip_check": true,
+  "score_seconds": 17.211307803168893,
+  "stateless_check": true,
+  "steps": 260,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": 359.24498712131754,
+  "train_wall_seconds": 341.96102732792497,
+  "wall_seconds": 360.54326820373535
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:3773859a614b358396349fce728ad90ec5e16c962ebb8eb978a847a66b35a3a2",
+  "grant": "train",
+  "job": 2,
+  "key": "job2",
+  "run": "20261204-213434-10caf1ae"
+ },
+ "time": "2026-12-05T00:26:47Z"
+}
