@@ -35,10 +35,13 @@ if mtp_eng is not None and mtp_eng.use_triton:
     )
 ```
 
-## 2. Live Segment-Boundary Checkpoint Resume (`stock <-> sr26`)
+## 2. Live Segment-Boundary Checkpoint Resume (`stock <-> sr26` & `1.2B` `A2 + sac_full` `#aad67c1 #33`)
 
 - `opt.rank_state_dict()`, `opt.load_rank_state_dict()`, `opt.export_folded_eval_state_dict()`, and `mtp_opt.state_dict()` / `mtp_opt.load_state_dict()` keep **100% identical keys, shapes, and dtypes**.
 - `FusedFlatAdamEngine._ensure_state_bound` automatically detects any external `load_state_dict` replacement of `exp_avg` / `exp_avg_sq` tensors (`st["exp_avg"] is not exp_view`) and re-binds flat contiguous views in place before the next step (`0.000e+00` hot-swap delta across segment boundaries in both `stock -> sr26` and `sr26 -> stock` directions).
+- **`1.2B` Live Ladder Headroom (`A2 + sac_full`, `#aad67c1 #32 & #33`)**:
+  - `sr26_optim_elem.py` v4 adds **`+0.00 GiB`** persistent VRAM (`~4 KiB` reduction scratch; reuses existing FP32 optimizer slabs in place), keeping `1.2B` (`A2 + sac_full + Part C`) at **`69.1 GiB <= 72.0 GiB`** across all 8 ranks.
+  - 4-rank Gloo `INKLING_CKPT_MODE="sac_full"` + `head_dim=128` verification: from-scratch `dL1 = 0.0`, `dL2 = 4.77e-7`, `dL3 = 0.0` (`max_fold_cnd = 1.11e-5`); live checkpoint hot-swap (`stock` step-2 `rank_state_dict` -> `sr26_optim_elem v4` `load_rank_state_dict` -> step 3) **`hotswap_dL3 = 0.0`**, **`max_fold_swp = 2.38e-7`** (`1` FP32 ULP across all folded master weights).
 
 ## 3. Cross-Area Phase-2 Compatibility (`A6 + A7 + A8 + A9 + A10 + A11 + A12`)
 
