@@ -9,6 +9,8 @@
   "smoke_archive": "/workspace/sub_a8_abc_smoke.tar.gz",
   "smoke_submission_sha256": "099efe93e9e70cfae8a539a80573372cfd1eee677d74881ada9bf66f4242e4f0",
   "unified_200step_archive": "/workspace/sub_a8_abc_300m_520m_12b_200.tar.gz",
-  "unified_200step_sha256": "aa70e36852482f3d4a1f27dd308c3170441e2c059c01a76aefc698e77cd1e664",
-  "job": 7
+  "unified_200step_sha256": "9a6f35758591939200b5fbcbc22bb7f09f752226d898daafbab1dc948ebed255",
+  "job": 7,
+  "standalone_c_v3_200step_archive": "/workspace/sub_a8_elem_v3_4shape_200.tar.gz",
+  "standalone_c_v3_200step_sha256": "f2cccc780c203567be18c0443a3fb551396825a2f9637cfa093ddaeddd0ba16a"
 }

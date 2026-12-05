@@ -106,6 +106,14 @@ def _run_one_shape(
         inkling_static_sconv.BWD_IMPL.update(obj[0])
         torch.cuda.empty_cache()
 
+    if getattr(M, "_FA", None) is not None:
+        if hasattr(M._FA, "_GL_STATE"):
+            M._FA._GL_STATE.clear()
+        if hasattr(M._FA, "_BOUNDS_CACHE"):
+            M._FA._BOUNDS_CACHE.clear()
+        if hasattr(M._FA, "_BOUNDS_OWNER"):
+            M._FA._BOUNDS_OWNER = (None, None, -1, -1)
+
     shape_ns = types.SimpleNamespace(
         layers=spec["layers"],
         hidden=spec["hidden"],
