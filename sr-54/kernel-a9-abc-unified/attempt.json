@@ -1,6 +1,6 @@
 {
-  "submission_sha256": "3e64de3415a06122a0926a8af656f2a22a7289be8b6faa3448ed09dcd6bf96be",
-  "smoke_sha256": "4a1cf013495f022c115e35528d143c7c8d4af4199b7d7842d5e1271430432be7",
+  "submission_sha256": "61b60ce3448b6252ffac69c14d274bcba463161c72e196a0a2ca6cffc2f1c406",
+  "smoke_sha256": "74fc2c203431fbb6f1d3c3ebe6cce380ddb5bbe8cfb19274a57d522e85504731",
   "dev_bpb": null,
-  "notes": "Unified Area A9 SM90 stack: Part A v3 (sr54_comm_rs.py 64x64 v4.b32 + evict_first) + Part B v6 (sr27_comm_ag.py b2 64x64 fast + 16x64 tail split) + Part C v2.1 (sr36_zero1_adam.py v4.b32 + evict_first L2-warm ZeRO-1 AdamW) + standalone scorer /tmp JIT guard & zero-RAM 1.2B in-place reset"
+  "notes": "Unified Area A9 SM90 stack: Part A v3 (sr54_comm_rs.py 64x64 v4.b32 + evict_first) + Part B v6 (sr27_comm_ag.py b2 64x64 fast + 16x64 tail split) + Part C v2.1 (sr36_zero1_adam.py v4.b32 + evict_first L2-warm ZeRO-1 AdamW) + standalone scorer /tmp JIT guard, zero-RAM 1.2B in-place reset & pre-barrier memmap teardown"
 }

@@ -55,6 +55,7 @@ import queue
 import sys
 import threading
 import time
+import traceback
 import types
 import warnings
 
@@ -1062,15 +1063,19 @@ def main():
             }
             a9_bench_parity.emit_a9("summary_table", table_summary, rank=rank)
             if rank == 0:
-                full_rep = {
-                    "unit_nccl_fp32": a9_pre["unit_nccl_fp32"],
-                    "part_a_shapes": all_part_a,
-                    "part_abc_shapes": all_part_abc,
-                    "summary_table": table_summary,
-                    "pre_clock_wall_s": a9_pre["pre_clock_wall_s"],
-                }
-                with open(os.path.join(args.out, "a9_report.json"), "w", encoding="utf-8") as f:
-                    json.dump(full_rep, f, indent=2)
+                try:
+                    full_rep = {
+                        "unit_nccl_fp32": a9_pre["unit_nccl_fp32"],
+                        "part_a_shapes": all_part_a,
+                        "part_abc_shapes": all_part_abc,
+                        "summary_table": table_summary,
+                        "pre_clock_wall_s": a9_pre["pre_clock_wall_s"],
+                    }
+                    with open(os.path.join(args.out, "a9_report.json"), "w", encoding="utf-8") as f:
+                        json.dump(full_rep, f, indent=2)
+                except Exception:
+                    traceback.print_exc()
+                    sys.stderr.flush()
 
         meta_end = {
             "variant": "v1_130m",
@@ -1089,7 +1094,15 @@ def main():
         }
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
         if rank == 0:
-            print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+            try:
+                print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+            except Exception:
+                traceback.print_exc()
+                sys.stderr.flush()
+        if stream is not None:
+            stream.toks.clear()
+            stream.cats.clear()
+            stream = None
         if use_ddp and dist.is_initialized():
             dist.barrier()
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
