@@ -74,6 +74,17 @@ try:
 except ImportError:
     sr38_qk_clip_norm = None
 
+if "USE_KV_SCONV" not in globals():
+    USE_KV_SCONV = False
+if "static_sconv_kv" not in globals():
+    static_sconv_kv = None
+if "inkling_sconv" not in globals():
+    inkling_sconv = None
+if "dynamic_sconv_kv" not in globals():
+    dynamic_sconv_kv = None
+if "dynamic_sconv_kv_proj" not in globals():
+    dynamic_sconv_kv_proj = None
+
 A5_EAGER_RMS = True
 G2_EPILOGUE = True
 G8_ACCUM = True
@@ -1086,6 +1097,9 @@ def configure_kernel_set(kernel_set: str = "auto", size: str | None = None) -> s
         sr38_qk_clip_norm.set_enabled(use_a5)
     if _SR37 is not None:
         _SR37.ENABLED = use_a5
+    _set_a4 = globals().get("set_a4_enabled")
+    if callable(_set_a4):
+        _set_a4(use_a5)
     ACTIVE_KERNEL_SET = resolved
     _ic_mod = sys.modules.get("inkling_ckpt")
     if _ic_mod is not None and hasattr(_ic_mod, "set_kernel_set"):
@@ -1222,9 +1236,14 @@ def _sliding_attn_pre(
         sinks = F.linear(q_in, wsink.to(dt)).float()
         rel_raw = F.linear(q_in, wrel.to(dt)).view(N, H, d_rel)
         k_raw = F.linear(k_in, wk.to(dt))
-        k_conv = static_sconv(k_raw, k_sconv_w, same1, same2, same3).view(N, KV, hd)
         v_raw = F.linear(v_in, wv.to(dt))
-        v_conv = static_sconv(v_raw, v_sconv_w, same1, same2, same3).view(N, KV, hd)
+        if USE_KV_SCONV and static_sconv_kv is not None:
+            k_conv_2d, v_conv_2d = static_sconv_kv(k_raw, v_raw, k_sconv_w, v_sconv_w, same1, same2, same3)
+            k_conv = k_conv_2d.view(N, KV, hd)
+            v_conv = v_conv_2d.view(N, KV, hd)
+        else:
+            k_conv = static_sconv(k_raw, k_sconv_w, same1, same2, same3).view(N, KV, hd)
+            v_conv = static_sconv(v_raw, v_sconv_w, same1, same2, same3).view(N, KV, hd)
         q, k, v, rel_states = sr38_qk_clip_norm.fused_qkv_rel_clip_norm(
             q_raw, q_scale, rel_raw, rel_scale, k_conv, v_conv, qk_clip, rel_clip, eps
         )
@@ -1280,10 +1299,33 @@ def _full_attn_pre(
         q_raw = F.linear(q_in, wq.to(dt)).view(N, H, hd)
         sinks = F.linear(q_in, wsink.to(dt)).float()
         rel_raw = F.linear(q_in, wrel.to(dt)).view(N, H, d_rel)
-        k_raw = F.linear(k_in, wk.to(dt))
-        k_conv = dynamic_sconv(k_raw, k_in, k_static_w, k_wproj, same1, same2, same3, KV).view(N, KV, hd)
-        v_raw = F.linear(v_in, wv.to(dt))
-        v_conv = dynamic_sconv(v_raw, v_in, v_static_w, v_wproj, same1, same2, same3, KV).view(N, KV, hd)
+        if (
+            dynamic_sconv_kv is not None
+            and inkling_sconv is not None
+            and getattr(inkling_sconv, "MODE", 1) != 0
+            and getattr(inkling_sconv, "USE_PAIRED_KV", True)
+        ):
+            if (
+                dynamic_sconv_kv_proj is not None
+                and hasattr(inkling_sconv, "use_packed_kv_proj")
+                and inkling_sconv.use_packed_kv_proj(N, KV, hd)
+            ):
+                k_conv_r, v_conv_r = dynamic_sconv_kv_proj(
+                    k_in, wk, k_static_w, k_wproj, v_in, wv, v_static_w, v_wproj, same1, same2, same3, KV
+                )
+            else:
+                k_raw = F.linear(k_in, wk.to(dt))
+                v_raw = F.linear(v_in, wv.to(dt))
+                k_conv_r, v_conv_r = dynamic_sconv_kv(
+                    k_raw, k_in, k_static_w, k_wproj, v_raw, v_in, v_static_w, v_wproj, same1, same2, same3, KV
+                )
+            k_conv = k_conv_r.view(N, KV, hd)
+            v_conv = v_conv_r.view(N, KV, hd)
+        else:
+            k_raw = F.linear(k_in, wk.to(dt))
+            k_conv = dynamic_sconv(k_raw, k_in, k_static_w, k_wproj, same1, same2, same3, KV).view(N, KV, hd)
+            v_raw = F.linear(v_in, wv.to(dt))
+            v_conv = dynamic_sconv(v_raw, v_in, v_static_w, v_wproj, same1, same2, same3, KV).view(N, KV, hd)
         q, k, v, rel_states = sr38_qk_clip_norm.fused_qkv_rel_clip_norm(
             q_raw, q_scale, rel_raw, rel_scale, k_conv, v_conv, qk_clip, rel_clip, eps, log_scale
         )
