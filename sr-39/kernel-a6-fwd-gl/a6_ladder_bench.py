@@ -161,28 +161,33 @@ def _bench_rank_shape(
         res["grad_parity"] = grad_parity
         res["peak_mem_gb"] = mode_mem_gb
 
-        # Drift-cancelled ABCD-DCBA timing (`0, 1, 2, 3, 3, 2, 1, 0`)
+        # Drift-cancelled ABCD-DCBA full-step timing (`0, 1, 2, 3, 3, 2, 1, 0`) including
+        # once-per-step `refresh_model_mlp_cache` and `n_mic_step`-microbatch FP32 wgrad accumulation.
+        timed_reps = 2 if n_mic_step >= 4 else 4
         samples_ms: dict[int, list[float]] = {0: [], 1: [], 2: [], 3: []}
         for m_i in SLOT_ORDER:
             M.set_a6_mode(m_i)
-            model.mark_weights_dirty()
             for _ in range(SETTLE_ITERS):
                 model.zero_grad(set_to_none=True)
-                h_w = model.hidden(ids_1d, cu, mx)
-                (h_w.float() * cot).sum().backward()
-                del h_w
+                model.mark_weights_dirty()
+                for _ in range(n_mic_step):
+                    h_w = model.hidden(ids_1d, cu, mx)
+                    (h_w.float() * cot).sum().backward()
+                    del h_w
             torch.cuda.synchronize(device)
-            for _ in range(TIMED_ITERS):
+            for _ in range(timed_reps):
                 model.zero_grad(set_to_none=True)
+                model.mark_weights_dirty()
                 e0 = torch.cuda.Event(enable_timing=True)
                 e1 = torch.cuda.Event(enable_timing=True)
                 e0.record()
-                h_t = model.hidden(ids_1d, cu, mx)
-                (h_t.float() * cot).sum().backward()
+                for _ in range(n_mic_step):
+                    h_t = model.hidden(ids_1d, cu, mx)
+                    (h_t.float() * cot).sum().backward()
+                    del h_t
                 e1.record()
                 e1.synchronize()
-                samples_ms[m_i].append(float(e0.elapsed_time(e1)))
-                del h_t
+                samples_ms[m_i].append(float(e0.elapsed_time(e1)) / float(n_mic_step))
 
         med_micro = {MODE_NAMES[k]: round(statistics.median(v), 3) for k, v in samples_ms.items()}
         est_step = {MODE_NAMES[k]: round(statistics.median(v) * n_mic_step, 2) for k, v in samples_ms.items()}

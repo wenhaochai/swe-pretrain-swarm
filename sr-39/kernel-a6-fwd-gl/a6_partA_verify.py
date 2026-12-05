@@ -237,7 +237,10 @@ def run_cpu_unit_tests() -> None:
 
     K40.run_unit_tests()
 
-    # 3. `Inkling2Mini` `state_dict()` key invariance check across all 4 modes
+    # 3. `Inkling2Mini` `state_dict()` key invariance + Gate-(e) mid-run checkpoint & `ShardedInklingMuonH` resume
+    import copy
+    import optim_zero1 as OZ
+
     cfg = dict(
         M.CONFIG,
         layers=2,
@@ -261,6 +264,55 @@ def run_cpu_unit_tests() -> None:
         sd_cand = list(m_cand.state_dict().keys())
         assert sd_stock == sd_cand, f"state_dict keys changed at mode {m_chk}!"
     M.set_a6_mode(3)
+
+    # Gate-(e) mid-run `ShardedInklingMuonH` + `Inkling2Mini` checkpoint save/load/resume invariance
+    m_run = M.Inkling2Mini(cfg)
+    m_run.init_weights(7)
+    opt_run = OZ.ShardedInklingMuonH(m_run, rank=0, world=1, horizon_b2=True, mom_warm_steps=10, emb_wd=0.04)
+    ids_e = torch.tensor([[1020, 11, 12, 13, 1021, 1020, 21, 22]], dtype=torch.long)
+    cu_e, mx_e = M.doc_boundaries(ids_e, eos_id=1021)
+    ids_1d_e = ids_e.reshape(-1)
+    cot_e1 = torch.randn((ids_1d_e.numel(), 512), generator=g)
+    cot_e2 = torch.randn((ids_1d_e.numel(), 512), generator=g)
+    gW_zero = torch.zeros((opt_run.head_act_pad.shape[0], 512), dtype=torch.float32)
+
+    opt_run.zero_grads()
+    h_e1 = m_run.hidden(ids_1d_e, cu_e, mx_e)
+    (h_e1.float() * cot_e1).sum().backward()
+    opt_run.g_head_sh.zero_()
+    opt_run.step(0.01, 0.004, gW_zero, [])
+    m_run.mark_weights_dirty()
+
+    saved_mdl_sd = {k: v.detach().clone() for k, v in m_run.state_dict().items()}
+    saved_opt_sd = copy.deepcopy(opt_run.rank_state_dict())
+    M.set_a6_mode(0)
+    m_stock.load_state_dict(saved_mdl_sd, strict=True)  # cross-mode strict load check
+    M.set_a6_mode(3)
+
+    opt_run.zero_grads()
+    h_e2_ref = m_run.hidden(ids_1d_e, cu_e, mx_e)
+    loss_e2_ref = float((h_e2_ref.float() * cot_e2).sum().item())
+    (h_e2_ref.float() * cot_e2).sum().backward()
+    opt_run.g_head_sh.zero_()
+    opt_run.step(0.01, 0.004, gW_zero, [])
+    m_run.mark_weights_dirty()
+
+    m_res = M.Inkling2Mini(cfg)
+    m_res.init_weights(99)
+    opt_res = OZ.ShardedInklingMuonH(m_res, rank=0, world=1, horizon_b2=True, mom_warm_steps=10, emb_wd=0.04)
+    m_res.load_state_dict(saved_mdl_sd, strict=True)
+    opt_res.load_rank_state_dict(saved_opt_sd, saved_opt_sd)
+    opt_res.zero_grads()
+    h_e2_res = m_res.hidden(ids_1d_e, cu_e, mx_e)
+    loss_e2_res = float((h_e2_res.float() * cot_e2).sum().item())
+    (h_e2_res.float() * cot_e2).sum().backward()
+    opt_res.g_head_sh.zero_()
+    opt_res.step(0.01, 0.004, gW_zero, [])
+    m_res.mark_weights_dirty()
+
+    assert abs(loss_e2_res - loss_e2_ref) == 0.0, f"Gate-(e) resume loss diff: {loss_e2_res} vs {loss_e2_ref}"
+    for k_p, p_ref in m_run.state_dict().items():
+        assert _max_abs(m_res.state_dict()[k_p], p_ref) == 0.0, f"Gate-(e) resume param mismatch on {k_p}"
 
 
 def run_smoke_checks(device: torch.device, out_dir: str) -> None:

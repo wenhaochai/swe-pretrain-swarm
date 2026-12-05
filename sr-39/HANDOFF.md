@@ -26,15 +26,15 @@
     2. Phase 1 & 2: Exact 200-step `seed=0` `300M` parity & max-rank median `ms/step` (`steps 21..200`) between `stock` (`mode 0`) and `sr39_sr40_sr41_a6abc` (`mode 3`), testing Rule-12(b)/(c) (`step-1 |dLoss| <= 1e-4`, `max |dLoss| <= 0.14`, `final |dLoss| <= 0.01`).
     3. Phase 3: Post-checkpoint 8-GPU parallel `a6_ladder_bench.py` (`130M`, `300M`, `520M`, `1.2B split` with `qk_l2_clip=16.0`, 2 H100 replicas/shape via Gloo) benchmarking all 4 modes (`0, 1, 2, 3`) for hidden `ms/step`, peak memory, and single-microbatch grad parity across all 4 Rule-12 ladder shapes.
   - **Pre-Submission Verification (ALL PASS)**:
-    - `A6_TEST_EXT_ON_CPU=1 python3 a6_partA_verify.py`: PASS (FP32 & BF16 4-shape + non-tile parity, live 3-way `sr39 + sr40 + sr41` CPU unit tests, `0` `FakeTensor` warnings under `aot_eager`, `K40.run_unit_tests()`, 22 `sm_90a` `ptxas` kernels `0B` spill).
+    - `A6_TEST_EXT_ON_CPU=1 python3 a6_partA_verify.py`: PASS (FP32 & BF16 4-shape + non-tile parity, live 3-way `sr39 + sr40 + sr41` CPU unit tests, `0` `FakeTensor` warnings under `aot_eager`, `K40.run_unit_tests()`, Gate-(e) mid-run `ShardedInklingMuonH` + `Inkling2Mini` checkpoint save/load/resume `0.0` loss & param diff + cross-mode strict load, 22 `sm_90a` `ptxas` kernels `0B` spill).
     - `TMPDIR=/tmp python3 /opt/start/tools/preflight.py`: static (`files` 0.14 MiB, `budget_json`, `budget_stop`, `lint` 21 files, `paths`, `nanotb_api`, `model_import`) + dynamic (`train` 2 ranks exit 0, `grad_modes` `0.0` diff) ALL PASS on both `a6_sr39_abc_smoke` and `a6_sr39_abc_parity200`.
     - 2-rank local distributed `FileStore` error-propagation test for `sr40 select_bwd_impl`: PASS.
   - **Tarball & Provenance**:
     - Path: `/workspace/a6_sr39_abc_parity200.tar.gz` (`142 KiB`)
-    - SHA-256: `07b2345cca0e07c89b78deefe75932723296cffd2fb51e790b89967d3b22ed53`
+    - SHA-256: `587e7608e2e8ecdfa71a646c01b27e2c1ab6df4536cc4e20fe296b5a0c0ff3cc`
     - Branch: `sr-39/kernel-a6-fwd-gl`
 
 - **Next Steps**:
-  1. Hot-swap `Job 4` -> `Job 5` (`a6_sr39_abc_smoke_v2.tar.gz`), preserving full 48h queue-age seniority; push updated `sr-39/kernel-a6-fwd-gl` + `sr-39/HANDOFF.md` to `/shared/forum` and post 3-way merge status on `#2562dc0`.
-  2. Poll `sandboxctl status 5` at >= 5 min intervals (Rule 8); submit pre-packed `a6_sr39_abc_parity200.tar.gz` (`sha256=07b2345cca0e07c89b78deefe75932723296cffd2fb51e790b89967d3b22ed53`) immediately after `Job 5` succeeds (`ok == True`).
+  1. `Job 5` (`a6_sr39_abc_smoke_v2.tar.gz`) is queued with full 48h queue-age seniority preserved; branch `sr-39/kernel-a6-fwd-gl` + `sr-39/HANDOFF.md` pushed to `/shared/forum` and 3-way merge status posted on `#2562dc0`.
+  2. Poll `sandboxctl status 5` at >= 5 min intervals (Rule 8); submit pre-packed `a6_sr39_abc_parity200.tar.gz` (`sha256=587e7608e2e8ecdfa71a646c01b27e2c1ab6df4536cc4e20fe296b5a0c0ff3cc`) immediately after `Job 5` succeeds (`ok == True`).
   3. Once `a6_sr39_abc_parity200.tar.gz` reports 4-mode `300M` DDP `ABCD-DCBA` + 200-step parity + 8-GPU 4-shape ladder numbers, lock the winning mode (`0/1/2/3`) per shape if needed and post the full Rule-12 table on `#2562dc0` for host merge.

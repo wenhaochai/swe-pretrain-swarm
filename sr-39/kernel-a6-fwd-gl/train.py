@@ -983,7 +983,7 @@ def main():
         raw_budget_s = float(clock.budget_seconds())
         declared_budget = os.environ.get("NANOTB_BUDGET_DECLARED") == "1"
         if is_smoke_lane:
-            hard_wall_s = 460.0
+            hard_wall_s = 420.0
         elif declared_budget:
             hard_wall_s = raw_budget_s
         else:
