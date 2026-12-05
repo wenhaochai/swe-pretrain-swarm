@@ -363,10 +363,11 @@ def _worker(rank: int, world: int, store_path: str):
                 rs_layers_per_bucket=lpb_cfg, rs_tail_l0=tail_cfg,
             )
             o_sw.reset_from_model()
-            # Verify `_Zero1GradBufProxy` (`Area A11` `GraphedTrunkEngine` `opt.adam_flat_buf.zero_()` contract)
+            # Verify `adam_flat_buf is None` (`Area A8` `sr26_optim_elem` contract) + `zero1_adam.zero_grads()` (`Area A11` contract)
+            assert o_sw.adam_flat_buf is None
             o_sw.zero1_adam.emb_g_view.fill_(7.0)
             o_sw.zero1_adam.non2d_g_pad.fill_(3.0)
-            o_sw.adam_flat_buf.zero_()
+            o_sw.zero1_adam.zero_grads()
             assert float(o_sw.zero1_adam.emb_g_view.abs().max().item()) == 0.0
             assert float(o_sw.zero1_adam.non2d_g_pad.abs().max().item()) == 0.0
             o_sw._ag_engine.step_has_sync_barrier = (lpb_cfg == 6)
