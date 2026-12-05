@@ -34,6 +34,7 @@ FRAC = float(os.environ.get("V2_FRAC", "0.1"))
 
 import argparse
 import datetime
+import gc
 import json
 import math
 import queue
@@ -447,20 +448,6 @@ def main():
                 torch.cuda.reset_peak_memory_stats(device)
             else:
                 inkling_static_sconv.BWD_IMPL.clear()
-        if os.environ.get("NANOTB_SMOKE") == "1" and device.type == "cuda":
-            smoke_err = [None]
-            if rank == 0:
-                try:
-                    import a12_partb_smoke_bench
-                    a12_partb_smoke_bench.run_smoke_checks(device, ctok)
-                except Exception:  # noqa: BLE001
-                    import traceback
-                    smoke_err[0] = traceback.format_exc()
-                    print("A12_PARTB_SMOKE_ERR\n" + smoke_err[0], flush=True)
-            if world > 1:
-                dist.broadcast_object_list(smoke_err, src=0)
-            if smoke_err[0] is not None:
-                raise RuntimeError("a12_partb_smoke_bench failed:\n" + smoke_err[0])
         if args.compile and device.type == "cuda":
             M.compile_blocks()
             OZ.compile_optim_helpers()
@@ -927,6 +914,12 @@ def main():
         if use_ddp and dist.is_initialized():
             dist.barrier()
             dist.destroy_process_group()
+        if os.environ.get("NANOTB_SMOKE") == "1" and rank == 0 and device.type == "cuda":
+            del opt, model, mtp_mod, mtp_opt, mtp_flat_buf
+            gc.collect()
+            torch.cuda.empty_cache()
+            import a12_partb_smoke_bench
+            a12_partb_smoke_bench.run_smoke_checks(device, ctok, t_proc0=t_proc0)
     finally:
         if loader is not None:
             loader.stop()

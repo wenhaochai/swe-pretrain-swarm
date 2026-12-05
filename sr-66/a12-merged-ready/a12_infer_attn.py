@@ -39,7 +39,11 @@ try:
     from triton.experimental import gluon
     from triton.experimental.gluon import language as gl
     from triton.experimental.gluon.language.nvidia.ampere import async_copy as cp
-    from triton.experimental.gluon.language.nvidia.hopper import fence_async_shared, warpgroup_mma
+    from triton.experimental.gluon.language.nvidia.hopper import (
+        fence_async_shared,
+        warpgroup_mma,
+        warpgroup_mma_wait,
+    )
     from sr72_attn_gl import acc_unpaired
     from sr72_attn_gl2 import _kv_fetch
     _HAS_GLUON = True
@@ -231,6 +235,20 @@ def _kv_lo_multi_doc(doc_start: torch.Tensor, N: int, is_sliding: bool, window: 
 # ------------------------------------------------------------------------------
 if _HAS_GLUON:
     @gluon.jit
+    def _swizzle_gqa(GQA: gl.constexpr):
+        """Co-schedules all `GQA` query heads sharing `(pid_m, kvh)` on adjacent SMs so `K, V, PB` stay hot in L2."""
+        pid0 = gl.program_id(0)
+        pid1 = gl.program_id(1)
+        num_m = gl.num_programs(0)
+        lin = pid1 * num_m + pid0
+        kv_span = num_m * GQA
+        kvh = lin // kv_span
+        rem = lin % kv_span
+        pid_m = rem // GQA
+        pid_h = kvh * GQA + (rem % GQA)
+        return pid_m, pid_h, kvh
+
+    @gluon.jit
     def _fwd_kernel_gl2_infer(
         Q, K, V, R, PB, SINK, DS, KVLO, OUT, LSE,
         sqn, sqh, skn, skh, srn, srh, ssn, N, sm_scale,
@@ -240,6 +258,7 @@ if _HAS_GLUON:
     ):
         gl.static_assert(BM == 16 * NW)
         T_FIRST: gl.constexpr = HD == 128
+        ALL_BAND: gl.constexpr = IS_SLIDING and (WINDOW <= REL)
         mma_s: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, BN, 16])
         mma_o: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, HD, 16])
         mma_t: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, LAGW, 16])
@@ -253,9 +272,7 @@ if _HAS_GLUON:
         st_l: gl.constexpr = gl.PaddedSharedLayout.with_identity_for([[LAGW, 2], [2 * LAGW, 4]], [BM, LAGW], [1, 0])
         vw_l: gl.constexpr = gl.PaddedSharedLayout.with_identity_for([[LAGW, 1], [2 * LAGW, 4]], [BM, LAGW], [1, 0])
 
-        pid_m = gl.program_id(0)
-        pid_h = gl.program_id(1)
-        kvh = pid_h // GQA
+        pid_m, pid_h, kvh = _swizzle_gqa(GQA)
         m0 = pid_m * BM
 
         k_smem = gl.allocate_shared_memory(gl.bfloat16, [2, BN, HD], gl.NVMMASharedLayout(128, 16))
@@ -317,38 +334,68 @@ if _HAS_GLUON:
             cp.wait_group(1)
             fence_async_shared()
             gl.thread_barrier()
-            band = n0 + BN > m0 - REL + 1
-            if T_FIRST:
-                if band:
-                    t = warpgroup_mma(
-                        r, pw_smem.index(buf).permute([1, 0]), gl.zeros([BM, LAGW], gl.float32, mma_t), use_acc=False
-                    )
-                    t_smem.store(t)
-                    gl.thread_barrier()
-                qk = warpgroup_mma(
-                    q, k_smem.index(buf).permute([1, 0]), gl.zeros([BM, BN], gl.float32, mma_s), use_acc=False
-                )
-                qk = qk * sm_scale
-                if band:
-                    view = t_smem._reinterpret(gl.float32, [BM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
-                    qk = qk + gl.convert_layout(view.load(acc_unpaired(BM, BN, NW)), mma_s, assert_trivial=True)
-            else:
-                qk = warpgroup_mma(
-                    q, k_smem.index(buf).permute([1, 0]), gl.zeros([BM, BN], gl.float32, mma_s), use_acc=False
-                )
-                qk = qk * sm_scale
-                if band:
-                    t = warpgroup_mma(
-                        r, pw_smem.index(buf).permute([1, 0]), gl.zeros([BM, LAGW], gl.float32, mma_t), use_acc=False
-                    )
-                    t_smem.store(t)
-                    gl.thread_barrier()
-                    view = t_smem._reinterpret(gl.float32, [BM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
-                    qk = qk + gl.convert_layout(view.load(acc_unpaired(BM, BN, NW)), mma_s, assert_trivial=True)
-
             offs_n = n0 + gl.arange(0, BN, layout=col_s)
             dist = offs_m[:, None] - offs_n[None, :]
             valid = (offs_n < hi)[None, :] & (dist >= 0) & (dist <= lim_m[:, None])
+            if ALL_BAND:
+                if T_FIRST:
+                    t = warpgroup_mma(
+                        r, pw_smem.index(buf).permute([1, 0]), gl.zeros([BM, LAGW], gl.float32, mma_t), use_acc=False
+                    )
+                    t_smem.store(t)
+                    gl.thread_barrier()
+                    qk_tok = warpgroup_mma(
+                        q, k_smem.index(buf).permute([1, 0]), gl.zeros([BM, BN], gl.float32, mma_s),
+                        use_acc=False, is_async=True,
+                    )
+                    view = t_smem._reinterpret(gl.float32, [BM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
+                    bias = gl.convert_layout(view.load(acc_unpaired(BM, BN, NW)), mma_s, assert_trivial=True)
+                    qk = warpgroup_mma_wait(num_outstanding=0, deps=(qk_tok,)) * sm_scale + bias
+                else:
+                    qk_tok = warpgroup_mma(
+                        q, k_smem.index(buf).permute([1, 0]), gl.zeros([BM, BN], gl.float32, mma_s),
+                        use_acc=False, is_async=True,
+                    )
+                    qk = warpgroup_mma_wait(num_outstanding=0, deps=(qk_tok,)) * sm_scale
+                    t = warpgroup_mma(
+                        r, pw_smem.index(buf).permute([1, 0]), gl.zeros([BM, LAGW], gl.float32, mma_t), use_acc=False
+                    )
+                    t_smem.store(t)
+                    gl.thread_barrier()
+                    view = t_smem._reinterpret(gl.float32, [BM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
+                    qk = qk + gl.convert_layout(view.load(acc_unpaired(BM, BN, NW)), mma_s, assert_trivial=True)
+            else:
+                band = n0 + BN > m0 - REL + 1
+                if T_FIRST:
+                    if band:
+                        t = warpgroup_mma(
+                            r, pw_smem.index(buf).permute([1, 0]), gl.zeros([BM, LAGW], gl.float32, mma_t), use_acc=False
+                        )
+                        t_smem.store(t)
+                        gl.thread_barrier()
+                    qk_tok = warpgroup_mma(
+                        q, k_smem.index(buf).permute([1, 0]), gl.zeros([BM, BN], gl.float32, mma_s),
+                        use_acc=False, is_async=True,
+                    )
+                    qk = warpgroup_mma_wait(num_outstanding=0, deps=(qk_tok,)) * sm_scale
+                    if band:
+                        view = t_smem._reinterpret(gl.float32, [BM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
+                        qk = qk + gl.convert_layout(view.load(acc_unpaired(BM, BN, NW)), mma_s, assert_trivial=True)
+                else:
+                    qk_tok = warpgroup_mma(
+                        q, k_smem.index(buf).permute([1, 0]), gl.zeros([BM, BN], gl.float32, mma_s),
+                        use_acc=False, is_async=True,
+                    )
+                    qk = warpgroup_mma_wait(num_outstanding=0, deps=(qk_tok,)) * sm_scale
+                    if band:
+                        t = warpgroup_mma(
+                            r, pw_smem.index(buf).permute([1, 0]), gl.zeros([BM, LAGW], gl.float32, mma_t), use_acc=False
+                        )
+                        t_smem.store(t)
+                        gl.thread_barrier()
+                        view = t_smem._reinterpret(gl.float32, [BM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
+                        qk = qk + gl.convert_layout(view.load(acc_unpaired(BM, BN, NW)), mma_s, assert_trivial=True)
+
             qk = gl.where(valid, qk, -float("inf"))
             m_ij = gl.maximum(m_i, gl.max(qk, 1))
             alpha = gl.exp(m_i - m_ij)
