@@ -161,12 +161,12 @@ def _one_qsr(shape, device: torch.device) -> dict:
     wq = (torch.randn(H * HD, D, device=device, generator=g) * 0.02).to(bf)
     wsink = (torch.randn(H, D, device=device, generator=g) * 0.02).to(bf)
     wrel = (torch.randn(H * d_rel, D, device=device, generator=g) * 0.02).to(bf)
-    gq = (torch.randn(N, H * HD, device=device, generator=g) * 0.5).to(bf)
+    gq = (torch.randn(N, H, HD, device=device, generator=g) * 0.5).to(bf)
     gs = torch.randn(N, H, device=device, generator=g) * 0.5
     gr = (torch.randn(N, H, d_rel, device=device, generator=g) * 0.5).to(bf)
 
     def ref_3gemm(x, w1, w2, w3):
-        qr = tF.linear(x, w1)
+        qr = tF.linear(x, w1).view(-1, H, HD)
         sk = tF.linear(x, w2).float()
         rr = tF.linear(x, w3).view(-1, H, d_rel)
         return qr, sk, rr

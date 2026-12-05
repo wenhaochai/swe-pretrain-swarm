@@ -363,6 +363,11 @@ def main():
         device = torch.device("cpu")
     is_preflight = bool(os.environ.get("NANOTB_PREFLIGHT_STEPS"))
     a3_bench = sr69_a3_bench.run_bench(rank, world, device) if (A3_BENCH and use_cuda and not is_preflight) else []
+    if rank == 0 and a3_bench:
+        errs = [x for x in a3_bench if "error" in x]
+        print(f"A3BENCH_DONE count={len(a3_bench)} errors={len(errs)}", flush=True)
+        for ex in errs:
+            print("A3BENCH_ERR", json.dumps(ex), flush=True)
     a3_200_records: list[dict] = []
     ref_130m_base = None
     ref_130m_parta = None
@@ -956,6 +961,7 @@ def main():
                 print(line, flush=True)
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
     finally:
+        clean_exit = (sys.exc_info()[0] is None)
         if loader is not None:
             loader.stop()
         if logf is not None:
@@ -964,11 +970,11 @@ def main():
             stream.toks.clear()
             stream.cats.clear()
             stream = None
-        if use_ddp and dist.is_initialized():
+        if clean_exit and use_ddp and dist.is_initialized():
             dist.barrier()
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
-        if use_ddp and dist.is_initialized():
+        if clean_exit and use_ddp and dist.is_initialized():
             dist.barrier()
             dist.destroy_process_group()
 
