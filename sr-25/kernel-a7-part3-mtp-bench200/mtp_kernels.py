@@ -3057,7 +3057,12 @@ class FusedMTPAdamW:
             self.offs.append(off)
             self.ends.append(off + nm)
             st = self.mtp_opt.state[p]
-            st_step = torch.tensor(float(self.step_count), dtype=torch.float32, device=self.device)
+            step_dev = (
+                self.device
+                if any(bool(pg.get("fused", False) or pg.get("capturable", False)) for pg in self.mtp_opt.param_groups)
+                else torch.device("cpu")
+            )
+            st_step = torch.tensor(float(self.step_count), dtype=torch.float32, device=step_dev)
             st["step"] = st_step
             st["exp_avg"] = self.exp_avg_flat[off : off + nm].view_as(p)
             st["exp_avg_sq"] = self.exp_avg_sq_flat[off : off + nm].view_as(p)

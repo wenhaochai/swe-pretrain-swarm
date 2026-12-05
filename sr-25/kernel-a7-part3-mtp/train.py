@@ -942,10 +942,18 @@ def main():
                 print("PARITY200_SUMMARY", json.dumps(p_summary), flush=True)
                 print("PARITY200_CURVE", json.dumps(p_vals), flush=True)
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+        if loader is not None:
+            loader.stop()
+            loader = None
+        if stream is not None:
+            stream.toks.clear()
+            stream.cats.clear()
+            stream = None
         if use_ddp and dist.is_initialized():
             dist.barrier()
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
+            tmp_store_dir = None
         if use_ddp and dist.is_initialized():
             dist.barrier()
             dist.destroy_process_group()

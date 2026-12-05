@@ -1,3 +1,4 @@
 {
-  "seconds": 5400
+  "seconds": 5400,
+  "test_time_adaptation": false
 }

@@ -39,11 +39,26 @@ os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 tempfile.tempdir = _shared_tmp
 atexit.register(shutil.rmtree, _jit_root, True)
 
+def _detect_smoke_mode() -> bool:
+    if os.environ.get("NANOTB_SMOKE") == "1":
+        return True
+    bpath = os.path.join(os.path.dirname(os.path.abspath(__file__)), "budget.json")
+    if os.path.isfile(bpath):
+        try:
+            import json as _j
+            with open(bpath, "r", encoding="utf-8") as _bf:
+                return bool(_j.load(_bf).get("smoke", False))
+        except Exception:
+            return False
+    return False
+
+
+_IS_SMOKE_DEFAULT = _detect_smoke_mode()
 FRAC = float(os.environ.get("V2_FRAC", "0.1"))
 A7_PARITY_STEPS = int(os.environ.get("A7_PARITY_STEPS", "0"))
 A7_ABBA_BLOCKS = int(os.environ.get("A7_ABBA_BLOCKS", "0"))
-A7_MICROBENCH = int(os.environ.get("A7_MICROBENCH", "0"))
-A7_ALL4_BENCH = int(os.environ.get("A7_ALL4_BENCH", "0"))
+A7_MICROBENCH = int(os.environ.get("A7_MICROBENCH", "1"))
+A7_ALL4_BENCH = int(os.environ.get("A7_ALL4_BENCH", "0" if _IS_SMOKE_DEFAULT else "1"))
 
 import argparse
 import datetime
@@ -1218,6 +1233,9 @@ def main():
                 print("TRAIN_DONE", json.dumps(meta_end), flush=True)
 
         # Clean DDP teardown INSIDE `try:` (NEVER put `dist.barrier()` or `destroy_process_group()` in `finally:`)
+        if loader is not None:
+            loader.stop()
+            loader = None
         if stream is not None:
             stream.toks.clear()
             stream.cats.clear()

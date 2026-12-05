@@ -17,6 +17,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 
 _score_jit_root = f"/tmp/nanotb_score_jit_{os.getuid()}_p{os.getpid()}"
 for _ek, _sub in (
@@ -24,10 +25,16 @@ for _ek, _sub in (
     ("TORCHINDUCTOR_CACHE_DIR", "inductor"),
     ("TORCH_EXTENSIONS_DIR", "torch_ext"),
     ("CUDA_CACHE_PATH", "nvrtc"),
+    ("TMPDIR", "tmp"),
+    ("TEMP", "tmp"),
+    ("TMP", "tmp"),
 ):
     if not (os.environ.get(_ek) or "").startswith("/tmp/"):
         os.makedirs(f"{_score_jit_root}/{_sub}", mode=0o755, exist_ok=True)
         os.environ[_ek] = f"{_score_jit_root}/{_sub}"
+if not (tempfile.tempdir or "").startswith("/tmp/"):
+    os.makedirs(f"{_score_jit_root}/tmp", mode=0o755, exist_ok=True)
+    tempfile.tempdir = f"{_score_jit_root}/tmp"
 if os.path.isdir(_score_jit_root):
     atexit.register(shutil.rmtree, _score_jit_root, True)
 
