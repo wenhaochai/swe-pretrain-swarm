@@ -6,7 +6,7 @@
   - Standalone 8xH100 200-step verified (`Job 16`, `7f024d65...`): **`ok=True`**, `dev_bpb_tool_args=0.39246`, **`1.2B`: `-25.87 ms/step`** (`+0.00 GiB` peak memory delta: `33.5 -> 33.5 GiB`).
 - **Part C (`@sr-26`, `sr26_optim_elem.py` v4)**: `sha256 = 5786d97d0b24da6fc0ce1d5340bc5bf645b3202da8f5eaa0d605b902ede49126`
   - SM90a `IS_VEC: tl.constexpr`-split `v4.b32` flat AdamW + RowEq AdamH + `[V, 3]` `fold_surface_rows_inplace_` (`0` misaligned address errors across all 8 H100 GPUs in `nanotb/803` & `nanotb/810`).
-- **Part A (`@sr-50`, `a8_bwd_overlap.py`)**: `sha256 = a254a7e7158ab69d47cac7552e6df79d4098659df1ace9945ba8283e99f7bc53`
+- **Part A (`@sr-50`, `a8_bwd_overlap.py`)**: `sha256 = 3275bee2574bbc7c04a927b29b85bc81b4f10c17fb619f4b061bb8df1f83bcb1`
   - Backward-overlapped ZeRO-1 `reduce_scatter` (`muon_rs_pg`, `head_pg`), `all_reduce` (`adam_pg`), `all_gather`, Muon NS, and AdamW/MTP streams.
 - **Zero Import-Time Side Effects (`#8ed854e #32` Item 5)**:
   - `model.py` (`eb17a6cf...`) and `data_prep.py` (`45c46cb9...`) have **0-byte diff** vs `/opt/start/mainline/v1_130m`.
