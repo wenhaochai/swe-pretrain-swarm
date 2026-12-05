@@ -535,9 +535,7 @@ class ShardedInklingMuonH:
         if self.use_rs_overlap:
             self.g_tot_buf.clear()
             if rs_cfg_changed and self._rs_mgr is not None:
-                for h in list(getattr(self._rs_mgr, "_hook_handles", ())):
-                    h.remove()
-                self._rs_mgr._hook_handles.clear()
+                self._rs_mgr.close()
                 self._rs_mgr = None
             if self._rs_mgr is None and len(self.muon_params) > 0:
                 self._rs_mgr = sr54_comm_rs.ReverseLayerBucketedRS(
@@ -545,9 +543,7 @@ class ShardedInklingMuonH:
                 )
         else:
             if self._rs_mgr is not None:
-                for h in list(getattr(self._rs_mgr, "_hook_handles", ())):
-                    h.remove()
-                self._rs_mgr._hook_handles.clear()
+                self._rs_mgr.close()
                 self._rs_mgr = None
 
         if zero1_adam:
@@ -575,7 +571,7 @@ class ShardedInklingMuonH:
             self.pg_adam = None
             self.pg_ctrl = None
 
-        self.reset_from_model()
+        self.clear_avgs()
         self.zero_grads()
         gc.collect()
         if self.dev.type == "cuda":

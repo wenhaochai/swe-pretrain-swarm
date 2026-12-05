@@ -162,6 +162,7 @@ class _UnitInklingLikeModel(nn.Module):
         super().__init__()
         self.vocab_size = vocab
         self.hidden_dim = d
+        self.c = {"layers": n_layers, "hidden": d, "inter": inter}
         self.embed = nn.Embedding(vocab, d, dtype=torch.float32)
         self.embed.weight.data.normal_(0.0, 0.02)
         self.embed_norm = nn.Parameter(torch.ones(d, dtype=torch.float32))
@@ -355,6 +356,7 @@ def _worker(rank: int, world: int, store_path: str):
                 rs_overlap=True, ag_overlap=True, zero1_adam=True,
                 rs_layers_per_bucket=lpb_cfg, rs_tail_l0=tail_cfg,
             )
+            o_sw.reset_from_model()
             o_sw._ag_engine.step_has_sync_barrier = (lpb_cfg == 6)
             for s in (1, 2, 3):
                 ls, _ = _step_model(m_sw, o_sw, rank, world, s, n_micro=1, pure_fp32=False)
@@ -399,7 +401,16 @@ def test_sm90_ptx_vectorization():
         "from triton.compiler import ASTSource\n"
         "import sr36_zero1_adam as Z1\n"
         "import sr27_comm_ag as AG\n"
+        "import sr54_comm_rs as RS\n"
         "tgt = GPUTarget('cuda', 90, 64)\n"
+        "pk_fn = RS._bucket_pack_grads_2d_kernel\n"
+        "pk_ty = ['*fp32', '*i64', '*i32', '*i32', '*i32', '*i32', '*i32', '*i64', 'i32']\n"
+        "cc_pk = triton.compile(ASTSource(\n"
+        "    fn=pk_fn,\n"
+        "    signature=dict(zip(pk_fn.arg_names[:len(pk_ty)], pk_ty)),\n"
+        "    constexprs={'N_MATS': 32, 'LOG2_STEPS': 6, 'BLOCK': 64, 'TILES_PER_CTA': 4},\n"
+        "), target=tgt, options={'num_warps': 4})\n"
+        "assert 'st.global.v4.b32' in cc_pk.asm['ptx'] and 'ldmatrix' in cc_pk.asm['ptx'] and '.local' not in cc_pk.asm['ptx'], 'Part A v3 pack check failed'\n"
         "sq_fn = Z1._sr36_partial_sq_2group_kernel\n"
         "sq_ty = ['*fp32', '*fp32', '*fp64', 'i32', 'i32']\n"
         "cc_sq = triton.compile(ASTSource(\n"

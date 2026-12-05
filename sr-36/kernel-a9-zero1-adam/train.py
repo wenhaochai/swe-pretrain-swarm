@@ -209,6 +209,18 @@ class InklingLoader:
 
     def stop(self):
         self._stop.set()
+        while True:
+            try:
+                self.q.get_nowait()
+            except queue.Empty:
+                break
+        if self._thr.is_alive():
+            self._thr.join(timeout=1.0)
+        while True:
+            try:
+                self.q.get_nowait()
+            except queue.Empty:
+                break
 
 
 class _MTPHorizonHead(torch.nn.Module):
@@ -781,35 +793,34 @@ def main():
         c2_losses_r0_200: list[float] = []
         c2_step_max_ms: list[float] = []
         if args.compile and device.type == "cuda":
-            init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-            init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
+            def _restore_exact_init():
+                nonlocal mtp_opt
+                torch.cuda.synchronize(device)
+                model.init_weights(args.seed)
+                LEX.zero_non_owner_(model.embed.weight.data, surf_rows_all)
+                LEX.zero_non_owner_(model.lm_head.weight.data, surf_rows_all)
+                mtp_mod.init_weights(args.seed)
+                mtp_opt = _make_mtp_opt()
+                mtp_flat_buf.zero_()
+
             warm_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
             b_ids, b_cats = warm_loader.next(device)
             warm_loader.stop()
             run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
-            torch.cuda.synchronize()
-            model.load_state_dict(init_sd)
-            mtp_mod.load_state_dict(init_mtp_sd)
-            mtp_opt = _make_mtp_opt()
-            mtp_flat_buf.zero_()
+            _restore_exact_init()
 
             if run_full_a9_bench:
                 def _run_preclock_200_arm(*, rs_on: bool, ag_on: bool, z1_on: bool):
-                    nonlocal mtp_opt
-                    torch.cuda.synchronize(device)
-                    model.load_state_dict(init_sd)
-                    mtp_mod.load_state_dict(init_mtp_sd)
-                    mtp_opt = _make_mtp_opt()
-                    mtp_flat_buf.zero_()
+                    _restore_exact_init()
                     opt.set_a9_mode(rs_overlap=rs_on, ag_overlap=ag_on, zero1_adam=z1_on, part_c_v2=True)
+                    opt.reset_from_model()
+                    opt.zero_grads()
                     run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
-                    torch.cuda.synchronize(device)
 
-                    model.load_state_dict(init_sd)
-                    mtp_mod.load_state_dict(init_mtp_sd)
-                    mtp_opt = _make_mtp_opt()
-                    mtp_flat_buf.zero_()
+                    _restore_exact_init()
                     opt.set_a9_mode(rs_overlap=rs_on, ag_overlap=ag_on, zero1_adam=z1_on, part_c_v2=True)
+                    opt.reset_from_model()
+                    opt.zero_grads()
 
                     torch.manual_seed(133700 + args.seed * 100 + rank)
                     np.random.seed(133700 + args.seed * 100 + rank)
@@ -854,20 +865,19 @@ def main():
                 ref_losses_glob_200, ref_losses_r0_200, ref_step_max_ms = _run_preclock_200_arm(
                     rs_on=False, ag_on=False, z1_on=False
                 )
-                # 2. 200-step `seed=0` Standalone Part C v2 (`PART_C_V2`)
+                # 2. 200-step `seed=0` Standalone Part C v2.1 (`PART_C_V2`)
                 c2_losses_glob_200, c2_losses_r0_200, c2_step_max_ms = _run_preclock_200_arm(
                     rs_on=False, ag_on=False, z1_on=True
                 )
-                # 3. Restore `init_sd` and set Unified A9 (`Part A v2 + Part B v4 + Part C v2`) for clocked training
-                model.load_state_dict(init_sd)
-                mtp_mod.load_state_dict(init_mtp_sd)
-                mtp_opt = _make_mtp_opt()
-                mtp_flat_buf.zero_()
+                # 3. Restore exact init and set Unified A9 (`Part A v3 + Part B v6 + Part C v2.1`) for clocked training
+                _restore_exact_init()
                 opt.set_a9_mode(rs_overlap=True, ag_overlap=True, zero1_adam=True, part_c_v2=True)
+                opt.reset_from_model()
+                opt.zero_grads()
             else:
                 opt.reset_from_model()
                 opt.zero_grads()
-            del init_sd, init_mtp_sd, b_ids, b_cats
+            del b_ids, b_cats
             gc.collect()
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats(device)

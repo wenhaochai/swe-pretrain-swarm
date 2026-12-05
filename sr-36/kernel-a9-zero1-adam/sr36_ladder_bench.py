@@ -804,8 +804,6 @@ def _bench_single_shape(
     loader.stop()
     del loader
 
-    init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-    init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
     model.train()
 
     def _reset_arm(
@@ -819,8 +817,10 @@ def _bench_single_shape(
     ):
         nonlocal mtp_opt
         torch.cuda.synchronize(device)
-        model.load_state_dict(init_sd)
-        mtp_mod.load_state_dict(init_mtp_sd)
+        model.init_weights(ns.seed)
+        LEX.zero_non_owner_(model.embed.weight.data, surf_rows_all)
+        LEX.zero_non_owner_(model.lm_head.weight.data, surf_rows_all)
+        mtp_mod.init_weights(ns.seed)
         mtp_opt = _make_mtp_opt()
         mtp_flat_buf.zero_()
         opt.set_a9_mode(
@@ -831,6 +831,8 @@ def _bench_single_shape(
             rs_tail_l0=rs_tail_l0,
             part_c_v2=part_c_v2,
         )
+        opt.reset_from_model()
+        opt.zero_grads()
         torch.manual_seed(133700 + ns.seed * 100 + rank)
         np.random.seed(133700 + ns.seed * 100 + rank)
         torch.cuda.manual_seed(133700 + ns.seed * 100 + rank)
@@ -1018,7 +1020,7 @@ def _bench_single_shape(
     run_step_shape = None
     _make_mtp_opt = None
     del model, opt, mtp_mod, mtp_opt, mtp_ws, ce_ws, gW_acc, mtp_flat_buf, mtp_flat_views
-    del init_sd, init_mtp_sd, cached_batches
+    del cached_batches
     gc.collect()
     torch.cuda.empty_cache()
 
