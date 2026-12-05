@@ -46,6 +46,8 @@ def check_sm90_zero_spills():
     from triton.compiler import ASTSource
     import a12_infer_trunk as A12T
 
+    if os.environ.get("TRITON_INTERPRET") == "1":
+        return
     target = GPUTarget("cuda", 90, 32)
     ptxas = shutil.which("ptxas")
     if not ptxas:

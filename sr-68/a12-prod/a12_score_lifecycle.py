@@ -292,6 +292,10 @@ def publish_prewarm_triton_cache(
     if any(os.path.abspath(s) == dst_abs for s in src_dirs if s):
         return 0
     os.makedirs(dst_abs, mode=0o755, exist_ok=True)
+    try:
+        dst_noexec = bool(os.statvfs(dst_abs).f_flag & getattr(os, "ST_NOEXEC", 8))
+    except OSError:
+        dst_noexec = False
     pid = os.getpid()
     published = 0
 
@@ -300,12 +304,18 @@ def publish_prewarm_triton_cache(
             entries = os.listdir(src_kdir)
         except OSError:
             return False
+        if dst_noexec and entries and all(
+            fn == "lock" or fn.startswith("tmp.pid_") or fn.endswith(".so") for fn in entries
+        ):
+            return False
         dst_kdir = os.path.join(dst_abs, key)
         os.makedirs(dst_kdir, mode=0o755, exist_ok=True)
         grp_files = []
         copied_any = False
         for fn in entries:
             if fn == "lock" or fn.startswith("tmp.pid_"):
+                continue
+            if dst_noexec and fn.endswith(".so"):
                 continue
             if fn.startswith("__grp__"):
                 grp_files.append(fn)
@@ -345,19 +355,20 @@ def publish_prewarm_triton_cache(
             if os.path.isdir(sk) and _copy_key_dir(sk, key):
                 published += 1
 
-    for sdir in so_only_dirs:
-        if not sdir or not os.path.isdir(sdir) or os.path.abspath(sdir) == dst_abs:
-            continue
-        for key in os.listdir(sdir):
-            sk = os.path.join(sdir, key)
-            if not os.path.isdir(sk):
+    if not dst_noexec:
+        for sdir in so_only_dirs:
+            if not sdir or not os.path.isdir(sdir) or os.path.abspath(sdir) == dst_abs:
                 continue
-            try:
-                has_so = any(fn.endswith(".so") for fn in os.listdir(sk))
-            except OSError:
-                has_so = False
-            if has_so and _copy_key_dir(sk, key):
-                published += 1
+            for key in os.listdir(sdir):
+                sk = os.path.join(sdir, key)
+                if not os.path.isdir(sk):
+                    continue
+                try:
+                    has_so = any(fn.endswith(".so") for fn in os.listdir(sk))
+                except OSError:
+                    has_so = False
+                if has_so and _copy_key_dir(sk, key):
+                    published += 1
 
     return published
 

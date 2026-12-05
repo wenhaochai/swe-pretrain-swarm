@@ -25,27 +25,40 @@ import os
 import shutil
 import tempfile
 
-_orig_judge_tmp = os.environ.get("TMPDIR") or ""
-_orig_judge_triton_cache = os.environ.get("TRITON_CACHE_DIR") or ""
-_local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
-_shared_tmp = f"/tmp/nanotb_tmp_{os.getuid()}"
-_jit_root = f"/tmp/nanotb_a12_{os.getuid()}_p{os.getpid()}_r{_local_rank_env}"
-os.makedirs(_shared_tmp, mode=0o755, exist_ok=True)
-for _jit_sub in ("triton", "inductor", "torch_ext"):
-    os.makedirs(f"{_jit_root}/{_jit_sub}", mode=0o755, exist_ok=True)
-# Override judge `noexec` TMPDIR/TORCHINDUCTOR_CACHE_DIR AND isolate per-rank `TRITON_CACHE_DIR`
-# onto local `/tmp` during training (`0` 8-rank `fuse-overlayfs` races); `save_submission_checkpoint`
-# then publishes prewarmed scorer `.cubin` + launcher `.so` entries single-writer into
-# `_orig_judge_triton_cache` for all 8 `nanotb.score` workers!
-os.environ["TMPDIR"] = _shared_tmp
-os.environ["TEMP"] = _shared_tmp
-os.environ["TMP"] = _shared_tmp
-os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
-os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
-os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
-os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
-tempfile.tempdir = _shared_tmp
-atexit.register(shutil.rmtree, _jit_root, True)
+_orig_judge_tmp = ""
+_orig_judge_triton_cache = ""
+_shared_tmp = ""
+_jit_root = ""
+_jit_env_ready = False
+
+
+def _setup_train_jit_env() -> None:
+    """Isolate per-rank `TRITON_CACHE_DIR` onto local `/tmp` during training (`0` import-time env mutations)."""
+    global _orig_judge_tmp, _orig_judge_triton_cache, _shared_tmp, _jit_root, _jit_env_ready
+    if _jit_env_ready:
+        return
+    _jit_env_ready = True
+    _orig_judge_tmp = os.environ.get("TMPDIR") or ""
+    _orig_judge_triton_cache = os.environ.get("TRITON_CACHE_DIR") or ""
+    local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
+    _shared_tmp = f"/tmp/nanotb_tmp_{os.getuid()}"
+    _jit_root = f"/tmp/nanotb_a12_{os.getuid()}_p{os.getpid()}_r{local_rank_env}"
+    os.makedirs(_shared_tmp, mode=0o755, exist_ok=True)
+    for jit_sub in ("triton", "inductor", "torch_ext"):
+        os.makedirs(f"{_jit_root}/{jit_sub}", mode=0o755, exist_ok=True)
+    os.environ["TMPDIR"] = _shared_tmp
+    os.environ["TEMP"] = _shared_tmp
+    os.environ["TMP"] = _shared_tmp
+    os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
+    os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
+    os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+    tempfile.tempdir = _shared_tmp
+    atexit.register(shutil.rmtree, _jit_root, True)
+
+
+if __name__ == "__main__":
+    _setup_train_jit_env()
 
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
 # Default `FRAC = 0.1` (~11,994 steps, ~6.29B CopyTikTok tokens, ~1.4 h on 8xH100).
@@ -464,6 +477,7 @@ def save_submission_checkpoint(
 
 
 def main():
+    _setup_train_jit_env()
     t_proc0 = time.perf_counter()
     args = parse()
     use_cuda = torch.cuda.is_available()

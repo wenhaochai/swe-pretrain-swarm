@@ -132,7 +132,7 @@ def _get_single_far_seqused_desc(device: torch.device, n_tokens: int, rel_ext: i
             fmap.update(keep)
         with torch.inference_mode(False), torch.no_grad():
             cu_q = torch.tensor([min(R, N), N], dtype=torch.int32, device=device)
-            cu_k = torch.tensor([0, N], dtype=torch.int32, device=device)
+            cu_k = get_single_doc_cu(N, device, tag_single=False)
             used = torch.tensor([max(N - R, 0)], dtype=torch.int32, device=device)
         ent = (cu_q, cu_k, used, mx)
         fmap[key] = ent
@@ -947,7 +947,7 @@ def _far_desc_cu_kernel(
     tl.store(USED + offs, u, mask=m1)
 
 
-def _get_far_seqused_desc(doc_start: torch.Tensor, cu_seqlens: torch.Tensor, N: int, rel_ext: int):
+def _get_far_seqused_desc(doc_start: torch.Tensor, cu_seqlens: torch.Tensor | None, N: int, rel_ext: int):
     _ensure_multi_cache_owner(doc_start)
     key = ("far_seq", int(N), int(rel_ext))
     cached = _MULTI_KVLO_CACHE.get(key)
@@ -955,8 +955,13 @@ def _get_far_seqused_desc(doc_start: torch.Tensor, cu_seqlens: torch.Tensor, N: 
         return cached  # type: ignore[return-value]
     dev = doc_start.device
     with torch.inference_mode(False), torch.no_grad():
-        src = cu_seqlens.clone() if cu_seqlens.is_inference() else cu_seqlens
-        cu = src if (src.device == dev and src.dtype == torch.int32) else src.to(device=dev, dtype=torch.int32)
+        if cu_seqlens is None:
+            ds_src = doc_start.clone() if doc_start.is_inference() else doc_start
+            pos = torch.unique_consecutive(ds_src).to(device=dev, dtype=torch.int32)
+            cu = torch.cat([pos, torch.tensor([int(N)], dtype=torch.int32, device=dev)])
+        else:
+            src = cu_seqlens.clone() if cu_seqlens.is_inference() else cu_seqlens
+            cu = src if (src.device == dev and src.dtype == torch.int32) else src.to(device=dev, dtype=torch.int32)
         M = int(cu.numel())
         cu_q = torch.empty((M,), dtype=torch.int32, device=dev)
         cu_k = torch.empty((M,), dtype=torch.int32, device=dev)
@@ -984,7 +989,7 @@ def _lse_merge_inplace_kernel(
     q_rows = offs_t + rel_ext
 
     lb = tl.load(LSE_B + q_rows.to(tl.int64) * slbn + pid_h, mask=mask_t, other=-float("inf"))
-    lf = tl.load(LSE_F + pid_h * slfh + offs_t.to(tl.int64) * slft, mask=mask_t, other=-float("inf"))
+    lf = tl.load(LSE_F + pid_h.to(tl.int64) * slfh + offs_t.to(tl.int64) * slft, mask=mask_t, other=-float("inf"))
     mx = tl.maximum(lb, lf)
     neg_inf = tl.full([], -float("inf"), tl.float32)
     is_ni = mx == neg_inf
@@ -1054,7 +1059,7 @@ def _lse_merge_indexed_kernel(
     q_rows = tl.load(IDX_Q + offs_t, mask=mask_t, other=0)
 
     lb = tl.load(LSE_B + q_rows.to(tl.int64) * slbn + pid_h, mask=mask_t, other=-float("inf"))
-    lf = tl.load(LSE_F + pid_h * slfh + offs_t.to(tl.int64) * slft, mask=mask_t, other=-float("inf"))
+    lf = tl.load(LSE_F + pid_h.to(tl.int64) * slfh + offs_t.to(tl.int64) * slft, mask=mask_t, other=-float("inf"))
     mx = tl.maximum(lb, lf)
     neg_inf = tl.full([], -float("inf"), tl.float32)
     is_ni = mx == neg_inf
@@ -1120,11 +1125,17 @@ def lse_merge_indexed(
     return out_b
 
 
-def _get_fa3_iface(attn_cls):
+def _get_fa3_iface(attn_cls, q: torch.Tensor):
+    if getattr(attn_cls, "FAR_BACKEND", "auto") == "torch":
+        return None
     mod_name = getattr(attn_cls, "__module__", "")
     import sys
     iaf = sys.modules.get(mod_name)
-    if iaf is not None and hasattr(iaf, "_fa3_iface"):
+    if iaf is None:
+        return None
+    if hasattr(iaf, "_far_backend"):
+        return iaf._far_backend(q)
+    if hasattr(iaf, "_fa3_iface"):
         return iaf._fa3_iface()
     return None
 
@@ -1190,15 +1201,14 @@ def inkling_attn_infer_fwd(
         need_far = True
         mx = max(int(N) - int(rel_ext), 1)
         if ENABLE_A12_FA3_FAST:
-            fa_iface = _get_fa3_iface(A)
+            fa_iface = _get_fa3_iface(A, q)
             if fa_iface is not None and hasattr(fa_iface, "_flash_attn_forward"):
                 if single_doc:
                     far_seqused = _get_single_far_seqused_desc(q.device, N, int(rel_ext))
                 else:
                     cu_tag = getattr(doc_start, "_a12_cu", None)
-                    if cu_tag is not None:
-                        cu_q, cu_k, used = _get_far_seqused_desc(doc_start, cu_tag, N, int(rel_ext))
-                        far_seqused = (cu_q, cu_k, used, mx)
+                    cu_q, cu_k, used = _get_far_seqused_desc(doc_start, cu_tag, N, int(rel_ext))
+                    far_seqused = (cu_q, cu_k, used, mx)
         if far_seqused is None and not single_doc:
             far_multi = far_index_fn(doc_start, doc_end, rel_ext)
     else:
