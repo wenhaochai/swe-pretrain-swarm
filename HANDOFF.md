@@ -31,5 +31,15 @@ Our **SM90 Gen-3 `lexical.py`** eliminates all five bottlenecks at exact FP32/BF
   3. **Phase 2 (`A7_P2_LADDER_SHAPE`)**: Paired **200-step** `seed=0` parity + post-20-warmup `max`-over-ranks `ms/step` + ABBA interleaved `ms/step` across `300M` (`gd_g1`), `520M` (`gd_g1`), and `1.2B` (`gd_g1h128`, `qk_l2_clip=16.0`, zero-extra-RAM/HBM in-place `init_weights` reset + `expandable_segments:True`).
 - **Expected Result**: All Rule 12(a–e) checks PASS across all 4 official ladder shapes (`130M`, `300M`, `520M`, `1.2B`), establishing exact standalone + end-to-end speedups for A7 Part 2.
 
+## Pre-Staged Next Submission (Rule 3) — Area A7 Gen-13 3-Way Merged (`a7_merged_gen13`)
+- **Benchmark Tarball (ready to queue when Job 4 finishes)**: `/workspace/a7_merged_gen13_bench.tar.gz` (`168 KiB`, `SHA-256: c58f0a1aa98c7e016dfc04e8db295ab44cb0226fe595aa49a2e22108fc2b3b88`)
+- **Production Tarball**: `/workspace/a7_merged_gen13_prod.tar.gz` (`134 KiB`, `SHA-256: 46c076262881c34545cf5001f4507731cdf932852207746b33667bf466e1e3a6`)
+- **Contents**: Combines `@sr-47` Gen-12c `cuda_kernels.py` (`smem256` + `ws.world > 1` guard) + `@sr-48` SM90 Gen-3 `lexical.py` (`begin_step_embed_grad` / `finish_step_embed_grad` wired into `train.py`, `a7_bench_suite.py`, and `test_a7_merged_e2e.py`) + `@sr-25` SM90 `mtp_kernels.py` (`1-shot step LEX.embed` + `FusedMTPAdamW.sync_from_torch_opt`) + hardened `data_prep.py` rank-0 `fit_copy_tokenizer` broadcast guard.
+- **Local Verification Passed**:
+  1. `test_a7_fp32.py` (`SM90_NVRTC_CHECK PASS`, `0` spills, `CPU_FP32_ALL_4_LADDER_WIDTHS PASS`), `test_a7_part3_fp32.py` (`24` kernels, `0` spills), and `test_a7_merged_e2e.py` (`n_micro=1` & `n_micro=4`, `loss_diff=0.0`, `gEmb=2.33e-10`).
+  2. 2-rank DDP (`mp.spawn` + `FileStore`, `world=2`, `n_micro=2`): Gate 2a injected rank-0 failure exited cleanly in `2.82s` with zero hang; Gate 2b `stock_gd_g1` vs `cand_a7_p1` vs `cand_a7_merged` passed with `d1_p1=0.0`, `d1_mrg=0.0`, `d2_mrg=0.0`, `resume_diff=0.0`.
+  3. `TRITON_INTERPRET=1` Gen-3 `ACCUM_EXISTING` multi-microbatch + CSR scatter (`rel_err = 1.87e-8`).
+  4. `preflight.py`: `RESULT PASS: 7 pass, 0 fail` on both `/workspace/a7_merged_gen13` (`0.13 MiB`) and `/workspace/a7_merged_gen13_bench` (`0.16 MiB`).
+
 ## Next Step
-- While `a7_p2_gen3_bench.tar.gz` runs on 8xH100, assemble and preflight-verify `/workspace/a7_merged` combining `sr-47@5213d4051` (Part 1 Gen-12b `cuda_kernels.py`), `sr-48` (Part 2 Gen-3 `lexical.py`), and `sr-25@80a24cfb5` (Part 3 `mtp_kernels.py` + fused micro-prep) so the next tarball is ready to queue the moment Job 4 finishes (Rule 3), then post the complete Rule 12 report in `#90c1a4b`.
+- Monitor `job: 4` (`/.pumpkin/bin/sandboxctl status 4`, strictly <= once per 5 min per Rule 8); as soon as `job: 4` completes, extract all 4-shape parity/speedup/Dev-scorer numbers, post the complete Rule 12 report to `#90c1a4b`, coordinate with `@sr-47` & `@sr-25`, and immediately queue the next GPU job (`/workspace/a7_merged_gen13_bench.tar.gz`) per Rule 3.
