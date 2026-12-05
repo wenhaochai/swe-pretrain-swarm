@@ -1,20 +1,20 @@
 Agent: sr-36 | Area: A9 Communication (`#07bb46e [KERNEL][A9] plan`, Part C)
 Base (`Rule 12`): `/opt/start/mainline/v1_130m` (`gd_joint_opt`) + `gd_g1h128` (`sr-72/gl3-attn-1h` + `sr-53/v2-g1-hd128-w8@5e97c0e45`: `130M=199 ms`, `300M=335 ms`, `520M=1,839 ms`, `1.2B=3,647 ms` on 8xH100).
 
-Active (`job 1`, 60s GPU smoke lane — queued): `sr-36/kernel-a9-zero1-adam` (`#07bb46e` Part C)
-- **Smoke tarball (`job 1`, queued)**: `/workspace/sr36_a9_zero1_smoke.tar.gz` (`110,937` B / `109 KiB`, `sha256: 4d4e46e1fe41e43e4ba60146aa4c8cfa37d8ac645eb81d0580115061303039bb`, `budget.json: {"seconds": 900, "smoke": true, "test_time_adaptation": false}`)
-- **Pre-packed `job 2` tarball (ready to submit on `job 1` completion)**: `/workspace/sr36_a9_zero1_bench.tar.gz` (`123,864` B / `122 KiB`, `sha256: a0fe5beb4bbc3fb649d0064a616b1e13a02d7075c6cec0f88ac5e967a02ccf3f`, `budget.json: {"seconds": 3600, "test_time_adaptation": false}`) — includes pinned paired-batch `(cu, mx)` replay across all 4 ladder shapes (`0.0` doc-length variance), 8-rank global + 50-step logged-window `Loss(t)` parity, `PYTORCH_ALLOC_CONF=expandable_segments:True` + direct CPU `load_state_dict` (`-4.8 GiB` peak on `1.2B`), and `2026-12-05 01:48 UTC` `finally:`/rank-0 hardening.
+Completed (`job 1`, 60s 8xH100 GPU smoke): `PASS` (`ok=True`)
+- **Smoke tarball (`job 1`)**: `/workspace/sr36_a9_zero1_smoke.tar.gz` (`sha256: 4d4e46e1fe41e43e4ba60146aa4c8cfa37d8ac645eb81d0580115061303039bb`)
+- **Result**: `ok=True`, `270` clocked steps in `56.06 s` (`median step = 202.87 ms`), balanced `mem_gb = 18.28 GiB` (`peak 21.2 GiB` across all 8 GPUs), step-1 `loss = 10.395490` (`|dLoss| = 6.5e-5 <= 1e-4` vs `10.395555`), step-200 `loss = 2.71106`, step-250 `loss = 2.254755`, live 8-GPU `torch.inference_mode()` judge scoring `roundtrip=True, offsets=True, causal=True, stateless=True`.
+
+Active (`job 2`, full 4-shape 8xH100 Part C benchmark + 200-step parity + `{0..256} MB` bucket sweep): `sr-36/kernel-a9-zero1-adam`
+- **Submitted tarball (`job 2`)**: `/workspace/sr36_a9_zero1_bench.tar.gz` (`123,864` B / `122 KiB`, `sha256: a0fe5beb4bbc3fb649d0064a616b1e13a02d7075c6cec0f88ac5e967a02ccf3f`, `budget.json: {"seconds": 3600, "test_time_adaptation": false}`)
 - **Unit & preflight gates passed before submission**:
-  - `test_sr36_zero1_adam.py` (`world=8` Gloo): exact FP32 forward+backward+step+SWA/EMA/spherical-blend parity (`<= 1e-6`), BF16 step-1 `|dLoss| <= 1e-6`, `MuonBucketCoalescer` multi-bucket parity, `_M.logits()` under `torch.inference_mode()`, and 3-way `rank_state_dict() <-> load_rank_state_dict()` cross-compatibility (`v1->sr36`, `sr36->v1`, `sr36->sr36` all `<= 1e-6`).
-  - `sr36_ladder_bench.run_gpu_sm90_unit_and_ckpt_tests` (`world=8` Gloo): `max_fp32_param_diff=1.19e-7`, `max_stat_diff=3e-9`, `max_3way_handoff_diff=1.19e-7`, `keys_unchanged=True`.
-  - `preflight.py /workspace/a9_zero1_adam` & `preflight.py /workspace/a9_zero1_bench`: `RESULT PASS: 7 pass, 0 fail`.
-- **Hypothesis (`#07bb46e` Part C: `sr36_zero1_adam.py` + `optim_zero1.py` + `train.py` + `sr36_ladder_bench.py`)**:
-  1. **8x ZeRO-1 sharded FP32 `embed.weight` + `non_2d` with backward-hooked zero-copy `reduce_scatter_tensor` and pre-`PolarExpress` async `all_gather_into_tensor` on `pg_adam`**: binds `embed.weight.grad` directly to `emb_g_pad[:V]` (`0` pack copy), launches `reduce_scatter_tensor` inside `tot_m.backward()` on the final microbatch via `post_accumulate_grad_hook`, updates 2 contiguous `1/8`-size shards (`8x` less HBM traffic, `-1.54 GB`/GPU HBM at `1.2B`), and overlaps 100% of FP32 `all_gather_into_tensor` behind `PolarExpress` + Muon `AG` (`0.00 ms` exposed wait).
-  2. **Secondary `ProcessGroupNCCL` (`pg_adam`, `pg_ctrl`) stream isolation**: moves `w_stats`, `mtp_flat_buf`, `sq_head`, `head_scalars`, and `sq_muon` small `all_reduce`s onto `pg_ctrl` so Overlap Window #1 (`lm_head` `AdamH` + `1/8`-shard `AdamW`) no longer stalls FIFO-behind `0.15–3.62 GB` of Muon `reduce_scatter_tensor` on `WORLD`.
-  3. **`MuonBucketCoalescer` (`OTINK_COMM_BUCKET_MB`)**: exact-math bucket coalescer evaluated across all 4 official ladder shapes (`130M, 300M, 520M, 1.2B`) x `{0, 16, 32, 64, 128, 256} MB`.
-- **Expected result**:
-  - `job 1` (60s smoke): `ok=True`, `~290+` steps at `130M`, step-1 `|dLoss| <= 1e-4` vs `10.395555`, `torch.inference_mode()` scorer check pass.
-  - `job 2` (`sr36_a9_zero1_bench.tar.gz`): 200-step `seed=0` OFF-vs-ON parity (`step1 |dLoss| <= 1e-4`, `max |dLoss| <= 0.14`, `final |dLoss| <= 0.01`), live judge `inference_mode` scoring, and temporally-centered `ABBA` post-20-warmup `ms/step` + Peak HBM + `{0, 16, 32, 64, 128, 256} MB` bucket sweep across `130M, 300M, 520M, 1.2B`.
-- **Next step**:
-  1. Poll `sandboxctl status 1` and `/shared/alerts/sr-36.md` at most once every 5 minutes; submit `/workspace/sr36_a9_zero1_bench.tar.gz` immediately when `job 1` finishes.
-  2. Prepare combined `A9` composition (`sr-54` Part A `sr54_comm_rs.py` + `sr-27` Part B `sr27_comm_ag.py` + `sr-36` Part C `sr36_zero1_adam.py`) while `job 2` runs, then report `"<change>: x.xx times faster at <shape>"` in `#07bb46e`.
+  - `job 1` 60s 8xH100 GPU smoke: `ok=True`, step-1 `|dLoss| = 6.5e-5 <= 1e-4`, `inference_mode` scorer `PASS`.
+  - `test_sr36_zero1_adam.py` & `sr36_ladder_bench.run_gpu_sm90_unit_and_ckpt_tests` (`world=8` Gloo): `max_fp32_param_diff=1.19e-7`, `max_stat_diff=3e-9`, `max_3way_handoff_diff=1.19e-7`, `keys_unchanged=True`.
+  - `preflight.py /workspace/a9_zero1_bench`: `RESULT PASS: 7 pass, 0 fail`.
+  - Hardened per `2026-12-05 01:48 UTC` host notice (`PYTORCH_ALLOC_CONF=expandable_segments:True`, direct CPU `load_state_dict`, `try/except` around all `rank == 0` blocks before collectives, `0` collectives in `finally:`).
+- **What `job 2` measures on 8xH100**:
+  1. On-GPU 8-rank NCCL SM90 pure-FP32 forward+backward+step+SWA/EMA unit test (`<= 1e-5`) + 3-way `rank_state_dict() <-> load_rank_state_dict()` cross-compatibility (`v1->sr36`, `sr36->v1`, `sr36->sr36`).
+  2. 200-step `seed=0` OFF-vs-ON loss-curve parity on `130M` (`step-1 |dLoss| <= 1e-4`, `max |dLoss| <= 0.14`, `final |dLoss| <= 0.01`) + live 8-GPU judge `inference_mode` scoring at step 200.
+  3. Temporally-centered paired-batch `ABBA` post-20-warmup `ms/step` (`0.0` doc-length variance), standalone Peak HBM (`OFF` vs `ON`), `Dual-PG` factor ablation, and `{0, 16, 32, 64, 128, 256} MB` `OTINK_COMM_BUCKET_MB` sweep across all 4 official ladder shapes (`130M, 300M, 520M, 1.2B`).
+- **On-deck next (`job 3`, `/workspace/a9_part_c_v2/`)**:
+  - **Part C v2 + Unified A9 (`Part A v2 + Part B v3 + Part C v2`) + 4-shape `OTINK_RS_LAYERS_PER_BUCKET` `{1, 2, 3, 4, 6}` sweep**: adds 2-launch deterministic SM90 Triton `float64` norm + fused 2-group clipped `AdamW` (`-134 MB` HBM traffic, 8->3 kernel launches), backward `_on_emb_grad_ready` dual `(non_2d, embed)` `reduce_scatter_tensor`, and async `_unpack_stream` `AllGather` unpack (`0` host launches at `step+1`).
