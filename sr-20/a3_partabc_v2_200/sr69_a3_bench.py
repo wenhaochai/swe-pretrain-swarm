@@ -1,14 +1,14 @@
-"""A3 bench (Part A @sr-69 + Part C @sr-20): full-32K attention op (band + far field) and _FULL_PRE Q/Sink/Rel fusion
-across the four ladder shapes (`130m`, `300m`, `520m`, `1_2b`) and four document layouts (`single`, `multi`, `med`, `short`).
+"""A3 Unified v2 bench (Part A @sr-69 + Part B v1/v2 @sr-46 + Part C @sr-20) across the four ladder shapes
+(`130m`, `300m`, `520m`, `1_2b`) and four document layouts (`single`, `multi`, `med`, `short`).
 
 Compares:
-  1. `packed`      : G1 baseline (`FAR_INPLACE=False`, `ENABLE_SR20_A3=False`)
-  2. `inplace`     : Part A (`FAR_INPLACE=True`, `mxs=None`, `ENABLE_SR20_A3=False`)
-  3. `inplace_mxs` : Part A + tight `max_seqlen` (`FAR_INPLACE=True`, `mxs=max_doc_len`, `ENABLE_SR20_A3=False`)
-  4. `partc`       : Part A + Part C (`FAR_INPLACE=True`, `mxs=max_doc_len`, `ENABLE_SR20_A3=True`:
-                     `m_far == 0` skip, `single_slice` zero-memset / `b1_4d` vs `varlen_b1` auto-pick,
-                     static `inference_mode(False)` scratch slab, dual-stream `_band_bwd || _far_bwd_inplace` `sm_margin` auto-pick)
-  5. `qsr_proj`    : `_FULL_PRE` 3-GEMM (`wq`, `wsink`, `wrel`) vs 16-row-aligned 1-GEMM (`full_q_sink_rel_proj`)
+  1. `packed`      : G1 baseline (`FAR_INPLACE=False`, `A3_PARTB_FUSED=False`, `ENABLE_SR20_A3=False`)
+  2. `inplace_mxs` : Part A + tight `max_seqlen` (`FAR_INPLACE=True`, `mxs=max_doc_len`)
+  3. `partab_v1`   : Part A + Part B v1 (`USE_V2=False`, `ENABLE_SR20_A3=False`)
+  4. `partab_v2`   : Part A + Part B v2 (`USE_V2=True`, `ENABLE_SR20_A3=False`)
+  5. `partabc_v1`  : Unified Part A + Part B v1 + Part C (`USE_V2=False`, `ENABLE_SR20_A3=True`)
+  6. `partabc_v2`  : Unified Part A + Part B v2 + Part C (`USE_V2=True`, `ENABLE_SR20_A3=True`)
+  7. `bwd_prep`    : Sliding/full backward prep (`3-op unfused` vs `Part B v1` vs `Part B v2 BH={4,8}`)
 """
 from __future__ import annotations
 
@@ -17,10 +17,10 @@ import statistics
 
 import torch
 import torch.distributed as dist
-import torch.nn.functional as tF
 
 import inkling_attn_fused as F
 import sr20_full_attn_bwd as _SR20
+import sr46_a3_inplace_fusions as _SR46
 
 SHAPES = [
     ("130m", 8, 2, 64, 65536, 512),
@@ -78,8 +78,7 @@ def _one(shape, layout: str, device: torch.device) -> dict:
     r = (torch.randn(N, H, 16, device=device, generator=g) * 0.3).to(bf)
     P = torch.randn(REL, 16, device=device, generator=g) * 0.1
     s = torch.randn(N, H, device=device, generator=g)
-    go = torch.randn(N, H, HD, device=device, generator=g) * 0.5
-    go = go.to(bf)
+    go = (torch.randn(N, H, HD, device=device, generator=g) * 0.5).to(bf)
     cu = _cu(N, LAYOUTS[layout], device)
     mxl = int(max(LAYOUTS[layout]))
     seg = torch.searchsorted(cu[1:], torch.arange(N, device=device, dtype=torch.int32), right=True)
@@ -87,7 +86,7 @@ def _one(shape, layout: str, device: torch.device) -> dict:
     A = F.InklingAttnFused
     res = {"kind": "attn_op", "shape": name, "layout": layout, "docs": int(cu.numel() - 1), "max_seqlen": mxl}
 
-    def run(inplace: bool, pb: bool, sr20: bool, bwd: bool, cold: bool = True, mxs=None):
+    def run(inplace: bool, pb: bool, sr20: bool, v2: bool, bwd: bool, cold: bool = True, mxs=None):
         if cold:
             F._BOUNDS_CACHE.clear()
             F._BOUNDS_OWNER = (None, None, -1, -1)
@@ -95,6 +94,7 @@ def _one(shape, layout: str, device: torch.device) -> dict:
         A.A3_PARTB_FUSED = pb
         A.A3_BWD_EMPTY = pb
         _SR20.ENABLE_SR20_A3 = sr20
+        _SR46.USE_V2 = v2
         qq, kk, vv = (t.detach().requires_grad_() for t in (q, k, v))
         o = A.apply(qq, kk, vv, r, P, s, ds, de, False, REL, REL, cu if inplace else None, mxs)
         if bwd:
@@ -102,113 +102,98 @@ def _one(shape, layout: str, device: torch.device) -> dict:
             return o.detach(), qq.grad, kk.grad, vv.grad
         return (o.detach(),)
 
-    def infer(inplace: bool, pb: bool, sr20: bool, mxs=None):
+    def infer(inplace: bool, pb: bool, sr20: bool, v2: bool, mxs=None):
         F._BOUNDS_CACHE.clear()
         F._BOUNDS_OWNER = (None, None, -1, -1)
         A.FAR_INPLACE = inplace
         A.A3_PARTB_FUSED = pb
         A.A3_BWD_EMPTY = pb
         _SR20.ENABLE_SR20_A3 = sr20
+        _SR46.USE_V2 = v2
         with torch.inference_mode():
             return F.inkling_attn_fused(q, k, v, r, P, s, ds, de, False, REL, REL, cu if inplace else None, mxs)
 
     _reset_caches()
-    ref = run(False, False, False, True)
-    new_ab = run(True, True, False, True, mxs=mxl)
-    new_ac = run(True, False, True, True, mxs=mxl)
-    new_abc = run(True, True, True, True, mxs=mxl)
-    inf_ref = infer(False, False, False)
-    inf_abc = infer(True, True, True, mxs=mxl)
+    ref = run(False, False, False, False, True)
+    new_abc_v1 = run(True, True, True, False, True, mxs=mxl)
+    new_abc_v2 = run(True, True, True, True, True, mxs=mxl)
+    inf_ref = infer(False, False, False, False)
+    inf_abc_v2 = infer(True, True, True, True, mxs=mxl)
 
-    res["maxdiff_partab"] = [float("%.3g" % (a.float() - b.float()).abs().max().item()) for a, b in zip(ref, new_ab)]
-    res["maxdiff_partac"] = [float("%.3g" % (a.float() - b.float()).abs().max().item()) for a, b in zip(ref, new_ac)]
-    res["maxdiff_partabc"] = [float("%.3g" % (a.float() - b.float()).abs().max().item()) for a, b in zip(ref, new_abc)]
-    res["nan_partabc"] = any(bool(torch.isnan(t).any()) for t in new_abc)
-    res["inf_bitwise_partabc"] = bool(torch.equal(inf_ref, inf_abc))
-    res["inf_maxdiff_partabc"] = float("%.3g" % (inf_ref.float() - inf_abc.float()).abs().max().item())
+    res["maxdiff_partabc_v1"] = [float("%.3g" % (a.float() - b.float()).abs().max().item()) for a, b in zip(ref, new_abc_v1)]
+    res["maxdiff_partabc_v2"] = [float("%.3g" % (a.float() - b.float()).abs().max().item()) for a, b in zip(ref, new_abc_v2)]
+    res["maxdiff_v2_vs_v1"] = [float("%.3g" % (a.float() - b.float()).abs().max().item()) for a, b in zip(new_abc_v1, new_abc_v2)]
+    res["v2_vs_v1_bitwise"] = all(bool(torch.equal(a, b)) for a, b in zip(new_abc_v1, new_abc_v2))
+    res["nan_partabc_v2"] = any(bool(torch.isnan(t).any()) for t in new_abc_v2)
+    res["inf_bitwise_partabc_v2"] = bool(torch.equal(inf_ref, inf_abc_v2))
+    res["inf_maxdiff_partabc_v2"] = float("%.3g" % (inf_ref.float() - inf_abc_v2.float()).abs().max().item())
 
-    for tag, ip, pb, sr20, mxs in (
-        ("packed", False, False, False, None),
-        ("inplace_mxs", True, False, False, mxl),
-        ("partab", True, True, False, mxl),
-        ("partac", True, False, True, mxl),
-        ("partabc", True, True, True, mxl),
+    for tag, ip, pb, sr20, v2, mxs in (
+        ("packed", False, False, False, False, None),
+        ("inplace_mxs", True, False, False, False, mxl),
+        ("partab_v1", True, True, False, False, mxl),
+        ("partab_v2", True, True, False, True, mxl),
+        ("partabc_v1", True, True, True, False, mxl),
+        ("partabc_v2", True, True, True, True, mxl),
     ):
         _reset_caches()
         if sr20:
-            run(ip, pb, sr20, True, cold=False, mxs=mxs)
+            run(ip, pb, sr20, v2, True, cold=False, mxs=mxs)
         res[tag] = {
-            "fwd": _ms(lambda ip=ip, pb=pb, sr20=sr20, mxs=mxs: run(ip, pb, sr20, False, cold=False, mxs=mxs)),
-            "fwdbwd_cold": _ms(lambda ip=ip, pb=pb, sr20=sr20, mxs=mxs: run(ip, pb, sr20, True, cold=True, mxs=mxs)),
-            "fwdbwd_warm": _ms(lambda ip=ip, pb=pb, sr20=sr20, mxs=mxs: run(ip, pb, sr20, True, cold=False, mxs=mxs)),
-            "infer": _ms(lambda ip=ip, pb=pb, sr20=sr20, mxs=mxs: infer(ip, pb, sr20, mxs=mxs)),
+            "fwd": _ms(lambda ip=ip, pb=pb, sr20=sr20, v2=v2, mxs=mxs: run(ip, pb, sr20, v2, False, cold=False, mxs=mxs)),
+            "fwdbwd_cold": _ms(lambda ip=ip, pb=pb, sr20=sr20, v2=v2, mxs=mxs: run(ip, pb, sr20, v2, True, cold=True, mxs=mxs)),
+            "fwdbwd_warm": _ms(lambda ip=ip, pb=pb, sr20=sr20, v2=v2, mxs=mxs: run(ip, pb, sr20, v2, True, cold=False, mxs=mxs)),
+            "infer": _ms(lambda ip=ip, pb=pb, sr20=sr20, v2=v2, mxs=mxs: infer(ip, pb, sr20, v2, mxs=mxs)),
         }
-        if tag == "partabc":
-            res["partabc_bwd_plans"] = [list(v) for v in _SR20._BWD_PLAN_CACHE.values()]
-            res["partabc_fwd_plans"] = [list(v) for v in _SR20._FWD_PLAN_CACHE.values()]
+        if tag == "partabc_v2":
+            res["partabc_v2_bwd_plans"] = [list(v) for v in _SR20._BWD_PLAN_CACHE.values()]
+            res["partabc_v2_fwd_plans"] = [list(v) for v in _SR20._FWD_PLAN_CACHE.values()]
 
     A.FAR_PACK_GQA = None
     A.FAR_INPLACE = True
     A.A3_PARTB_FUSED = True
     A.A3_BWD_EMPTY = True
     _SR20.ENABLE_SR20_A3 = True
+    _SR46.USE_V2 = True
     _reset_caches()
     return res
 
 
-def _one_qsr(shape, device: torch.device) -> dict:
-    name, H, _KV, HD, N, D = shape
-    d_rel = 16
-    g = torch.Generator(device=device).manual_seed(17)
+def _one_bwd_prep(shape, device: torch.device) -> dict:
+    name, H, _KV, HD, N, _D = shape
+    g = torch.Generator(device=device).manual_seed(23)
     bf = torch.bfloat16
-    q_in = (torch.randn(N, D, device=device, generator=g) * 0.5).to(bf)
-    wq = (torch.randn(H * HD, D, device=device, generator=g) * 0.02).to(bf)
-    wsink = (torch.randn(H, D, device=device, generator=g) * 0.02).to(bf)
-    wrel = (torch.randn(H * d_rel, D, device=device, generator=g) * 0.02).to(bf)
-    gq = (torch.randn(N, H, HD, device=device, generator=g) * 0.5).to(bf)
-    gs = torch.randn(N, H, device=device, generator=g) * 0.5
-    gr = (torch.randn(N, H, d_rel, device=device, generator=g) * 0.5).to(bf)
+    dout = (torch.randn(N, H, HD, device=device, generator=g) * 0.5).to(bf)
+    out = (torch.randn(N, H, HD, device=device, generator=g) * 0.5).to(bf)
+    sinks_f = torch.randn(N, H, device=device, generator=g)
+    lse = torch.randn(N, H, device=device, generator=g).abs() + 2.0
 
-    def ref_3gemm(x, w1, w2, w3):
-        qr = tF.linear(x, w1).view(-1, H, HD)
-        sk = tF.linear(x, w2).float()
-        rr = tF.linear(x, w3).view(-1, H, d_rel)
-        return qr, sk, rr
+    def unfused():
+        do = dout.to(bf).contiguous()
+        delta = (do.float() * out.float()).sum(-1).contiguous()
+        dsinks = (-torch.exp(sinks_f - lse) * delta).to(torch.float32)
+        return do, delta, dsinks
 
-    def cand_1gemm(x, w1, w2, w3):
-        return _SR20.full_q_sink_rel_proj(x, w1, w2, w3, H, HD, d_rel)
+    def fused(v2: bool):
+        _SR46.USE_V2 = v2
+        return _SR46.bwd_prep_do_delta_dsinks(dout, out, sinks_f, lse, bf, torch.float32)
 
-    def step_fn(fn):
-        x = q_in.detach().requires_grad_(True)
-        w1 = wq.detach().requires_grad_(True)
-        w2 = wsink.detach().requires_grad_(True)
-        w3 = wrel.detach().requires_grad_(True)
-        qr, sk, rr = fn(x, w1, w2, w3)
-        torch.autograd.backward((qr, sk, rr), (gq, gs, gr))
-        return qr.detach(), sk.detach(), rr.detach(), x.grad, w1.grad, w2.grad, w3.grad
-
-    _SR20.ENABLE_SR20_A3 = True
-    _SR20.ENABLE_FULL_QSR_FUSE = True
-    r_out = step_fn(ref_3gemm)
-    c_out = step_fn(cand_1gemm)
-    maxdiffs = [float("%.3g" % (a.float() - b.float()).abs().max().item()) for a, b in zip(r_out, c_out)]
-
-    ref_c = torch.compile(ref_3gemm)
-    cand_c = torch.compile(cand_1gemm)
-
-    res = {
-        "kind": "qsr_proj",
+    r0 = unfused()
+    r1 = fused(False)
+    r2 = fused(True)
+    _SR46.USE_V2 = True
+    return {
+        "kind": "bwd_prep",
         "shape": name,
         "N": N,
-        "D": D,
-        "maxdiff": maxdiffs,
-        "eager_3gemm_fwdbwd_ms": _ms(lambda: step_fn(ref_3gemm)),
-        "eager_1gemm_fwdbwd_ms": _ms(lambda: step_fn(cand_1gemm)),
-        "compiled_3gemm_fwdbwd_ms": _ms(lambda: step_fn(ref_c)),
-        "compiled_1gemm_fwdbwd_ms": _ms(lambda: step_fn(cand_c)),
+        "H": H,
+        "HD": HD,
+        "v2_vs_v1_bitwise": all(bool(torch.equal(a, b)) for a, b in zip(r1, r2)),
+        "maxdiff_v2_vs_unfused": [float("%.3g" % (a.float() - b.float()).abs().max().item()) for a, b in zip(r0, r2)],
+        "unfused_ms": _ms(unfused, reps=25, warm=5),
+        "v1_ms": _ms(lambda: fused(False), reps=25, warm=5),
+        "v2_ms": _ms(lambda: fused(True), reps=25, warm=5),
     }
-    torch._dynamo.reset()
-    return res
 
 
 def run_bench(rank: int, world: int, device: torch.device) -> list[dict]:
@@ -221,12 +206,19 @@ def run_bench(rank: int, world: int, device: torch.device) -> list[dict]:
         except Exception as e:  # noqa: BLE001
             mine.append({"kind": "attn_op", "shape": sh[0], "layout": lay, "error": repr(e)[:300]})
         torch.cuda.empty_cache()
+    for i in range(rank, len(SHAPES), world):
+        sh = SHAPES[i]
+        try:
+            mine.append(_one_bwd_prep(sh, device))
+        except Exception as e:  # noqa: BLE001
+            mine.append({"kind": "bwd_prep", "shape": sh[0], "error": repr(e)[:300]})
     _reset_caches()
     F.InklingAttnFused.FAR_INPLACE = True
     F.InklingAttnFused.A3_PARTB_FUSED = True
     F.InklingAttnFused.A3_BWD_EMPTY = True
     _SR20.ENABLE_SR20_A3 = True
     _SR20.ENABLE_FULL_QSR_FUSE = False
+    _SR46.USE_V2 = True
     if world > 1:
         allr = [None] * world
         dist.all_gather_object(allr, mine)

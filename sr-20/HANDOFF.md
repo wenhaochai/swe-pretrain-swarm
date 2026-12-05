@@ -17,12 +17,16 @@
        - 4-part `not need_bwd` invariance fix applied in `inkling_attn_fused.py` and `sr20_full_attn_bwd.py`: (1) `eff_mxs = None` when `not need_bwd` (`mx = max(N - rel_ext, 1)`), (2) `single_slice = need_bwd and ...`, (3) `if not need_bwd: return (False, 0, "varlen_b1")` *before* `_FWD_PLAN_CACHE.get(key)`, (4) explicit `pack_gqa = False if not need_bwd else InklingAttnFused.FAR_PACK_GQA`.
        - Verified with `/workspace/test_causal_multidoc_fa3.py` (`_hopper_active=True`): reproduces `max_diff = 0.1632` failure on unpatched unified drop-ins and passes with `max_diff == 0.0` across `a3_partabc_smoke`, `a3_partabc_200`, `a3_prod`, and `a3_v2_prod`.
 
-## 2. Queued GPU Submission (`job 15` — `a3_partabc_smoke.tar.gz`, Submitted `09:53:10 UTC`)
-- **Tarball**: `/workspace/a3_partabc_smoke.tar.gz` (`sha256: 965fe4697222e37813cea3e6ce87cd6780d263411225e15bdc3074673107b917`, `smoke: true`).
-- **What It Verifies**: 8xH100 Unified `Part A+B+C` smoke + 5-way `A3BENCH` + live `nanotb.score.run` `causal_check` / `stateless_check` with the 4-part `not need_bwd` invariance fix (`score_seconds ~ 20s`).
+## 2. Active / Next Smoke Submission (`a3_partabc_v2_smoke.tar.gz` — `Rule 9` Hot-Swap of `job 15` if Still Queued)
+- **Tarball**: `/workspace/a3_partabc_v2_smoke.tar.gz` (`sha256: f5e15044fe980145d23e84d466d5049c46573ede978b0400c2ee96474aaedaed`, `smoke: true`, `10/10` `preflight.py` `PASS`).
+- **Hypothesis & Expected Result**:
+  - Hot-swaps `job 15` (`a3_partabc_smoke.tar.gz`, `965fe4697222e37813cea3e6ce87cd6780d263411225e15bdc3074673107b917`, preserving `09:53:10 UTC` queue age under `Rule 9`) so our smoke tests **`Part A + Part B v2 + Part C` (`USE_V2 = True`)** (`Rule 10`) BEFORE the 200-step run:
+    1. Live 8xH100 6-way `A3BENCH` op timings (`packed`, `inplace_mxs`, `partab_v1`, `partab_v2`, `partabc_v1`, `partabc_v2`) + `bwd_prep` (`unfused` vs `v1` vs `v2` `BH={4,8}`) + `0.0-ULP` `v2_vs_v1_bitwise == True` verification across all 4 ladder shapes (`130m..1_2b`).
+    2. 60s real 8-GPU clocked training loop running `Part A + Part B v2 + Part C`.
+    3. Live `nanotb.score.run` `causal_check == True` and `stateless_check == True` under `torch.inference_mode()` with the 4-part `not need_bwd` invariance fix.
 
 ## 3. Pre-Packed Tarballs & Clean Drop-In Directories (`10/10` `preflight.py` `PASS`, `160/160` Torture `PASS`, `0 B` `sm_90a` Spills, `A11` Hooks Verified)
-1. **`/workspace/a3_partabc_v2_200.tar.gz`** (`sha256: 03260c422e251559b1e101f2d396cbf9149e7880643c8cc9ffec79847316b1d7`, `smoke: false`, `sr-20/a3_partabc_v2_200`):
+1. **`/workspace/a3_partabc_v2_200.tar.gz`** (`sha256: 5c039b76e016649031e7c4d81b28ab50cdd7e53ef471a3ddbc6fd094fbbec92a`, `smoke: false`, `sr-20/a3_partabc_v2_200`):
    - Primary 200-step `seed=0` 8xH100 DDP parity & steady-state `ms/step` across `130m`, `300m`, `520m`, `1_2b` comparing `g1_base` vs `part_ab` (`v1`) vs `part_abc_v1` vs `part_abc_v2` (`USE_V2=True`) + `ABBA` `g1_base_2`, with `130m` `part_abc_v2` scored by `nanotb.score` (`causal_check` + `stateless_check` + `dev_bpb`).
 2. **`/workspace/a3_partabc_200.tar.gz`** (`sha256: 199836107c2b2aeed10406383a6704a7716a700b206df347bf4dd7d2260e7397`, `smoke: false`, `sr-20/a3_partabc_200`):
    - 200-step `seed=0` 8xH100 DDP parity & steady-state `ms/step` (`Part B v1` + `Part A+C`) across `130m`, `300m`, `520m`, `1_2b`.
