@@ -1268,11 +1268,14 @@ def _run_s3_2cta(
 
     N, H, HD = q.shape
     KV, DR = k.shape[1], r.shape[-1]
-    assert HD == 64 and DR == 16 and H % KV == 0 and (H // KV) >= 2
+    if HD != 64 or DR != 16 or H % KV != 0 or (H // KV) < 2:
+        raise ValueError(f"dkv64 s3_2cta requires HD=64, DR=16, GQA>=2; got HD={HD}, DR={DR}, H={H}, KV={KV}")
     do, q, k, v, r = _ensure_aligned_inputs(do, q, k, v, r)
     BM, BN, NW = 64, 64, 4
     LAGW = 128
     always_band = bool(is_sliding and rel_ext >= window)
+    if PIPE and not always_band:
+        raise ValueError(f"dkv64 s3p PIPE requires is_sliding and rel_ext >= window; got sl={is_sliding}, rel={rel_ext}, w={window}")
     use_pipe = bool(PIPE and always_band)
     use_ovlp = bool(OVLP and always_band and not use_pipe)
     use_ldp = bool(USE_LDP_SMEM or use_pipe)
@@ -1303,13 +1306,16 @@ def _run_gqa4_ovlp(
 
     N, H, HD = q.shape
     KV, DR = k.shape[1], r.shape[-1]
-    assert HD == 64 and DR == 16 and H == 4 * KV
+    if HD != 64 or DR != 16 or H != 4 * KV:
+        raise ValueError(f"dkv64 gqa4_ovlp requires HD=64, DR=16, GQA==4; got HD={HD}, DR={DR}, H={H}, KV={KV}")
     do, q, k, v, r = _ensure_aligned_inputs(do, q, k, v, r)
     BM_TOK, BN, NW = 16, 64, 4
     LAGW = 128
     always_band = bool(is_sliding and rel_ext >= window)
+    if PIPE and not always_band:
+        raise ValueError(f"dkv64 gqa4 PIPE requires is_sliding and rel_ext >= window; got sl={is_sliding}, rel={rel_ext}, w={window}")
     use_pipe = bool(PIPE and always_band)
-    _, q_hi = F._block_bounds(doc_start, doc_end, N, is_sliding, window, BM_TOK, BN)
+    _, q_hi = F._block_bounds(doc_start, doc_end, N, is_sliding, window, 64, BN)
     pb = P.to(q.dtype).contiguous()
     ldp = _pack_lse_delta(lse, delta)
     dk = torch.empty_like(k)
@@ -1330,6 +1336,7 @@ def _run_gqa4_ovlp(
 def _run_ws_gqa4_bn128(
     do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext, OVLP: bool = False
 ):
+    raise RuntimeError("ws_gqa4_bn128 disabled on SM90")
     import inkling_attn_fused as F
 
     N, H, HD = q.shape
@@ -1362,6 +1369,7 @@ def _run_ws_gqa4_bn128(
 def _run_ws_bn128(
     do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext, OVLP: bool = False
 ):
+    raise RuntimeError("ws_bn128 disabled on SM90")
     import inkling_attn_fused as F
 
     N, H, HD = q.shape
@@ -1943,13 +1951,16 @@ def _run_tma_gqa4_lag80(
 
     N, H, HD = q.shape
     KV, DR = k.shape[1], r.shape[-1]
-    assert HD == 64 and DR == 16 and H == 4 * KV
+    if HD != 64 or DR != 16 or H != 4 * KV or rel_ext < 128 or (rel_ext % 16 != 0):
+        raise ValueError(f"dkv64 tma_gqa4_lag80 requires HD=64, DR=16, GQA==4, rel_ext>=128; got HD={HD}, DR={DR}, H={H}, KV={KV}, rel={rel_ext}")
     do, q, k, v, r = _ensure_tma_inputs(do, q, k, v, r)
     BM_TOK, BN, NW = 16, 64, 4
     always_band = bool(is_sliding and rel_ext >= window)
+    if PIPE and not (always_band and NST == 2):
+        raise ValueError(f"dkv64 tma_gqa4_lag80 PIPE requires is_sliding, rel_ext>=window, NST==2; got sl={is_sliding}, rel={rel_ext}, w={window}, NST={NST}")
     use_pipe = bool(PIPE and always_band and NST == 2)
-    _, q_hi = F._block_bounds(doc_start, doc_end, N, is_sliding, window, BM_TOK, BN)
-    pb_rev = P.flip(0).to(q.dtype).contiguous()
+    _, q_hi = F._block_bounds(doc_start, doc_end, N, is_sliding, window, 64, BN)
+    pb_rev = F._prep_pb_rev_bf16(P) if q.dtype == torch.bfloat16 else P.flip(0).to(q.dtype).contiguous()
     ld2h = _pack_lse_delta_2h(lse, delta)
     desc_q = TensorDescriptor(q, [N, H * HD], [q.stride(0), 1], [16, 256], _TMA_LAY_128)
     desc_do = TensorDescriptor(do, [N, H * HD], [do.stride(0), 1], [16, 256], _TMA_LAY_128)
@@ -1980,13 +1991,16 @@ def _run_tma_2cta_gen7(
 
     N, H, HD = q.shape
     KV, DR = k.shape[1], r.shape[-1]
-    assert HD == 64 and DR == 16 and H % KV == 0 and (H // KV) >= 2
+    if HD != 64 or DR != 16 or H % KV != 0 or (H // KV) < 2 or rel_ext < 128 or (rel_ext % 16 != 0):
+        raise ValueError(f"dkv64 tma_2cta requires HD=64, DR=16, GQA>=2, rel_ext>=128; got HD={HD}, DR={DR}, H={H}, KV={KV}, rel={rel_ext}")
     do, q, k, v, r = _ensure_tma_inputs(do, q, k, v, r)
     BM, BN, NW = 64, 64, 4
     always_band = bool(is_sliding and rel_ext >= window)
+    if PIPE and not (always_band and NST == 2):
+        raise ValueError(f"dkv64 tma_2cta PIPE requires is_sliding, rel_ext>=window, NST==2; got sl={is_sliding}, rel={rel_ext}, w={window}, NST={NST}")
     use_pipe = bool(PIPE and always_band and NST == 2)
     _, q_hi = F._block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
-    pb_rev = P.flip(0).to(q.dtype).contiguous()
+    pb_rev = F._prep_pb_rev_bf16(P) if q.dtype == torch.bfloat16 else P.flip(0).to(q.dtype).contiguous()
     ldp = _pack_lse_delta(lse, delta)
     ldp_2d = ldp.reshape(H * 2, ldp.shape[-1])
     desc_q = TensorDescriptor(q, [N, H * HD], [q.stride(0), 1], [64, 64], _TMA_LAY_128)
@@ -2069,20 +2083,21 @@ def get_dkv64_candidates(H: int, KV: int, HD: int) -> list:
         return []
     if H == 4 * KV:
         return [
-            ("tma_gqa4_lag80_s3_kvreg", _dkv64_tma_gqa4_lag80_s3_kvreg),
-            ("tma_gqa4_lag80_kvreg", _dkv64_tma_gqa4_lag80_kvreg),
             ("tma_gqa4_lag80_p_kvreg", _dkv64_tma_gqa4_lag80_p_kvreg),
-            ("tma_gqa4_lag80", _dkv64_tma_gqa4_lag80),
-            ("tma_s3_kvreg", _dkv64_tma_s3_kvreg),
-            ("tma_kvreg", _dkv64_tma_kvreg),
+            ("tma_gqa4_lag80_kvreg", _dkv64_tma_gqa4_lag80_kvreg),
+            ("tma_gqa4_lag80_s3_kvreg", _dkv64_tma_gqa4_lag80_s3_kvreg),
             ("gqa4_ovlp", _dkv64_gqa4_ovlp),
-            ("s3_ovlp", _dkv64_s3_ovlp),
         ]
     return [
-        ("tma_s3_kvreg", _dkv64_tma_s3_kvreg),
-        ("tma_kvreg", _dkv64_tma_kvreg),
         ("tma_p_kvreg", _dkv64_tma_p_kvreg),
-        ("tma_2cta", _dkv64_tma_2cta),
+        ("tma_kvreg", _dkv64_tma_kvreg),
+        ("tma_s3_kvreg", _dkv64_tma_s3_kvreg),
         ("s3_ovlp", _dkv64_s3_ovlp),
-        ("s3p_e2", _dkv64_s3p_e2),
     ]
+
+
+def cache_stats() -> dict:
+    return {
+        "gqa4_candidates": [n for n, _ in get_dkv64_candidates(8, 2, 64)],
+        "gqa3_candidates": [n for n, _ in get_dkv64_candidates(12, 4, 64)],
+    }

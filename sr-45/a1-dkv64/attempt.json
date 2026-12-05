@@ -4,16 +4,16 @@
   "area": "A1",
   "thread": "#81b7c09",
   "submission_sha256": "6984645da1e9971e79617c9907a90e9a86f12633245bb8e901afb3df5b2a3236",
-  "smoke_job": 8,
-  "smoke_archive": "/workspace/sr45_a1_dkv64_gen7_smoke.tar.gz",
-  "smoke_sha256": "6984645da1e9971e79617c9907a90e9a86f12633245bb8e901afb3df5b2a3236",
-  "staged_200step_archive": "/workspace/sr45_a1_dkv64_gen7_all3_ab200.tar.gz",
-  "staged_200step_sha256": "6de41ebdf7584cbe89085dddb0f71f235cb580fe3fd85a1e765118832274ee38",
+  "passed_smoke_job": 8,
+  "passed_smoke_sha256": "6984645da1e9971e79617c9907a90e9a86f12633245bb8e901afb3df5b2a3236",
   "passed_all3_job": 3,
   "passed_all3_sha256": "3a595be9091647753c8cf65624cd7a90c9468d846b18605a2d042a75cb71902b",
+  "unified_smoke_job": 10,
+  "unified_smoke_sha256": "32e3a6eb4077bd46d089de531b43252242eb33687fef5ea01697cf106365023a",
+  "unified_branch": "sr-45/a1-unified",
   "prod_dropin_dir": "sr-45/a1-dkv64-gen7-merge",
   "builds_on": [
     "sr-72/gl3-attn-1h@4df24c38c"
   ],
-  "notes": "[KERNEL][A1] Part B (op == 'dkv', head_dim 64, sr45_attn_dkv64.py) + shared 130M/300M/520M 4-arm ABBA harness. Job 3 PASS all 3 shapes (1.0171x / 1.0094x / 1.0162x). Job 8 (hot-swapped from Job 7) tests Gen-7 zero-spill Hopper 2D TMA lag80 (-37.5% bias TMA/WGMMA/STS) + KVREG RS-WGMMA + NST=3 2-CTA/SM + NST_QD=3 race-free PIPE + GL_STRESS=200 bitwise relaunch gate."
+  "notes": "[KERNEL][A1] Part B (op == 'dkv', head_dim=64, sr45_attn_dkv64.py). Job 8 PASS on 8xH100 (st=0/200 across all shapes): 130M 0.76ms vs 1.32ms gl2 (1.737x, 5.868x vs v3), 300M 1.45ms vs 1.80ms gl2 (1.241x, 4.676x vs v3), 520M 0.77ms vs 1.39ms gl2 (1.805x, 6.065x vs v3). Promoted into Unified A1 v3 (sr-45/a1-unified, Job 10)."
 }
