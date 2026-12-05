@@ -29,7 +29,7 @@
   - **Standalone Part B (`a4-dyn-sconv-kv-proj-merge/model.py`)**: `10/10` `git merge-file` `rc = 0` clean across all latest Wave-2/Wave-3 peer `prod/model.py` (`A1, A2, A3, A5, A6, A7, A9, A10, A11, A12`).
   - **Unified 3-Way (`a4-joint-v2-merge/model.py`)**: `rc = 0` clean with `A1, A2, A3, A7, A9, A10, A12`; expected shared-helper intersections only where Wave-2 `A5` (`_sliding_attn_pre` `qk_l2_clip` + `SublayerScale`), Wave-2 `A6` (`_mlp_normed_and_sconv`), and `A11` (`compile_blocks`) intentionally edit the same sublayer helpers.
 - **`train.py`**:
-  - All Area A4 selectors and runtime flags are gated inside `if kernel_set == "gd_joint_opt": ... else: ...` using rank-0 `try/except` + `dist.broadcast_object_list` before `M.compile_blocks()`, plus the `ANNOUNCEMENTS.md` distributed hang-prevention guards (`InklingLoader.stop()`, `save_err` broadcast, collectives outside `finally:`).
+  - All Area A4 selectors and runtime flags are gated inside `if kernel_set != "v2_base": ... else: ...` (compatible with `"gd_joint_opt"`, `"gd_g1"`, `"gd_g1h128"`, `"a2"`, etc.) using rank-0 `try/except` + `dist.broadcast_object_list` before `M.compile_blocks()`, plus the `ANNOUNCEMENTS.md` distributed hang-prevention guards (`InklingLoader.stop()`, `save_err` broadcast, collectives outside `finally:`).
 
 ### Additive Composition at Shared Wave-2 Sublayer Helpers (`A4 + A5 + A6`)
 When combining Unified Area A4 with Wave-2 `A5` (`sr38_qk_clip_norm`) and Wave-2 `A6` (`_A6_MLP`), all three areas compose additively in sequence:
