@@ -8,6 +8,8 @@
   "smoke_job": 20,
   "smoke_archive": "/workspace/a2_sr19_fwd128_smoke_v6.tar.gz",
   "smoke_sha256": "95c6ccffe87642b8127a79565e545153915ddf53eba4958cd318796e7aea6e92",
+  "staged_smoke_v7_archive": "/workspace/a2_sr19_fwd128_smoke_v7.tar.gz",
+  "staged_smoke_v7_sha256": "2310aab01c785747d196a342990d03ee2cfc32617d04242e9c51cef8fb4afc52",
   "active_200step_job": 21,
   "active_200step_archive": "/workspace/a2_sr19_fwd128_parity200_v6.tar.gz",
   "prior_200step_job": 18,
