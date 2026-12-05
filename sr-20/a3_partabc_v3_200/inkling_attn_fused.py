@@ -1034,8 +1034,13 @@ def _far_desc(doc_start, doc_end, cu_seqlens, N, rel_ext, max_seqlen=None, need_
     use_pc = bool(InklingAttnFused.A3_PARTC_BWD and _SR20.ENABLE_SR20_A3)
     # When not need_bwd (inference / causal_check), keep FA3's grid bound `mx` strictly a function of total length `N`
     # so future EOS tokens in `cu_seqlens` beyond query position `p` can never change `mx` or skip eligibility.
-    pre = getattr(cu_seqlens, "_a11_preseed", None) if (max_seqlen is None and need_bwd) else None
-    use_pre = pre is not None and int(pre.get("rel_ext", -1)) == int(rel_ext)
+    pre = getattr(cu_seqlens, "_a11_preseed", None) if need_bwd else None
+    use_pre = bool(
+        pre is not None
+        and int(pre.get("rel_ext", -1)) == int(rel_ext)
+        and int(pre.get("N", int(N))) == int(N)
+        and (max_seqlen is None or int(pre.get("mx", int(max_seqlen))) == int(max_seqlen))
+    )
     if use_pre:
         eff_mxs = (int(pre["far_mx"]) + int(rel_ext)) if int(pre.get("tot", 0)) > 0 else 0
     else:

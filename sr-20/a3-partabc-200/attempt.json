@@ -13,9 +13,9 @@
   "smoke_archive": "/workspace/a3_partabc_v3_smoke.tar.gz",
   "smoke_sha256": "b82522729aba685e695d80b72fb5c342a4e75c3f1f10e66eaa3dc52c17a787c4",
   "staged_200step_archive": "/workspace/a3_partabc_v3_200.tar.gz",
-  "staged_200step_sha256": "3c4fef9b7a53c38fed0a225b38bedd9bf754da6552897073d7869013eaa42374",
+  "staged_200step_sha256": "735ffd2bb4c5b59dde0cdebcc7a96e1600065169653fe10c37ddb227472f9e78",
   "prod_v3_dropin_dir": "sr-20/a3_v3_prod",
-  "prod_v3_sha256": "1c1472be2cb7fbd7bfcf76f7bb529a64ee4292adea007c2014d99b9e01b474a3",
+  "prod_v3_sha256": "4f8baacfed9c0764b4d751d0de60f4b8bd53bb731061766939a75108880f0aa2",
   "prod_v2_dropin_dir": "sr-20/a3_v2_prod",
   "prod_v2_sha256": "61adde6fe7d68caa83d862bd06f98d55c9036abf224925d24b51a2461c9e0820",
   "prod_v1_dropin_dir": "sr-20/a3_prod",
@@ -23,7 +23,7 @@
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@73f6591c2",
     "sr-69/a3-full-attn",
-    "sr-46/a3-inplace-partb@3ffdaf969"
+    "sr-46/a3-inplace-partb@a510b1421"
   ],
-  "notes": "[KERNEL][A3] Unified Area A3 Part B v3 + Part C v3.1 (#f008a21): Job 17 (a3_partabc_v2_200) completed ok=True, causal_check=True, dev_bpb=0.813607. Job 18 (a3_partabc_v3_smoke, b8252272...) queued with 0s gap. sr-20/a3_v3_prod (1c1472be...) & a3_partabc_v3_200 (3c4fef9b...) upgraded to @sr-46 Part B v3 (3ffdaf969: fused _qkv_split_qknorm_rope_fused_fwd_kernel + _fused_bwd_prep_v3_kernel) + Part C v3.1 (ENABLE_BWD_SCRATCH=False: 0.00 GiB persistent scratch overhead under 1.2B gd_a2 + sac_full 69.12<=72.0 GiB cap; zero-stall deterministic Hopper plan AUTOTUNE_HOPPER=False; two-part 8xH100 suite: 4-shape 200-step cold ABBA + 40-step warm-checkpoint ABBA on live 1.2B gd_a2 + sac_full; 10/10 preflight.py PASS)."
+  "notes": "[KERNEL][A3] Unified Area A3 Part B v3 + Part C v3.1 (#f008a21): Job 17 (a3_partabc_v2_200) completed ok=True, causal_check=True, dev_bpb=0.813607. Job 18 (a3_partabc_v3_smoke, b8252272...) queued with 0s gap. sr-20/a3_v3_prod (4f8baacf...) & a3_partabc_v3_200 (735ffd2b...) synced to @sr-46 Part B v3 (a510b1421: fused _qkv_split_qknorm_rope_fused_fwd_kernel + _fused_bwd_prep_v3_kernel + legacy set_kernel_set preservation + _a11_preseed max_seqlen hit) + Part C v3.1 (ENABLE_BWD_SCRATCH=False: 0.00 GiB persistent scratch overhead under 1.2B gd_a2 + sac_full 69.12<=72.0 GiB cap; zero-stall deterministic Hopper plan AUTOTUNE_HOPPER=False; two-part 8xH100 suite: 4-shape 200-step cold ABBA + 40-step warm-checkpoint ABBA on live 1.2B gd_a2 + sac_full; 10/10 preflight.py PASS)."
 }
