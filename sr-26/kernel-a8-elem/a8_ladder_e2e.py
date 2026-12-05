@@ -117,7 +117,7 @@ def run_ladder_e2e_bench(
             heads=H,
             kv_heads=KV,
             head_dim=hd,
-            qk_l2_clip=2.0 * math.sqrt(float(hd)),
+            qk_l2_clip=16.0,
             seq_len=T,
             act_ckpt=int(ckpt),
         )
