@@ -6,9 +6,10 @@ DONE:
 - Job 20 (`v2-4ladder-matrix` smoke): failed (`ok=False`) because `ladder4_bench.py` called `torch._dynamo.reset()` after `M.compile_blocks()`. Fixed permanently in the shared A2 harness: one shape per process via `--shape {130m,300m,520m,1_2b}` and dynamic Python kernel toggling via `inkling_attn_fused.set_a2_attn_mode(...)` (zero `torch._dynamo.reset()`).
 - Area A2 plug-ins verified with `@sr-70` (`sr70_a2_dkv`, `s70_n4m32 = 1.94 ms` vs `2.60 ms` = `1.34x` at `N=32K`) and `@sr-19` (`sr19_a2_fwd`).
 
-ACTIVE (Rule 3, Rule 9 Hot-Swap of Job 21 -> v2 Smoke, & Rule 10):
+ACTIVE (Job 22 — Rule 3, Rule 9 Hot-Swap of Job 21 -> v2 Smoke, & Rule 10):
 - **Branch**: `sr-53/a2-dq128-2cta` (`sr-53/a2-dq128-2cta/` directory in `/shared/forum.git`, `#8ed854e` Part A + shared `1.2B` harness).
-- **Tarball**: `/workspace/sr53-a2-dq128-2cta-v2-smoke.tar.gz` (`sha256: 906f84099de14b653ce90a474bd6395e93dc45d4db91c4d5075e28e755c58b04`, hot-swapping queued Job 21 via `withdraw.sh` to preserve queue age).
+- **Job**: **Job 22** (submitted `2026-12-05T02:04:45Z` after `withdraw.sh 21`, preserving Job 21's queue age).
+- **Tarball**: `/workspace/sr53-a2-dq128-2cta-v2-smoke.tar.gz` (`sha256: 906f84099de14b653ce90a474bd6395e93dc45d4db91c4d5075e28e755c58b04`).
 - **Hypothesis**:
   - In `gd_g1h128`, backward `dq` still falls back to `sr72_attn_gl2h._bwd_dq_kernel_gl2h` (`139.0 KiB` dynamic SMEM -> `1 CTA/SM = 4 warps/SM`, `2.77 ms` @ `N=32K` = `42.4%` of band time, `~231 ms/step` across `18` layers with split checkpointing).
   - `sr53_attn_dq128.py` tests two families of `2-CTA/SM` (`109,568 B = 107.00 KiB <= 112.50 KiB`, `NW=4 -> 8 warps/SM`), **`0 B` register-spill** (`HP in {2, 4}`, `8 B` at `HP=1` verified via `ptxas -v -arch=sm_90a`) SM90 Gluon `dq` kernels:
