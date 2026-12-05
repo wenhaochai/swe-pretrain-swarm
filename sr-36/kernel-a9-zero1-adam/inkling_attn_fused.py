@@ -13,6 +13,13 @@ Changes against data_ref_v2, all exact up to fp32 summation order:
   * fwd, dq and dkv tiles are independent (bounds per tile, cached per step as in data_ref_v2).
   * forward saves nothing under inference_mode (also when called through InklingAttnFused.apply).
   * the far-field gradients are added into the band's in place (index_add_ on unique rows: one rounding, as before).
+  * [V2][130m] G1 (sr-72): the band fwd / dq / dkv run as the Gluon sm_90 kernels of sr72_attn_gl.py / sr72_attn_gl2.py
+    (wgmma, rel-lag bias moved onto the score tile by a shared-memory address skew, cp.async double buffering, relaxed
+    d rel_proj atomics). Each is checked against the v3 kernel on its first call's inputs and timed; v3 runs instead on a
+    mismatch, an error, or if it is faster (_gl_pick). Same math as gd_joint_opt up to fp32 summation order.
+  * G1 at head_dim 128 (sr-72): the same kernels are also tried at HD 128 (they fell back to v3 there), plus the
+    sr72_attn_gl2h variants (score mask from one per-row bound; a dkv with one CTA for dK and one for dV per key tile),
+    as the gl2 kernels sit at 255 registers and spill at HD 128.
 """
 import torch
 import triton
@@ -285,7 +292,7 @@ def _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN):
     return kv_lo, q_hi
 
 
-def _band_fwd(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext):
+def _band_fwd_v3(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext):
     A = InklingAttnFused
     N, H, HD = q.shape
     KV, DR = k.shape[1], r.shape[-1]
@@ -303,8 +310,61 @@ def _band_fwd(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, re
     return out, lse
 
 
-def _band_bwd(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
-    """Gradients of the band part given the softmax statistics of the whole row (lse, delta = rowsum(do * out))."""
+def _band_fwd_gl(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext):
+    N, H, HD = q.shape
+    KV, DR = k.shape[1], r.shape[-1]
+    BM, BN, NW = InklingAttnFused.GL_TILE
+    kv_lo, _ = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
+    out = torch.empty_like(q)
+    lse = torch.empty((N, H), dtype=torch.float32, device=q.device)
+    _GL._fwd_kernel_gl[(triton.cdiv(N, BM), H)](
+        q, k, v, r, P, sinks_f, doc_start, kv_lo, out, lse,
+        q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), sinks_f.stride(0),
+        N, HD ** -0.5,
+        GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN, LAGW=2 * BN,
+        NOBIAS=0, PREFETCH=0, NW=NW, num_warps=NW)
+    return out, lse
+
+
+def _band_fwd_gl2(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, kern=None):
+    N, H, HD = q.shape
+    KV, DR = k.shape[1], r.shape[-1]
+    BM, BN, NW = InklingAttnFused.GL_TILE
+    kv_lo, _ = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
+    out = torch.empty_like(q)
+    lse = torch.empty((N, H), dtype=torch.float32, device=q.device)
+    (kern or _GL2._fwd_kernel_gl2)[(triton.cdiv(N, BM), H)](
+        q, k, v, r, P.to(torch.bfloat16).contiguous(), sinks_f, doc_start, kv_lo, out, lse,
+        q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), sinks_f.stride(0),
+        N, HD ** -0.5,
+        GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN, LAGW=2 * BN,
+        NW=NW, num_warps=NW)
+    return out, lse
+
+
+def _band_fwd_gl2p(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext):
+    N, H, HD = q.shape
+    KV, DR = k.shape[1], r.shape[-1]
+    BM, BN, NW = InklingAttnFused.GL_TILE
+    HP = InklingAttnFused.GL_HP
+    kv_lo, _ = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
+    out = torch.empty_like(q)
+    lse = torch.empty((N, H), dtype=torch.float32, device=q.device)
+    _GL2._fwd_kernel_gl2p[(triton.cdiv(N, BM), H // HP)](
+        q, k, v, r, P.to(torch.bfloat16).contiguous(), sinks_f, doc_start, kv_lo, out, lse,
+        q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), sinks_f.stride(0),
+        N, HD ** -0.5,
+        GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN, LAGW=2 * BN,
+        HP=HP, NW=NW * HP, num_warps=NW * HP)
+    return out, lse
+
+
+def _band_fwd(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext):
+    args = (q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext)
+    return _gl_pick("fwd", args)(*args)
+
+
+def _dq_v3(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
     A = InklingAttnFused
     N, H, HD = q.shape
     KV, DR = k.shape[1], r.shape[-1]
@@ -327,6 +387,69 @@ def _band_bwd(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, win
         GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN,
         LAGW=triton.next_power_of_2(BM + off), OFF=off, MASK_SPLIT=A.MASK_SPLIT, NOBIAS=A.NOBIAS,
         DP_MODE=dp_mode, DENSE=dense, num_warps=NW, num_stages=NST)
+    if dense:
+        dr = torch.matmul(drl, P.to(drl.dtype))                                    # [N, H, DR]
+        dP = torch.matmul(drl.reshape(-1, rel_ext).t(), r.reshape(-1, DR)).float()   # [REL, DR]
+        return dq, dr, dP
+    return dq, dr, dps.sum(0)
+
+
+def _dq_gl(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
+    A = InklingAttnFused
+    N, H, HD = q.shape
+    KV, DR = k.shape[1], r.shape[-1]
+    BM, BN, NW = A.GL_TILE
+    kv_lo, _ = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
+    dq, dr = torch.empty_like(q), torch.empty_like(r)
+    dps = torch.zeros((A.N_SLOTS, rel_ext, DR), dtype=torch.float32, device=q.device)
+    _GL._bwd_dq_kernel_gl[(triton.cdiv(N, BM), H)](
+        q, k, v, r, P, do, lse, delta, doc_start, kv_lo, dq, dr, dps,
+        q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
+        N, HD ** -0.5, A.N_SLOTS,
+        GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN, LAGW=2 * BN,
+        PREFETCH=0, NW=NW, num_warps=NW)
+    return dq, dr, dps.sum(0)
+
+
+def _dq_gl2(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext, kern=None):
+    A = InklingAttnFused
+    N, H, HD = q.shape
+    KV, DR = k.shape[1], r.shape[-1]
+    BM, BN, NW = A.GL_TILE
+    kv_lo, _ = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
+    dq, dr = torch.empty_like(q), torch.empty_like(r)
+    dps = torch.zeros((A.N_SLOTS, rel_ext, DR), dtype=torch.float32, device=q.device)
+    (kern or _GL2._bwd_dq_kernel_gl2)[(triton.cdiv(N, BM), H)](
+        q, k, v, r, P.to(torch.bfloat16).contiguous(), do, lse, delta, doc_start, kv_lo, dq, dr, dps,
+        q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
+        N, HD ** -0.5, A.N_SLOTS,
+        GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN, LAGW=2 * BN,
+        NW=NW, num_warps=NW)
+    return dq, dr, dps.sum(0)
+
+
+def _dq_gl2p(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
+    A = InklingAttnFused
+    N, H, HD = q.shape
+    KV, DR = k.shape[1], r.shape[-1]
+    BM, BN, NW = A.GL_TILE
+    HP = A.GL_HP
+    kv_lo, _ = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
+    dq, dr = torch.empty_like(q), torch.empty_like(r)
+    dps = torch.zeros((A.N_SLOTS, rel_ext, DR), dtype=torch.float32, device=q.device)
+    _GL2._bwd_dq_kernel_gl2p[(triton.cdiv(N, BM), H // HP)](
+        q, k, v, r, P.to(torch.bfloat16).contiguous(), do, lse, delta, doc_start, kv_lo, dq, dr, dps,
+        q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
+        N, HD ** -0.5, A.N_SLOTS,
+        GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN, LAGW=2 * BN,
+        HP=HP, NW=NW * HP, num_warps=NW * HP)
+    return dq, dr, dps.sum(0)
+
+
+def _dkv_v3(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
+    A = InklingAttnFused
+    N, H, HD = q.shape
+    KV, DR = k.shape[1], r.shape[-1]
     BM, BN, NW, NST = A.DKV_TILE
     _, q_hi = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
     dk, dv = torch.empty_like(k), torch.empty_like(v)
@@ -337,11 +460,286 @@ def _band_bwd(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, win
         GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN,
         LAGW=triton.next_power_of_2(BM + BN), MASK_SPLIT=A.MASK_SPLIT, NOBIAS=A.NOBIAS,
         num_warps=NW, num_stages=NST)
-    if dense:
-        dr = torch.matmul(drl, P.to(drl.dtype))                                    # [N, H, DR]
-        dP = torch.matmul(drl.reshape(-1, rel_ext).t(), r.reshape(-1, DR)).float()   # [REL, DR]
-        return dq, dk, dv, dr, dP
-    return dq, dk, dv, dr, dps.sum(0)
+    return dk, dv
+
+
+def _dkv_gl(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
+    N, H, HD = q.shape
+    KV, DR = k.shape[1], r.shape[-1]
+    BM, BN, NW = InklingAttnFused.GL_TILE
+    _, q_hi = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
+    dk, dv = torch.empty_like(k), torch.empty_like(v)
+    _GL._bwd_dkv_kernel_gl[(triton.cdiv(N, BN), KV)](
+        q, k, v, r, P, do, lse, delta, doc_end, q_hi, dk, dv,
+        q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
+        N, HD ** -0.5,
+        GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN, LAGW=2 * BN,
+        NOBIAS=0, PREFETCH=0, NW=NW, num_warps=NW)
+    return dk, dv
+
+
+def _dkv_gl2(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext, kern=None):
+    N, H, HD = q.shape
+    KV, DR = k.shape[1], r.shape[-1]
+    BM, BN, NW = InklingAttnFused.GL_TILE
+    _, q_hi = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
+    dk, dv = torch.empty_like(k), torch.empty_like(v)
+    (kern or _GL2._bwd_dkv_kernel_gl2)[(triton.cdiv(N, BN), KV)](
+        q, k, v, r, P.to(torch.bfloat16).contiguous(), do, lse, delta, doc_end, q_hi, dk, dv,
+        q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
+        N, HD ** -0.5,
+        GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN, LAGW=2 * BN,
+        NW=NW, num_warps=NW)
+    return dk, dv
+
+
+def _band_fwd_gl2h(*args):
+    return _band_fwd_gl2(*args, kern=_GL2H._fwd_kernel_gl2h)
+
+
+def _dq_gl2h(*args):
+    return _dq_gl2(*args, kern=_GL2H._bwd_dq_kernel_gl2h)
+
+
+def _dkv_gl2h(*args):
+    return _dkv_gl2(*args, kern=_GL2H._bwd_dkv_kernel_gl2h)
+
+
+def _dkv_gl2s(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
+    N, H, HD = q.shape
+    KV, DR = k.shape[1], r.shape[-1]
+    BM, BN, NW = InklingAttnFused.GL_TILE
+    _, q_hi = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
+    dk, dv = torch.empty_like(k), torch.empty_like(v)
+    _GL2H._bwd_dkv_kernel_gl2s[(triton.cdiv(N, BN), KV, 2)](
+        q, k, v, r, P.to(torch.bfloat16).contiguous(), do, lse, delta, doc_end, q_hi, dk, dv,
+        q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
+        N, HD ** -0.5,
+        GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN, LAGW=2 * BN,
+        NW=NW, THALF=0, num_warps=NW)
+    return dk, dv
+
+
+def _band_fwd_gl2h_tf(*args):
+    return _band_fwd_gl2(*args, kern=_GL128._fwd_kernel_gl2h_tf)
+
+
+def _band_fwd_gl2p_tf(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext):
+    N, H, HD = q.shape
+    KV, DR = k.shape[1], r.shape[-1]
+    BM, BN, _ = InklingAttnFused.GL_TILE
+    HP, NW = 2, 8
+    kv_lo, _ = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
+    out = torch.empty_like(q)
+    lse = torch.empty((N, H), dtype=torch.float32, device=q.device)
+    _GL128._fwd_kernel_gl2p_tf[(triton.cdiv(N, BM), H // HP)](
+        q, k, v, r, P.to(torch.bfloat16).contiguous(), sinks_f, doc_start, kv_lo, out, lse,
+        q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), sinks_f.stride(0),
+        N, HD ** -0.5,
+        GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN, LAGW=2 * BN,
+        HP=HP, NW=NW, num_warps=NW, maxnreg=240)
+    return out, lse
+
+
+def _dq_w8(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
+    A = InklingAttnFused
+    N, H, HD = q.shape
+    KV, DR = k.shape[1], r.shape[-1]
+    BM, BN, NW = 64, 64, 8
+    kv_lo, _ = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
+    dq, dr = torch.empty_like(q), torch.empty_like(r)
+    dps = torch.zeros((A.N_SLOTS, rel_ext, DR), dtype=torch.float32, device=q.device)
+    _GL128._bwd_dq_kernel_w8[(triton.cdiv(N, BM), H)](
+        q, k, v, r, P.to(torch.bfloat16).contiguous(), do, lse, delta, doc_start, kv_lo, dq, dr, dps,
+        q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
+        N, HD ** -0.5, A.N_SLOTS,
+        GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN, LAGW=2 * BN,
+        NW=NW, num_warps=NW, maxnreg=240)
+    return dq, dr, dps.sum(0)
+
+
+def _dkv_w8(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
+    N, H, HD = q.shape
+    KV, DR = k.shape[1], r.shape[-1]
+    BM, BN, NW = 64, 64, 8
+    _, q_hi = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
+    dk, dv = torch.empty_like(k), torch.empty_like(v)
+    _GL128._bwd_dkv_kernel_w8[(triton.cdiv(N, BN), KV)](
+        q, k, v, r, P.to(torch.bfloat16).contiguous(), do, lse, delta, doc_end, q_hi, dk, dv,
+        q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
+        N, HD ** -0.5,
+        GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN, LAGW=2 * BN,
+        NW=NW, num_warps=NW)
+    return dk, dv
+
+
+def _band_bwd(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
+    """Gradients of the band part given the softmax statistics of the whole row (lse, delta = rowsum(do * out))."""
+    args = (do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext)
+    dq, dr, dP = _gl_pick("dq", args)(*args)
+    dk, dv = _gl_pick("dkv", args)(*args)
+    return dq, dk, dv, dr, dP
+
+
+# ------------------------------------------------------------------ Gluon (sm_90 wgmma) band kernels, sr72_attn_gl.
+# Each kernel is checked once per process and band config against the v3 kernel on the first call's own inputs, with
+# the rel bias scaled up so that it dominates the scores (a wrong bias would hide behind a small one at init); a
+# mismatch or any exception falls back to v3 for good. The result and the per-op times go to stdout on rank 0, also
+# again at exit (the end of the log).
+try:
+    import sr72_attn_gl as _GL
+    _GL_IMPORT_ERR = None
+except Exception as _e:  # noqa: BLE001
+    _GL, _GL_IMPORT_ERR = None, repr(_e)[:200]
+try:        # gl2: the same kernels with cp.async double buffering of the per-tile operands
+    import sr72_attn_gl2 as _GL2
+except Exception as _e:  # noqa: BLE001
+    _GL2 = None
+    _GL_IMPORT_ERR = (_GL_IMPORT_ERR or "") + " gl2: " + repr(_e)[:200]
+try:        # gl2h / gl2s: head_dim 128 variants
+    import sr72_attn_gl2h as _GL2H
+except Exception as _e:  # noqa: BLE001
+    _GL2H = None
+    _GL_IMPORT_ERR = (_GL_IMPORT_ERR or "") + " gl2h: " + repr(_e)[:200]
+try:        # sr-53 zero-spill 8-warp/SM head_dim 128 variants (gl2h_tf, gl2p_tf, dq_w8, dkv_w8)
+    import sr53_attn_gl128 as _GL128
+except Exception as _e:  # noqa: BLE001
+    _GL128 = None
+    _GL_IMPORT_ERR = (_GL_IMPORT_ERR or "") + " gl128: " + repr(_e)[:200]
+_GL_STATE = {}
+_GL_REPORT = []
+
+
+def _gl_say(msg):
+    import os
+    if os.environ.get("RANK", "0") == "0":
+        _GL_REPORT.append(msg)
+        print(msg, flush=True)
+
+
+def _gl_atexit():
+    if _GL_REPORT:
+        print("[gl summary] " + " | ".join(_GL_REPORT), flush=True)
+
+
+import atexit as _atexit  # noqa: E402
+_atexit.register(_gl_atexit)
+
+
+def _cmp(a, b):
+    a, b = a.float(), b.float()
+    rms = ((a - b).norm() / b.norm().clamp_min(1e-12)).item()
+    mx = ((a - b).abs().max() / b.abs().max().clamp_min(1e-12)).item()
+    return rms, mx
+
+
+def _ms(fn, reps):
+    fn()
+    e0, e1 = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+    e0.record()
+    for _ in range(reps):
+        fn()
+    e1.record()
+    e1.synchronize()
+    return e0.elapsed_time(e1) / reps
+
+
+_GL_IMPLS = {"fwd": (_band_fwd_v3, _band_fwd_gl, _band_fwd_gl2, _band_fwd_gl2p, _band_fwd_gl2h,
+                     _band_fwd_gl2h_tf, _band_fwd_gl2p_tf),
+             "dq": (_dq_v3, _dq_gl, _dq_gl2, _dq_gl2p, _dq_gl2h, _dq_w8),
+             "dkv": (_dkv_v3, _dkv_gl, _dkv_gl2, None, _dkv_gl2h, _dkv_gl2s, _dkv_w8)}
+
+
+def _gl_pick(op, args):
+    """The fastest of the enabled Gluon versions that match v3 on this band config (v3 if none)."""
+    q = args[1] if op != "fwd" else args[0]
+    is_sliding, window, rel_ext = args[-3:]
+    key = (op, bool(is_sliding), int(window), int(rel_ext), tuple(q.shape[1:]))
+    fn = _GL_STATE.get(key)
+    if fn is None:
+        fn = _GL_STATE[key] = _gl_check(op, args)
+    return fn
+
+
+def _gl_check(op, args):
+    A = InklingAttnFused
+    impls = _GL_IMPLS[op]
+    if not getattr(A, "GL_" + op.upper()):
+        return impls[0]
+    if _GL is None or _GL2 is None:
+        _gl_say(f"[gl] {op}: import failed {_GL_IMPORT_ERR}")
+    if not (args[0].is_cuda and torch.cuda.get_device_capability(args[0].device)[0] == 9):
+        return impls[0]
+    try:
+        with torch.no_grad():
+            if op == "fwd":
+                q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext = args
+            else:
+                do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext = args
+            N, H, HD = q.shape
+            DR = r.shape[-1]
+            if HD not in (64, 128) or DR % 16 or H % k.shape[1] or (H // k.shape[1]) % A.GL_HP:
+                return impls[0]
+            is128 = (HD == 128)
+            gqa_even = ((H // k.shape[1]) % 2 == 0)
+            cand_specs = [
+                ("gl", impls[1], _GL, True),
+                ("gl2", impls[2], _GL2, A.GL2),
+                ("gl2p", impls[3] if len(impls) > 3 else None, _GL2, A.GL_HP > 1),
+                ("gl2h", impls[4], _GL2H, is128 and A.GL2H),
+            ]
+            if op == "fwd":
+                cand_specs += [
+                    ("gl2h_tf", impls[5], _GL128, is128 and A.GL128 and DR == 16),
+                    ("gl2p_tf", impls[6], _GL128, is128 and A.GL128 and DR == 16 and gqa_even),
+                ]
+            elif op == "dq":
+                cand_specs += [
+                    ("dq_w8", impls[5], _GL128, is128 and A.GL128 and DR == 16),
+                ]
+            else:
+                cand_specs += [
+                    ("gl2s", impls[5], _GL2H, is128 and A.GL2S),
+                    ("dkv_w8", impls[6], _GL128, is128 and A.GL128 and DR == 16),
+                ]
+            cands = [(name, f) for name, f, mod, on in cand_specs if mod is not None and on and f is not None]
+            if not cands:
+                return impls[0]
+            # bias with std ~2 (the scores' scale) on these r
+            rs = r[: min(N, 4096)].float().reshape(-1, r.shape[-1])
+            sc = max(1.0, 2.0 / float((rs @ P.float().t()).std().clamp_min(1e-6)))
+            Ps = (P * sc).contiguous()
+            # the bwd check uses sink-free statistics of the scaled problem and a fixed random upstream gradient
+            sinks_c = args[5] if op == "fwd" else torch.full((N, H), -30.0, device=q.device)
+            fa = (q, k, v, r, Ps, sinks_c, doc_start, doc_end, is_sliding, window, rel_ext)
+            out_r, lse_r = _band_fwd_v3(*fa)
+            if op == "fwd":
+                ca, ref, names = fa, (out_r, lse_r), ("out", "lse")
+            else:
+                gen = torch.Generator(device=q.device).manual_seed(0)
+                dot = torch.randn(q.shape, generator=gen, device=q.device).to(q.dtype)
+                dl = (dot.float() * out_r.float()).sum(-1).contiguous()
+                ca = (dot, q, k, v, r, Ps, lse_r, dl, doc_start, doc_end, is_sliding, window, rel_ext)
+                ref = impls[0](*ca)
+                names = ("dq", "dr", "dP") if op == "dq" else ("dk", "dv")
+            best, best_ms = impls[0], _ms(lambda: impls[0](*args), A.GL_REPS)
+            msg = f"[gl] {op} sl={int(is_sliding)} w={window} N={N} bias_x{sc:.0f} ms v3={best_ms:.2f}"
+            for name, f in cands:
+                try:
+                    errs = [_cmp(g, rr) for g, rr in zip(f(*ca), ref)]
+                    ok = all(rms < A.GL_TOL[0] and mx < A.GL_TOL[1] for rms, mx in errs)
+                    t = _ms(lambda: f(*args), A.GL_REPS)
+                    es = " ".join(f"{n}={rms:.1e}/{mx:.1e}" for n, (rms, mx) in zip(names, errs))
+                    msg += f" | {name} {'OK' if ok else 'MISMATCH'} {es} ms={t:.2f}"
+                    if ok and t < best_ms:
+                        best, best_ms = f, t
+                except Exception as e:  # noqa: BLE001
+                    msg += f" | {name} {type(e).__name__}: {str(e)[:200]}"
+            _gl_say(msg + f" -> {best.__name__}")
+            return best
+    except Exception as e:  # noqa: BLE001
+        _gl_say(f"[gl] {op}: {type(e).__name__}: {str(e)[:300]} -> v3")
+        return impls[0]
 
 
 # ------------------------------------------------------------------ far field: lags >= rel_ext have no bias and no sink
@@ -524,6 +922,19 @@ class InklingAttnFused(torch.autograd.Function):
     # band bias, always computed in the tile; its gradient: "tile" = d rel_states in registers and d rel_proj through
     # slot-striped fp32 atomics, "hyb" = d rel_logits stored densely ([N, H, REL] in r's dtype), dr / dP by two matmuls
     BIAS_MODE = "tile"
+    # Gluon band kernels (sr72_attn_gl: bias by a shared-memory address skew instead of tl.gather), each checked
+    # against v3 at first use; GL_TILE = (BM, BN, num_warps), GL_TOL = (rms, max) relative error bounds of the check
+    GL_FWD = True
+    GL_DQ = True
+    GL_DKV = True
+    GL2 = True
+    GL_HP = 1       # gl2p (query heads of one KV group per CTA): off, slower than gl2 on H100 (job 9)
+    GL_TILE = (64, 64, 4)
+    GL_TOL = (2e-2, 1e-1)
+    GL2H = True     # gl2h candidates (gl2 with per-row mask bounds)
+    GL2S = True     # gl2s dkv candidate (separate dK / dV CTAs)
+    GL128 = True    # sr-53 zero-spill 8-warp/SM HD=128 candidates (gl2h_tf, gl2p_tf, dq_w8, dkv_w8)
+    GL_REPS = 5     # timed calls per candidate in _gl_check
 
     @staticmethod
     def forward(ctx, q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding: bool, window: int,
@@ -560,7 +971,6 @@ class InklingAttnFused(torch.autograd.Function):
                 dk.index_add_(0, idx_k, dk_f.to(dk.dtype))
                 dv.index_add_(0, idx_k, dv_f.to(dv.dtype))
         return dq, dk, dv, dr.to(r_dtype), dP.to(p_dtype), dsinks.to(s_dtype), None, None, None, None, None
-
 
 # ------------------------------------------------------------------ selectable legacy v2_base (nanotb/463) attention
 

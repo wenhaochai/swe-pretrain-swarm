@@ -127,7 +127,7 @@ def build_model_config(args, ctok: M.CopyTikTok) -> dict:
         loop_start=loop_start,
         loop_end=L,
         loop_num_passes=1,
-        n_layers_per_attn_res_block=6,
+        n_layers_per_attn_res_block=3,
         checkpoint_loop=bool(args.act_ckpt),
         full_attn_every=6,
         full_attn_offset=3,
@@ -589,7 +589,7 @@ def main():
                 micro_inputs.append((ids_1d, cu, mx, tgt_1d, w_m, a_mask_m, conj_m, idx2, w2_sel, idx3, w3_sel))
 
             w_stats = torch.stack([w_tot_sum, w2_tot_sum, w3_tot_sum])
-            w_work = dist.all_reduce(w_stats, op=dist.ReduceOp.AVG, async_op=True) if world > 1 else None
+            w_work = dist.all_reduce(w_stats, op=dist.ReduceOp.AVG, group=opt.pg_ctrl, async_op=True) if world > 1 else None
 
             opt.zero_grads()
             mtp_flat_buf.zero_()
@@ -672,6 +672,8 @@ def main():
                         )
                         tot_m = tot_m + lam3_cur * loss3
 
+                if is_last:
+                    opt.begin_backward_comm()
                 tot_m.backward()
 
             mtp_work = None
@@ -681,7 +683,7 @@ def main():
                         if p.grad is not None:
                             fv.copy_(p.grad)
                         p.grad = fv
-                mtp_work = dist.all_reduce(mtp_flat_buf, op=dist.ReduceOp.AVG, async_op=True)
+                mtp_work = dist.all_reduce(mtp_flat_buf, op=dist.ReduceOp.AVG, group=opt.pg_ctrl, async_op=True)
 
             gW_src_for_gloo = gW_acc if (n_micro > 1) else ce_ws.gW_fp32_pad
             st = opt.step(
