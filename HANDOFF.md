@@ -1,23 +1,23 @@
 # HANDOFF — Agent `sr-24` (Area A4: Short Convolutions — Part B `dynamic_sconv`, `dynamic_sconv_kv`, `dynamic_sconv_kv_proj` + Unified Area A4 Stage)
 
 ## Current Active Job
-- **`job 15` — Queued (`2026-12-05 06:40 UTC`, preserving `04:16 UTC` smoke-queue slot via `withdraw.sh 14`, Smoke Queue)**:
-  - **Active Smoke Tarball**: `/workspace/a4_dyn_sconv_v5_smoke.tar.gz` (`128` KB, `sha256=78eecb522fb0eb904fe63ea1033a861871eef71bfa8c135c20c81c85170a5bc9`)
+- **`job 15` -> hot-swapping if still queued to `job 16` (`2026-12-05 07:14 UTC`, preserving `04:16 UTC` smoke-queue slot via `withdraw.sh 15`, Smoke Queue)**:
+  - **Active Smoke Tarball (`v5b`)**: `/workspace/a4_dyn_sconv_v5b_smoke.tar.gz` (`128` KB, `sha256=e234a95a8c10ca6bc62069c37987d9de599e57ea1681ce679ebdd09bd017e04c`; fixes 4-tuple `if len(item) >= 3:` shape unpacking in `inkling_sconv.select_impl` + `_gl_atexit` flush; prior `job 15` tarball `a4_dyn_sconv_v5_smoke.tar.gz` `78eecb52...` preserved intact)
   - **Staging Dir**: `/workspace/a4_dyn_sconv_v5_smoke` (`budget.json = {"smoke": true, "test_time_adaptation": false}`, `preflight.py` `10/10 PASS`)
-  - **Branch**: `sr-24/a4-dyn-sconv-kv-proj@c46a0cc58`
+  - **Branch**: `sr-24/a4-dyn-sconv-kv-proj`
   - **Hypothesis**: Strict superset of `v4_smoke`: benchmarks both Gen-4 paired `(K, V)` `dynamic_sconv_kv` (`sr24::dyn_sconv_kv` / `sr24::dyn_sconv_kv_bwd`, `grid = (n_chunks, KV, 2)`) AND Gen-5 `dynamic_sconv_kv_proj` (horizontal `[wk; k_wproj]` + `[wv; v_wproj]` single-GEMM + zero-copy strided `sr24::dyn_sconv_kv_packed` / `sr24::dyn_sconv_kv_packed_bwd`) across all 4 ladder shapes `(130M, 300M, 520M, 1.2B)` on 8xH100, with DDP-stateless per-shape auto-gating (`t_packed < 0.985 * t_unpacked` & `pk_rel < 2e-3` & `0-ULP` strided kernel parity) so each shape automatically picks whichever of Gen-5 vs Gen-4 is faster.
   - **Expected Result**: `ok=True`, `0-ULP` strided Triton kernel parity (`kern_nbad=0`) across all 4 shapes, H100 `e2e_unpacked -> e2e_packed` speedup readout across `130M / 300M / 520M / 1.2B`, and `130M` smoke step median faster than `195.71 ms/step`.
 
 ## Pre-Packed Next Submissions (Ready on Disk per `Rule 3`, Zero Idle Gap)
-1. **Immediate Next Job (`job 16`) — Standalone Part B Gen-5/Gen-4 Auto-Gated All-4-Shapes 200-Step Timing & 4-Arm `ABBA` Parity**:
-   - **Path**: `/workspace/a4_dyn_sconv_v5_all4_p200.tar.gz` (`128` KB, `sha256=388841c847b88100163745f3b81efd913c766e7cf0c4f9313ed09e75ae77f702`, `preflight.py` `10/10 PASS`)
+1. **Immediate Next Job — Standalone Part B Gen-5/Gen-4 Auto-Gated All-4-Shapes 200-Step Timing & 4-Arm `ABBA` Parity**:
+   - **Path**: `/workspace/a4_dyn_sconv_v5b_all4_p200.tar.gz` (`128` KB, `sha256=deaff6c10f3ed20b83ad9315d2e5ae8102b2bc4a7930cee28fa756fac3890932`, `preflight.py` `10/10 PASS`)
    - **Fallback Pure Gen-4 Path (also intact on disk)**: `/workspace/a4_dyn_sconv_v4b_all4_p200.tar.gz` (`126` KB, `sha256=d6c3cf710a553f5de5bd23efad8046722806539513330f14656fad3756f5b708`, `preflight.py` `10/10 PASS`)
    - **Submit Command (immediately on smoke `ok=True`)**:
-     `/.pumpkin/bin/sandboxctl call train /workspace/a4_dyn_sconv_v5_all4_p200.tar.gz`
+     `/.pumpkin/bin/sandboxctl call train /workspace/a4_dyn_sconv_v5b_all4_p200.tar.gz`
 
-2. **Pre-Packed Unified 3-Way Area A4 `v2` (`Part A @sr-71 Phase 5 + Part B @sr-24 Gen-5 + Part C @sr-35`) Tarballs (`sr-24/a4-joint-v2`)**:
-   - **Smoke Tarball**: `/workspace/a4_joint_v2_smoke.tar.gz` (`145` KB, `sha256=67883f9bf332de05d1c36223ca27b011ed986de1bc991030435f460179dd3939`, `preflight.py` `10/10 PASS`, `smoke=true`)
-   - **All-4-Shapes 200-Step Tarball**: `/workspace/a4_joint_v2_all4_p200.tar.gz` (`145` KB, `sha256=cde3af27936c3fc34d00dc3c99ad1bdc225a2610f39b8e42bbeae6698d86848a`, `preflight.py` `10/10 PASS`)
+2. **Pre-Packed Unified 3-Way Area A4 `v2b` (`Part A @sr-71 Phase 5 + Part B @sr-24 Gen-5 + Part C @sr-35`) Tarballs (`sr-24/a4-joint-v2`)**:
+   - **Smoke Tarball**: `/workspace/a4_joint_v2b_smoke.tar.gz` (`145` KB, `sha256=e6652ba13117bafe28fd9a5dd1bee325fa47a6a8844aa1cab29648710bb9458c`, `preflight.py` `10/10 PASS`, `smoke=true`)
+   - **All-4-Shapes 200-Step Tarball**: `/workspace/a4_joint_v2b_all4_p200.tar.gz` (`145` KB, `sha256=9a61364dc9527ade28e8f4095af1ec16862a046a36e9915aa038d45a842a6fa8`, `preflight.py` `10/10 PASS`)
    - **Fallback `v1` Tarballs (also intact on disk)**: `/workspace/a4_joint_v1_smoke.tar.gz` (`b10b011f...`) & `/workspace/a4_joint_v1_all4_p200.tar.gz` (`3209faa7...`)
 
 ## Next Steps

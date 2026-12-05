@@ -1372,8 +1372,9 @@ def main():
                 else:
                     inkling_static_sconv.BWD_IMPL.clear()
 
-                cur_dyn_s = (int(N_micro_s), int(scfg["kv_heads"]), int(scfg["head_dim"]))
-                if hasattr(inkling_sconv, "select_impl") and cur_dyn_s not in inkling_sconv.FWD_IMPL:
+                cur_dyn_s = (int(N_micro_s), int(scfg["kv_heads"]), int(scfg["head_dim"]), int(scfg["hidden"]))
+                cur_dyn_key_s = (int(N_micro_s), int(scfg["kv_heads"]), int(scfg["head_dim"]))
+                if hasattr(inkling_sconv, "select_impl") and cur_dyn_key_s not in inkling_sconv.FWD_IMPL:
                     d_obj_s = [{}, {}, []]
                     if rank == 0:
                         try:
@@ -1884,6 +1885,10 @@ def main():
 
         if rank == 0:
             try:
+                if hasattr(M, "inkling_attn_fused") and hasattr(M.inkling_attn_fused, "_gl_atexit"):
+                    M.inkling_attn_fused._gl_atexit()
+                    if hasattr(M.inkling_attn_fused, "_GL_REPORT"):
+                        M.inkling_attn_fused._GL_REPORT.clear()
                 print("TRAIN_DONE", json.dumps(meta_end), flush=True)
                 KP.report()
                 _emit_a4_final_summary(force=True)

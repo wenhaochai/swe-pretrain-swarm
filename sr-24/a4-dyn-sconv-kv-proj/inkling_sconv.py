@@ -1604,7 +1604,7 @@ def select_impl(
 
     gen = torch.Generator(device="cpu").manual_seed(20261204)
     for item in shapes:
-        if len(item) == 3:
+        if len(item) >= 3:
             N_cur, num_heads, hd = int(item[0]), int(item[1]), int(item[2])
         else:
             N_cur, num_heads, hd = int(N), int(item[0]), int(item[1])
