@@ -252,7 +252,6 @@ def _bwd_dkv_kernel(Q, K, V, R, P, DO, LSE, DELTA, DE, QHI, DK, DV,
 # _version; the strong references held here keep a freed address from ever matching a new tensor.
 _BOUNDS_CACHE = {}
 _BOUNDS_OWNER = (None, None, -1, -1)
-CACHE_STATS = {"bounds_hits": 0, "bounds_misses": 0, "far_hits": 0, "far_misses": 0}
 
 
 def _ensure_bounds_owner(doc_start, doc_end):
@@ -270,21 +269,13 @@ def _ensure_bounds_owner(doc_start, doc_end):
         _BOUNDS_OWNER = (doc_start, doc_end, ver_s, ver_e)
 
 
-def preseed_bounds_cache(doc_start, doc_end, entries: dict):
-    """Pre-populate `_BOUNDS_CACHE` for `(doc_start, doc_end)` (Area A11 Part A zero-sync hook)."""
-    _ensure_bounds_owner(doc_start, doc_end)
-    _BOUNDS_CACHE.update(entries)
-
-
 def _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN):
     """kv_lo[q block] (first kv token, floored to BN) and q_hi[kv block] (one past the last query token)."""
     _ensure_bounds_owner(doc_start, doc_end)
     key = (int(N), bool(is_sliding), int(window), int(BM), int(BN))
     cached = _BOUNDS_CACHE.get(key)
     if cached is not None:
-        CACHE_STATS["bounds_hits"] += 1
         return cached
-    CACHE_STATS["bounds_misses"] += 1
     nb_m, nb_n = triton.cdiv(N, BM), triton.cdiv(N, BN)
     idx = torch.arange(N, device=doc_start.device, dtype=torch.int64)
     lo_tok = doc_start.long()
@@ -789,9 +780,7 @@ def _far_index(doc_start, doc_end, rel_ext):
     _ensure_bounds_owner(doc_start, doc_end)
     key = ("far", int(rel_ext))
     if key in _BOUNDS_CACHE:
-        CACHE_STATS["far_hits"] += 1
         return _BOUNDS_CACHE[key]
-    CACHE_STATS["far_misses"] += 1
     cu = torch.unique(torch.cat([doc_start, doc_end]))
     s, e = cu[:-1].long(), cu[1:].long()
     lens = (e - s - rel_ext).clamp(min=0)

@@ -1,6 +1,6 @@
 {
   "submission_sha256": "2d7ebfcf424e35dc4831b786f2ec961cb5bf9f6d70674a1155b6df0d15ff681a",
-  "prod_dropin_sha256": "e9517c480a00bc73f9e243a50f0c6f68ac2a9d63248a68ca5f0a767d2de66d3c",
+  "prod_dropin_sha256": "27feb8b687c8b5dfecd43d74b42732588ddca8f4ad70b8d874b299f44d774c89",
   "partc_prod_dropin_sha256": "1d66a23f5dca09720894c001466375078bbc7b61eecc123d2f12ecf630ae3572",
   "previous_queued_job11_sha256": "f05a22e34d3ab99638b2585a30fa47739b0bb4f6e5f0e59f8478cd01990ae39d",
   "completed_unified_smoke_job9_sha256": "266e3a840821674b1e79bdb10d96e4a64035cb84d5aa8c101c1659102e833ab9",
@@ -8,8 +8,8 @@
   "completed_partc_job3_sha256": "398286bfb9428f79c52f09208aae008a14232adadcf5b2618ecf48ec919eea2f",
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@5e97c0e4",
-    "sr-62/kernel-a11-input-sync@6d60abbb5",
-    "sr-63/kernel-a11-cudagraphs@c69747402"
+    "sr-62/kernel-a11-input-sync@b2bbc84ea",
+    "sr-63/kernel-a11-cudagraphs@d6f677e18"
   ],
-  "notes": "[KERNEL][A11] Converged Unified 3-Way A+B+C v8.2 (sr-62@6d60abbb5 0.0-ULP SM90 PTX log_scale + 6-tile 9-slice slab + A5/A12 bridges; sr-63@c69747402 Part B v2.3 stripped sac_full zero-replay + A4 G2_KERNEL full-attn post + A10 Wave-5 sac_v2 modes + zero-copy static I/O -10.6..12.3 GiB HBM + A9 Head-Last + A3 FAR_INPLACE; sr-64 Part C v8.2 0-byte-diff standalone port + SC.configure_sconv_rank0 1-collective A4 broadcast + GpuStateSnapshot _version/_bf16_ver/SAC cache invalidation + 5/5 live 1.2B step-35983 hot-swap & Phase-2 test suite)"
+  "notes": "[KERNEL][A11] Converged Unified 3-Way A+B+C v8.2 (14/14 0-byte-diff baseline .py files in BOTH a11_unified_abc_prod & a11_partc_prod; sr-62@b2bbc84ea install_into_model + is_inference _version guard; sr-63@d6f677e18 _live_ickpt stripped sac_full zero-replay + A10 Wave-5 sac_v2*; sr-64 Part C v8.2 A4 G2_KERNEL _full_block_post + SC.configure_sconv_rank0 1-collective broadcast + GpuStateSnapshot _version/_bf16_ver; ready for step-41980 live 1.2B gd_a2+sac_full+A4 @ 64.73 GiB)"
 }

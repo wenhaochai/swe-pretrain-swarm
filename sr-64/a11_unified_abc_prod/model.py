@@ -58,11 +58,6 @@ try:
 except ImportError:
     inkling_static_sconv = None
 
-try:
-    import sr62_a11_pipeline as _A11
-except ImportError:
-    _A11 = None
-
 _INKLING_SB = None   # v1's separate split-band module is replaced by SPLIT_FAR inside inkling_attn_fused
 
 BOS_ID, EOS_ID = 128000, 128001
@@ -576,7 +571,7 @@ def doc_boundaries_and_pos_np(ids_2d: np.ndarray, eos_id: int = EOS_ID):
     return cu, max_len, pos_ids, doc_keep
 
 
-def _build_doc_meta_ref(cu_seqlens: torch.Tensor, n_tokens: int, n_floor: int, alpha: float):
+def build_doc_meta(cu_seqlens: torch.Tensor, n_tokens: int, n_floor: int, alpha: float):
     """Precompute per-token document bounds, log-position scale, and 3-lag same-document masks without host sync."""
     device = cu_seqlens.device
     idx = torch.arange(n_tokens, device=device, dtype=torch.int32)
@@ -589,21 +584,6 @@ def _build_doc_meta_ref(cu_seqlens: torch.Tensor, n_tokens: int, n_floor: int, a
     same2 = (seg[2:] == seg[:-2]).float().unsqueeze(-1) if n_tokens > 2 else idx.new_zeros((0, 1), dtype=torch.float32)
     same3 = (seg[3:] == seg[:-3]).float().unsqueeze(-1) if n_tokens > 3 else idx.new_zeros((0, 1), dtype=torch.float32)
     return doc_start, doc_end, log_scale, same1, same2, same3
-
-
-def build_doc_meta(cu_seqlens: torch.Tensor, n_tokens: int, n_floor: int, alpha: float, out_bufs=None):
-    if getattr(cu_seqlens, "_a12_single_doc", False) and out_bufs is None:
-        a12_inf = globals().get("_A12_INFER", None)
-        if a12_inf is not None and hasattr(a12_inf, "build_doc_meta_infer"):
-            return a12_inf.build_doc_meta_infer(cu_seqlens, n_tokens, n_floor, alpha)
-    if _A11 is not None and _A11.ENABLED:
-        return _A11.build_doc_meta_fast(cu_seqlens, n_tokens, n_floor, alpha, _build_doc_meta_ref, out_bufs=out_bufs)
-    res = _build_doc_meta_ref(cu_seqlens, n_tokens, n_floor, alpha)
-    if out_bufs is not None:
-        for dst, src in zip(out_bufs, res):
-            dst.copy_(src)
-        return out_bufs
-    return res
 
 
 # ==============================================================================
@@ -993,11 +973,6 @@ _MLP_POST_NORMED = _mlp_normed_and_sconv
 
 def compile_blocks(**kw):
     """Compile the fixed-shape dense projection/norm/short-conv/gate stages; Triton attention runs directly."""
-    try:
-        import torch._dynamo as _dyn
-        _dyn.config.cache_size_limit = max(64, int(_dyn.config.cache_size_limit))
-    except Exception:
-        pass
     global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _MLP_POST_NORMED
     _MLP_POST_NORMED = torch.compile(_mlp_normed_and_sconv, **kw)
     _SLIDE_PRE = torch.compile(_sliding_attn_pre, **kw)
@@ -1316,39 +1291,13 @@ class Inkling2Mini(nn.Module):
             logical_non_embed_activations=logical_non_emb,
         )
 
-    def hidden(
-        self,
-        ids: torch.Tensor,
-        cu_seqlens: torch.Tensor,
-        max_seqlen: int = 0,
-        num_passes=None,
-        prebuilt_meta=None,
-    ):
+    def hidden(self, ids: torch.Tensor, cu_seqlens: torch.Tensor, max_seqlen: int = 0, num_passes=None):
         """ids [N] (flattened windows) -> final-normed hidden states [N, D] (bf16 on CUDA, fp32 on CPU)."""
         n_passes = self.c["loop_num_passes"] if num_passes is None else int(num_passes)
-        cg_engine = getattr(self, "_cuda_graph_engine", None)
-        if (
-            cg_engine is not None
-            and cg_engine.ready
-            and (not cg_engine.in_flight)
-            and n_passes == 1
-            and self.training
-            and torch.is_grad_enabled()
-            and (not torch.is_inference_mode_enabled())
-            and ids.is_cuda
-            and ids.ndim == 1
-            and ids.numel() == cg_engine.captured_N
-        ):
-            return cg_engine.run_hidden(ids, cu_seqlens, max_seqlen, prebuilt_meta=prebuilt_meta)
         eps = self.c["eps"]
-        if prebuilt_meta is not None:
-            doc_start, doc_end, log_scale, same1, same2, same3 = prebuilt_meta[:6]
-        else:
-            doc_start, doc_end, log_scale, same1, same2, same3 = build_doc_meta(
-                cu_seqlens, ids.numel(), self.c["log_scaling_n_floor"], self.c["log_scaling_alpha"]
-            )
-            if _A11 is not None and _A11.ENABLED:
-                _A11.maybe_preseed_attn_bounds(cu_seqlens, doc_start, doc_end, ids.numel())
+        doc_start, doc_end, log_scale, same1, same2, same3 = build_doc_meta(
+            cu_seqlens, ids.numel(), self.c["log_scaling_n_floor"], self.c["log_scaling_alpha"]
+        )
         act_dt = torch.bfloat16 if ids.is_cuda else torch.float32
         bounds_sl, far_or_fl = None, None   # block bounds and the far-field index are cached inside inkling_attn_fused
         meta = (doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_sl, far_or_fl)

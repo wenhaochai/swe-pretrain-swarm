@@ -174,10 +174,11 @@ def far_meta_from_cu_np(cu_np: np.ndarray, rel_ext: int = 1024) -> tuple[np.ndar
     return cu_u, cu_f, tot, mx
 
 
-def _is_a3_far_inplace() -> bool:
+def _is_a3_far_inplace(iaf_mod=None) -> bool:
+    mod = iaf_mod if iaf_mod is not None else _IAF
     return bool(
-        getattr(getattr(_IAF, "InklingAttnFused", None), "FAR_INPLACE", False)
-        and getattr(_IAF, "KERNEL_SET", "gd_joint_opt") != "v2_base"
+        getattr(getattr(mod, "InklingAttnFused", None), "FAR_INPLACE", False)
+        and getattr(mod, "KERNEL_SET", "gd_joint_opt") != "v2_base"
     )
 
 
@@ -528,6 +529,7 @@ def maybe_preseed_attn_bounds(
     doc_start: torch.Tensor,
     doc_end: torch.Tensor,
     n_tokens: int,
+    iaf_mod=None,
 ) -> bool:
     """Populate `inkling_attn_fused._BOUNDS_CACHE` for `(doc_start, doc_end)` with zero GPU->CPU syncs."""
     if not ENABLED:
@@ -535,8 +537,23 @@ def maybe_preseed_attn_bounds(
     pre = getattr(cu_seqlens, "_a11_preseed", None)
     if pre is None or int(pre.get("N", -1)) != int(n_tokens):
         return False
+    iaf = iaf_mod if iaf_mod is not None else _IAF
+    ver_s, ver_e = (
+        (-2, -2)
+        if (doc_start.is_inference() or doc_end.is_inference())
+        else (doc_start._version, doc_end._version)
+    )
+    owner = getattr(iaf, "_BOUNDS_OWNER", (None, None, -1, -1))
+    if (
+        owner[0] is doc_start
+        and owner[1] is doc_end
+        and owner[2] == ver_s
+        and owner[3] == ver_e
+        and (int(n_tokens), True, int(pre.get("window", 1024)), 64, 64) in iaf._BOUNDS_CACHE
+    ):
+        return True
     entries = dict(pre["bounds"])
-    if not _is_a3_far_inplace():
+    if not _is_a3_far_inplace(iaf):
         rel_ext = int(pre["rel_ext"])
         far_val = build_far_index_from_meta(
             pre["cu_u"],
@@ -546,8 +563,55 @@ def maybe_preseed_attn_bounds(
             rel_ext=rel_ext,
         )
         entries[("far", rel_ext)] = far_val
-    _IAF.preseed_bounds_cache(doc_start, doc_end, entries)
+    if hasattr(iaf, "preseed_bounds_cache"):
+        iaf.preseed_bounds_cache(doc_start, doc_end, entries)
+    else:
+        iaf._ensure_bounds_owner(doc_start, doc_end)
+        iaf._BOUNDS_CACHE.update(entries)
     return True
+
+
+def install_into_model(M_mod) -> None:
+    """Zero-`model.py`-edit installer: wraps `M_mod.build_doc_meta` so `build_doc_meta_fast` (`0.0-ULP` SM90 Triton)
+    and `maybe_preseed_attn_bounds` (zero-sync `_BOUNDS_CACHE` + `_far_index` preseed) run automatically on unmodified
+    stock `model.py` & `inkling_attn_fused.py` (`v1_130m`, `gd_g1`, `gd_g1h128`, `gd_a2 + sac_full` `w7880`)."""
+    if getattr(M_mod, "_a11_installed", False):
+        return
+    ref_fn = getattr(M_mod, "_build_doc_meta_ref", M_mod.build_doc_meta)
+    M_mod._build_doc_meta_ref = ref_fn
+
+    def _a11_build_doc_meta(cu_seqlens: torch.Tensor, n_tokens: int, n_floor: int, alpha: float, out_bufs=None):
+        if getattr(cu_seqlens, "_a12_single_doc", False) and out_bufs is None:
+            a12_inf = getattr(M_mod, "_A12_INFER", None)
+            if a12_inf is not None and hasattr(a12_inf, "build_doc_meta_infer"):
+                return a12_inf.build_doc_meta_infer(cu_seqlens, n_tokens, n_floor, alpha)
+        if ENABLED:
+            res = build_doc_meta_fast(cu_seqlens, n_tokens, n_floor, alpha, ref_fn, out_bufs=out_bufs)
+            if out_bufs is None:
+                maybe_preseed_attn_bounds(
+                    cu_seqlens, res[0], res[1], n_tokens, iaf_mod=getattr(M_mod, "inkling_attn_fused", None)
+                )
+            return res
+        res = ref_fn(cu_seqlens, n_tokens, n_floor, alpha)
+        if out_bufs is not None:
+            for dst, src in zip(out_bufs, res):
+                dst.copy_(src)
+            return out_bufs
+        return res
+
+    M_mod._a11_orig_build_doc_meta = M_mod.build_doc_meta
+    M_mod.build_doc_meta = _a11_build_doc_meta
+    M_mod._a11_installed = True
+
+
+def uninstall_from_model(M_mod) -> None:
+    """Restore original `M_mod.build_doc_meta` if installed via `install_into_model`."""
+    if not getattr(M_mod, "_a11_installed", False):
+        return
+    if hasattr(M_mod, "_a11_orig_build_doc_meta"):
+        M_mod.build_doc_meta = M_mod._a11_orig_build_doc_meta
+        delattr(M_mod, "_a11_orig_build_doc_meta")
+    M_mod._a11_installed = False
 
 
 class _CpuPinnedSlab:

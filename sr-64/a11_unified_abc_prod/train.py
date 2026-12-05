@@ -459,6 +459,7 @@ def main():
             wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
 
         A11.ENABLED = bool(args.a11_pipeline and device.type == "cuda")
+        A11.install_into_model(M)
         size_key = args.shape if args.shape else "130m"
         kernel_set = M.configure_kernel_set(args.kernel_set, size=size_key)
         OZ.ShardedInklingMuonH.TAIL_ONLY_ZERO = (kernel_set != "v2_base")
@@ -479,7 +480,7 @@ def main():
             world=world,
         )
         if args.compile and device.type == "cuda":
-            M.compile_blocks()
+            M.compile_blocks(dynamic=False)
             OZ.compile_optim_helpers()
 
         total_steps = max(1, stream.n // B)

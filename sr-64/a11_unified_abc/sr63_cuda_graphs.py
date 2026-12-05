@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import inspect
 import sys
 from typing import Callable, Optional
 import torch
@@ -23,6 +24,8 @@ from torch.utils.checkpoint import checkpoint as _torch_ckpt
 import inkling_attn_fused as _IAF
 import inkling_ckpt as _ICKPT
 
+_ORIG_ICKPT = _ICKPT
+
 try:
     import triton as _triton
 except Exception:
@@ -32,6 +35,11 @@ try:
     import sr62_a11_pipeline as _A11_PIPE
 except Exception:
     _A11_PIPE = None
+
+try:
+    import sr43_sac_ckpt as _SR43_SAC
+except Exception:
+    _SR43_SAC = None
 
 
 def _cdiv(a: int, b: int) -> int:
@@ -67,10 +75,11 @@ _TILE_PAIRS: tuple[tuple[int, int], ...] = (
 )
 
 
-def _is_a3_far_inplace() -> bool:
+def _is_a3_far_inplace(iaf_mod=None) -> bool:
+    mod = iaf_mod if iaf_mod is not None else _IAF
     return bool(
-        getattr(getattr(_IAF, "InklingAttnFused", None), "FAR_INPLACE", False)
-        and getattr(_IAF, "KERNEL_SET", "gd_joint_opt") != "v2_base"
+        getattr(getattr(mod, "InklingAttnFused", None), "FAR_INPLACE", False)
+        and getattr(mod, "KERNEL_SET", "gd_joint_opt") != "v2_base"
     )
 
 
@@ -148,6 +157,7 @@ class StaticTrunkMeta:
         device: torch.device,
     ):
         self.M = M_mod
+        self.iaf = getattr(M_mod, "inkling_attn_fused", _IAF)
         self.N = int(N)
         self.n_floor = int(n_floor)
         self.alpha = float(alpha)
@@ -268,11 +278,14 @@ class StaticTrunkMeta:
 
     def seed_bounds_cache_for_capture(self) -> None:
         """Populate `_IAF._BOUNDS_CACHE` with static sliding/full bounds buffers before trunk graph capture."""
-        ver_s = self.doc_start._version
-        ver_e = self.doc_end._version
-        _IAF._BOUNDS_CACHE.clear()
-        _IAF._BOUNDS_OWNER = (self.doc_start, self.doc_end, ver_s, ver_e)
-        _IAF._BOUNDS_CACHE.update(self.bounds_buffers)
+        ver_s, ver_e = (
+            (-2, -2)
+            if (self.doc_start.is_inference() or self.doc_end.is_inference())
+            else (self.doc_start._version, self.doc_end._version)
+        )
+        self.iaf._BOUNDS_CACHE.clear()
+        self.iaf._BOUNDS_OWNER = (self.doc_start, self.doc_end, ver_s, ver_e)
+        self.iaf._BOUNDS_CACHE.update(self.bounds_buffers)
 
     def refresh(
         self,
@@ -285,17 +298,23 @@ class StaticTrunkMeta:
             if not max_seqlen and len(cu_seqlens) > 1 and isinstance(cu_seqlens[1], int):
                 max_seqlen = int(cu_seqlens[1])
             cu_seqlens = cu_seqlens[0]
+        far_inplace = _is_a3_far_inplace(self.iaf)
+        far_or_fl = int(max_seqlen) if (far_inplace and max_seqlen) else None
         if prebuilt_meta is not None:
             p_ds, p_de, p_ls, p_s1, p_s2, p_s3 = prebuilt_meta[:6]
             if (
                 p_ds.data_ptr() == self.doc_start.data_ptr()
                 and p_de.data_ptr() == self.doc_end.data_ptr()
-                and _IAF._BOUNDS_OWNER[0] is p_ds
-                and _IAF._BOUNDS_OWNER[1] is p_de
+                and self.iaf._BOUNDS_OWNER[0] is p_ds
+                and self.iaf._BOUNDS_OWNER[1] is p_de
             ):
+                if (
+                    far_or_fl is not None
+                    and prebuilt_meta[8] is None
+                    and getattr(cu_seqlens, "_a11_preseed", None) is None
+                ):
+                    return (*prebuilt_meta[:8], far_or_fl)
                 return prebuilt_meta
-
-        far_inplace = _is_a3_far_inplace()
 
         # Zero-sync Area A11 Part A (`sr62_a11_pipeline.py`) fast-path: writes `doc_meta` directly into
         # fixed `self.doc_start..self.same3` in 1 SM90 Triton launch (`0.0 ULP`), copies CPU-precomputed
@@ -309,6 +328,12 @@ class StaticTrunkMeta:
             and int(pre.get("window", -1)) == self.window
             and self.rel_ext == self.window
         ):
+            if not cu_seqlens.is_cuda:
+                k_cpu = int(cu_seqlens.numel())
+                if k_cpu < self._prev_k:
+                    self.cu_pad[k_cpu : self._prev_k].fill_(self.N)
+                self.cu_pad[:k_cpu].copy_(cu_seqlens)
+                self._prev_k = max(k_cpu, 1)
             ref_fn = getattr(self.M, "_build_doc_meta_ref", self.M.build_doc_meta)
             ds, de, ls, s1, s2, s3 = _A11_PIPE.build_doc_meta_fast(
                 cu_seqlens,
@@ -371,13 +396,18 @@ class StaticTrunkMeta:
                         self.N, True, self.window, 64, 128, self._kv64_128, self._qh128,
                     )
 
-            rel_ext = int(pre["rel_ext"])
             ds_view = self.doc_start.view(self.N)
             de_view = self.doc_end.view(self.N)
-            _IAF._BOUNDS_CACHE.clear()
-            _IAF._BOUNDS_OWNER = (ds_view, de_view, ds_view._version, de_view._version)
-            _IAF._BOUNDS_CACHE.update(self.bounds_buffers)
+            ver_s, ver_e = (
+                (-2, -2)
+                if (ds_view.is_inference() or de_view.is_inference())
+                else (ds_view._version, de_view._version)
+            )
+            self.iaf._BOUNDS_CACHE.clear()
+            self.iaf._BOUNDS_OWNER = (ds_view, de_view, ver_s, ver_e)
+            self.iaf._BOUNDS_CACHE.update(self.bounds_buffers)
             if not far_inplace:
+                rel_ext = int(pre["rel_ext"])
                 far_val = _A11_PIPE.build_far_index_from_meta(
                     pre["cu_u"],
                     pre["cu_f"],
@@ -385,7 +415,9 @@ class StaticTrunkMeta:
                     pre["far_mx"],
                     rel_ext=rel_ext,
                 )
-                _IAF._BOUNDS_CACHE[("far", rel_ext)] = far_val
+                self.iaf._BOUNDS_CACHE[("far", rel_ext)] = far_val
+            # Under A3 `FAR_INPLACE`, `_far_desc` reads `cu_seqlens._a11_preseed` (`far_mx`, `tot`) ONLY
+            # when `max_seqlen` (`meta[8]`) is `None`, avoiding `far_misses` and skipping when `tot == 0`.
             return (
                 ds_view,
                 de_view,
@@ -416,10 +448,14 @@ class StaticTrunkMeta:
         # while pre-inserting all static `(kv_lo, q_hi)` tile bounds avoids 16 eager bounds launches!
         ds_view = self.doc_start.view(self.N)
         de_view = self.doc_end.view(self.N)
-        _IAF._BOUNDS_CACHE.clear()
-        _IAF._BOUNDS_OWNER = (ds_view, de_view, ds_view._version, de_view._version)
-        _IAF._BOUNDS_CACHE.update(self.bounds_buffers)
-        far_or_fl = int(max_seqlen) if (far_inplace and max_seqlen) else None
+        ver_s, ver_e = (
+            (-2, -2)
+            if (ds_view.is_inference() or de_view.is_inference())
+            else (ds_view._version, de_view._version)
+        )
+        self.iaf._BOUNDS_CACHE.clear()
+        self.iaf._BOUNDS_OWNER = (ds_view, de_view, ver_s, ver_e)
+        self.iaf._BOUNDS_CACHE.update(self.bounds_buffers)
         return (
             ds_view,
             de_view,
@@ -431,20 +467,6 @@ class StaticTrunkMeta:
             None,
             far_or_fl,
         )
-
-
-def _maybe_refresh_a6_mlp_cache(M_mod, model: nn.Module, is_cuda: bool) -> None:
-    """Refresh Area A6 (`sr41_mlp_packed`) in-place BF16 weight slab when present (`A6_MODE >= 2`)."""
-    _a6_mlp = getattr(M_mod, "_A6_MLP", None)
-    if (
-        _a6_mlp is not None
-        and is_cuda
-        and model.training
-        and int(getattr(M_mod, "A6_MODE", 0)) >= 2
-        and getattr(M_mod, "ACTIVE_KERNEL_SET", "") != "v2_base"
-        and not torch.is_inference_mode_enabled()
-    ):
-        _a6_mlp.refresh_model_mlp_cache(model)
 
 
 def _drain_a9_all_ag(opt) -> None:
@@ -501,8 +523,23 @@ def _maybe_finish_a9_head_ag(opt) -> None:
     if opt is None:
         return
     ag_eng = getattr(opt, "_ag_engine", None)
-    if ag_eng is not None and hasattr(ag_eng, "has_pending") and ag_eng.has_pending():
-        ag_eng.finish_all()
+    if ag_eng is not None and hasattr(ag_eng, "finish_all"):
+        if not hasattr(ag_eng, "has_pending") or ag_eng.has_pending():
+            ag_eng.finish_all()
+
+
+def _maybe_refresh_a6_mlp_cache(M_mod, model: nn.Module, is_cuda: bool) -> None:
+    """Refresh Area A6 (`sr41_mlp_packed`) in-place BF16 weight slab when present (`A6_MODE >= 2`)."""
+    _a6_mlp = getattr(M_mod, "_A6_MLP", None)
+    if (
+        _a6_mlp is not None
+        and is_cuda
+        and model.training
+        and int(getattr(M_mod, "A6_MODE", 0)) >= 2
+        and getattr(M_mod, "ACTIVE_KERNEL_SET", "") != "v2_base"
+        and not torch.is_inference_mode_enabled()
+    ):
+        _a6_mlp.refresh_model_mlp_cache(model)
 
 
 def _stem_forward(M_mod, model, ids: torch.Tensor, same1: torch.Tensor) -> torch.Tensor:
@@ -513,9 +550,9 @@ def _stem_forward(M_mod, model, ids: torch.Tensor, same1: torch.Tensor) -> torch
         x_emb = M_mod.LEX.embed(ids, model.embed.weight, model.surface_rows)
     else:
         x_emb = model.embed(ids)
-    _sr37 = getattr(M_mod, "_SR37", None)
-    if _sr37 is not None and _sr37.use_triton(x_emb, 0):
-        return _sr37.embed_norm_and_smear(
+    sr37 = getattr(M_mod, "_SR37", None)
+    if sr37 is not None and sr37.use_triton(x_emb, 0):
+        return sr37.embed_norm_and_smear(
             x_emb, model.embed_norm, model.smear_proj, model.smear_bias, same1, eps, act_dt
         )
     hidden_states = M_mod.rms_norm(x_emb, model.embed_norm, eps).to(act_dt)
@@ -567,21 +604,68 @@ _SAC_FULL_MODES = frozenset((
     "mlp_only",
     "sac_ctx",
 ))
+_SAC_MODE_ATTRS = ("MODE", "CKPT_MODE", "ckpt_mode", "_CKPT_MODE", "_ckpt_mode")
+
+
+def _live_ickpt():
+    if _ICKPT is not _ORIG_ICKPT:
+        return _ICKPT
+    return sys.modules.get("inkling_ckpt", _ICKPT)
+
+
+def _inc_ickpt_stat(ic_mod, *keys: str) -> None:
+    stats = getattr(ic_mod, "STATS", None)
+    if isinstance(stats, dict):
+        for k in keys:
+            if k in stats:
+                stats[k] += 1
+                return
+
+
+def _get_sac_mod():
+    return sys.modules.get("sr43_sac_ckpt") or _SR43_SAC
 
 
 def _stripped_sac_mod(M_mod):
     """Return stripped fixed-mode `sac_full` module (`sr43_sac_ckpt` or `inkling_ckpt`) when
-    `_ICKPT` omits `_resolve_plan` / `dispatch_block` (`#aad67c1 #33` item 5), else `None`."""
-    if hasattr(_ICKPT, "_resolve_plan") or hasattr(_ICKPT, "dispatch_block"):
+    `inkling_ckpt` omits `_resolve_plan` / `dispatch_block` (`#aad67c1 #33` item 5), else `None`."""
+    ic_mod = _live_ickpt()
+    if hasattr(ic_mod, "_resolve_plan") or hasattr(ic_mod, "dispatch_block"):
         return None
-    if getattr(M_mod, "grad_ckpt", None) is torch.utils.checkpoint.checkpoint:
+    gckpt = getattr(M_mod, "grad_ckpt", None)
+    if gckpt is None or gckpt is _torch_ckpt:
         return None
-    for holder in (_ICKPT, M_mod):
-        for attr in ("MODE", "CKPT_MODE", "ckpt_mode", "_CKPT_MODE", "_ckpt_mode"):
+    sac_mod = _get_sac_mod()
+    for holder in (ic_mod, M_mod, sac_mod):
+        if holder is None:
+            continue
+        for attr in _SAC_MODE_ATTRS:
             val = getattr(holder, attr, None)
             if isinstance(val, str) and val not in _SAC_FULL_MODES:
                 return None
-    for mod in (sys.modules.get("sr43_sac_ckpt"), _ICKPT):
+    gcode = getattr(gckpt, "__code__", None)
+    if gcode is not None:
+        freevars = getattr(gcode, "co_freevars", ())
+        closure = getattr(gckpt, "__closure__", None) or ()
+        for fname, cell in zip(freevars, closure):
+            if fname in (*_SAC_MODE_ATTRS, "mode"):
+                try:
+                    cval = cell.cell_contents
+                except ValueError:
+                    continue
+                if isinstance(cval, str) and cval not in _SAC_FULL_MODES:
+                    return None
+        g_globals = getattr(gckpt, "__globals__", None)
+        co_names = getattr(gcode, "co_names", ())
+        if isinstance(g_globals, dict):
+            for gname in co_names:
+                if gname in (*_SAC_MODE_ATTRS, "mode") and gname in g_globals:
+                    gval = g_globals[gname]
+                    if isinstance(gval, str) and gval not in _SAC_FULL_MODES:
+                        return None
+        if "split_block" in co_names and "sac_full_block" not in co_names and "sac_mm_ns_block" not in co_names:
+            return None
+    for mod in (sac_mod, ic_mod):
         if mod is not None and hasattr(mod, "sac_full_block"):
             return mod
     return None
@@ -590,11 +674,34 @@ def _stripped_sac_mod(M_mod):
 def _set_cg_active_flags(M_mod, active: bool) -> None:
     M_mod.USE_CUDA_GRAPHS = active
     M_mod._SR63_GRAPHED_ACTIVE = active
-    if hasattr(_ICKPT, "_PLAN_CACHE") and isinstance(_ICKPT._PLAN_CACHE, dict):
-        _ICKPT._PLAN_CACHE.clear()
-    sac_mod = sys.modules.get("sr43_sac_ckpt")
-    if sac_mod is not None and hasattr(sac_mod, "_SAC_PLAN_CACHE") and isinstance(sac_mod._SAC_PLAN_CACHE, dict):
-        sac_mod._SAC_PLAN_CACHE.clear()
+    _clear_a10_plan_caches()
+
+
+def _ckpt_supports_split_capture(M_mod, model: nn.Module) -> bool:
+    """Return True iff `checkpoint_loop=True` exposes full-attention pre/post split hooks for Super-Segment capture.
+    Supports standard `inkling_ckpt`, `sr43_sac_ckpt`, stripped fixed-mode `sac_full` (`#aad67c1 #33` item 5), and `A5`."""
+    ic_mod = _live_ickpt()
+    if hasattr(ic_mod, "_pre") and hasattr(ic_mod, "_post"):
+        return True
+    stripped_sac = _stripped_sac_mod(M_mod)
+    if stripped_sac is not None and (hasattr(ic_mod, "_pre") or hasattr(stripped_sac, "sac_full_attn_pre")):
+        if hasattr(stripped_sac, "sac_full_attn_post") or (
+            hasattr(stripped_sac, "_sac_attn_post_and_residual")
+            and hasattr(stripped_sac, "_sac_mlp_norm")
+            and hasattr(stripped_sac, "_sac_mlp_sac_mm_exec")
+        ):
+            return True
+    sac_mod = _get_sac_mod()
+    if sac_mod is not None and hasattr(sac_mod, "sac_full_attn_pre") and hasattr(sac_mod, "sac_full_attn_post"):
+        return True
+    layers = getattr(model, "layers", ())
+    if (
+        layers
+        and all(hasattr(b, "_a5_split_pre") and hasattr(b, "_a5_split_post") for b in layers)
+        and getattr(M_mod, "G2_EPILOGUE", False)
+    ):
+        return True
+    return False
 
 
 def _sliding_block_step(
@@ -606,25 +713,22 @@ def _sliding_block_step(
     use_ckpt: bool,
 ) -> tuple[torch.Tensor, list[torch.Tensor]]:
     """Run one sliding `Block` identically to `Inkling2Mini.hidden` (`use_ckpt=False`, `A5`, or `A10` `dispatch_block`/`sac_full`)."""
+    ic_mod = _live_ickpt()
     eff_ckpt = use_ckpt
-    if use_ckpt and hasattr(_ICKPT, "_resolve_plan"):
-        plan = _ICKPT._resolve_plan(M_mod, blk, hidden_states, None)
+    if use_ckpt and hasattr(ic_mod, "_resolve_plan"):
+        plan = ic_mod._resolve_plan(M_mod, blk, hidden_states, None)
         idx = int(getattr(blk, "layer_idx", -1))
         if 0 <= idx < len(plan) and plan[idx] == "direct":
             eff_ckpt = False
-            if "direct_visits" in _ICKPT.STATS:
-                _ICKPT.STATS["direct_visits"] += 1
+            _inc_ickpt_stat(ic_mod, "direct_visits")
     if eff_ckpt:
-        if hasattr(_ICKPT, "dispatch_block"):
-            new_h, nbr = _ICKPT.dispatch_block(M_mod, blk, hidden_states, normed_blocks, None, meta)
+        if hasattr(ic_mod, "dispatch_block"):
+            new_h, nbr = ic_mod.dispatch_block(M_mod, blk, hidden_states, normed_blocks, None, meta)
         elif (_stripped_sac := _stripped_sac_mod(M_mod)) is not None:
-            if "custom_visits" in _ICKPT.STATS:
-                _ICKPT.STATS["custom_visits"] += 1
-            elif "split_visits" in _ICKPT.STATS:
-                _ICKPT.STATS["split_visits"] += 1
+            _inc_ickpt_stat(ic_mod, "custom_visits", "split_visits")
             new_h, nbr = _stripped_sac.sac_full_block(M_mod, blk, hidden_states, normed_blocks, None, meta)
         elif _use_a5_split(M_mod, blk, hidden_states):
-            _ICKPT.STATS["split_visits"] += 1
+            _inc_ickpt_stat(ic_mod, "split_visits")
             iar2 = getattr(M_mod, "_IAR2", None)
             use_g8 = bool(
                 getattr(M_mod, "G8_ACCUM", False)
@@ -645,14 +749,14 @@ def _sliding_block_step(
                 use_reentrant=False, preserve_rng_state=False,
             )
         else:
-            _ICKPT.STATS["split_visits"] += 1
+            _inc_ickpt_stat(ic_mod, "split_visits")
             q, k, v, rel_states, sinks, q_in = _torch_ckpt(
-                _ICKPT._pre, M_mod, blk, hidden_states, normed_blocks, None, meta,
+                ic_mod._pre, M_mod, blk, hidden_states, normed_blocks, None, meta,
                 use_reentrant=False, preserve_rng_state=False,
             )
-            attn_out = _ICKPT._attn(M_mod, blk, q, k, v, rel_states, sinks, meta)
+            attn_out = ic_mod._attn(M_mod, blk, q, k, v, rel_states, sinks, meta)
             new_h, nbr = _torch_ckpt(
-                _ICKPT._post, M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, None, meta,
+                ic_mod._post, M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, None, meta,
                 use_reentrant=False, preserve_rng_state=False,
             )
     else:
@@ -660,6 +764,15 @@ def _sliding_block_step(
     if nbr is not None:
         normed_blocks = [*normed_blocks, nbr]
     return new_h, normed_blocks
+
+
+def _resolve_ckpt_layer_mode(ic_mod, M_mod, blk, hidden_states: torch.Tensor) -> str:
+    if hasattr(ic_mod, "_resolve_plan"):
+        plan = ic_mod._resolve_plan(M_mod, blk, hidden_states, None)
+        idx = int(getattr(blk, "layer_idx", -1))
+        if 0 <= idx < len(plan):
+            return str(plan[idx])
+    return "fused_split"
 
 
 def _full_block_pre(
@@ -670,45 +783,42 @@ def _full_block_pre(
     meta: tuple,
     use_ckpt: bool,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Exact pre-attention half of a full-attention `Block` (`model.py:1094-1120`, `A5`, `A10` `SAC`, or `inkling_ckpt._pre`)."""
+    """Exact pre-attention half of a full-attention `Block` (`model.py:1094-1120`, `A5`, `A10` SAC, or `inkling_ckpt._pre`)."""
+    ic_mod = _live_ickpt()
     eff_ckpt = use_ckpt
-    layer_mode = "legacy_split"
-    if use_ckpt and hasattr(_ICKPT, "_resolve_plan"):
-        plan = _ICKPT._resolve_plan(M_mod, blk, hidden_states, None)
-        idx = int(getattr(blk, "layer_idx", -1))
-        if 0 <= idx < len(plan):
-            layer_mode = plan[idx]
-            if layer_mode == "direct":
-                eff_ckpt = False
-                if "direct_visits" in _ICKPT.STATS:
-                    _ICKPT.STATS["direct_visits"] += 1
+    lmode = "fused_split"
+    if use_ckpt:
+        lmode = _resolve_ckpt_layer_mode(ic_mod, M_mod, blk, hidden_states)
+        if lmode == "direct":
+            eff_ckpt = False
+            _inc_ickpt_stat(ic_mod, "direct_visits")
     if eff_ckpt:
-        if layer_mode in _SAC_FULL_MODES:
-            for _sac_mod in (sys.modules.get("sr43_sac_ckpt"), _ICKPT):
+        if (lmode in _SAC_FULL_MODES or lmode not in ("fused_split", "legacy_split")) and not _use_a5_split(
+            M_mod, blk, hidden_states
+        ):
+            for _sac_mod in (sys.modules.get("sr43_sac_ckpt"), _SR43_SAC, ic_mod):
                 if _sac_mod is not None and hasattr(_sac_mod, "sac_full_attn_pre"):
-                    if "custom_visits" in _ICKPT.STATS:
-                        _ICKPT.STATS["custom_visits"] += 1
-                    return _sac_mod.sac_full_attn_pre(
-                        M_mod, blk, hidden_states, normed_blocks, None, meta, mode=layer_mode
-                    )
+                    _inc_ickpt_stat(ic_mod, "custom_visits")
+                    return _sac_mod.sac_full_attn_pre(M_mod, blk, hidden_states, normed_blocks, None, meta, mode=lmode)
         if (_stripped_sac := _stripped_sac_mod(M_mod)) is not None:
-            if "custom_visits" in _ICKPT.STATS:
-                _ICKPT.STATS["custom_visits"] += 1
-            elif "split_visits" in _ICKPT.STATS:
-                _ICKPT.STATS["split_visits"] += 1
+            _inc_ickpt_stat(ic_mod, "custom_visits", "split_visits")
+            sac_stats = getattr(_stripped_sac, "SAC_STATS", None)
+            if isinstance(sac_stats, dict) and "sac_full_visits" in sac_stats:
+                sac_stats["sac_full_visits"] += 1
             if hasattr(_stripped_sac, "sac_full_attn_pre"):
                 return _stripped_sac.sac_full_attn_pre(
                     M_mod, blk, hidden_states, normed_blocks, None, meta, mode="sac_full"
                 )
-            return _ICKPT._pre(M_mod, blk, hidden_states, normed_blocks, None, meta)
-        _ICKPT.STATS["split_visits"] += 1
+            return ic_mod._pre(M_mod, blk, hidden_states, normed_blocks, None, meta)
+        _inc_ickpt_stat(ic_mod, "split_visits")
         if _use_a5_split(M_mod, blk, hidden_states):
             return _torch_ckpt(
                 blk._a5_split_pre, hidden_states, normed_blocks, meta, None, None,
                 use_reentrant=False, preserve_rng_state=False,
             )
+        pre_fn = ic_mod._pre_legacy if (lmode == "legacy_split" and hasattr(ic_mod, "_pre_legacy")) else ic_mod._pre
         return _torch_ckpt(
-            _ICKPT._pre, M_mod, blk, hidden_states, normed_blocks, None, meta,
+            pre_fn, M_mod, blk, hidden_states, normed_blocks, None, meta,
             use_reentrant=False, preserve_rng_state=False,
         )
     _, _, log_scale, same1, same2, same3, _, _, _ = meta
@@ -748,27 +858,27 @@ def _full_block_post(
     meta: tuple,
     use_ckpt: bool,
 ) -> tuple[torch.Tensor, list[torch.Tensor]]:
-    """Exact post-attention half of a full-attention `Block` (`model.py:1124-1159`, `A5`, `A10` `SAC`, or `inkling_ckpt._post`)."""
+    """Exact post-attention half of a full-attention `Block` (`model.py:1124-1159`, `A5`, `A10` SAC, or `inkling_ckpt._post`)."""
+    ic_mod = _live_ickpt()
     eff_ckpt = use_ckpt
-    layer_mode = "legacy_split"
-    if use_ckpt and hasattr(_ICKPT, "_resolve_plan"):
-        plan = _ICKPT._resolve_plan(M_mod, blk, hidden_states, None)
-        idx = int(getattr(blk, "layer_idx", -1))
-        if 0 <= idx < len(plan):
-            layer_mode = plan[idx]
-            if layer_mode == "direct":
-                eff_ckpt = False
+    lmode = "fused_split"
+    if use_ckpt:
+        lmode = _resolve_ckpt_layer_mode(ic_mod, M_mod, blk, hidden_states)
+        if lmode == "direct":
+            eff_ckpt = False
     if eff_ckpt:
         _sac_mod = None
-        if layer_mode in _SAC_FULL_MODES:
-            for _cand in (sys.modules.get("sr43_sac_ckpt"), _ICKPT):
+        if (lmode in _SAC_FULL_MODES or lmode not in ("fused_split", "legacy_split")) and not _use_a5_split(
+            M_mod, blk, hidden_states
+        ):
+            for _cand in (sys.modules.get("sr43_sac_ckpt"), _SR43_SAC, ic_mod):
                 if _cand is not None and hasattr(_cand, "sac_full_attn_post"):
                     _sac_mod = _cand
                     break
         _stripped_sac = _stripped_sac_mod(M_mod) if _sac_mod is None else None
         if _sac_mod is not None:
             new_h, nbr = _sac_mod.sac_full_attn_post(
-                M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, None, meta, mode=layer_mode
+                M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, None, meta, mode=lmode
             )
         elif _stripped_sac is not None and hasattr(_stripped_sac, "sac_full_attn_post"):
             new_h, nbr = _stripped_sac.sac_full_attn_post(
@@ -799,8 +909,9 @@ def _full_block_post(
                 use_reentrant=False, preserve_rng_state=False,
             )
         else:
+            post_fn = ic_mod._post_legacy if (lmode == "legacy_split" and hasattr(ic_mod, "_post_legacy")) else ic_mod._post
             new_h, nbr = _torch_ckpt(
-                _ICKPT._post, M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, None, meta,
+                post_fn, M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, None, meta,
                 use_reentrant=False, preserve_rng_state=False,
             )
     else:
@@ -808,12 +919,7 @@ def _full_block_post(
         dtype = hidden_states.dtype
         block_residual = hidden_states
         fused = M_mod._fused_ar(hidden_states)
-        if (
-            fused
-            and getattr(M_mod, "G2_EPILOGUE", False)
-            and hasattr(M_mod, "_ATTN_POST_RES")
-            and hasattr(M_mod, "_MLP_POST_RES")
-        ):
+        if fused and getattr(M_mod, "G2_EPILOGUE", False) and hasattr(M_mod, "_ATTN_POST_RES") and hasattr(M_mod, "_MLP_POST_RES"):
             mlp_dt = torch.bfloat16 if hidden_states.is_cuda else dtype
             g8 = bool(getattr(M_mod, "_G8_LIVE", False))
             g2k = bool(
@@ -1193,15 +1299,16 @@ class GraphedTrunkEngine:
         self.in_flight = False
 
     def _sync_a5_g8_flag(self) -> None:
+        ic_mod = _live_ickpt()
         if hasattr(self.M, "install_a10_g8_bridge") and callable(self.M.install_a10_g8_bridge):
             self.M.install_a10_g8_bridge()
-        if self.use_ckpt and hasattr(_ICKPT, "install_a10_g8_bridge") and callable(_ICKPT.install_a10_g8_bridge):
-            _ICKPT.install_a10_g8_bridge()
+        if self.use_ckpt and hasattr(ic_mod, "install_a10_g8_bridge") and callable(ic_mod.install_a10_g8_bridge):
+            ic_mod.install_a10_g8_bridge()
         if hasattr(self.M, "_G8_LIVE"):
             self.M._G8_LIVE = bool(
                 getattr(self.M, "G8_ACCUM", False)
                 and torch.is_grad_enabled()
-                and (not self.use_ckpt)
+                and not self.use_ckpt
                 and getattr(self.M, "_IAR2", None) is not None
                 and getattr(self.M, "_SLIDE_PRE", None) is not getattr(self.M, "_sliding_attn_pre", None)
             )
@@ -1277,9 +1384,9 @@ class GraphedTrunkEngine:
                 sample_cu, sample_mx_raw = self.M.doc_boundaries(sample_ids_1d.view(1, self.captured_N), self.eos_id)
                 sample_mx = int(sample_mx_raw)
             elif isinstance(sample_cu, tuple):
-                sample_mx = int(sample_cu[1])
+                sample_mx = int(sample_cu[1]) if len(sample_cu) > 1 else 0
                 sample_cu = sample_cu[0]
-            elif _is_a3_far_inplace() and getattr(sample_cu, "_a11_preseed", None) is None:
+            elif _is_a3_far_inplace(self.meta_engine.iaf) and getattr(sample_cu, "_a11_preseed", None) is None:
                 sample_mx = int((sample_cu[1:] - sample_cu[:-1]).max().item()) if int(sample_cu.numel()) > 1 else self.captured_N
 
             # 1. Capture `meta_prep_graph` and seed static bounds cache for segment capture
@@ -1306,8 +1413,8 @@ class GraphedTrunkEngine:
                 and getattr(sample_cu, "_a11_preseed", None) is not None
             )
             probe_far_or_fl = (
-                int(sample_mx)
-                if (_is_a3_far_inplace() and not has_sample_pre and sample_mx > 0)
+                int(sample_mx if sample_mx > 0 else self.captured_N)
+                if (_is_a3_far_inplace(self.meta_engine.iaf) and not has_sample_pre)
                 else None
             )
             meta_full_probe = (
@@ -1633,6 +1740,15 @@ class GraphedTrunkEngine:
             raise
 
 
+def _clear_a10_plan_caches() -> None:
+    ic_mod = _live_ickpt()
+    if hasattr(ic_mod, "_PLAN_CACHE") and isinstance(ic_mod._PLAN_CACHE, dict):
+        ic_mod._PLAN_CACHE.clear()
+    sac_mod = _get_sac_mod()
+    if sac_mod is not None and hasattr(sac_mod, "_SAC_PLAN_CACHE") and isinstance(sac_mod._SAC_PLAN_CACHE, dict):
+        sac_mod._SAC_PLAN_CACHE.clear()
+
+
 def install_graphed_trunk(
     M_mod,
     model: nn.Module,
@@ -1643,11 +1759,25 @@ def install_graphed_trunk(
     sample_cu: Optional[torch.Tensor] = None,
     warmup_iters: int = 2,
     _dryrun_cpu_capture: bool = False,
-) -> GraphedTrunkEngine:
+) -> Optional[GraphedTrunkEngine]:
     """Create, capture, and attach `GraphedTrunkEngine` to `model` (works on unmodified `model.py`)."""
     uninstall_graphed_trunk(model, opt)
+    if bool(model.c.get("checkpoint_loop", False)) and not _ckpt_supports_split_capture(M_mod, model):
+        _set_cg_active_flags(M_mod, False)
+        return None
     prepare_compile_cache(64)
     _set_cg_active_flags(M_mod, True)
+    ic_mod = _live_ickpt()
+    if hasattr(ic_mod, "_torch_ckpt") and not getattr(ic_mod, "_sr63_patched_torch_ckpt", False):
+        orig_ckpt = ic_mod._torch_ckpt
+
+        def _graphsafe_ckpt(fn, *args, **kw):
+            kw.setdefault("preserve_rng_state", False)
+            return orig_ckpt(fn, *args, **kw)
+
+        ic_mod._sr63_orig_torch_ckpt = orig_ckpt
+        ic_mod._torch_ckpt = _graphsafe_ckpt
+        ic_mod._sr63_patched_torch_ckpt = True
     try:
         engine = GraphedTrunkEngine(M_mod, model, opt, N_micro=N_micro, eos_id=eos_id)
         engine.capture(
@@ -1661,6 +1791,10 @@ def install_graphed_trunk(
         orig_bound_hidden = model.hidden
         model._sr63_had_instance_hidden = had_instance_hidden
         model._sr63_orig_hidden = orig_bound_hidden
+        try:
+            accepts_prebuilt_meta = "prebuilt_meta" in inspect.signature(orig_bound_hidden).parameters
+        except Exception:
+            accepts_prebuilt_meta = False
 
         def _sr63_hidden(
             ids: torch.Tensor,
@@ -1677,12 +1811,13 @@ def install_graphed_trunk(
                 and model.training
                 and torch.is_grad_enabled()
                 and (not torch.is_inference_mode_enabled())
+                and ids.device == engine.device
                 and (ids.is_cuda or _dryrun_cpu_capture)
                 and ids.ndim == 1
                 and ids.numel() == engine.captured_N
             ):
                 return engine.run_hidden(ids, cu_seqlens, max_seqlen, prebuilt_meta=prebuilt_meta)
-            if prebuilt_meta is not None:
+            if prebuilt_meta is not None and accepts_prebuilt_meta:
                 return orig_bound_hidden(
                     ids, cu_seqlens, max_seqlen, num_passes=num_passes, prebuilt_meta=prebuilt_meta
                 )
@@ -1691,6 +1826,7 @@ def install_graphed_trunk(
         model.__dict__["hidden"] = _sr63_hidden
         return engine
     except Exception:
+        uninstall_graphed_trunk(model, opt)
         _set_cg_active_flags(M_mod, False)
         raise
 
@@ -1712,9 +1848,15 @@ def uninstall_graphed_trunk(model: nn.Module, opt=None) -> None:
         delattr(eff_opt, "_orig_zero_grads")
         delattr(eff_opt, "_sr63_patched_zero_grads")
         eff_opt.zero_grads()
+    for _ic_cand in (_live_ickpt(), _ICKPT):
+        if _ic_cand is not None and getattr(_ic_cand, "_sr63_patched_torch_ckpt", False):
+            _ic_cand._torch_ckpt = _ic_cand._sr63_orig_torch_ckpt
+            delattr(_ic_cand, "_sr63_orig_torch_ckpt")
+            delattr(_ic_cand, "_sr63_patched_torch_ckpt")
     if engine is not None:
         was_cuda = engine.device.type == "cuda"
-        _set_cg_active_flags(engine.M, False)
+        if hasattr(engine, "M") and engine.M is not None:
+            _set_cg_active_flags(engine.M, False)
         ag_eng = getattr(eff_opt, "_ag_engine", None) if eff_opt is not None else None
         if ag_eng is not None and engine._saved_ag_defer_mlp is not None:
             ag_eng._defer_mlp_ag = engine._saved_ag_defer_mlp
@@ -1743,6 +1885,7 @@ def uninstall_graphed_trunk(model: nn.Module, opt=None) -> None:
         engine.muon_grad_flat_buf = None
         engine.mempool = None
         model._cuda_graph_engine = None
+    _clear_a10_plan_caches()
     _IAF._BOUNDS_CACHE.clear()
     _IAF._BOUNDS_OWNER = (None, None, -1, -1)
     if hasattr(_IAF, "_BOUNDS_DOC"):
