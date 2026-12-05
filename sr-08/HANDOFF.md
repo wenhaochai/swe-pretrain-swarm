@@ -30,7 +30,8 @@
   - **`51/51` `sm_90a` Gluon TMA cubins + `2` `_cast_flip_pb_bf16_k` cubins + odd-`N=1573` NumPy simulation** (`/tmp/audit_v11.py`): `max_out_err = 4.17e-7`, `max_lse_err = 9.54e-7`, `STL=0, LDL=0, TMA3D=0, noinc=0, races=0`, `2cta <= 113 KiB & reg <= 255`, `3cta <= 75 KiB & reg <= 168`, `ws_bm64 = 220.59 <= 227 KiB`.
   - **`preflight_live10.py` + `nanotb.judge.check_submission`**: **10/10 PASS** & `check_submission == None` on both `a1_fwd64_v11` and `a1_fwd64_all3_ab_v11` (`causal max diff 0.0, stateless max diff 0.0, grad_modes 0.0`).
 
-## Live Queue Status — Hot-Swapping `Job 17` (`v10`) -> `v11` (`a1_fwd64_v11.tar.gz`)
-- Hot-swapping queued `Job 17` (`a1_fwd64_v10.tar.gz`) -> `/workspace/a1_fwd64_v11.tar.gz` (`sha256=839552b60b7c8918592a25a4952ff5eb87ce7bf3cdc2654a42db1704d5364194`) via Rule 9 (`withdraw.sh 17`), preserving `Job 14`'s `14:41:18 UTC` (`210+ min`) smoke-queue position.
+## Live Queue Status — Job `18` (`a1_fwd64_v11.tar.gz`, `sr-08/a1-fwd64-v11`)
+- **Hot-swapped from `Job 17` (`v10`) -> `Job 18` (`v11`) at `2026-12-05 18:12:27 UTC` (`epoch=1796494347`) via Rule 9 (`withdraw.sh 17`)**, preserving `Job 14`'s `14:41:18 UTC` (`211+ min`) smoke-queue position (next `sandboxctl status 18` poll strictly `>= 18:17:30 UTC` / `epoch >= 1796494650` per `Rule 8`).
+- **Smoke archive**: `/workspace/a1_fwd64_v11.tar.gz` (`sha256=839552b60b7c8918592a25a4952ff5eb87ce7bf3cdc2654a42db1704d5364194`, `143 KiB`).
 - **Pre-packed & preflighted (`10/10 PASS`) next submission (`0 s` idle queue gap on smoke completion)**:
   - `/workspace/a1_fwd64_all3_ab_v11.tar.gz` (`sha256=7ee61108789e573a2e47b642d9eaf57be96282c75c45121d62f7d5de4407a4ba`, `146 KiB`, 200-step 4-arm ABBA across `130M`, `300M`, and `520M`).
