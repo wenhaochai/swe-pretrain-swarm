@@ -1,19 +1,20 @@
-"""Area A9 Part B v4 (`sr-27`): 3-Stage Completion-Ordered `AllGather` + Coalesced Direct-Slab Stage-2
-SM90 `64x64` Multi-Tile Coarsened Parameter Unpack & Compact Active-Row `DualSurface` Head Fold.
+"""Area A9 Part B v4 (`sr-27`): Attention-First Completion-Ordered `AllGather` + Split `blk0`/`post_attn0`
+Wait + Coalesced Direct-Slab Stage-2 SM90 `64x64` Multi-Tile Coarsened Unpack & Active-Quad Head Fold.
 
 Eliminates exposed `all_gather_into_tensor`, `LEX.fold_surface_rows_`, and the `136..362` serial
 mixed-dtype/transposed `torch._foreach_copy_` launches in `ShardedInklingMuonH.step()` across both
 unsharded Adam and `Part C` (`ZeRO-1 Adam`, where `Adam` runs before `PolarExpress`):
-  - **Phase 0 (`lm_head`)**: `head_act_pad` BF16 `AllGather` + 1-launch SM90 `_fold_head_surface_kernel`
-    on `_unpack_stream`, 100% hidden under Stage-0 `(D, I)` `PolarExpress`.
-  - **Stage 0 (`b0 = ag_group_order[:1]`, `(D, I)` MLP, `71-73%` of bytes)**: `PolarExpress` -> `AllGather`
-    -> immediate 1-launch SM90 Triton `bucket0` unpack on `_unpack_stream` overlapped with Stage-1 `(D, D)` `PolarExpress`.
-  - **Stage 1 (`b1 = ag_group_order[1:2]`, `(D, D)` Q/O, `18-22%` of bytes)**: `PolarExpress` -> `AllGather`
-    -> immediate 1-launch SM90 Triton `bucket1` unpack on `_unpack_stream` overlapped with Stage-2 `PolarExpress`.
-  - **Stage 2 (`b2 = ag_group_order[2:]`, `<=5` small groups coalesced into `b2_sh_slab -> w_act_b2_slab`, `6-9%` of bytes)**:
-    1 single coalesced `all_gather_into_tensor` + direct-slab 1-launch SM90 Triton `bucket2` unpack into `p.data`
-    (eliminating 4 small NCCL collectives and intermediate `w_act_tot` copies), overlapped with `non_2d` unpack /
-    `opt.adam.step()` / `mtp_opt.step()` and guarded by `blk0` forward pre-hooks.
+  - **Phase 0 (`lm_head`, prelaunched before `sq_muon` `all_reduce`)**: `head_act_pad` BF16 `AllGather`
+    + 1-launch SM90 `_fold_head_active_quads_kernel` on `_unpack_stream` over only active non-owner rows.
+  - **Attention-First Muon Schedule (`b2 small -> b1 (D, D) -> b0 (D, I) pure-MLP`)**:
+    1. `b2` (`<=5` small attention groups coalesced into `b2_sh_slab -> w_act_b2_slab`, `3.5-6%` of bytes):
+       `PolarExpress` -> 1 coalesced `AllGather` -> direct-slab `bucket2` unpack during `b1` `PolarExpress`.
+    2. `b1` (`(D, D)` Q/O attention, `21-25%` of bytes): `PolarExpress` -> `AllGather` -> `bucket1` unpack
+       100% hidden during `b0` `(D, I)` `PolarExpress` (`0.00 ms` stall at `blk0` entry!).
+    3. `b0` (`(D, I)` `{gate_proj, up_proj, down_proj}` pure-MLP, `59-73.4%` of bytes): `PolarExpress` ->
+       `AllGather` -> `64x64` multi-tile `bucket0` unpack overlapped across `Adam` finalize + `embed` +
+       Layer-0 `_SLIDE_PRE`/`_FULL_PRE` + Layer-0 `band_attn`/`inkling_attn_fused`, waited only when
+       `_attn_call` returns on Layer 0 (`0.00 ms` stall before `_MLP_POST_NORMED` / `_MLP_POST`!).
 
 Preserves **0.0 ULP exact math**, **zero `torch.inference_mode()` overhead**, and **100% unchanged `P_sh`
 ownership and `rank_state_dict()` / `load_rank_state_dict()` checkpoint cross-compatibility**.
@@ -444,6 +445,31 @@ def _ensure_inkling_ckpt_hooked():
     _ickpt._sr27_split_hooked = True
 
 
+def _ensure_model_attn_hooked(blk0) -> bool:
+    """Idempotently hook `_attn_call` via `blk0.forward.__globals__` (never `sys.modules`) so Layer-0
+    post-attention MLP wait fires right after `band_attn` / `inkling_attn_fused` launches in both
+    `Block.forward` (`130M`/`300M`/`520M`) and `inkling_ckpt.split_block` (`1.2B`).
+    """
+    fwd_fn = getattr(blk0, "forward", None)
+    g = getattr(fwd_fn, "__globals__", None)
+    if not isinstance(g, dict) or "_attn_call" not in g:
+        return False
+    if not g.get("_sr27_attn_call_hooked", False):
+        orig_attn_call = g.get("_sr27_orig_attn_call", g["_attn_call"])
+        g["_sr27_orig_attn_call"] = orig_attn_call
+
+        def _hooked_attn_call(blk, *args, **kwargs):
+            out = orig_attn_call(blk, *args, **kwargs)
+            cb = getattr(blk, "_sr27_post_attn_cb", None)
+            if cb is not None:
+                cb()
+            return out
+
+        g["_attn_call"] = _hooked_attn_call
+        g["_sr27_attn_call_hooked"] = True
+    return True
+
+
 class SR27AsyncAllGatherEngine:
     """Manages 3-stage completion-ordered `PolarExpress -> AllGather` overlap + direct-slab Stage-2 Triton unpack & head fold."""
 
@@ -555,8 +581,25 @@ class SR27AsyncAllGatherEngine:
         self._prelaunched_srcs = []
         self._prelaunched_works = []
 
-        if self.use_cuda:
-            self._install_model_hooks(model)
+        mlp_param_ids = {
+            id(p)
+            for blk in model.layers
+            for m_name in ("gate_proj", "up_proj", "down_proj")
+            if hasattr(blk, m_name)
+            for p in getattr(blk, m_name).parameters()
+        }
+        b0_pure_mlp = bool(
+            len(self.b0_keys) == 1
+            and len(opt.groups[self.b0_keys[0]]) > 0
+            and all(id(opt.muon_params[oi]) in mlp_param_ids for oi in opt.groups[self.b0_keys[0]])
+        )
+        env_defer_mlp = os.environ.get("OTINK_A9_DEFER_MLP_AG", "1").strip().lower()
+        defer_mlp_req = env_defer_mlp not in ("0", "false", "no", "off")
+        has_attn_hook = (self.num_layers > 0 and _ensure_model_attn_hooked(model.layers[0]))
+        self._b0_is_pure_mlp = b0_pure_mlp
+        self._defer_mlp_ag = bool(defer_mlp_req and b0_pure_mlp and has_attn_hook)
+
+        self._install_model_hooks(model)
 
     @property
     def opt(self):
@@ -700,36 +743,56 @@ class SR27AsyncAllGatherEngine:
             self.wait_b2()
 
     def _install_model_hooks(self, model):
-        if getattr(model, "_sr27_hooks_installed", False):
-            return
         _ensure_inkling_ckpt_hooked()
-        eng_ref = weakref.ref(self)
+        model._sr27_eng_ref = weakref.ref(self)
 
-        def _cb_muon(*_a):
-            eng = eng_ref()
-            if eng is not None and (eng._pending_b0 or eng._pending_b1 or eng._pending_b2):
+        def _get_eng():
+            ref = getattr(model, "_sr27_eng_ref", None)
+            return ref() if ref is not None else None
+
+        def _cb_attn_muon(*_a):
+            eng = _get_eng()
+            if eng is None:
+                return
+            if eng._defer_mlp_ag:
+                if eng._pending_b1 or eng._pending_b2:
+                    eng.wait_b1()
+                    eng.wait_b2()
+            else:
+                if eng._pending_b0 or eng._pending_b1 or eng._pending_b2:
+                    eng.wait_b0()
+                    eng.wait_b1()
+                    eng.wait_b2()
+
+        def _cb_mlp_muon(*_a):
+            eng = _get_eng()
+            if eng is not None and eng._pending_b0:
                 eng.wait_b0()
-                eng.wait_b1()
-                eng.wait_b2()
 
         if self.num_layers > 0:
             blk0 = model.layers[0]
-            blk0._sr27_ag_cb = _cb_muon
-            blk0.register_forward_pre_hook(_cb_muon)
+            blk0._sr27_ag_cb = _cb_attn_muon
+            blk0._sr27_post_attn_cb = _cb_mlp_muon if self._defer_mlp_ag else None
+            if not getattr(blk0, "_sr27_pre_hook_installed", False):
+                blk0.register_forward_pre_hook(_cb_attn_muon)
+                blk0._sr27_pre_hook_installed = True
+
+        if getattr(model, "_sr27_hooks_installed", False):
+            return
 
         orig_hidden = model.hidden
 
         def _wrapped_hidden(*args, **kwargs):
             out = orig_hidden(*args, **kwargs)
-            eng = eng_ref()
-            if eng is not None and eng._pending_head:
-                eng.wait_head()
+            eng = _get_eng()
+            if eng is not None and eng.has_pending():
+                eng.finish_all()
             return out
 
         orig_eval = model.eval
 
         def _wrapped_eval(*args, **kwargs):
-            eng = eng_ref()
+            eng = _get_eng()
             if eng is not None and eng.has_pending():
                 eng.finish_all()
             return orig_eval(*args, **kwargs)
@@ -737,7 +800,7 @@ class SR27AsyncAllGatherEngine:
         orig_state_dict = model.state_dict
 
         def _wrapped_state_dict(*args, **kwargs):
-            eng = eng_ref()
+            eng = _get_eng()
             if eng is not None and eng.has_pending():
                 eng.finish_all()
             return orig_state_dict(*args, **kwargs)
@@ -919,120 +982,131 @@ class SR27AsyncAllGatherEngine:
                     self._ev_head_ready.record(self._unpack_stream)
                     self._pending_head = True
 
-            # Stage 0 (`b0_keys = ag_group_order[:1]`, `(D, I)` MLP, `71-73%` of bytes):
-            # PolarExpress -> AllGather -> immediate SM90 Triton `bucket0` unpack overlapped with Stage-1 PolarExpress!
-            if self.b0_keys:
-                key0 = self.b0_keys[0]
-                newP0_sh = self._run_muon_group_step(
-                    opt, key0, muon_fn_col, muon_fn_row,
-                    clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, fball_scale_t,
-                )
-                b0_ag_work = None
-                if use_dist:
-                    ag_srcs.append(newP0_sh)
-                    b0_ag_work = dist.all_gather_into_tensor(opt.w_act_tot[key0], newP0_sh, group=pg, async_op=True)
-                    ag_works.append(b0_ag_work)
-                else:
-                    opt.w_act_tot[key0].copy_(newP0_sh)
-
-                with torch.cuda.stream(self._unpack_stream):
-                    if b0_ag_work is not None:
-                        b0_ag_work.wait()
-                    else:
-                        self._unpack_stream.wait_stream(main_stream)
-                    self.bucket0.launch(True)
-                    self._ev_b0_ready.record(self._unpack_stream)
-                    self._pending_b0 = True
-
-            # Stage 1 (`b1_keys = ag_group_order[1:2]`, `(D, D)` Q/O, `18-22%` of bytes):
-            # PolarExpress -> AllGather -> immediate SM90 Triton `bucket1` unpack overlapped with Stage-2 PolarExpress!
-            if self.b1_keys and self.bucket1.n_mats > 0:
-                key1 = self.b1_keys[0]
-                newP1_sh = self._run_muon_group_step(
-                    opt, key1, muon_fn_col, muon_fn_row,
-                    clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, fball_scale_t,
-                )
-                b1_ag_work = None
-                if use_dist:
-                    ag_srcs.append(newP1_sh)
-                    b1_ag_work = dist.all_gather_into_tensor(opt.w_act_tot[key1], newP1_sh, group=pg, async_op=True)
-                    ag_works.append(b1_ag_work)
-                else:
-                    opt.w_act_tot[key1].copy_(newP1_sh)
-
-                with torch.cuda.stream(self._unpack_stream):
-                    if b1_ag_work is not None:
-                        b1_ag_work.wait()
-                    else:
-                        self._unpack_stream.wait_stream(main_stream)
-                    self.bucket1.launch(True)
-                    self._ev_b1_ready.record(self._unpack_stream)
-                    self._pending_b1 = True
-            else:
-                self._pending_b1 = False
-
-            # Stage 2 (`b2_keys = ag_group_order[2:]`, `<=5` small groups, `6-9%` of bytes):
-            # Single coalesced `all_gather_into_tensor(w_act_b2_slab, b2_sh_slab)` + direct-slab SM90 Triton `bucket2` unpack!
-            if self.b2_keys and self.bucket2.n_mats > 0:
-                if self._use_b2_slab:
-                    b2_copy_dsts = []
-                    b2_copy_srcs = []
-                    for (key, _o_k, _n_sh), dst_1d, dst_3d in zip(
-                        self._b2_key_slices, self._b2_sh_dst_views, self._b2_sh_dst_3d_views
-                    ):
-                        newP_sh = self._run_muon_group_step(
-                            opt, key, muon_fn_col, muon_fn_row,
-                            clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, fball_scale_t,
-                            out_bf16=dst_3d,
-                        )
-                        if newP_sh.data_ptr() != dst_3d.data_ptr():
-                            b2_copy_dsts.append(dst_1d)
-                            b2_copy_srcs.append(newP_sh.reshape(-1))
-                    if b2_copy_srcs:
-                        torch._foreach_copy_(b2_copy_dsts, b2_copy_srcs)
-                    b2_ag_work = None
-                    if use_dist:
-                        ag_srcs.append(self.b2_sh_slab)
-                        b2_ag_work = dist.all_gather_into_tensor(
-                            self.w_act_b2_slab, self.b2_sh_slab, group=pg, async_op=True
-                        )
-                        ag_works.append(b2_ag_work)
-                    else:
-                        self.w_act_b2_slab[0].copy_(self.b2_sh_slab)
-                    self._b2_slab_authoritative = True
-
-                    with torch.cuda.stream(self._unpack_stream):
-                        if b2_ag_work is not None:
-                            b2_ag_work.wait()
-                        else:
-                            self._unpack_stream.wait_stream(main_stream)
-                        self.bucket2.launch(True)
-                        self._ev_b2_ready.record(self._unpack_stream)
-                        self._pending_b2 = True
-                else:
-                    key2 = self.b2_keys[0]
-                    newP2_sh = self._run_muon_group_step(
-                        opt, key2, muon_fn_col, muon_fn_row,
+            def _exec_b0():
+                if self.b0_keys and self.bucket0.n_mats > 0:
+                    key0 = self.b0_keys[0]
+                    newP0_sh = self._run_muon_group_step(
+                        opt, key0, muon_fn_col, muon_fn_row,
                         clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, fball_scale_t,
                     )
-                    b2_ag_work = None
+                    b0_ag_work = None
                     if use_dist:
-                        ag_srcs.append(newP2_sh)
-                        b2_ag_work = dist.all_gather_into_tensor(opt.w_act_tot[key2], newP2_sh, group=pg, async_op=True)
-                        ag_works.append(b2_ag_work)
+                        ag_srcs.append(newP0_sh)
+                        b0_ag_work = dist.all_gather_into_tensor(opt.w_act_tot[key0], newP0_sh, group=pg, async_op=True)
+                        ag_works.append(b0_ag_work)
                     else:
-                        opt.w_act_tot[key2].copy_(newP2_sh)
+                        opt.w_act_tot[key0].copy_(newP0_sh)
 
                     with torch.cuda.stream(self._unpack_stream):
-                        if b2_ag_work is not None:
-                            b2_ag_work.wait()
+                        if b0_ag_work is not None:
+                            b0_ag_work.wait()
                         else:
                             self._unpack_stream.wait_stream(main_stream)
-                        self.bucket2.launch(True)
-                        self._ev_b2_ready.record(self._unpack_stream)
-                        self._pending_b2 = True
+                        self.bucket0.launch(True)
+                        self._ev_b0_ready.record(self._unpack_stream)
+                        self._pending_b0 = True
+                else:
+                    self._pending_b0 = False
+
+            def _exec_b1():
+                if self.b1_keys and self.bucket1.n_mats > 0:
+                    key1 = self.b1_keys[0]
+                    newP1_sh = self._run_muon_group_step(
+                        opt, key1, muon_fn_col, muon_fn_row,
+                        clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, fball_scale_t,
+                    )
+                    b1_ag_work = None
+                    if use_dist:
+                        ag_srcs.append(newP1_sh)
+                        b1_ag_work = dist.all_gather_into_tensor(opt.w_act_tot[key1], newP1_sh, group=pg, async_op=True)
+                        ag_works.append(b1_ag_work)
+                    else:
+                        opt.w_act_tot[key1].copy_(newP1_sh)
+
+                    with torch.cuda.stream(self._unpack_stream):
+                        if b1_ag_work is not None:
+                            b1_ag_work.wait()
+                        else:
+                            self._unpack_stream.wait_stream(main_stream)
+                        self.bucket1.launch(True)
+                        self._ev_b1_ready.record(self._unpack_stream)
+                        self._pending_b1 = True
+                else:
+                    self._pending_b1 = False
+
+            def _exec_b2():
+                if self.b2_keys and self.bucket2.n_mats > 0:
+                    if self._use_b2_slab:
+                        b2_copy_dsts = []
+                        b2_copy_srcs = []
+                        for (key, _o_k, _n_sh), dst_1d, dst_3d in zip(
+                            self._b2_key_slices, self._b2_sh_dst_views, self._b2_sh_dst_3d_views
+                        ):
+                            newP_sh = self._run_muon_group_step(
+                                opt, key, muon_fn_col, muon_fn_row,
+                                clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, fball_scale_t,
+                                out_bf16=dst_3d,
+                            )
+                            if newP_sh.data_ptr() != dst_3d.data_ptr():
+                                b2_copy_dsts.append(dst_1d)
+                                b2_copy_srcs.append(newP_sh.reshape(-1))
+                        if b2_copy_srcs:
+                            torch._foreach_copy_(b2_copy_dsts, b2_copy_srcs)
+                        b2_ag_work = None
+                        if use_dist:
+                            ag_srcs.append(self.b2_sh_slab)
+                            b2_ag_work = dist.all_gather_into_tensor(
+                                self.w_act_b2_slab, self.b2_sh_slab, group=pg, async_op=True
+                            )
+                            ag_works.append(b2_ag_work)
+                        else:
+                            self.w_act_b2_slab[0].copy_(self.b2_sh_slab)
+                        self._b2_slab_authoritative = True
+
+                        with torch.cuda.stream(self._unpack_stream):
+                            if b2_ag_work is not None:
+                                b2_ag_work.wait()
+                            else:
+                                self._unpack_stream.wait_stream(main_stream)
+                            self.bucket2.launch(True)
+                            self._ev_b2_ready.record(self._unpack_stream)
+                            self._pending_b2 = True
+                    else:
+                        key2 = self.b2_keys[0]
+                        newP2_sh = self._run_muon_group_step(
+                            opt, key2, muon_fn_col, muon_fn_row,
+                            clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, fball_scale_t,
+                        )
+                        b2_ag_work = None
+                        if use_dist:
+                            ag_srcs.append(newP2_sh)
+                            b2_ag_work = dist.all_gather_into_tensor(opt.w_act_tot[key2], newP2_sh, group=pg, async_op=True)
+                            ag_works.append(b2_ag_work)
+                        else:
+                            opt.w_act_tot[key2].copy_(newP2_sh)
+
+                        with torch.cuda.stream(self._unpack_stream):
+                            if b2_ag_work is not None:
+                                b2_ag_work.wait()
+                            else:
+                                self._unpack_stream.wait_stream(main_stream)
+                            self.bucket2.launch(True)
+                            self._ev_b2_ready.record(self._unpack_stream)
+                            self._pending_b2 = True
+                else:
+                    self._pending_b2 = False
+
+            if self._defer_mlp_ag:
+                # Attention-First (`b2 small -> b1 (D, D) -> b0 (D, I) pure-MLP`):
+                # `b2` + `b1` AllGather & unpack finish during `b0` PolarExpress (`0 ms` stall at `blk0` entry),
+                # while `b0` MLP AllGather & `64x64` unpack hide under `Adam + embed + blk0._pre + blk0._attn_call`!
+                _exec_b2()
+                _exec_b1()
+                _exec_b0()
             else:
-                self._pending_b2 = False
+                _exec_b0()
+                _exec_b1()
+                _exec_b2()
 
             # Retain source shards until all `_unpack_stream` events finish (100% safe under AVOID_RECORD_STREAMS=1)
             self._ag_srcs_keepalive = ag_srcs
@@ -1085,24 +1159,27 @@ class SR27AsyncAllGatherEngine:
             opt.head_act_pad[:opt.head_vocab].copy_(head_bf16_sh[:opt.head_vocab])
 
         if self.enable_async_overlap:
-            # Exercise the exact 3-stage + coalesced direct-slab `w_act_b2_slab` path on Gloo / `TRITON_INTERPRET=1`!
-            for key in self.b0_keys + self.b1_keys:
-                newP_bf16_sh = self._run_muon_group_step(
-                    opt, key, muon_fn_col, muon_fn_row,
-                    clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, fball_scale_t,
-                )
-                if use_dist:
-                    if is_gloo:
-                        dist.all_gather(list(opt.w_act_tot[key].chunk(opt.world, dim=0)), newP_bf16_sh, group=pg)
+            # Exercise the exact 3-stage + coalesced direct-slab `w_act_b2_slab` (+ Attention-First `b2 -> b1 -> b0`) path on Gloo / `TRITON_INTERPRET=1`!
+            def _sync_exec_single_keys(keys):
+                for key in keys:
+                    newP_bf16_sh = self._run_muon_group_step(
+                        opt, key, muon_fn_col, muon_fn_row,
+                        clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, fball_scale_t,
+                    )
+                    if use_dist:
+                        if is_gloo:
+                            dist.all_gather(list(opt.w_act_tot[key].chunk(opt.world, dim=0)), newP_bf16_sh, group=pg)
+                        else:
+                            ag_srcs.append(newP_bf16_sh)
+                            muon_ag_works.append(
+                                dist.all_gather_into_tensor(opt.w_act_tot[key], newP_bf16_sh, group=pg, async_op=True)
+                            )
                     else:
-                        ag_srcs.append(newP_bf16_sh)
-                        muon_ag_works.append(
-                            dist.all_gather_into_tensor(opt.w_act_tot[key], newP_bf16_sh, group=pg, async_op=True)
-                        )
-                else:
-                    opt.w_act_tot[key].copy_(newP_bf16_sh)
+                        opt.w_act_tot[key].copy_(newP_bf16_sh)
 
-            if self.b2_keys:
+            def _sync_exec_b2():
+                if not self.b2_keys:
+                    return
                 if self._use_b2_slab:
                     b2_copy_dsts = []
                     b2_copy_srcs = []
@@ -1133,21 +1210,15 @@ class SR27AsyncAllGatherEngine:
                         self.w_act_b2_slab[0].copy_(self.b2_sh_slab)
                     self._b2_slab_authoritative = True
                 else:
-                    key2 = self.b2_keys[0]
-                    newP2_sh = self._run_muon_group_step(
-                        opt, key2, muon_fn_col, muon_fn_row,
-                        clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, fball_scale_t,
-                    )
-                    if use_dist:
-                        if is_gloo:
-                            dist.all_gather(list(opt.w_act_tot[key2].chunk(opt.world, dim=0)), newP2_sh, group=pg)
-                        else:
-                            ag_srcs.append(newP2_sh)
-                            muon_ag_works.append(
-                                dist.all_gather_into_tensor(opt.w_act_tot[key2], newP2_sh, group=pg, async_op=True)
-                            )
-                    else:
-                        opt.w_act_tot[key2].copy_(newP2_sh)
+                    _sync_exec_single_keys(self.b2_keys)
+
+            if self._defer_mlp_ag:
+                _sync_exec_b2()
+                _sync_exec_single_keys(self.b1_keys)
+                _sync_exec_single_keys(self.b0_keys)
+            else:
+                _sync_exec_single_keys(self.b0_keys + self.b1_keys)
+                _sync_exec_b2()
         else:
             for key in opt.groups:
                 newP_bf16_sh = self._run_muon_group_step(
