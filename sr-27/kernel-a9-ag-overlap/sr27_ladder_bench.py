@@ -671,6 +671,7 @@ def _bench_single_shape(
     del fwd_batches, rev_batches
     pc = model.param_counts()
 
+    opt.close()
     run_step_shape = _restore_exact = _make_mtp_opt = _timed_cpu_batch = _set_mode = None
     del model, opt, mtp_mod, mtp_opt, mtp_ws, ce_ws, gW_acc, mtp_flat_buf, mtp_flat_views
     gc.collect()

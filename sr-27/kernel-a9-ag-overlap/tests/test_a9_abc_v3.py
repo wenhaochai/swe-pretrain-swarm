@@ -246,6 +246,11 @@ def _worker(rank: int, world: int, init_file: str):
                 dp_bf = float((pb1.float() - pb2.float()).abs().max().item())
                 assert dp_bf <= 5e-5, f"BF16 step {step_b} {nb1} diff: {dp_bf}"
 
+        ob_ref.close()
+        ob_abc.close()
+        opt_abc.close()
+        assert ob_abc._rs_mgr is None and ob_abc.zero1_adam is None and mb_abc.embed.weight.grad is None
+
         if rank == 0:
             print("ALL_8RANK_A9_ABC_V3_TESTS_PASSED", flush=True)
     finally:

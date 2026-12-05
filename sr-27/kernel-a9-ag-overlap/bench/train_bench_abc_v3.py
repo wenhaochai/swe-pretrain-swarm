@@ -1052,7 +1052,8 @@ def main():
                     traceback.print_exc()
                     sys.stderr.flush()
 
-            # Free 130M state (including local closures holding tensor refs) before 4-shape DDP benchmark (up to 1.2B)
+            # Free 130M state (including local closures & autograd hook cycles) before 4-shape DDP benchmark (up to 1.2B)
+            opt.close()
             run_step = None
             _make_mtp_opt = None
             del model, opt, mtp_mod, mtp_opt, mtp_ws, ce_ws, gW_acc, mtp_flat_buf, mtp_flat_views

@@ -527,9 +527,7 @@ class ShardedInklingMuonH:
             self.pg_ctrl = self._pg_ctrl_raw
         else:
             if self.zero1_adam is not None:
-                if getattr(self.zero1_adam, "_emb_hook_handle", None) is not None:
-                    self.zero1_adam._emb_hook_handle.remove()
-                    self.zero1_adam._emb_hook_handle = None
+                self.zero1_adam.close()
                 self.zero1_adam = None
             self._ensure_unsharded_adam()
             self._init_adam()
@@ -665,6 +663,29 @@ class ShardedInklingMuonH:
         self.ema_fast_P_sh = self.ema_fast_head_sh = self.ema_fast_adam = None
         self.ema_slow_P_sh = self.ema_slow_head_sh = self.ema_slow_adam = None
         self._final_adam_backup = None
+
+    @torch.no_grad()
+    def close(self):
+        self._ag_engine.finish_all()
+        if self._rs_mgr is not None:
+            for h in list(getattr(self._rs_mgr, "_hook_handles", ())):
+                h.remove()
+            self._rs_mgr._hook_handles.clear()
+            self._rs_mgr = None
+        if self.zero1_adam is not None:
+            self.zero1_adam.close()
+            self.zero1_adam = None
+        self._unsharded_adam = None
+        self.adam = None
+        self.adam_flat_buf = None
+        self._adam_flat_views = []
+        self._adam_clip_slices = []
+        self.g_tot_buf.clear()
+        for p in self.adam_params:
+            p.grad = None
+        for p in self.muon_params:
+            p.grad = None
+        self.clear_avgs()
 
     @torch.no_grad()
     def _ensure_final_adam_backup(self):
