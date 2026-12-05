@@ -442,7 +442,12 @@ def _pick_inplace_bwd_plan(
         _BWD_PLAN_CACHE[key] = plan
         return plan
 
-    if STATIC_HOPPER_PLAN or (not single_slice and not ENABLE_DUAL_BWD):
+    if STATIC_HOPPER_PLAN:
+        plan = (False, 0, "b1_4d" if (single_slice and hd >= 128) else "varlen_b1")
+        _BWD_PLAN_CACHE[key] = plan
+        return plan
+
+    if not single_slice and not ENABLE_DUAL_BWD:
         plan = (False, 0, "varlen_b1")
         _BWD_PLAN_CACHE[key] = plan
         return plan
@@ -749,7 +754,7 @@ def _pick_inplace_fwd_plan(
         return plan
 
     if STATIC_HOPPER_PLAN:
-        plan = (False, 0, "b1_4d" if (single_slice and hd <= 64) else "varlen_b1")
+        plan = (False, 0, "b1_4d" if single_slice else "varlen_b1")
         _FWD_PLAN_CACHE[key] = plan
         return plan
 

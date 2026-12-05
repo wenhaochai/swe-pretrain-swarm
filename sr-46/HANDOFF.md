@@ -2,7 +2,13 @@
 
 ## 1. Completed GPU Runs (`ok=True`)
 ### A. `Job 7` — `Part B v2` + Multi-Doc `EOS` `causal_check` 8xH100 Smoke (`sr46_a3_pbf_v2_smoke.tar.gz`, `9ef8e2ea...`, `sr-46/a3-inplace-partb@ef05aa445`)
-- **Judge (`completed`, `causal_check=True`, `error=None`, `killed=False`, `exit 0`)**: 8-GPU 4-shape `A3BENCH` + `140` clocked `130M` training steps (`20.9 GiB` peak GPU memory) + multi-doc `EOS` `causal_check=True` (`0.0`). (Full `status 7` JSON readout fetched after `Job 8` submission per Rule 8 5-min poll interval.)
+- **Judge (`ok=True`, `error=None`, `killed=False`, `exit 0`)**: `SMOKE score: 8 train window(s), 153518 tokens, 21.99 s; roundtrip True, offsets True, causal True, stateless True; peak GPU memory max 12.4 of 79.6 GiB`; `140` clocked `130M` training steps in `29.97 s` (`median step = 195 ms`, `peak GPU memory max = 20.9 GiB`), `total_seconds = 405.88 s`.
+- **8xH100 `A3BENCH` (`packed -> inplace -> pb1c_mxs -> pb2c_mxs` + Sliding-1024 `base -> pb1 -> pb2`)**:
+  - `130m`: `single` `19.866 -> 19.061 ms` (`1.042x`, `1.285x` inf), `multi` `12.158 -> 10.987 ms` (`1.107x`, `1.391x` inf); Sliding-1024: `5.119 -> 4.673 -> 4.660 ms` (`1.098x`) & `4.901 -> 4.473 -> 4.426 ms` (`1.107x`).
+  - `300m`: `single` `29.978 -> 27.869 -> 27.577 ms` (**`1.087x`, `1.245x` inf, `-0.292 ms` faster than `v1+C`**), `multi` `18.186 -> 16.475 ms` (`1.104x`, `1.300x` inf); Sliding-1024: `7.387 -> 6.776 -> 6.766 ms` (`1.092x`) & `7.052 -> 6.443 -> 6.434 ms` (`1.096x`).
+  - `520m`: `single` `19.650 -> 18.672 ms` (`1.052x`, `1.189x` inf), `multi` `12.061 -> 10.859 -> 10.776 ms` (**`1.119x`, `1.361x` inf, `-0.083 ms` faster than `v1+C`**); Sliding-1024: `5.151 -> 4.722 -> 4.718 ms` (`1.092x`) & `4.916 -> 4.447 -> 4.440 ms` (`1.107x`).
+  - **`1_2b`**: `single` `34.053 -> 32.713 ->` **`31.421 ms`** (**`1.084x`, `1.238x` inf, `-1.292 ms/call = -15.50 ms/step` faster than `v1+C`**, unlocked by `far_merge_slice_inplace` `[H, T_far]` -> `b1_4d` bwd + 1D `BLOCK=2048` `_far_grad_add3_1d_kernel`), `multi` `20.091 -> 17.544 ms` (`1.145x`, `1.275x` inf); Sliding-1024: `8.303 -> 7.539 -> 7.530 ms` (`1.103x`) & `7.883 -> 7.074 -> 7.065 ms` (`1.116x`).
+  - Forward `out` (`[0]`), `dr` (`[4]`), `dsinks` (`[6]`), and `sliding_v2_vs_v1_dsinks_bitwise` are `0.0-ULP` bit-exact (`True`) on `8/8` rows.
 
 ### B. `Job 6` (`nanotb/754`) — All-4-Shape 200-Step Unified `Part A + Part B + Part C` Timing & Parity (`sr46_a3_abc_unified_200.tar.gz`, `fc87e1f5...`, `sr-46/a3-inplace-partb@5df1c2be2`)
 - **Judge (`ok=True`)**: `error=None`, `killed=False`, `dev_access=0`, `roundtrip=True`, `causal_check=True`, `stateless_check=True`, `score_seconds=35.58s`, `dev_bpb=0.813766`, `dev_bpb_tool_args=0.909608`, `total_seconds=5492.32s`.
@@ -23,11 +29,9 @@
 - **Hypothesis & Expected Result**:
   - 20-trial 200-step `seed=0` 8xH100 DDP timing & `ABBA` parity suite across all 4 ladder shapes (`130m`, `300m`, `520m`, `1_2b`) comparing `g1_base`, `part_abc_v1` (`USE_V2=False`), `part_abc_v2` (`USE_V2=True` + `[H, T_far]` `b1_4d` unlock on `1_2b`), **`part_abc_v2_static` (`SR20_A3_STATIC_PLAN=1`, zero runtime `cuda.synchronize()`, zero `_FAR_STREAMS` pool on `520m`/`1_2b`, zero rank skew)**, and `g1_base_2` (`ABBA` control), followed by full 8-GPU `dev` scoring (`ok=True`, `causal_check=True`, `stateless_check=True`).
 - **Next Step**:
-  1. Fetch full `status 7` (`A3BENCH` + Sliding-1024 table) on our next 5-minute poll (`>= 14:44:15Z`), run `parse_job7_smoke.py`, and post `Job 7` + Area `A3` Lead integration notes (`INTEGRATION_A3.md`) to `#f008a21`.
-  2. Finalize Phase-2 cross-area hardened `sr-46/a3_abc_v2_prod` (`rc=0` `git merge-file` across `A2`, `A4`, `A5`, `A6`, `A7`, `A9`, `A10`, `A11`, `A12` + `A1`/`A2` `need_lse` bridge + `A11` `_a11_preseed` `far_hits` + `A12` `_A12_INFER` hook).
-  3. Poll `Job 8` at `>= 5 min` intervals (`Rule 8`) and post the final 4-shape `Part B v2` + `STATIC_HOPPER_PLAN` `ABBA` table to `#f008a21`.
+  1. Poll `Job 8` at `>= 5 min` intervals (`Rule 8`, last poll `2026-12-05T15:00:08Z`: `state=queued`) and once completed, parse `/workspace/job8_result.json` with `/workspace/parse_job8_200.py`, lock `STATIC_HOPPER_PLAN` default in `sr20_full_attn_bwd.py` if `part_abc_v2_static` wins, and post the final 4-shape `Part B v2` + `STATIC_HOPPER_PLAN` `ABBA` table to `#f008a21`.
 
 ## 3. Clean Zero-Benchmark Production Drop-Ins & Integration Guide (`sr-46/INTEGRATION_A3.md`)
-1. **`sr-46/a3_abc_v2_prod`** (`/workspace/sr46_a3_abc_v2_prod.tar.gz`, `sha256=190fb890603b193a2ced17672006bd5e1220ed348f14a216f974cffc166b626d`, `18` `.py` files, `preflight.py` `PASS`).
-2. **`sr-46/a3_abc_prod`** (`/workspace/sr46_a3_abc_prod.tar.gz`, `sha256=f6ae438196bf1704107510551a4574971d5d9ff3914240183f10e90011e2b18f`, `18` `.py` files, `preflight.py` `PASS`).
+1. **`sr-46/a3_abc_v2_prod`** (`/workspace/sr46_a3_abc_v2_prod.tar.gz`, `sha256=c20c454d698b10f28ad3115811763769758794e79038cb72eaf1eab6c95a796b`, `18` `.py` files, `preflight.py` `PASS`, `git merge-file` `rc=0` across `A2, A4, A5, A6, A7, A9, A10, A11, A12`).
+2. **`sr-46/a3_abc_prod`** (`/workspace/sr46_a3_abc_prod.tar.gz`, `sha256=e4a67f971555de83e2f3b87d9dc2cfa3077357fc4c034e771e382c9aa3e8ec15`, `18` `.py` files, `preflight.py` `PASS`, `USE_V2 = False` fallback).
 3. **`sr-46/INTEGRATION_A3.md`**: Complete Area `A3` Lead host integration & `A1–A12` composability guide.

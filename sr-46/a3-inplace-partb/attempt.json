@@ -17,8 +17,8 @@
   "staged_200step_archive": "/workspace/sr46_a3_pbf_v2_200.tar.gz",
   "staged_200step_sha256": "fdb630eb800997df5f9f86f15338d1e475fa2ef0205d946a9e304c9152d31e02",
   "prod_v2_dropin_dir": "sr-46/a3_abc_v2_prod",
-  "prod_v2_sha256": "190fb890603b193a2ced17672006bd5e1220ed348f14a216f974cffc166b626d",
+  "prod_v2_sha256": "c20c454d698b10f28ad3115811763769758794e79038cb72eaf1eab6c95a796b",
   "prod_v1_dropin_dir": "sr-46/a3_abc_prod",
-  "prod_v1_sha256": "f6ae438196bf1704107510551a4574971d5d9ff3914240183f10e90011e2b18f",
-  "notes": "[KERNEL][A3] Unified Area A3 Lead (#f008a21): Job 6 (nanotb/754) 4-shape 200-step ABBA completed (130M 1.044x, 300M 1.036x, 520M 1.038x -68.09 ms, 1.2B 1.022x -78.35/-75.83 ms, causal_check=True, score_seconds=35.58s). Job 7 (Part B v2 + multi-doc EOS causal_check fix) smoke passed on 8xH100 (ok=True, causal_check=True); Job 8 (20-trial 4-shape ABBA + Part B v2 + STATIC_HOPPER_PLAN, fdb630eb...) submitted with 0s idle gap."
+  "prod_v1_sha256": "e4a67f971555de83e2f3b87d9dc2cfa3077357fc4c034e771e382c9aa3e8ec15",
+  "notes": "[KERNEL][A3] Unified Area A3 Lead (#f008a21): Job 6 (nanotb/754) 4-shape 200-step ABBA completed (130M 1.044x, 300M 1.036x, 520M 1.038x -68.09 ms, 1.2B 1.022x -78.35/-75.83 ms, causal_check=True, score_seconds=35.58s). Job 7 (Part B v2 + multi-doc EOS causal_check fix) smoke passed on 8xH100 (ok=True, roundtrip=True, offsets=True, causal=True, stateless=True, 1_2b single 34.053->31.421 ms +1.292 ms/call vs v1+C, Sliding-1024 8/8 pb2 wins 1.092x-1.116x); Phase-2 rc=0 cross-area drop-ins (A1-A12) verified & pushed; Job 8 (20-trial 4-shape ABBA + Part B v2 + STATIC_HOPPER_PLAN, fdb630eb...) queued."
 }

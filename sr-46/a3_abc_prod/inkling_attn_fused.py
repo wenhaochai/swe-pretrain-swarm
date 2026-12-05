@@ -370,9 +370,15 @@ def _band_fwd_gl2p(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, windo
     return out, lse
 
 
-def _band_fwd(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext):
+def _band_fwd(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, need_lse: bool = True):
     args = (q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext)
-    return _gl_pick("fwd", args)(*args)
+    fn = _gl_pick("fwd", args)
+    if not need_lse and (getattr(fn, "_accepts_need_lse", False) or getattr(fn, "_supports_skip_lse", False)):
+        return fn(*args, need_lse=False)
+    return fn(*args)
+
+
+_band_fwd._accepts_need_lse = True
 
 
 def _dq_v3(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
@@ -617,8 +623,6 @@ try:        # sr-53 zero-spill 8-warp/SM head_dim 128 variants (gl2h_tf, gl2p_tf
 except Exception as _e:  # noqa: BLE001
     _GL128 = None
     _GL_IMPORT_ERR = (_GL_IMPORT_ERR or "") + " gl128: " + repr(_e)[:200]
-import sr46_a3_inplace_fusions as _PBF
-import sr20_full_attn_bwd as _SR20
 _GL_STATE = {}
 _GL_REPORT = []
 
@@ -814,6 +818,10 @@ def _far_index(doc_start, doc_end, rel_ext):
     return res
 
 
+import sr46_a3_inplace_fusions as _PBF
+import sr20_full_attn_bwd as _SR20
+
+
 def _far_desc(doc_start, doc_end, cu_seqlens, N, rel_ext, max_seqlen=None, need_bwd: bool = True):
     """In-place far field (FAR_INPLACE, sr-69 A3): FA3 varlen over the unpacked q/k/v. Doc i's far queries start at
     cu[i] + REL and attend causally to its keys from cu[i], seqused = len - REL (0 when len <= REL), so the far
@@ -825,7 +833,8 @@ def _far_desc(doc_start, doc_end, cu_seqlens, N, rel_ext, max_seqlen=None, need_
     # When not need_bwd (inference / causal_check), keep FA3's grid bound `mx` strictly a function of total length `N`
     # so future EOS tokens in `cu_seqlens` beyond query position `p` can never change `mx` or skip eligibility.
     pre = getattr(cu_seqlens, "_a11_preseed", None) if (max_seqlen is None and need_bwd) else None
-    if pre is not None and int(pre.get("rel_ext", -1)) == int(rel_ext):
+    pre_hit = bool(pre is not None and int(pre.get("rel_ext", -1)) == int(rel_ext))
+    if pre_hit:
         mxs_key = (int(pre["far_mx"]) + int(rel_ext)) if int(pre.get("tot", 0)) > 0 else 0
     else:
         mxs_key = None if (max_seqlen is None or not need_bwd) else int(max_seqlen)
@@ -833,7 +842,10 @@ def _far_desc(doc_start, doc_end, cu_seqlens, N, rel_ext, max_seqlen=None, need_
     if key in _BOUNDS_CACHE:
         CACHE_STATS["far_hits"] += 1
         return _BOUNDS_CACHE[key]
-    CACHE_STATS["far_misses"] += 1
+    if pre_hit:
+        CACHE_STATS["far_hits"] += 1
+    else:
+        CACHE_STATS["far_misses"] += 1
     if (pb or pc) and (int(N) <= int(rel_ext) or (mxs_key is not None and mxs_key <= int(rel_ext))):
         _BOUNDS_CACHE[key] = None
         return None
@@ -975,7 +987,10 @@ def _attn_fwd(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sli
     if fa is not None:
         desc = _far_desc(doc_start, doc_end, cu_seqlens, q.shape[0], rel_ext, max_seqlen, need_bwd=need_bwd)
         if desc is None:
-            out, lse = _band_fwd(q, k, v, r, P, sinks_f, doc_start, doc_end, b_sliding, b_window, rel_ext)
+            if not need_bwd and getattr(_band_fwd, "_accepts_need_lse", False):
+                out, lse = _band_fwd(q, k, v, r, P, sinks_f, doc_start, doc_end, b_sliding, b_window, rel_ext, need_lse=False)
+            else:
+                out, lse = _band_fwd(q, k, v, r, P, sinks_f, doc_start, doc_end, b_sliding, b_window, rel_ext)
         elif A.A3_PARTC_BWD and _SR20.ENABLE_SR20_A3:
             cu_q, cu_k, used, mx, far_rows = desc
             win_left = -1 if not is_sliding else window - rel_ext - 1
@@ -1011,7 +1026,10 @@ def _attn_fwd(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sli
                 saved_far = (cu_q, cu_k, used)
                 far_cfg = (mx, win_left, "inplace")
     else:
-        out, lse = _band_fwd(q, k, v, r, P, sinks_f, doc_start, doc_end, b_sliding, b_window, rel_ext)
+        if not (need_bwd or (far is not None)) and getattr(_band_fwd, "_accepts_need_lse", False):
+            out, lse = _band_fwd(q, k, v, r, P, sinks_f, doc_start, doc_end, b_sliding, b_window, rel_ext, need_lse=False)
+        else:
+            out, lse = _band_fwd(q, k, v, r, P, sinks_f, doc_start, doc_end, b_sliding, b_window, rel_ext)
         if far is not None:
             idx_q, idx_k, cu_f, mx = far
             win_left = -1 if not is_sliding else window - rel_ext - 1
@@ -1515,6 +1533,12 @@ def set_kernel_set(kernel_set: str) -> str:
     return KERNEL_SET
 
 
+try:
+    import a12_infer_attn as _A12_INFER
+except Exception:  # noqa: BLE001
+    _A12_INFER = None
+
+
 def inkling_attn_fused(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext,
                        cu_seqlens=None, max_seqlen=None):
     if KERNEL_SET == "v2_base":
@@ -1525,6 +1549,13 @@ def inkling_attn_fused(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_en
         )
     if torch.is_inference_mode_enabled() or not torch.is_grad_enabled():
         # scoring / eval: no autograd node, nothing saved for backward (safe under torch.inference_mode)
+        if _A12_INFER is not None and getattr(_A12_INFER, "ENABLE_A12_PARTB", False):
+            return _A12_INFER.inkling_attn_infer_fwd(
+                q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext,
+                InklingAttnFused,
+                lambda *a: _attn_fwd(*a, cu_seqlens, max_seqlen, need_bwd=False),
+                _far_index, _far_fwd,
+            )
         return _attn_fwd(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext,
                          cu_seqlens, max_seqlen, need_bwd=False)[0]
     return InklingAttnFused.apply(
