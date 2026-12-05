@@ -2462,7 +2462,11 @@ class StepMTPPrepWorkspace:
         ids_c = ids_bl if ids_bl.is_contiguous() else ids_bl.contiguous()
         cats_c = cats_bl if cats_bl.is_contiguous() else cats_bl.contiguous()
 
-        use_gpu_doc = (getattr(doc_boundaries_fn, "__name__", "") in ("doc_boundaries", "doc_boundaries_no_max"))
+        pre_cu_mx = getattr(ids_bl, "_a11_micro_cu_mx", None)
+        has_pre_cu_mx = pre_cu_mx is not None and len(pre_cu_mx) == self.n_micro
+        use_gpu_doc = (not has_pre_cu_mx) and (
+            getattr(doc_boundaries_fn, "__name__", "") in ("doc_boundaries", "doc_boundaries_no_max")
+        )
         if use_gpu_doc:
             kerns["doc_boundaries_scan_tiles_kernel"](
                 (self.num_doc_tiles, self.n_micro, 1),
@@ -2596,6 +2600,9 @@ class StepMTPPrepWorkspace:
 
         if use_gpu_doc and not defer_doc_sync:
             self._ensure_doc_synced()
+        elif has_pre_cu_mx:
+            self._fallback_doc_bounds = list(pre_cu_mx)
+            self._doc_meta_synced = True
         elif not use_gpu_doc:
             fb_bounds: list[tuple[torch.Tensor, int]] = []
             for m_i in range(self.n_micro):
@@ -2643,6 +2650,8 @@ class StepMTPPrepWorkspace:
         w_lut_cur = torch.tensor(list(w_lut_9_host), dtype=torch.float32, device=self.device)
         micro_inputs = []
         fb_bounds: list[tuple[torch.Tensor, int]] = []
+        pre_cu_mx = getattr(ids_bl, "_a11_micro_cu_mx", None)
+        has_pre_cu_mx = pre_cu_mx is not None and len(pre_cu_mx) == self.n_micro
         w_tot_sum = torch.zeros((), dtype=torch.float32, device=self.device)
         w2_tot_sum = torch.zeros((), dtype=torch.float32, device=self.device)
         w3_tot_sum = torch.zeros((), dtype=torch.float32, device=self.device)
@@ -2650,7 +2659,7 @@ class StepMTPPrepWorkspace:
         for m_i in range(self.n_micro):
             ids_2d = ids_bl[m_i * self.micro : (m_i + 1) * self.micro]
             cats_2d = cats_bl[m_i * self.micro : (m_i + 1) * self.micro]
-            cu, mx = doc_boundaries_fn(ids_2d, eos_id=self.eos_id)
+            cu, mx = pre_cu_mx[m_i] if has_pre_cu_mx else doc_boundaries_fn(ids_2d, eos_id=self.eos_id)
             fb_bounds.append((cu, mx))
 
             tgt_2d = torch.roll(ids_2d, -1, dims=1)
