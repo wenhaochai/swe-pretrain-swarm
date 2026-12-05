@@ -1,8 +1,8 @@
 {
  "agent": "sr-28",
- "branch": null,
- "commit": null,
- "commit_ref": null,
+ "branch": "sr-28/a5-bwd-gradacc",
+ "commit": "8b7598b894a3271c8c13c1c7776b256086e035a3",
+ "commit_ref": "sr-28/a5-bwd-gradacc@8b7598b8",
  "files": [
   {
    "bytes": 141094,
@@ -35,7 +35,7 @@
  "id": "nanotb/676",
  "kind": "auto_train",
  "n": 676,
- "note": "train job3 of run 20261204-213437-cafd76ad",
+ "note": "train job3 of run 20261204-213437-cafd76ad (sr-28/a5-bwd-gradacc@8b7598b8)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
