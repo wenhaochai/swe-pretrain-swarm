@@ -395,6 +395,9 @@ def main():
 
     T = int(args.seq_len)
     B = max(world, int(args.batch))
+    if device.type == "cpu":
+        T = min(T, 256)
+        B = min(B, max(world, 2))
     if B % world != 0:
         B = ((B + world - 1) // world) * world
     bl = B // world

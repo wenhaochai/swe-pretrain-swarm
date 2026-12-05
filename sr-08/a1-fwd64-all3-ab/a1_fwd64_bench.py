@@ -114,24 +114,25 @@ def run_fp32_ref_unit_test(device: torch.device) -> dict:
             inf_diff = int((out_inf != out_ker.detach()).sum().item())
             assert inf_diff == 0, f"{label} inference_mode mismatch: {inf_diff} elements differ"
 
-            # Direct check on WS runner when SR08_WS=1 so every WS kernel is tested even if auto-picker chose another
+            # Direct check on every group runner (WS in unit_ws, 2-CTA/W8/W4 in unit_nonws) on odd-N & split-far
             ws_direct = {}
-            if os.environ.get("SR08_WS") == "1":
-                b_sl = True if IAF.InklingAttnFused.SPLIT_FAR else is_sliding
-                b_win = rel_ext if (IAF.InklingAttnFused.SPLIT_FAR and (not is_sliding or window > rel_ext)) else window
-                kv_lo, _ = IAF._block_bounds(ds, de, n_tok, b_sl, b_win, 64, 64)
-                pb16 = pb.detach().to(torch.bfloat16).contiguous()
-                o_gl2, l_gl2 = IAF._band_fwd_gl2(qb.detach(), kb.detach(), vb.detach(), rb.detach(), pb.detach(), sb.detach().float(), ds, de, b_sl, b_win, rel_ext)
-                for vname, fn in A1F.get_variant_runners(h // kv, include_ws=True, include_exp2=True, bench_all=True):
-                    if "_ws_" in vname:
-                        o_w, l_w = fn(qb.detach(), kb.detach(), vb.detach(), rb.detach(), pb16, sb.detach().float(), ds, kv_lo, b_sl, b_win, rel_ext, True)
-                        o_wi, l_wi = fn(qb.detach(), kb.detach(), vb.detach(), rb.detach(), pb16, sb.detach().float(), ds, kv_lo, b_sl, b_win, rel_ext, False)
-                        assert l_wi is None and int((o_wi != o_w).sum().item()) == 0, f"{vname} nolse mismatch on {label}"
-                        bit_w = int((o_w != o_gl2).sum().item())
-                        rw, mw = _rel_err(o_w, o_gl2)
-                        rlw, mlw = _rel_err(l_w, l_gl2)
-                        assert rw < 5e-3 and mw < 3e-2 and rlw < 5e-3 and mlw < 3e-2, f"{vname} parity failed on {label}: {rw}/{mw} lse={rlw}/{mlw}"
-                        ws_direct[vname] = {"diff_elems_vs_gl2": bit_w, "rms_vs_gl2": round(rw, 6), "max_vs_gl2": round(mw, 6)}
+            want_ws = os.environ.get("SR08_WS") == "1"
+            b_sl = True if IAF.InklingAttnFused.SPLIT_FAR else is_sliding
+            b_win = rel_ext if (IAF.InklingAttnFused.SPLIT_FAR and (not is_sliding or window > rel_ext)) else window
+            kv_lo, _ = IAF._block_bounds(ds, de, n_tok, b_sl, b_win, 64, 64)
+            pb16 = pb.detach().to(torch.bfloat16).contiguous()
+            o_gl2, l_gl2 = IAF._band_fwd_gl2(qb.detach(), kb.detach(), vb.detach(), rb.detach(), pb.detach(), sb.detach().float(), ds, de, b_sl, b_win, rel_ext)
+            for vname, fn in A1F.get_variant_runners(h // kv, include_ws=want_ws, include_exp2=True, bench_all=True):
+                if ("_ws_" in vname) == want_ws:
+                    o_w, l_w = fn(qb.detach(), kb.detach(), vb.detach(), rb.detach(), pb16, sb.detach().float(), ds, kv_lo, b_sl, b_win, rel_ext, True)
+                    with torch.inference_mode():
+                        o_wi, l_wi = fn(qb.detach().clone(), kb.detach().clone(), vb.detach().clone(), rb.detach().clone(), pb16.clone(), sb.detach().float().clone(), ds, kv_lo, b_sl, b_win, rel_ext, False)
+                    assert l_wi is None and int((o_wi != o_w).sum().item()) == 0, f"{vname} nolse/inference_mode mismatch on {label}"
+                    bit_w = int((o_w != o_gl2).sum().item())
+                    rw, mw = _rel_err(o_w, o_gl2)
+                    rlw, mlw = _rel_err(l_w, l_gl2)
+                    assert rw < 5e-3 and mw < 3e-2 and rlw < 5e-3 and mlw < 3e-2, f"{vname} parity failed on {label}: {rw}/{mw} lse={rlw}/{mlw}"
+                    ws_direct[vname] = {"diff_elems_vs_gl2": bit_w, "rms_vs_gl2": round(rw, 6), "max_vs_gl2": round(mw, 6)}
 
             results[label] = {
                 "out_vs_fp32_rms": round(o_rms, 6),
@@ -282,7 +283,7 @@ def run_pre_pg_bench(rank: int, world: int, local_gpu: int, out_dir: str) -> dic
     try:
         for idx, (tkey, mode, extra, env_ov) in enumerate(all_tasks):
             if idx % eff_world == rank:
-                res = _run_subproc(mode, local_gpu, extra, env_overrides=env_ov, timeout_s=60)
+                res = _run_subproc(mode, local_gpu, extra, env_overrides=env_ov, timeout_s=120)
                 payload["tasks"][tkey] = res
                 if not res.get("ok"):
                     payload["ws_errors"].append({"stage": tkey, "rank": rank, "detail": res})

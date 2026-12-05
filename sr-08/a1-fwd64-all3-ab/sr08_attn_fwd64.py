@@ -802,6 +802,29 @@ def _ws_fwd_gqa4(
 
 
 @gluon.jit
+def _scale_q_smem_slot(smem_slot, scale, ROWS: gl.constexpr, COLS: gl.constexpr, NW: gl.constexpr):
+    lay: gl.constexpr = gl.BlockedLayout([1, 8], [32 * 8 // COLS, COLS // 8], [NW, 1], [1, 0])
+    q_val = smem_slot.load(lay).to(gl.float32)
+    smem_slot.store((q_val * scale).to(gl.bfloat16))
+
+
+@gluon.jit
+def _swizzle_hp2(GQA: gl.constexpr):
+    pid0 = gl.program_id(0)
+    pid1 = gl.program_id(1)
+    num_m = gl.num_programs(0)
+    pairs_per_kv: gl.constexpr = GQA // 2
+    lin = pid1 * num_m + pid0
+    kv_span = num_m * pairs_per_kv
+    kvh = lin // kv_span
+    rem = lin % kv_span
+    pid_m = rem // pairs_per_kv
+    pair_idx = rem % pairs_per_kv
+    h_sub = kvh * GQA + pair_idx * 2
+    return pid_m, h_sub, kvh
+
+
+@gluon.jit
 def _ws_consumer_gqa4_pipe(
     SINK, DS, OUT, LSE,
     q_wg, r_wg, k_smem, v_smem, pw_smem, t_wg, full_bars, empty_bars, cfg_h, cfg_flags, cfg_rel, cfg_win, cfg_wg,
@@ -824,7 +847,6 @@ def _ws_consumer_gqa4_pipe(
     ALL_BAND: gl.constexpr = IS_SLIDING and (WINDOW <= REL)
     WG_ID: gl.constexpr = cfg_wg.shape[0] - 1
     SM_SCALE: gl.constexpr = 0.125
-    INV_SCALE: gl.constexpr = 8.0
 
     mma_t: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, LAGW, 16])
     mma_s: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, BN, 16])
@@ -832,6 +854,11 @@ def _ws_consumer_gqa4_pipe(
     row_s: gl.constexpr = gl.SliceLayout(1, mma_s)
     col_s: gl.constexpr = gl.SliceLayout(0, mma_s)
     vw_l: gl.constexpr = gl.PaddedSharedLayout.with_identity_for([[LAGW, 1], [2 * LAGW, 4]], [BM, LAGW], [1, 0])
+
+    _scale_q_smem_slot(q_wg.index(0), SM_SCALE, BM, HD, NW)
+    _scale_q_smem_slot(q_wg.index(1), SM_SCALE, BM, HD, NW)
+    gl.thread_barrier()
+    fence_async_shared()
 
     m0 = gl.program_id(0) * BM
     h_sub = gl.program_id(1) * 4 + 2 * WG_ID
@@ -866,16 +893,15 @@ def _ws_consumer_gqa4_pipe(
             t_wg.store(t0)
             gl.thread_barrier()
             view0 = t_wg._reinterpret(gl.float32, [BM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
-            acc_s0 = gl.convert_layout(view0.load(acc_unpaired(BM, BN, NW)), mma_s, assert_trivial=True) * INV_SCALE
+            acc_s0 = gl.convert_layout(view0.load(acc_unpaired(BM, BN, NW)), mma_s, assert_trivial=True)
             gl.thread_barrier()
             qk0_tok = warpgroup_mma(q_wg.index(0), kb.permute([1, 0]), acc_s0, use_acc=True, is_async=True)
             t1_tok = warpgroup_mma(r_wg.index(1), pwb.permute([1, 0]), gl.zeros([BM, LAGW], gl.float32, mma_t), use_acc=False, is_async=True)
-            qk0_raw, t1 = warpgroup_mma_wait(num_outstanding=0, deps=(qk0_tok, t1_tok))
-            qk0 = qk0_raw * SM_SCALE
+            qk0, t1 = warpgroup_mma_wait(num_outstanding=0, deps=(qk0_tok, t1_tok))
             t_wg.store(t1)
             gl.thread_barrier()
             view1 = t_wg._reinterpret(gl.float32, [BM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
-            acc_s1 = gl.convert_layout(view1.load(acc_unpaired(BM, BN, NW)), mma_s, assert_trivial=True) * INV_SCALE
+            acc_s1 = gl.convert_layout(view1.load(acc_unpaired(BM, BN, NW)), mma_s, assert_trivial=True)
         else:
             has_bias = n0 + BN > m0 - REL + 1
             acc_s1 = gl.zeros([BM, BN], gl.float32, mma_s)
@@ -886,8 +912,8 @@ def _ws_consumer_gqa4_pipe(
                 t_wg.slice(BN, BN, dim=1).store(t0b)
                 gl.thread_barrier()
                 view0 = t_wg._reinterpret(gl.float32, [BM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
-                acc_s0 = gl.convert_layout(view0.load(acc_unpaired(BM, BN, NW)), mma_s, assert_trivial=True) * INV_SCALE
-                qk0 = warpgroup_mma(q_wg.index(0), kb.permute([1, 0]), acc_s0, use_acc=True) * SM_SCALE
+                acc_s0 = gl.convert_layout(view0.load(acc_unpaired(BM, BN, NW)), mma_s, assert_trivial=True)
+                qk0 = warpgroup_mma(q_wg.index(0), kb.permute([1, 0]), acc_s0, use_acc=True)
                 gl.thread_barrier()
                 t1a = warpgroup_mma(r_wg.index(1), pwb.slice(0, BN, dim=0).permute([1, 0]), gl.zeros([BM, BN], gl.float32, mma_s), use_acc=False)
                 t_wg.slice(0, BN, dim=1).store(t1a)
@@ -895,9 +921,9 @@ def _ws_consumer_gqa4_pipe(
                 t_wg.slice(BN, BN, dim=1).store(t1b)
                 gl.thread_barrier()
                 view1 = t_wg._reinterpret(gl.float32, [BM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
-                acc_s1 = gl.convert_layout(view1.load(acc_unpaired(BM, BN, NW)), mma_s, assert_trivial=True) * INV_SCALE
+                acc_s1 = gl.convert_layout(view1.load(acc_unpaired(BM, BN, NW)), mma_s, assert_trivial=True)
             else:
-                qk0 = warpgroup_mma(q_wg.index(0), kb.permute([1, 0]), gl.zeros([BM, BN], gl.float32, mma_s), use_acc=False) * SM_SCALE
+                qk0 = warpgroup_mma(q_wg.index(0), kb.permute([1, 0]), gl.zeros([BM, BN], gl.float32, mma_s), use_acc=False)
 
         if need_mask:
             om_m = m0 + gl.arange(0, BM, layout=row_s)
@@ -910,9 +936,9 @@ def _ws_consumer_gqa4_pipe(
         p0_bf16, acc0, m0_i, l0_i = _softmax_prep(qk0, acc0, m0_i, l0_i, HD, NW, USE_EXP2)
         if PV0_EARLY:
             acc0_tok = warpgroup_mma(p0_bf16, vb, acc0, is_async=True)
-            qk1 = warpgroup_mma_wait(num_outstanding=1, deps=(qk1_tok,)) * SM_SCALE
+            qk1 = warpgroup_mma_wait(num_outstanding=1, deps=(qk1_tok,))
         else:
-            qk1 = warpgroup_mma_wait(num_outstanding=0, deps=(qk1_tok,)) * SM_SCALE
+            qk1 = warpgroup_mma_wait(num_outstanding=0, deps=(qk1_tok,))
 
         if need_mask:
             om_m1 = m0 + gl.arange(0, BM, layout=row_s)
@@ -1312,8 +1338,6 @@ def _ws_head_pass_s192_1ptr(
     row_s: gl.constexpr = gl.SliceLayout(1, mma_s)
     col_s: gl.constexpr = gl.SliceLayout(0, mma_s)
     vw_l: gl.constexpr = gl.PaddedSharedLayout.with_identity_for([[LAGW, 1], [2 * LAGW, 4]], [BM, LAGW], [1, 0])
-    s_mul = 0.125 if SCALE_EIGHTH else sm_scale
-    i_mul = 8.0 if SCALE_EIGHTH else inv_scale
 
     acc_s = gl.zeros([BM, BN], gl.float32, mma_s)
     if has_bias:
@@ -1327,8 +1351,10 @@ def _ws_head_pass_s192_1ptr(
         t_smem.slice(BN, BN, dim=1).store(t1)
         gl.thread_barrier()
         view = t_smem._reinterpret(gl.float32, [BM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
-        acc_s = gl.convert_layout(view.load(acc_unpaired(BM, BN, NW)), mma_s, assert_trivial=True) * i_mul
-    qk = warpgroup_mma(q_desc, kb.permute([1, 0]), acc_s, use_acc=has_bias) * s_mul
+        raw_s = gl.convert_layout(view.load(acc_unpaired(BM, BN, NW)), mma_s, assert_trivial=True)
+        acc_s = raw_s if SCALE_EIGHTH else (raw_s * inv_scale)
+    qk_raw = warpgroup_mma(q_desc, kb.permute([1, 0]), acc_s, use_acc=has_bias)
+    qk = qk_raw if SCALE_EIGHTH else (qk_raw * sm_scale)
     if need_mask:
         offs_m = m0 + gl.arange(0, BM, layout=row_s)
         hi_m = gl.where(offs_m < N, offs_m, -1)
@@ -1422,6 +1448,12 @@ def _ws_consumer_pair_gqa3_s192(
     mma_s: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, BN, 16])
     mma_o: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, HD, 16])
     row_s: gl.constexpr = gl.SliceLayout(1, mma_s)
+
+    if SCALE_EIGHTH:
+        for s in gl.static_range(3):
+            _scale_q_smem_slot(q_wg.index(s), 0.125, BM, HD, NW)
+        gl.thread_barrier()
+        fence_async_shared()
 
     m0_init = (2 * gl.program_id(0) + WG_ID) * BM
     h_init = gl.program_id(1) * GQA
@@ -1793,6 +1825,15 @@ def _fwd_nw8_2pass_pipe_v3(
     else:
         cp.async_copy_global_to_shared(r_smem.index(1), R + (rm[:, None] * srn + (h_base + 2) * srh + rd[None, :]), mask=((rm < N) & (rh_sub == 0))[:, None])
 
+    cp.commit_group()
+    cp.wait_group(0)
+    fence_async_shared()
+    gl.thread_barrier()
+    _scale_q_smem_slot(q_smem.index(0), SM_SCALE, RM, HD, NW)
+    _scale_q_smem_slot(q_smem.index(1), SM_SCALE, RM, HD, NW)
+    gl.thread_barrier()
+    fence_async_shared()
+
     sa_init = gl.arange(0, RM, layout=row_s)
     offs_m_init = m0 + sa_init % BM
     sh_sub_init = sa_init // BM
@@ -1854,32 +1895,35 @@ def _fwd_nw8_2pass_pipe_v3(
             t0 = warpgroup_mma(r_smem.index(0), pwb.permute([1, 0]), gl.zeros([RM, LAGW], gl.float32, mma_t), use_acc=False)
             t_smem.store(t0)
             gl.thread_barrier()
-            qk0_tok = warpgroup_mma(q_smem.index(0), kb.permute([1, 0]), gl.zeros([RM, BN], gl.float32, mma_s), use_acc=False, is_async=True)
             view0 = t_smem._reinterpret(gl.float32, [RM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
             bias0 = gl.convert_layout(view0.load(acc_unpaired(RM, BN, NW)), mma_s, assert_trivial=True)
-            qk0_raw = warpgroup_mma_wait(num_outstanding=0, deps=(qk0_tok,))
-            qk0 = gl.fma(qk0_raw, SM_SCALE, bias0)
             gl.thread_barrier()
-            t1 = warpgroup_mma(r_smem.index(1), pwb.permute([1, 0]), gl.zeros([RM, LAGW], gl.float32, mma_t), use_acc=False)
+            qk0_tok = warpgroup_mma(q_smem.index(0), kb.permute([1, 0]), bias0, use_acc=True, is_async=True)
+            t1_tok = warpgroup_mma(r_smem.index(1), pwb.permute([1, 0]), gl.zeros([RM, LAGW], gl.float32, mma_t), use_acc=False, is_async=True)
+            qk0, t1 = warpgroup_mma_wait(num_outstanding=0, deps=(qk0_tok, t1_tok))
             t_smem.store(t1)
             gl.thread_barrier()
+            view1 = t_smem._reinterpret(gl.float32, [RM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
+            bias1 = gl.convert_layout(view1.load(acc_unpaired(RM, BN, NW)), mma_s, assert_trivial=True)
         else:
             has_bias = n0 + BN > m0 - REL + 1
+            bias1 = gl.zeros([RM, BN], gl.float32, mma_s)
             if has_bias:
                 t0 = warpgroup_mma(r_smem.index(0), pwb.permute([1, 0]), gl.zeros([RM, LAGW], gl.float32, mma_t), use_acc=False)
                 t_smem.store(t0)
                 gl.thread_barrier()
-                qk0_tok = warpgroup_mma(q_smem.index(0), kb.permute([1, 0]), gl.zeros([RM, BN], gl.float32, mma_s), use_acc=False, is_async=True)
                 view0 = t_smem._reinterpret(gl.float32, [RM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
                 bias0 = gl.convert_layout(view0.load(acc_unpaired(RM, BN, NW)), mma_s, assert_trivial=True)
-                qk0_raw = warpgroup_mma_wait(num_outstanding=0, deps=(qk0_tok,))
-                qk0 = gl.fma(qk0_raw, SM_SCALE, bias0)
                 gl.thread_barrier()
-                t1 = warpgroup_mma(r_smem.index(1), pwb.permute([1, 0]), gl.zeros([RM, LAGW], gl.float32, mma_t), use_acc=False)
+                qk0_tok = warpgroup_mma(q_smem.index(0), kb.permute([1, 0]), bias0, use_acc=True, is_async=True)
+                t1_tok = warpgroup_mma(r_smem.index(1), pwb.permute([1, 0]), gl.zeros([RM, LAGW], gl.float32, mma_t), use_acc=False, is_async=True)
+                qk0, t1 = warpgroup_mma_wait(num_outstanding=0, deps=(qk0_tok, t1_tok))
                 t_smem.store(t1)
                 gl.thread_barrier()
+                view1 = t_smem._reinterpret(gl.float32, [RM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
+                bias1 = gl.convert_layout(view1.load(acc_unpaired(RM, BN, NW)), mma_s, assert_trivial=True)
             else:
-                qk0 = warpgroup_mma(q_smem.index(0), kb.permute([1, 0]), gl.zeros([RM, BN], gl.float32, mma_s), use_acc=False) * SM_SCALE
+                qk0 = warpgroup_mma(q_smem.index(0), kb.permute([1, 0]), gl.zeros([RM, BN], gl.float32, mma_s), use_acc=False)
 
         if need_mask:
             sa_m = gl.arange(0, RM, layout=row_s)
@@ -1889,23 +1933,10 @@ def _fwd_nw8_2pass_pipe_v3(
             valid = (offs_n[None, :] >= lo_m[:, None]) & (offs_n[None, :] <= hi_m0[:, None])
             qk0 = gl.where(valid, qk0, -float("inf"))
 
-        qk1_tok = warpgroup_mma(q_smem.index(1), kb.permute([1, 0]), gl.zeros([RM, BN], gl.float32, mma_s), use_acc=False, is_async=True)
+        use_acc1 = True if ALL_BAND else (n0 + BN > m0 - REL + 1)
+        qk1_tok = warpgroup_mma(q_smem.index(1), kb.permute([1, 0]), bias1, use_acc=use_acc1, is_async=True)
         p0_bf16, acc0, m0_i, l0_i = _softmax_prep(qk0, acc0, m0_i, l0_i, HD, NW, USE_EXP2)
-
-        if ALL_BAND:
-            view1 = t_smem._reinterpret(gl.float32, [RM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
-            bias1 = gl.convert_layout(view1.load(acc_unpaired(RM, BN, NW)), mma_s, assert_trivial=True)
-            qk1_raw = warpgroup_mma_wait(num_outstanding=0, deps=(qk1_tok,))
-            qk1 = gl.fma(qk1_raw, SM_SCALE, bias1)
-        else:
-            has_bias1 = n0 + BN > m0 - REL + 1
-            if has_bias1:
-                view1 = t_smem._reinterpret(gl.float32, [RM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
-                bias1 = gl.convert_layout(view1.load(acc_unpaired(RM, BN, NW)), mma_s, assert_trivial=True)
-                qk1_raw = warpgroup_mma_wait(num_outstanding=0, deps=(qk1_tok,))
-                qk1 = gl.fma(qk1_raw, SM_SCALE, bias1)
-            else:
-                qk1 = warpgroup_mma_wait(num_outstanding=0, deps=(qk1_tok,)) * SM_SCALE
+        qk1 = warpgroup_mma_wait(num_outstanding=0, deps=(qk1_tok,))
 
         if need_mask:
             sa_m1 = gl.arange(0, RM, layout=row_s)
@@ -1945,6 +1976,358 @@ def _fwd_nw8_2pass_pipe_v3(
             gl.store(LSE + (offs_me * H + (h_base + 2 + sh_sube)), m1_i + gl.log(l1_i), mask=mask_me0)
         else:
             gl.store(LSE + (offs_me * H + (h_base + 2)), m1_i + gl.log(l1_i), mask=(offs_me < N) & (sh_sube == 0))
+
+
+@gluon.jit
+def _fwd_2cta_hp2_qscale(
+    Q, K, V, R, PB, SINK, DS, KVLO, OUT, LSE,
+    sqn, sqh, skn, skh, srn, srh, ssn, N, sm_scale,
+    H: gl.constexpr, GQA: gl.constexpr, HD: gl.constexpr, DR: gl.constexpr,
+    REL: gl.constexpr, WINDOW: gl.constexpr, IS_SLIDING: gl.constexpr,
+    BM: gl.constexpr, BN: gl.constexpr, LAGW: gl.constexpr,
+    WRITE_LSE: gl.constexpr, USE_EXP2: gl.constexpr, PV0_EARLY: gl.constexpr,
+):
+    """2-CTA/SM (NW=4, 93.02 KiB SMEM <= 111 KiB, 0 B spill) HP=2 superpipelined Hopper kernel for GQA % 2 == 0."""
+    NW: gl.constexpr = 4
+    ALL_BAND: gl.constexpr = IS_SLIDING and (WINDOW <= REL)
+    mma_t: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, LAGW, 16])
+    mma_s: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, BN, 16])
+    mma_o: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, HD, 16])
+    row_s: gl.constexpr = gl.SliceLayout(1, mma_s)
+    col_s: gl.constexpr = gl.SliceLayout(0, mma_s)
+    kv_l: gl.constexpr = gl.BlockedLayout([1, 8], [32 * 8 // HD, HD // 8], [NW, 1], [1, 0])
+    pl: gl.constexpr = gl.BlockedLayout([1, 8], [32 * 8 // DR, DR // 8], [NW, 1], [1, 0])
+    st_l: gl.constexpr = gl.PaddedSharedLayout.with_identity_for([[LAGW, 2], [2 * LAGW, 4]], [BM, LAGW], [1, 0])
+    vw_l: gl.constexpr = gl.PaddedSharedLayout.with_identity_for([[LAGW, 1], [2 * LAGW, 4]], [BM, LAGW], [1, 0])
+
+    pid_m, h_sub, kvh = _swizzle_hp2(GQA)
+    m0 = pid_m * BM
+    lo = gl.load(KVLO + pid_m)
+    hi = gl.minimum(N, m0 + BM)
+
+    q_smem = gl.allocate_shared_memory(gl.bfloat16, [2, BM, HD], gl.NVMMASharedLayout(128, 16))
+    r_smem = gl.allocate_shared_memory(gl.bfloat16, [2, BM, DR], gl.NVMMASharedLayout(32, 16))
+    k_smem = gl.allocate_shared_memory(gl.bfloat16, [2, BN, HD], gl.NVMMASharedLayout(128, 16))
+    v_smem = gl.allocate_shared_memory(gl.bfloat16, [2, BN, HD], gl.NVMMASharedLayout(128, 16))
+    pw_smem = gl.allocate_shared_memory(gl.bfloat16, [2, LAGW, DR], gl.NVMMASharedLayout(32, 16))
+    t_smem = gl.allocate_shared_memory(gl.float32, [BM, LAGW], st_l)
+
+    for s in gl.static_range(2):
+        _load_2d_smem(Q, q_smem.index(s), m0, h_sub + s, sqn, sqh, N, BM, HD, NW)
+        _load_2d_smem(R, r_smem.index(s), m0, h_sub + s, srn, srh, N, BM, DR, NW)
+    cp.commit_group()
+    cp.wait_group(0)
+    fence_async_shared()
+    gl.thread_barrier()
+    for s in gl.static_range(2):
+        _scale_q_smem_slot(q_smem.index(s), 0.125, BM, HD, NW)
+    gl.thread_barrier()
+    fence_async_shared()
+
+    offs_m0 = m0 + gl.arange(0, BM, layout=row_s)
+    mask_m0 = offs_m0 < N
+    ds_m = gl.load(DS + offs_m0, mask=mask_m0, other=N)
+    lo_m = gl.maximum(ds_m, offs_m0 - (WINDOW - 1)) if IS_SLIDING else ds_m
+    lo_max = gl.max(lo_m, 0)
+    hi_lim = gl.where(m0 + BM <= N, m0 - BN, -BN - 1)
+
+    sink_base = offs_m0 * ssn + h_sub
+    m0_i = gl.load(SINK + sink_base, mask=mask_m0, other=0.0).to(gl.float32)
+    m1_i = gl.load(SINK + (sink_base + 1), mask=mask_m0, other=0.0).to(gl.float32)
+    l0_i = gl.full([BM], 1.0, gl.float32, row_s)
+    l1_i = gl.full([BM], 1.0, gl.float32, row_s)
+    acc0 = gl.zeros([BM, HD], gl.float32, mma_o)
+    acc1 = gl.zeros([BM, HD], gl.float32, mma_o)
+
+    kv_col = kvh * skh
+    kn0 = lo + gl.arange(0, BN, layout=gl.SliceLayout(1, kv_l))
+    kd0 = gl.arange(0, HD, layout=gl.SliceLayout(0, kv_l))
+    m_init = (kn0 < hi)[:, None]
+    cp.async_copy_global_to_shared(k_smem.index(0), K + (kn0[:, None] * skn + kv_col + kd0[None, :]), mask=m_init)
+    cp.async_copy_global_to_shared(v_smem.index(0), V + (kn0[:, None] * skn + kv_col + kd0[None, :]), mask=m_init)
+    pj0 = gl.arange(0, LAGW, layout=gl.SliceLayout(1, pl))
+    pc0 = gl.arange(0, DR, layout=gl.SliceLayout(0, pl))
+    lag0 = m0 + (LAGW - 1 - BN) - lo - pj0
+    pm0 = (lag0 >= 0) & (lag0 < REL) & (lo < hi)
+    cp.async_copy_global_to_shared(pw_smem.index(0), PB + (lag0[:, None] * DR + pc0[None, :]), mask=pm0[:, None])
+    cp.commit_group()
+
+    n_steps = gl.cdiv(hi - lo, BN)
+    for step in range(0, n_steps):
+        n0 = lo + step * BN
+        cur = step & 1
+        nxt = 1 - cur
+        n_next = n0 + BN
+
+        kn = n_next + gl.arange(0, BN, layout=gl.SliceLayout(1, kv_l))
+        kd = gl.arange(0, HD, layout=gl.SliceLayout(0, kv_l))
+        m_nxt = (kn < hi)[:, None]
+        cp.async_copy_global_to_shared(k_smem.index(nxt), K + (kn[:, None] * skn + kv_col + kd[None, :]), mask=m_nxt)
+        cp.async_copy_global_to_shared(v_smem.index(nxt), V + (kn[:, None] * skn + kv_col + kd[None, :]), mask=m_nxt)
+        pj = gl.arange(0, LAGW, layout=gl.SliceLayout(1, pl))
+        pc = gl.arange(0, DR, layout=gl.SliceLayout(0, pl))
+        lag_n = m0 + (LAGW - 1 - BN) - n_next - pj
+        pm_n = (lag_n >= 0) & (lag_n < REL) & (n_next < hi)
+        cp.async_copy_global_to_shared(pw_smem.index(nxt), PB + (lag_n[:, None] * DR + pc[None, :]), mask=pm_n[:, None])
+        cp.commit_group()
+
+        cp.wait_group(1)
+        fence_async_shared()
+        gl.thread_barrier()
+
+        kb = k_smem.index(cur)
+        vb = v_smem.index(cur)
+        pwb = pw_smem.index(cur)
+        has_bias = True if ALL_BAND else (n0 + BN > m0 - REL + 1)
+        need_mask = (n0 < lo_max) | (n0 > hi_lim)
+
+        if ALL_BAND:
+            t0 = warpgroup_mma(r_smem.index(0), pwb.permute([1, 0]), gl.zeros([BM, LAGW], gl.float32, mma_t), use_acc=False)
+            t_smem.store(t0)
+            gl.thread_barrier()
+            v0 = t_smem._reinterpret(gl.float32, [BM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
+            as0 = gl.convert_layout(v0.load(acc_unpaired(BM, BN, NW)), mma_s, assert_trivial=True)
+            gl.thread_barrier()
+            qk0_tok = warpgroup_mma(q_smem.index(0), kb.permute([1, 0]), as0, use_acc=True, is_async=True)
+            t1_tok = warpgroup_mma(r_smem.index(1), pwb.permute([1, 0]), gl.zeros([BM, LAGW], gl.float32, mma_t), use_acc=False, is_async=True)
+            qk0, t1 = warpgroup_mma_wait(num_outstanding=0, deps=(qk0_tok, t1_tok))
+            t_smem.store(t1)
+            gl.thread_barrier()
+            v1 = t_smem._reinterpret(gl.float32, [BM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
+            as1 = gl.convert_layout(v1.load(acc_unpaired(BM, BN, NW)), mma_s, assert_trivial=True)
+        else:
+            as1 = gl.zeros([BM, BN], gl.float32, mma_s)
+            if has_bias:
+                t0 = warpgroup_mma(r_smem.index(0), pwb.permute([1, 0]), gl.zeros([BM, LAGW], gl.float32, mma_t), use_acc=False)
+                t_smem.store(t0)
+                gl.thread_barrier()
+                v0 = t_smem._reinterpret(gl.float32, [BM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
+                as0 = gl.convert_layout(v0.load(acc_unpaired(BM, BN, NW)), mma_s, assert_trivial=True)
+                gl.thread_barrier()
+                qk0_tok = warpgroup_mma(q_smem.index(0), kb.permute([1, 0]), as0, use_acc=True, is_async=True)
+                t1_tok = warpgroup_mma(r_smem.index(1), pwb.permute([1, 0]), gl.zeros([BM, LAGW], gl.float32, mma_t), use_acc=False, is_async=True)
+                qk0, t1 = warpgroup_mma_wait(num_outstanding=0, deps=(qk0_tok, t1_tok))
+                t_smem.store(t1)
+                gl.thread_barrier()
+                v1 = t_smem._reinterpret(gl.float32, [BM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
+                as1 = gl.convert_layout(v1.load(acc_unpaired(BM, BN, NW)), mma_s, assert_trivial=True)
+            else:
+                qk0 = warpgroup_mma(q_smem.index(0), kb.permute([1, 0]), gl.zeros([BM, BN], gl.float32, mma_s), use_acc=False)
+
+        if need_mask:
+            om0 = m0 + gl.arange(0, BM, layout=row_s)
+            on0 = n0 + gl.arange(0, BN, layout=col_s)
+            qk0 = gl.where((on0[None, :] >= lo_m[:, None]) & (on0[None, :] <= gl.where(om0 < N, om0, -1)[:, None]), qk0, -float("inf"))
+
+        qk1_tok = warpgroup_mma(q_smem.index(1), kb.permute([1, 0]), as1, use_acc=has_bias, is_async=True)
+        p0_bf16, acc0, m0_i, l0_i = _softmax_prep(qk0, acc0, m0_i, l0_i, HD, NW, USE_EXP2)
+        if PV0_EARLY:
+            acc0_tok = warpgroup_mma(p0_bf16, vb, acc0, is_async=True)
+            qk1 = warpgroup_mma_wait(num_outstanding=1, deps=(qk1_tok,))
+        else:
+            qk1 = warpgroup_mma_wait(num_outstanding=0, deps=(qk1_tok,))
+
+        if need_mask:
+            om1 = m0 + gl.arange(0, BM, layout=row_s)
+            on1 = n0 + gl.arange(0, BN, layout=col_s)
+            qk1 = gl.where((on1[None, :] >= lo_m[:, None]) & (on1[None, :] <= gl.where(om1 < N, om1, -1)[:, None]), qk1, -float("inf"))
+
+        if not PV0_EARLY:
+            acc0_tok = warpgroup_mma(p0_bf16, vb, acc0, is_async=True)
+        p1_bf16, acc1, m1_i, l1_i = _softmax_prep(qk1, acc1, m1_i, l1_i, HD, NW, USE_EXP2)
+        acc1_tok = warpgroup_mma(p1_bf16, vb, acc1, is_async=True)
+        acc0, _, acc1, _ = warpgroup_mma_wait(num_outstanding=0, deps=(acc0_tok, p0_bf16, acc1_tok, p1_bf16))
+        gl.thread_barrier()
+
+    cp.wait_group(0)
+    om = m0 + gl.arange(0, BM, layout=gl.SliceLayout(1, mma_o))
+    od = gl.arange(0, HD, layout=gl.SliceLayout(0, mma_o))
+    o_mask = (om < N)[:, None]
+    out_base = om[:, None] * sqn + h_sub * sqh + od[None, :]
+    gl.store(OUT + out_base, (acc0 / gl.convert_layout(l0_i, gl.SliceLayout(1, mma_o))[:, None]).to(gl.bfloat16), mask=o_mask)
+    gl.store(OUT + (out_base + sqh), (acc1 / gl.convert_layout(l1_i, gl.SliceLayout(1, mma_o))[:, None]).to(gl.bfloat16), mask=o_mask)
+    if WRITE_LSE:
+        offs_ml = m0 + gl.arange(0, BM, layout=row_s)
+        mask_ml = offs_ml < N
+        lse_base = offs_ml * H + h_sub
+        gl.store(LSE + lse_base, m0_i + gl.log(l0_i), mask=mask_ml)
+        gl.store(LSE + (lse_base + 1), m1_i + gl.log(l1_i), mask=mask_ml)
+
+
+@gluon.jit
+def _head_pass_2cta_gqa3_qs(
+    q_h, r_h, kb, vb, pwb, t_smem, acc, m_i, l_i, lo_m, m0, N,
+    n0, has_bias, need_mask,
+    BM: gl.constexpr, BN: gl.constexpr, HD: gl.constexpr, LAGW: gl.constexpr,
+    NW: gl.constexpr, USE_EXP2: gl.constexpr,
+):
+    mma_s: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, BN, 16])
+    row_s: gl.constexpr = gl.SliceLayout(1, mma_s)
+    col_s: gl.constexpr = gl.SliceLayout(0, mma_s)
+    vw_l: gl.constexpr = gl.PaddedSharedLayout.with_identity_for([[LAGW, 1], [2 * LAGW, 4]], [BM, LAGW], [1, 0])
+
+    acc_s = gl.zeros([BM, BN], gl.float32, mma_s)
+    if has_bias:
+        t0 = warpgroup_mma(r_h, pwb.slice(0, BN, dim=0).permute([1, 0]), gl.zeros([BM, BN], gl.float32, mma_s), use_acc=False)
+        t_smem.slice(0, BN, dim=1).store(t0)
+        t1 = warpgroup_mma(r_h, pwb.slice(BN, BN, dim=0).permute([1, 0]), gl.zeros([BM, BN], gl.float32, mma_s), use_acc=False)
+        t_smem.slice(BN, BN, dim=1).store(t1)
+        gl.thread_barrier()
+        v0 = t_smem._reinterpret(gl.float32, [BM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
+        acc_s = gl.convert_layout(v0.load(acc_unpaired(BM, BN, NW)), mma_s, assert_trivial=True)
+    qk = warpgroup_mma(q_h, kb.permute([1, 0]), acc_s, use_acc=has_bias)
+
+    if need_mask:
+        om0 = m0 + gl.arange(0, BM, layout=row_s)
+        on0 = n0 + gl.arange(0, BN, layout=col_s)
+        qk = gl.where((on0[None, :] >= lo_m[:, None]) & (on0[None, :] <= gl.where(om0 < N, om0, -1)[:, None]), qk, -float("inf"))
+
+    p_bf16, acc, m_i, l_i = _softmax_prep(qk, acc, m_i, l_i, HD, NW, USE_EXP2)
+    acc = warpgroup_mma(p_bf16, vb, acc)
+    return acc, m_i, l_i
+
+
+@gluon.jit
+def _fwd_2cta_gqa3_qscale(
+    Q, K, V, R, PB, SINK, DS, KVLO, OUT, LSE,
+    sqn, sqh, skn, skh, srn, srh, ssn, N, sm_scale,
+    H: gl.constexpr, GQA: gl.constexpr, HD: gl.constexpr, DR: gl.constexpr,
+    REL: gl.constexpr, WINDOW: gl.constexpr, IS_SLIDING: gl.constexpr,
+    BM: gl.constexpr, BN: gl.constexpr, LAGW: gl.constexpr,
+    Q_CONTIG: gl.constexpr, K_CONTIG: gl.constexpr,
+    WRITE_LSE: gl.constexpr, USE_EXP2: gl.constexpr,
+):
+    """2-CTA/SM (NW=4, 103.02 KiB SMEM <= 111 KiB, 0 B spill) GQA=3 Hopper kernel for 300M."""
+    NW: gl.constexpr = 4
+    mma_s: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, BN, 16])
+    mma_o: gl.constexpr = gl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, HD, 16])
+    row_s: gl.constexpr = gl.SliceLayout(1, mma_s)
+    kv_l: gl.constexpr = gl.BlockedLayout([1, 8], [32 * 8 // HD, HD // 8], [NW, 1], [1, 0])
+    pl: gl.constexpr = gl.BlockedLayout([1, 8], [32 * 8 // DR, DR // 8], [NW, 1], [1, 0])
+    st_l: gl.constexpr = gl.PaddedSharedLayout.with_identity_for([[LAGW, 2], [2 * LAGW, 4]], [BM, LAGW], [1, 0])
+
+    pid_m = gl.program_id(0)
+    pid_kv = gl.program_id(1)
+    h_base = pid_kv * 3
+    m0 = pid_m * BM
+    lo = gl.load(KVLO + pid_m)
+    hi = gl.minimum(N, m0 + BM)
+
+    q_smem = gl.allocate_shared_memory(gl.bfloat16, [3, BM, HD], gl.NVMMASharedLayout(128, 16))
+    r_smem = gl.allocate_shared_memory(gl.bfloat16, [3, BM, DR], gl.NVMMASharedLayout(32, 16))
+    k_smem = gl.allocate_shared_memory(gl.bfloat16, [2, BN, HD], gl.NVMMASharedLayout(128, 16))
+    v_smem = gl.allocate_shared_memory(gl.bfloat16, [2, BN, HD], gl.NVMMASharedLayout(128, 16))
+    pw_smem = gl.allocate_shared_memory(gl.bfloat16, [2, LAGW, DR], gl.NVMMASharedLayout(32, 16))
+    t_smem = gl.allocate_shared_memory(gl.float32, [BM, LAGW], st_l)
+
+    for s in gl.static_range(3):
+        _load_2d_smem(Q, q_smem.index(s), m0, h_base + s, sqn, sqh, N, BM, HD, NW)
+        _load_2d_smem(R, r_smem.index(s), m0, h_base + s, srn, srh, N, BM, DR, NW)
+    cp.commit_group()
+    cp.wait_group(0)
+    fence_async_shared()
+    gl.thread_barrier()
+    for s in gl.static_range(3):
+        _scale_q_smem_slot(q_smem.index(s), 0.125, BM, HD, NW)
+    gl.thread_barrier()
+    fence_async_shared()
+
+    offs_m0 = m0 + gl.arange(0, BM, layout=row_s)
+    mask_m0 = offs_m0 < N
+    ds_m = gl.load(DS + offs_m0, mask=mask_m0, other=N)
+    lo_m = gl.maximum(ds_m, offs_m0 - (WINDOW - 1)) if IS_SLIDING else ds_m
+    lo_max = gl.max(lo_m, 0)
+    hi_lim = gl.where(m0 + BM <= N, m0 - BN, -BN - 1)
+
+    sink_base = offs_m0 * ssn + h_base
+    m0_i = gl.load(SINK + sink_base, mask=mask_m0, other=0.0).to(gl.float32)
+    m1_i = gl.load(SINK + (sink_base + 1), mask=mask_m0, other=0.0).to(gl.float32)
+    m2_i = gl.load(SINK + (sink_base + 2), mask=mask_m0, other=0.0).to(gl.float32)
+    l0_i = gl.full([BM], 1.0, gl.float32, row_s)
+    l1_i = gl.full([BM], 1.0, gl.float32, row_s)
+    l2_i = gl.full([BM], 1.0, gl.float32, row_s)
+    acc0 = gl.zeros([BM, HD], gl.float32, mma_o)
+    acc1 = gl.zeros([BM, HD], gl.float32, mma_o)
+    acc2 = gl.zeros([BM, HD], gl.float32, mma_o)
+
+    skn_init = ((H // GQA) * HD) if K_CONTIG else skn
+    skh_init = HD if K_CONTIG else skh
+    kn0 = lo + gl.arange(0, BN, layout=gl.SliceLayout(1, kv_l))
+    kd0 = gl.arange(0, HD, layout=gl.SliceLayout(0, kv_l))
+    off_kv0 = kn0[:, None] * skn_init + pid_kv * skh_init + kd0[None, :]
+    m_init = (kn0 < hi)[:, None]
+    cp.async_copy_global_to_shared(k_smem.index(0), K + off_kv0, mask=m_init)
+    cp.async_copy_global_to_shared(v_smem.index(0), V + off_kv0, mask=m_init)
+    pj0 = gl.arange(0, BN, layout=gl.SliceLayout(1, pl))
+    pc0 = gl.arange(0, DR, layout=gl.SliceLayout(0, pl))
+    lag0 = m0 - lo - pj0
+    pb0 = PB + (lag0[:, None] * DR + pc0[None, :])
+    cp.async_copy_global_to_shared(pw_smem.index(0).slice(0, BN, dim=0), pb0 + (BN * DR), mask=((lag0 + BN >= 0) & (lag0 + BN < REL) & (lo < hi))[:, None])
+    cp.async_copy_global_to_shared(pw_smem.index(0).slice(BN, BN, dim=0), pb0, mask=((lag0 >= 0) & (lag0 < REL) & (lo < hi))[:, None])
+    cp.commit_group()
+
+    n_steps = gl.cdiv(hi - lo, BN)
+    for step in range(0, n_steps):
+        n0 = lo + step * BN
+        cur = step & 1
+        nxt = 1 - cur
+        n_next = n0 + BN
+        m0_cur = gl.program_id(0) * BM
+
+        kn = n_next + gl.arange(0, BN, layout=gl.SliceLayout(1, kv_l))
+        kd = gl.arange(0, HD, layout=gl.SliceLayout(0, kv_l))
+        m_nxt = (kn < hi)[:, None]
+        skn_eff = ((H // GQA) * HD) if K_CONTIG else skn
+        skh_eff = HD if K_CONTIG else skh
+        off_kv = kn[:, None] * skn_eff + gl.program_id(1) * skh_eff + kd[None, :]
+        cp.async_copy_global_to_shared(k_smem.index(nxt), K + off_kv, mask=m_nxt)
+        cp.async_copy_global_to_shared(v_smem.index(nxt), V + off_kv, mask=m_nxt)
+        pj = gl.arange(0, BN, layout=gl.SliceLayout(1, pl))
+        pc = gl.arange(0, DR, layout=gl.SliceLayout(0, pl))
+        lag_lo = m0_cur - n_next - pj
+        pb_lo = PB + (lag_lo[:, None] * DR + pc[None, :])
+        pm_hi = (lag_lo + BN >= 0) & (lag_lo + BN < REL) & (n_next < hi)
+        cp.async_copy_global_to_shared(pw_smem.index(nxt).slice(0, BN, dim=0), pb_lo + (BN * DR), mask=pm_hi[:, None])
+        pm_lo = (lag_lo >= 0) & (lag_lo < REL) & (n_next < hi)
+        cp.async_copy_global_to_shared(pw_smem.index(nxt).slice(BN, BN, dim=0), pb_lo, mask=pm_lo[:, None])
+        cp.commit_group()
+
+        cp.wait_group(1)
+        fence_async_shared()
+        gl.thread_barrier()
+
+        kb = k_smem.index(cur)
+        vb = v_smem.index(cur)
+        pwb = pw_smem.index(cur)
+        has_bias = n0 + BN > m0_cur - REL + 1
+        need_mask = (n0 < lo_max) | (n0 > hi_lim)
+
+        acc0, m0_i, l0_i = _head_pass_2cta_gqa3_qs(q_smem.index(0), r_smem.index(0), kb, vb, pwb, t_smem, acc0, m0_i, l0_i, lo_m, m0_cur, N, n0, has_bias, need_mask, BM, BN, HD, LAGW, NW, USE_EXP2)
+        if has_bias:
+            gl.thread_barrier()
+        acc1, m1_i, l1_i = _head_pass_2cta_gqa3_qs(q_smem.index(1), r_smem.index(1), kb, vb, pwb, t_smem, acc1, m1_i, l1_i, lo_m, m0_cur, N, n0, has_bias, need_mask, BM, BN, HD, LAGW, NW, USE_EXP2)
+        if has_bias:
+            gl.thread_barrier()
+        acc2, m2_i, l2_i = _head_pass_2cta_gqa3_qs(q_smem.index(2), r_smem.index(2), kb, vb, pwb, t_smem, acc2, m2_i, l2_i, lo_m, m0_cur, N, n0, has_bias, need_mask, BM, BN, HD, LAGW, NW, USE_EXP2)
+        gl.thread_barrier()
+
+    cp.wait_group(0)
+    om = m0 + gl.arange(0, BM, layout=gl.SliceLayout(1, mma_o))
+    od = gl.arange(0, HD, layout=gl.SliceLayout(0, mma_o))
+    o_mask = (om < N)[:, None]
+    sqn_eff = (H * HD) if Q_CONTIG else sqn
+    sqh_eff = HD if Q_CONTIG else sqh
+    out_base = om[:, None] * sqn_eff + h_base * sqh_eff + od[None, :]
+    gl.store(OUT + out_base, (acc0 / gl.convert_layout(l0_i, gl.SliceLayout(1, mma_o))[:, None]).to(gl.bfloat16), mask=o_mask)
+    gl.store(OUT + (out_base + sqh_eff), (acc1 / gl.convert_layout(l1_i, gl.SliceLayout(1, mma_o))[:, None]).to(gl.bfloat16), mask=o_mask)
+    gl.store(OUT + (out_base + 2 * sqh_eff), (acc2 / gl.convert_layout(l2_i, gl.SliceLayout(1, mma_o))[:, None]).to(gl.bfloat16), mask=o_mask)
+    if WRITE_LSE:
+        offs_ml = m0 + gl.arange(0, BM, layout=row_s)
+        mask_ml = offs_ml < N
+        lse_base = offs_ml * H + h_base
+        gl.store(LSE + lse_base, m0_i + gl.log(l0_i), mask=mask_ml)
+        gl.store(LSE + (lse_base + 1), m1_i + gl.log(l1_i), mask=mask_ml)
+        gl.store(LSE + (lse_base + 2), m2_i + gl.log(l2_i), mask=mask_ml)
 
 
 def can_run_fwd64(q, k, r) -> bool:
@@ -2182,6 +2565,49 @@ def _rel_err(a: torch.Tensor, b: torch.Tensor):
     return rms, mx
 
 
+def launch_2cta_hp2_qscale(
+    q, k, v, r, pb, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext,
+    need_lse: bool = True, use_exp2: bool = True, pv0_early: bool = True,
+):
+    N, H, HD = q.shape
+    KV, DR = k.shape[1], r.shape[-1]
+    BM, BN, NW = 64, 64, 4
+    out = torch.empty_like(q)
+    lse = torch.empty((N, H), dtype=torch.float32, device=q.device) if need_lse else None
+    lse_arg = lse if need_lse else sinks_f
+    _fwd_2cta_hp2_qscale[(triton.cdiv(N, BM), H // 2)](
+        q, k, v, r, pb, sinks_f, doc_start, kv_lo, out, lse_arg,
+        q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), sinks_f.stride(0),
+        N, HD ** -0.5,
+        H=H, GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding,
+        BM=BM, BN=BN, LAGW=2 * BN, WRITE_LSE=need_lse, USE_EXP2=use_exp2, PV0_EARLY=pv0_early, num_warps=NW,
+    )
+    return out, lse
+
+
+def launch_2cta_gqa3_qscale(
+    q, k, v, r, pb, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext,
+    need_lse: bool = True, use_exp2: bool = True,
+):
+    N, H, HD = q.shape
+    KV, DR = k.shape[1], r.shape[-1]
+    BM, BN, NW = 64, 64, 4
+    out = torch.empty_like(q)
+    lse = torch.empty((N, H), dtype=torch.float32, device=q.device) if need_lse else None
+    lse_arg = lse if need_lse else sinks_f
+    q_contig = (q.stride(1) == HD) and (q.stride(0) == H * HD)
+    k_contig = (k.stride(1) == HD) and (k.stride(0) == KV * HD) and (v.stride(1) == HD) and (v.stride(0) == KV * HD)
+    _fwd_2cta_gqa3_qscale[(triton.cdiv(N, BM), KV)](
+        q, k, v, r, pb, sinks_f, doc_start, kv_lo, out, lse_arg,
+        q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), sinks_f.stride(0),
+        N, HD ** -0.5,
+        H=H, GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding,
+        BM=BM, BN=BN, LAGW=2 * BN, Q_CONTIG=q_contig, K_CONTIG=k_contig,
+        WRITE_LSE=need_lse, USE_EXP2=use_exp2, num_warps=NW,
+    )
+    return out, lse
+
+
 def get_variant_runners(
     gqa: int,
     include_ws: bool | None = None,
@@ -2197,50 +2623,50 @@ def get_variant_runners(
     cands = []
     if gqa == 4:
         if include_ws and include_exp2:
-            cands.append(("sr08_ws_gqa4_sp0_pv1", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
+            cands.append(("sr08_ws_gqa4_qs_pv1", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
                           launch_ws_gqa4_pipe(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True, pv0_early=True, nst=5)))
-            cands.append(("sr08_ws_gqa4_sp0_pv0", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
+            cands.append(("sr08_ws_gqa4_qs_pv0", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
                           launch_ws_gqa4_pipe(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True, pv0_early=False, nst=5)))
-            if bench_all:
-                cands.append(("sr08_ws_gqa4_e2", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                              launch_ws_gqa4(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True)))
         if include_ws and (bench_all or not include_exp2):
             cands.append(("sr08_ws_gqa4", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
                           launch_ws_gqa4(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=False)))
         if include_exp2:
-            cands.append(("sr08_w8_gqa4_pipe_e2", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                          launch_nw8_2pass_pipe_v3(q, k, v, r, pb, sf, ds, kl, sl, w, re, hp=4, need_lse=nl, use_exp2=True)))
+            cands.append(("sr08_2cta_hp2_qs_pv1", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
+                          launch_2cta_hp2_qscale(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True, pv0_early=True)))
             if bench_all:
-                cands.append(("sr08_w8_gqa4_e2", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                              launch_nw8_2pass(q, k, v, r, pb, sf, ds, kl, sl, w, re, hp=4, need_lse=nl, use_exp2=True)))
-        if bench_all or not include_exp2:
+                cands.append(("sr08_2cta_hp2_qs_pv0", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
+                              launch_2cta_hp2_qscale(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True, pv0_early=False)))
+            cands.append(("sr08_w8_gqa4_pipe_qs", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
+                          launch_nw8_2pass_pipe_v3(q, k, v, r, pb, sf, ds, kl, sl, w, re, hp=4, need_lse=nl, use_exp2=True)))
+        if not include_exp2:
             cands.append(("sr08_w8_gqa4", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
                           launch_nw8_2pass(q, k, v, r, pb, sf, ds, kl, sl, w, re, hp=4, need_lse=nl, use_exp2=False)))
-    if gqa % 2 == 0 and (bench_all or gqa != 4):
+    elif gqa % 2 == 0:
         if include_exp2:
-            cands.append(("sr08_w4_hp2_e2", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                          launch_nw4_hp2(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True)))
-        if bench_all or not include_exp2:
+            cands.append(("sr08_2cta_hp2_qs_pv1", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
+                          launch_2cta_hp2_qscale(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True, pv0_early=True)))
+            if bench_all:
+                cands.append(("sr08_2cta_hp2_qs_pv0", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
+                              launch_2cta_hp2_qscale(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True, pv0_early=False)))
+        if not include_exp2:
             cands.append(("sr08_w4_hp2", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
                           launch_nw4_hp2(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=False)))
     if gqa == 3:
         if include_ws and include_exp2:
-            cands.append(("sr08_ws_gqa3p_s192_e2", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
+            cands.append(("sr08_ws_gqa3p_s192_qs", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
                           launch_ws_gqa3_pair_s192(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True)))
-            cands.append(("sr08_ws_gqa3p_e2", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                          launch_ws_gqa3_pair(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True)))
+            if bench_all:
+                cands.append(("sr08_ws_gqa3p_e2", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
+                              launch_ws_gqa3_pair(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True)))
         if include_ws and (bench_all or not include_exp2):
             cands.append(("sr08_ws_gqa3p", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
                           launch_ws_gqa3_pair(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=False)))
         if include_exp2:
-            cands.append(("sr08_w8_gqa3_pipe_e2", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
+            cands.append(("sr08_2cta_gqa3_qs", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
+                          launch_2cta_gqa3_qscale(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True)))
+            cands.append(("sr08_w8_gqa3_pipe_qs", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
                           launch_nw8_2pass_pipe_v3(q, k, v, r, pb, sf, ds, kl, sl, w, re, hp=3, need_lse=nl, use_exp2=True)))
-            if bench_all:
-                cands.append(("sr08_w8_gqa3_e2", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                              launch_nw8_2pass(q, k, v, r, pb, sf, ds, kl, sl, w, re, hp=3, need_lse=nl, use_exp2=True)))
-                cands.append(("sr08_w4_gqa3_e2", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                              launch_nw4_multi(q, k, v, r, pb, sf, ds, kl, sl, w, re, hp=3, nst=2, fuse_scale=True, need_lse=nl, use_exp2=True)))
-        if bench_all or not include_exp2:
+        if not include_exp2:
             cands.append(("sr08_w8_gqa3", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
                           launch_nw8_2pass(q, k, v, r, pb, sf, ds, kl, sl, w, re, hp=3, need_lse=nl, use_exp2=False)))
             cands.append(("sr08_w4_gqa3", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
@@ -2248,11 +2674,9 @@ def get_variant_runners(
     if include_exp2:
         cands.append(("sr08_w4_3cta_e2", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
                       launch_nw4_3cta(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True)))
-        if bench_all:
-            cands.append(("sr08_w4_hp1_e2", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                          launch_nw4_multi(q, k, v, r, pb, sf, ds, kl, sl, w, re, hp=1, nst=3, fuse_scale=False, need_lse=nl, use_exp2=True)))
-    cands.append(("sr08_w4_hp1", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                  launch_nw4_multi(q, k, v, r, pb, sf, ds, kl, sl, w, re, hp=1, nst=3, fuse_scale=False, need_lse=nl, use_exp2=False)))
+    else:
+        cands.append(("sr08_w4_hp1", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
+                      launch_nw4_multi(q, k, v, r, pb, sf, ds, kl, sl, w, re, hp=1, nst=3, fuse_scale=False, need_lse=nl, use_exp2=False)))
     return cands
 
 
