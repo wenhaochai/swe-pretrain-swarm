@@ -208,12 +208,14 @@ def _bwd_dq_kernel_a2(Q, K, V, R, PB, DO, LSE, DELTA, DS, KVLO, DQ, DR_OUT, DPS,
                       GQA: gl.constexpr, HD: gl.constexpr, DR: gl.constexpr, REL: gl.constexpr,
                       WINDOW: gl.constexpr, IS_SLIDING: gl.constexpr, BM: gl.constexpr, BN: gl.constexpr,
                       LAGW: gl.constexpr, NW: gl.constexpr, IM: gl.constexpr, QOV: gl.constexpr,
-                      DPA: gl.constexpr, DQA: gl.constexpr):
+                      DPA: gl.constexpr, DQA: gl.constexpr, DPV: gl.constexpr = 0):
     """_bwd_dq_kernel_a1 at DSB=1, DPH=1, TB=1 with the latency hiding of sr-08's fwd (same math, same order):
     IM   interior tiles (every key valid for every row, ~88% of them) skip the per-element mask
     QOV  qk is async and the skewed bias is read from t while it runs
     DPA  dp is issued (async) right behind qk, and waited for after the softmax
-    DQA  dq += ds k is async: it runs over the barrier and the dr operand load, waited for before the dr wgmma"""
+    DQA  dq += ds k is async: it runs over the barrier and the dr operand load, waited for before the dr wgmma
+    DPV  the dP atomics go out as red.v4.f32 over full 64 B rows (a layout change through smem) instead of the wgmma
+         layout's v2 over half rows: half the atomic requests"""
     gl.static_assert(BM == 16 * NW)
     gl.static_assert(BM == BN)
     gl.static_assert(LAGW == 2 * BN)
@@ -225,6 +227,7 @@ def _bwd_dq_kernel_a2(Q, K, V, R, PB, DO, LSE, DELTA, DS, KVLO, DQ, DR_OUT, DPS,
     a_r: gl.constexpr = gl.DotOperandLayout(0, mma_r, 2)
     kv_l: gl.constexpr = gl.BlockedLayout([1, 8], [32 * 8 // HD, HD // 8], [NW, 1], [1, 0])
     rl_l: gl.constexpr = gl.BlockedLayout([1, 8], [32 * 8 // DR, DR // 8], [NW, 1], [1, 0])
+    at_l: gl.constexpr = gl.BlockedLayout([1, 4], [32 * 4 // DR, DR // 4], [NW, 1], [1, 0])
     row_s: gl.constexpr = gl.SliceLayout(1, mma_s)
     col_s: gl.constexpr = gl.SliceLayout(0, mma_s)
     st_l: gl.constexpr = gl.PaddedSharedLayout.with_identity_for([[LAGW, 2], [2 * LAGW, 4]], [BM, LAGW], [1, 0])
@@ -363,10 +366,17 @@ def _bwd_dq_kernel_a2(Q, K, V, R, PB, DO, LSE, DELTA, DS, KVLO, DQ, DR_OUT, DPS,
                 dph = warpgroup_mma(tt.slice(half * BN, BN, dim=0).load(a_r), r_smem,
                                     gl.zeros([BN, DR], gl.float32, mma_r), use_acc=False)
                 if half == 0:
-                    lag_c = m0 - n0 + BN - cj
                     # relaxed: dps is only read by a later kernel (the default acq_rel orders every atomic)
-                    gl.atomic_add(dps_base + lag_c[:, None] * DR + cc[None, :], dph + carry,
-                                  mask=((lag_c >= 0) & (lag_c < REL))[:, None], sem="relaxed")
+                    if DPV:
+                        lag_v = m0 - n0 + BN - gl.arange(0, BN, layout=gl.SliceLayout(1, at_l))
+                        cv = gl.arange(0, DR, layout=gl.SliceLayout(0, at_l))
+                        gl.atomic_add(dps_base + lag_v[:, None] * DR + cv[None, :],
+                                      gl.convert_layout(dph + carry, at_l),
+                                      mask=((lag_v >= 0) & (lag_v < REL))[:, None], sem="relaxed")
+                    else:
+                        lag_c = m0 - n0 + BN - cj
+                        gl.atomic_add(dps_base + lag_c[:, None] * DR + cc[None, :], dph + carry,
+                                      mask=((lag_c >= 0) & (lag_c < REL))[:, None], sem="relaxed")
                 else:
                     carry = dph
         elif DQA:
