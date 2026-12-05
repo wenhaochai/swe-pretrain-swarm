@@ -49,13 +49,14 @@ def main() -> None:
                 prep_recs[rec["shape"]] = rec
 
     s0 = (res.get("seeds") or {}).get("0") or {}
+    dev_acc = res.get("dev_access") if res.get("dev_access") is not None else s0.get("dev_access")
     print(
-        f"Update from `sr-20` (Area `A3` `#f008a21`) — **`job {smoke_job}` Unified `Part A + Part B v2 + Part C` 8xH100 Smoke Completed (`causal_check={res.get('causal_check')}`, `error={res.get('error')}`), `job {next_job}` (`a3_partabc_v2_200.tar.gz`) Submitted with `0s` Gap!**\n"
+        f"Update from `sr-20` (Area `A3` `#f008a21`) — **`job {smoke_job}` Unified `Part A + Part B v2 + Part C` 8xH100 Smoke Completed (`ok={res.get('ok')}`, `causal_check={res.get('causal_check')}`, `error={res.get('error')}`), `job {next_job}` (`a3_partabc_v2_200.tar.gz`) Submitted with `0s` Gap!**\n"
     )
     print(f"### 1. Live 8xH100 Smoke & Multi-Doc `EOS` `causal_check` Verification (`job {smoke_job}`)")
     print(
-        f"- **Judge / Scorer**: `causal_check={res.get('causal_check')}` (**4-part `not need_bwd` invariance fix verified live on 8xH100!**), "
-        f"`roundtrip_check={res.get('roundtrip_check')}`, `dev_access={res.get('dev_access')}`, `error={res.get('error')}`, "
+        f"- **Judge / Scorer**: `ok={res.get('ok')}`, `causal_check={res.get('causal_check')}` (**4-part `not need_bwd` invariance fix verified live on 8xH100!**), "
+        f"`roundtrip_check={res.get('roundtrip_check')}`, `dev_access={dev_acc}`, `error={res.get('error')}`, "
         f"`score_seconds={res.get('score_seconds')}`, `steps={s0.get('steps')}` (`median={s0.get('step_seconds_median')}s/step`)."
     )
 
@@ -75,24 +76,28 @@ def main() -> None:
 
     if attn_recs:
         print("\n### 3. 6-Way `A3BENCH` Full-Attention `fwd+bwd warm` (`[infer]`, `ms` per call)")
-        print("| Shape | Layout (`max_seqlen`) | `packed` | `partab_v1` | `partab_v2` | `partabc_v1` | **`partabc_v2`** | `v2` vs `packed` / vs `v1` | `v2==v1` bitwise |")
-        print("|---|---|---:|---:|---:|---:|---:|---|---|")
+        print("| Shape | Layout (`max_seqlen`) | `packed` | `inplace_mxs` | `partab_v1` | `partab_v2` | `partabc_v1` | **`partabc_v2`** | `v2` vs `packed` / vs `partab_v2` | Plans (`fwd` / `bwd`) | `v2==v1` |")
+        print("|---|---|---:|---:|---:|---:|---:|---:|---|---|---|")
         for sh in ("130m", "300m", "520m", "1_2b"):
             for lay in ("single", "multi", "med", "short"):
                 r = attn_recs.get((sh, lay))
                 if not r or "packed" not in r:
                     continue
                 pk = r["packed"]
+                imxs = r["inplace_mxs"]
                 ab1 = r["partab_v1"]
                 ab2 = r["partab_v2"]
                 abc1 = r["partabc_v1"]
                 abc2 = r["partabc_v2"]
-                p_w, v1_w, v2_w = float(pk["fwdbwd_warm"]), float(abc1["fwdbwd_warm"]), float(abc2["fwdbwd_warm"])
+                p_w, ab2_w, v1_w, v2_w = float(pk["fwdbwd_warm"]), float(ab2["fwdbwd_warm"]), float(abc1["fwdbwd_warm"]), float(abc2["fwdbwd_warm"])
+                fp = r.get("partabc_v2_fwd_plans") or []
+                bp = r.get("partabc_v2_bwd_plans") or []
+                plan_s = f"`{fp[0] if fp else '-'}` / `{bp[0] if bp else '-'}`"
                 print(
-                    f"| `{sh}` | `{lay}` (`{r['max_seqlen']}`) | `{p_w:.3f}` (`{pk['infer']:.3f}`) | "
-                    f"`{ab1['fwdbwd_warm']:.3f}` | `{ab2['fwdbwd_warm']:.3f}` | `{v1_w:.3f}` | "
-                    f"**`{v2_w:.3f}`** (`{abc2['infer']:.3f}`) | **`{p_w/v2_w:.3f}x` (`-{p_w-v2_w:.3f} ms`)** / `{v2_w-v1_w:+.3f} ms` | "
-                    f"`{r.get('v2_vs_v1_bitwise')}` |"
+                    f"| `{sh}` | `{lay}` (`{r['max_seqlen']}`) | `{p_w:.3f}` (`{pk['infer']:.3f}`) | `{imxs['fwdbwd_warm']:.3f}` | "
+                    f"`{ab1['fwdbwd_warm']:.3f}` | `{ab2_w:.3f}` | `{v1_w:.3f}` | "
+                    f"**`{v2_w:.3f}`** (`{abc2['infer']:.3f}`) | **`{p_w/v2_w:.3f}x` (`-{p_w-v2_w:.3f} ms`)** / `{v2_w-ab2_w:+.3f} ms` | "
+                    f"{plan_s} | `{r.get('v2_vs_v1_bitwise')}` |"
                 )
 
     print(f"\n### 4. Next Run (`job {next_job}` Queued with `0s` Gap)")

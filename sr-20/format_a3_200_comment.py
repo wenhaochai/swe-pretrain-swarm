@@ -88,11 +88,14 @@ def main() -> None:
             f"**{ratio:.2f} times faster at {lbl}** (`{b_ms:.2f} -> {best_ms:.2f} ms/step`, **`-{d_base:.2f} ms/step` vs {base_tag}**{note_str})"
         )
 
+    s0 = (res.get("seeds") or {}).get("0") or {}
+    dev_acc = res.get("dev_access") if res.get("dev_access") is not None else s0.get("dev_access")
+    tot_s = res.get("total_seconds") if res.get("total_seconds") is not None else s0.get("train_wall_seconds")
     print(f"\n### 2. Judge & Scoring (`ok={res.get('ok')}`)")
     print(
-        f"- `ok={res.get('ok')}`, `error={res.get('error')}`, `dev_access={res.get('dev_access')}`, "
+        f"- `ok={res.get('ok')}`, `error={res.get('error')}`, `dev_access={dev_acc}`, "
         f"`roundtrip_check={res.get('roundtrip_check')}`, `causal_check={res.get('causal_check')}`, "
-        f"`score_seconds={res.get('score_seconds')}s`, `dev_bpb={res.get('dev_bpb')}`, `total_seconds={res.get('total_seconds')}s`."
+        f"`score_seconds={res.get('score_seconds')}s`, `dev_bpb={res.get('dev_bpb')}`, `total_seconds={tot_s}s`."
     )
 
     print("\n### 3. 200-Step `seed=0` Steady-State (`steps 21..200`, max over 8 H100 ranks) Timing, Peak Memory, & Parity")
