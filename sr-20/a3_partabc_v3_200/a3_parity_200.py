@@ -59,6 +59,7 @@ def set_a3_mode(far_inplace: bool, partb_fused: bool, enable_sr20: bool, use_v2:
     _SR20.ENABLE_SR20_A3 = bool(enable_sr20)
     _SR20.ENABLE_DUAL_FWD = False
     _SR20.STATIC_HOPPER_PLAN = False
+    _SR20.AUTOTUNE_HOPPER = False
     _SR20.DUAL_MIN_SAVE_MS = 0.15
     _SR20.ENABLE_FULL_QSR_FUSE = False
     F_attn._BOUNDS_CACHE.clear()

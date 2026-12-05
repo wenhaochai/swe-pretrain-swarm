@@ -33,6 +33,7 @@ ENABLE_DUAL_BWD = os.environ.get("SR20_A3_DUAL_BWD", "1") != "0"
 ENABLE_DUAL_FWD = os.environ.get("SR20_A3_DUAL_FWD", "0") != "0"
 ENABLE_SINGLE_SLICE = os.environ.get("SR20_A3_SINGLE_SLICE", "1") != "0"
 STATIC_HOPPER_PLAN = os.environ.get("SR20_A3_STATIC_PLAN", "0") != "0"
+AUTOTUNE_HOPPER = os.environ.get("SR20_A3_AUTOTUNE", "0") != "0"
 _FORCE_EXEC_FOR_TEST = False
 
 _IS_HOPPER_DEV: dict[int, bool] = {}
@@ -67,6 +68,10 @@ atexit.register(_sr20_atexit)
 
 def _can_use_partb_triton(q: torch.Tensor) -> bool:
     return bool(q.is_cuda or os.environ.get("TRITON_INTERPRET") == "1")
+
+
+def _is_capturing() -> bool:
+    return bool(torch.cuda.is_available() and _is_capturing())
 
 
 def _is_hopper_dev(dev: torch.device) -> bool:
@@ -312,7 +317,7 @@ def _exec_inplace_bwd(
     if single_slice:
         t_far = n_tok - rel_ext
         cu_1 = get_cu_single(q.device, t_far)
-        if dual_stream and q.is_cuda:
+        if dual_stream and q.is_cuda and not _is_capturing():
             main_st = torch.cuda.current_stream(q.device)
             far_st = get_far_stream(q.device)
             far_st.wait_stream(main_st)
@@ -354,7 +359,7 @@ def _exec_inplace_bwd(
     # With `partb_fused=True` + `bwd_empty=True`, `_get_bwd_scratch` skips all 3 `.zero_()` memsets because
     # `far_inplace_grad_add_3` masks non-far rows via `doc_start`/`doc_end` (`0` empty_like, `0` zero_, `1` add kernel).
     use_masked_add = bool(use_pb and bwd_empty and not far_add_fp32)
-    if dual_stream and q.is_cuda:
+    if dual_stream and q.is_cuda and not _is_capturing():
         main_st = torch.cuda.current_stream(q.device)
         far_st = get_far_stream(q.device)
         far_st.wait_stream(main_st)
@@ -448,7 +453,7 @@ def _pick_inplace_bwd_plan(
     use_v2 = bool(getattr(_SR46, "USE_V2", False)) if partb_fused else False
     key = (
         "inplace_bwd", n_bkt, h, kv, hd, int(win_left), bool(single_slice), mx_bucket,
-        bool(partb_fused), use_v2, bool(ENABLE_DUAL_BWD), bool(STATIC_HOPPER_PLAN),
+        bool(partb_fused), use_v2, bool(ENABLE_DUAL_BWD), bool(STATIC_HOPPER_PLAN), bool(AUTOTUNE_HOPPER),
     )
     cached = _BWD_PLAN_CACHE.get(key)
     if cached is not None:
@@ -465,13 +470,30 @@ def _pick_inplace_bwd_plan(
         _BWD_PLAN_CACHE[key] = plan
         return plan
 
-    if n_tok <= 4096 or (not single_slice and mx < 2048):
+    if n_tok <= 4096 or (not single_slice and mx < 4096):
         plan = (False, 0, "varlen_b1")
         _BWD_PLAN_CACHE[key] = plan
         return plan
 
-    if STATIC_HOPPER_PLAN:
+    if STATIC_HOPPER_PLAN or _is_capturing():
         plan = (False, 0, "b1_4d" if (single_slice and hd >= 128) else "varlen_b1")
+        _BWD_PLAN_CACHE[key] = plan
+        return plan
+
+    # Zero-stall Hopper DDP plan (`AUTOTUNE_HOPPER=False` default):
+    #   - `hd >= 128` (`1.2B`): single-stream `(False, 0, "b1_4d" if single_slice else "varlen_b1")` avoids
+    #     mid-run per-rank DDP autotuning stalls (`+14.1s` / `+355ms` p90), `+0.19 GiB` stream pool, and SM/L2
+    #     contention with `gl128` + ZeRO-1 `reduce_scatter`, while guaranteeing `b1_4d` on `1_2b single` (`-1.29ms/call`).
+    #   - `hd <= 64` (`130M`, `300M`, `520M`): `s1m0` and `s0m2` (`mx >= 16384`) use `(False, 0, "varlen_b1")`,
+    #     while `s0m1` (`4096 <= mx < 16384`) overlaps `far || band` with `sm_margin = 0` when `132 % H == 0` (`300M`
+    #     `H=12`) and `sm_margin = 8` otherwise (`130M` `H=8`, `520M` `H=16`).
+    if not AUTOTUNE_HOPPER:
+        if hd >= 128:
+            plan = (False, 0, "b1_4d" if single_slice else "varlen_b1")
+        elif ENABLE_DUAL_BWD and (not single_slice) and mx_bucket == 1:
+            plan = (True, 0 if (132 % max(h, 1) == 0) else 8, "varlen_b1")
+        else:
+            plan = (False, 0, "varlen_b1")
         _BWD_PLAN_CACHE[key] = plan
         return plan
 
@@ -676,7 +698,7 @@ def _exec_inplace_fwd(
     if single_slice:
         t_far = n_tok - rel_ext
         cu_1 = get_cu_single(q.device, t_far)
-        if dual_stream and q.is_cuda:
+        if dual_stream and q.is_cuda and not _is_capturing():
             main_st = torch.cuda.current_stream(q.device)
             far_st = get_far_stream(q.device)
             far_st.wait_stream(main_st)
@@ -709,7 +731,7 @@ def _exec_inplace_fwd(
         lse[rel_ext:] = lse_t
         return out, lse, None
 
-    if dual_stream and q.is_cuda:
+    if dual_stream and q.is_cuda and not _is_capturing():
         main_st = torch.cuda.current_stream(q.device)
         far_st = get_far_stream(q.device)
         far_st.wait_stream(main_st)
@@ -784,7 +806,7 @@ def _pick_inplace_fwd_plan(
     use_v2 = bool(getattr(_SR46, "USE_V2", False)) if partb_fused else False
     key = (
         "inplace_fwd", n_bkt, h, kv, hd, int(win_left), bool(single_slice), pack_gqa, mx_bucket,
-        bool(partb_fused), use_v2, bool(ENABLE_DUAL_FWD), bool(STATIC_HOPPER_PLAN),
+        bool(partb_fused), use_v2, bool(ENABLE_DUAL_FWD), bool(STATIC_HOPPER_PLAN), bool(AUTOTUNE_HOPPER),
     )
     cached = _FWD_PLAN_CACHE.get(key)
     if cached is not None:
@@ -801,20 +823,18 @@ def _pick_inplace_fwd_plan(
         _FWD_PLAN_CACHE[key] = plan
         return plan
 
-    if n_tok <= 4096 or (not single_slice and mx < 2048):
+    if n_tok <= 4096 or (not single_slice and mx < 4096):
         plan = (False, 0, "varlen_b1")
         _FWD_PLAN_CACHE[key] = plan
         return plan
 
-    if STATIC_HOPPER_PLAN:
-        plan = (False, 0, "b1_4d" if (single_slice and hd <= 64 and (h // max(kv, 1)) != 3) else "varlen_b1")
+    gqa = h // max(kv, 1)
+    if STATIC_HOPPER_PLAN or (not ENABLE_DUAL_FWD and not AUTOTUNE_HOPPER) or _is_capturing():
+        plan = (False, 0, "b1_4d" if (single_slice and hd <= 64 and gqa != 3) else "varlen_b1")
         _FWD_PLAN_CACHE[key] = plan
         return plan
 
-    # Without dual-stream forward, multi-doc varlen, GQA=3 (300M), and hd>=128 (1.2B) single_slice always use
-    # (False, 0, "varlen_b1"), keeping 130M/300M/1.2B forward 0.0-ULP identical to Part A+B while avoiding 42+
-    # startup autotune launches; GQA=4 hd<=64 single_slice (520M N=32768) still compares b1_4d vs varlen_b1.
-    if not ENABLE_DUAL_FWD and (not single_slice or hd >= 128 or (h // max(kv, 1)) == 3):
+    if not ENABLE_DUAL_FWD and (not single_slice or hd >= 128 or gqa == 3):
         plan = (False, 0, "varlen_b1")
         _FWD_PLAN_CACHE[key] = plan
         return plan

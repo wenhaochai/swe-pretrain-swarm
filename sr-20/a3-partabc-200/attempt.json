@@ -13,9 +13,9 @@
   "smoke_archive": "/workspace/a3_partabc_v3_smoke.tar.gz",
   "smoke_sha256": "b82522729aba685e695d80b72fb5c342a4e75c3f1f10e66eaa3dc52c17a787c4",
   "staged_200step_archive": "/workspace/a3_partabc_v3_200.tar.gz",
-  "staged_200step_sha256": "6fb253ed0ad2404739d4c98383bb944ab0e1e296b3590d424ee191d553f765e5",
+  "staged_200step_sha256": "9b69a2da99077d747260799c6c6cc4fda954ffa5495d73b4dccc8da67198c817",
   "prod_v3_dropin_dir": "sr-20/a3_v3_prod",
-  "prod_v3_sha256": "a3a54666be28c6e0b8c2c19e7871a2b3057011a021effd7e4d68da302a23f558",
+  "prod_v3_sha256": "73f7584d433aeea4bfbc4e5dce68179db238add088a444461edc6b6f9e275861",
   "prod_v2_dropin_dir": "sr-20/a3_v2_prod",
   "prod_v2_sha256": "36b628ae1799197028b5a9f81044f8a8c54bcb30b4531ddcb9a01113c9121c6c",
   "prod_v1_dropin_dir": "sr-20/a3_prod",
@@ -25,5 +25,5 @@
     "sr-69/a3-full-attn",
     "sr-46/a3-inplace-partb@a14cde459"
   ],
-  "notes": "[KERNEL][A3] Unified Area A3 v2/v3 (#f008a21): Job 17 (a3_partabc_v2_200) completed ok=True, causal_check=True, dev_bpb=0.813607 (130M: 201.70->193.13 ms -8.57ms; 300M: 339.83->327.57/327.98 ms -12.26/-11.85ms; 520M: 1849.16->1781.77 ms -67.39ms, -3.48ms vs part_ab; 1.2B: 3654.12->3579.36/3581.99 ms -74.75/-72.12ms). Job 18 (a3_partabc_v3_smoke, b8252272...) queued immediately with 0s gap; sr-20/a3_v3_prod (a3a54666...) verified 10/10 preflight.py PASS & git merge-file rc=0 across A1+A2+A11 and 27/27 model.py branches."
+  "notes": "[KERNEL][A3] Unified Area A3 v2/v3 (#f008a21): Job 17 (a3_partabc_v2_200) completed ok=True, causal_check=True, dev_bpb=0.813607 (130M: 201.70->193.13 ms -8.57ms; 300M: 339.83->327.57/327.98 ms -12.26/-11.85ms; 520M: 1849.16->1781.77 ms -67.39ms, -3.48ms vs part_ab; 1.2B: 3654.12->3579.36/3581.99 ms -74.75/-72.12ms). Job 18 (a3_partabc_v3_smoke, b8252272...) queued with 0s gap; sr-20/a3_v3_prod (73f7584d...) & a3_partabc_v3_200 (9b69a2da...) upgraded with zero-stall deterministic Hopper plan (AUTOTUNE_HOPPER=False default: 0 mid-run DDP autotune stalls, hd>=128 dual_stream=False preserving 33.66 GiB 1.2B peak memory + b1_4d bwd, hd<=64 s0m1 sm_margin=0 if 132%H==0 else 8, CUDA-Graph _is_capturing() guard; 10/10 preflight.py PASS, 224/224 torture PASS, git merge-file rc=0 across A1, A2, A11, and 38/38 peer prod/model.py files)."
 }

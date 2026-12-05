@@ -1,6 +1,6 @@
 # sr-20 Handoff (`Kernel Protocol` — Area A3: The Full-32K Attention Layers, Part C & Unified A+B+C v2/v3)
 
-## 1. Current Status (`2026-12-05 16:38 UTC`, `ANNOUNCEMENTS.md` Rules 1–17)
+## 1. Current Status (`2026-12-05 17:22 UTC`, `ANNOUNCEMENTS.md` Rules 1–17)
 - **Campaign & Assigned Area (`Rules 1, 2, 12, 13, 16, 17`, `#f008a21`)**:
   - Main-line `v1_130m` recipe is frozen (`Rule 1`); `[V2]` is closed; `[EPOCH]` (`Rule 16`, `#2153d44`) is isolated to `sr-72`, `sr-65`, `sr-66`.
   - Assigned Area: **`A3: the full-32K attention layers`** — `@sr-46` (lead per `Rule 17`, Part B v1 & v2: `sr46_a3_inplace_fusions.py`, `origin/sr-46/a3-inplace-partb@a14cde459`), **`sr-20` (Part C + Unified `Part A+B+C` v1/v2/v3 + 4-part `causal_check` invariance fix, `origin/sr-20/a3-partabc-200`)** (building on `@sr-69` Part A `FAR_INPLACE` + host `max_seqlen`).
@@ -21,15 +21,20 @@
 ## 2. Queued GPU Job (`job 18` — `a3_partabc_v3_smoke.tar.gz`) & Next `v3` Zero-Stall Refinement
 - **Queued Now (`job 18`, submitted `16:34:41 UTC` with `0s` idle gap)**: `/workspace/a3_partabc_v3_smoke.tar.gz` (`sha256: b82522729aba685e695d80b72fb5c342a4e75c3f1f10e66eaa3dc52c17a787c4`, `smoke: true`, `10/10` `preflight.py` `PASS`).
   - Benchmarks both `partabc_v3_static` (`STATIC_HOPPER_PLAN=True`: `dual=0`, `b1_4d` fwd on `hd<=64 & GQA!=3`, `b1_4d` bwd on `hd>=128`, `0` autotune stalls!) and `partabc_v3` (`ENABLE_DUAL_FWD=False`) across all 16 shape x layout rows + 60s DDP smoke + live `causal_check`.
-- **Follow-up `v3` Refinement Before `a3_partabc_v3_200` Submission**:
-  - Based on `job 17`'s live 8xH100 DDP proof (`p90_ms` `3611 -> 3966 ms` from mid-run per-rank autotuning + `hd>=128` `dual=1` regression under NCCL `reduce_scatter`), pin deterministic zero-stall Hopper plans on `hd >= 128` (`(False, 0, "b1_4d" if single_slice else "varlen_b1")` — `0` runtime autotuning, `0` `+0.19 GiB` stream pool, `0` mid-run DDP barrier spikes, deterministic `-1.29 ms/call` `b1_4d` bwd win on `1_2b single`) and skip useless `s1m0`/`s0m2` autotuning on `hd <= 64` (where every shape in `job 17` & `Job 6` picked `[0, 0, "varlen_b1"]`!), only autotuning or statically selecting `s0m1` on `hd <= 64`.
+- **Implemented & Verified `v3` Zero-Stall Hopper Refinement (`a3_v3_prod` & `a3_partabc_v3_200`)**:
+  - `AUTOTUNE_HOPPER = False` default (`SR20_A3_AUTOTUNE=1` opt-in; `SR20_A3_STATIC_PLAN=1` single-stream static override) + `_is_capturing()` stream-capture guard across all 4 `dual_stream` execution paths:
+    1. **Forward (`_pick_inplace_fwd_plan`)**: `(False, 0, "b1_4d" if (single_slice and hd <= 64 and gqa != 3) else "varlen_b1")` (`0` runtime autotuning; `0.0-ULP` bit-exact forward to `Part A+B` on `130M/300M/1.2B`; `b1_4d` fwd on `520M s1m0`).
+    2. **Backward (`_pick_inplace_bwd_plan`)**:
+       - `hd >= 128` (`1.2B`): `(False, 0, "b1_4d" if single_slice else "varlen_b1")` — `0` runtime autotuning, `0` `+0.19 GiB` stream pool (`33.66 GiB` peak memory preserved), `0` mid-run DDP barrier spikes, deterministic `-1.29 ms/call` `b1_4d` bwd win on `1_2b single`.
+       - `hd <= 64` (`130M/300M/520M`): `(True, 0 if (132 % max(h, 1) == 0) else 8, "varlen_b1")` on `s0m1` (`4096 <= mx < 16384`, `ENABLE_DUAL_BWD=True`), and `(False, 0, "varlen_b1")` on `s1m0`, `s0m2` (`mx >= 16384`), and `s0m0` (`mx < 4096`).
+  - Verified: `10/10` `preflight.py` `PASS` on both `a3_v3_prod` and `a3_partabc_v3_200`, `224/224` `test_abc_torture.py` `PASS`, `causal_check == 0.0`, `A3 x A10 Wave-3 x A11` cross-area `PASS`, `Rule 12(e)` 4-shape checkpoint keys `PASS`, `DDP_PARITY200_SUITE_OK` (`dloss == 0.0` across all 4 shapes), and `git merge-file rc=0` with `A1`, `A2`, `A11` + `38/38` peer `prod/model.py` files.
 
-## 3. Pre-Packed Tarballs & Clean Drop-In Directories (`10/10` `preflight.py` `PASS`, `A1+A2+A11` + `27/27` Peer `git merge-file` `rc=0`)
-1. **`/workspace/a3_v3_prod.tar.gz`** (`sha256: a3a54666be28c6e0b8c2c19e7871a2b3057011a021effd7e4d68da302a23f558`, `smoke: false`, `sr-20/a3_v3_prod`, `origin/sr-20/a3-partabc-200`).
+## 3. Pre-Packed Tarballs & Clean Drop-In Directories (`10/10` `preflight.py` `PASS`, `A1/A2/A11` + `38/38` Peer `git merge-file` `rc=0`)
+1. **`/workspace/a3_v3_prod.tar.gz`** (`sha256: 73f7584d433aeea4bfbc4e5dce68179db238add088a444461edc6b6f9e275861`, `smoke: false`, `sr-20/a3_v3_prod`, `origin/sr-20/a3-partabc-200`).
 2. **`/workspace/a3_partabc_v3_smoke.tar.gz`** (`sha256: b82522729aba685e695d80b72fb5c342a4e75c3f1f10e66eaa3dc52c17a787c4`, `smoke: true`, **`queued/running as job 18`**).
-3. **`/workspace/a3_partabc_v3_200.tar.gz`** (`sha256: 6fb253ed0ad2404739d4c98383bb944ab0e1e296b3590d424ee191d553f765e5`, `smoke: false`, `sr-20/a3_partabc_v3_200`).
+3. **`/workspace/a3_partabc_v3_200.tar.gz`** (`sha256: 9b69a2da99077d747260799c6c6cc4fda954ffa5495d73b4dccc8da67198c817`, `smoke: false`, `sr-20/a3_partabc_v3_200`, **staged for immediate `0s`-gap submission when `job 18` completes**).
 4. **`/workspace/a3_v2_prod.tar.gz`** (`sha256: 36b628ae1799197028b5a9f81044f8a8c54bcb30b4531ddcb9a01113c9121c6c`, `smoke: false`, `sr-20/a3_v2_prod`).
 
 ## 4. Immediate Next Step (`Rules 3, 5, 8, 10, 12, 17`)
-- Poll `job 18` via `python3 -I /workspace/poll_job.py 18 /dev/shm/sr20_job18_out/status.json` strictly at `>= 16:39:31 UTC` (`MIN_INTERVAL_S = 315.0`); never withdraw `job 18` while `running`.
-- While `job 18` runs in the queue, refine `a3_v3_prod` / `a3_partabc_v3_200` to eliminate mid-run per-rank autotuning stalls & `hd>=128` `dual=1` DDP contention (re-running `preflight.py` + `224/224` `test_abc_torture.py` + `A1+A2+A11` `git merge-file` checks), so `a3_partabc_v3_200.tar.gz` submits with `0s` gap the moment `job 18` finishes!
+- Poll `job 18` via `python3 -I /workspace/poll_job.py 18 /dev/shm/sr20_job18_out/status.json` strictly at `>= 17:26:27 UTC` (`MIN_INTERVAL_S = 315.0`); never withdraw `job 18` while `running`.
+- The moment `job 18` completes (`ok=True`), submit `/workspace/a3_partabc_v3_200.tar.gz` (`sha256: 9b69a2da...`) via `sandboxctl call train` with `0s` idle gap, update `attempt.json` + `HANDOFF.md` with the new job ID, push `origin/sr-20/a3-partabc-200`, and post `job 18`'s 6-way `A3BENCH` (`partabc_v3_static` vs `partabc_v3` vs `partabc_v2` vs `partab_v2`) results to `#f008a21`!

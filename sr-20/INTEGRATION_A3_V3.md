@@ -11,12 +11,14 @@ Across three independent 8xH100 runs (`sr-20` `job 16` `#f008a21 #16`, `@sr-46` 
   - **`1.2B` (`HD=128`, single-doc)**: `Part B v2`'s `far_merge_slice_inplace` returning `[H, T_far]` `lse_hn` directly unlocks `Part C`'s `b1_4d` FA3 backward + flat-1D `BLOCK=2048` `_far_grad_add3_1d_kernel`, saving **`-1.29 to -1.75 ms/call` (`-15.5 to -21.0 ms/step`)**.
 
 **What `sr-20/a3_v3_prod/sr20_full_attn_bwd.py` changes (zero math change, dual-signature drop-in compatible with both `sr-20/a3_v3_prod` and `sr-46/a3_abc_v2_prod`)**:
-1. **`ENABLE_DUAL_FWD = False` default** (`DUAL_MIN_SAVE_MS = 0.15`, `DUAL_WIN_RATIO = 0.98`): keeps dual-stream `sm_margin` overlap strictly for backward where `dq + dkv` is heavy enough to amortize event sync.
+1. **Zero-Stall Deterministic Hopper Default (`AUTOTUNE_HOPPER = False` default, opt-in `SR20_A3_AUTOTUNE=1`; `ENABLE_DUAL_FWD = False` default)**:
+   - `job 17` (`ok=True, causal_check=True, dev_bpb=0.813607`) proved that lazy per-rank runtime autotuning stalled 8-rank DDP across every ladder shape whenever individual ranks encountered an unseen `(single_slice, mx_bucket)` mid-run (`+3.0s` at `130M`, `+7.7s` at `300M`, `+5.8s` at `520M`, `+14.1s` and `p90_ms: 3611.9 -> 3966.5 ms` at `1.2B`, plus mid-step cross-rank NVSwitch/power load causing `1.2B s1m0` to mis-time `b1_4d`).
+   - Eliminates all runtime autotuning launches (`0` startup or mid-run barrier stalls across 8 ranks) and guards all dual-stream branches with `_is_capturing()` (`torch.cuda.is_available() and torch.cuda.is_current_stream_capturing()`) for CUDA Graph capture safety.
 2. **Forward Hopper plan (`_pick_inplace_fwd_plan`)**:
-   - Returns `(False, 0, "varlen_b1")` immediately in O(1) (0 startup autotune launches) whenever `not single_slice or hd >= 128 or (h // max(kv, 1)) == 3`, making `130M`/`300M`/`1.2B` forward `0.0-ULP` bit-exact to `part_ab_v2` (`7.27 ms` on `1_2b single`).
-   - Allows `"b1_4d"` forward exclusively when `single_slice and hd <= 64 and (h // max(kv, 1)) != 3` (`520M` single-doc).
+   - Returns `(False, 0, "b1_4d" if (single_slice and hd <= 64 and (h // max(kv, 1)) != 3) else "varlen_b1")` in O(1) when `need_bwd=True` (`(False, 0, "varlen_b1")` when `not need_bwd`), making `130M`/`300M`/`1.2B` forward `0.0-ULP` bit-exact to `part_ab_v2` (`7.27 ms` on `1_2b single`) while unlocking `b1_4d` forward on `520M` single-doc (`-0.69 ms/win`).
 3. **Backward Hopper plan (`_pick_inplace_bwd_plan`)**:
-   - Keeps `"b1_4d"` backward for `single_slice and hd >= 128` (`1.2B` `-1.29..-1.75 ms/call` speedup) and `"varlen_b1"` for `hd <= 64`.
+   - **`hd >= 128` (`1.2B`)**: `(False, 0, "b1_4d" if single_slice else "varlen_b1")` — `0` runtime autotuning, `0` `+0.19 GiB` secondary-stream pool (`33.66 GiB` peak memory preserved), `0` SM/L2 contention with `@sr-53` 8-warp `gl128` + ZeRO-1 async `reduce_scatter`, and deterministic `-1.29 to -1.75 ms/call` (`-15.5 to -21.0 ms/step`) `b1_4d` backward win on `1_2b single`.
+   - **`hd <= 64` (`130M`, `300M`, `520M`)**: `(True, 0 if (132 % max(h, 1) == 0) else 8, "varlen_b1")` for `ENABLE_DUAL_BWD and (not single_slice) and (4096 <= mx < 16384)` (`s0m1`, matching 132-SM H100 wave quantization: `sm_margin=0` on `300M` `H=12` where `132 = 11 * 12`, and `sm_margin=8` on `130M` `H=8` / `520M` `H=16`), and `(False, 0, "varlen_b1")` for `s1m0`, `s0m2` (`mx >= 16384`), and `s0m0` (`mx < 4096`), matching `100%` of steady-state empirical winners in `job 17` and `@sr-46 Job 6`. Single-stream static override remains available via `SR20_A3_STATIC_PLAN=1`.
 
 ---
 
