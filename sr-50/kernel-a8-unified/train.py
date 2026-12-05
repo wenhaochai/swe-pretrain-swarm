@@ -1331,11 +1331,14 @@ def main():
         }
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
         if rank == 0:
-            print("TRAIN_DONE", json.dumps(meta_end), flush=True)
-            if ab_rep is not None:
-                print("A8_200STEP_PARITY", json.dumps(ab_rep), flush=True)
-            if full_4shape is not None:
-                print("A8_4SHAPE_SUMMARY", json.dumps(full_4shape), flush=True)
+            try:
+                print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+                if ab_rep is not None:
+                    print("A8_200STEP_PARITY", json.dumps(ab_rep), flush=True)
+                if full_4shape is not None:
+                    print("A8_4SHAPE_SUMMARY", json.dumps(full_4shape), flush=True)
+            except BaseException:
+                traceback.print_exc()
 
         # Clean distributed teardown ONLY on normal completion (never inside finally, per ANNOUNCEMENTS 01:48 UTC)
         if opt is not None and getattr(opt, "_a8_overlap", None) is not None:
@@ -1346,11 +1349,13 @@ def main():
                 stream.toks.clear()
             if hasattr(stream, "cats"):
                 stream.cats.clear()
+            stream = None
         if use_ddp and dist.is_initialized():
             dist.barrier()
         if rank == 0:
             if tmp_store_dir and os.path.isdir(tmp_store_dir):
                 shutil.rmtree(tmp_store_dir, ignore_errors=True)
+                tmp_store_dir = None
             if _shared_tmp and os.path.isdir(_shared_tmp):
                 shutil.rmtree(_shared_tmp, ignore_errors=True)
         if use_ddp and dist.is_initialized():
