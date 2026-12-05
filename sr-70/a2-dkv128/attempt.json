@@ -42,10 +42,10 @@
    "status": "completed ok 05:13 UTC. dkv ms @32K / 65K: s70_n4m32 1.95 / 3.71 (still the pick, err 0), n4m32s3 2.32 / 4.25, n4m16k 2.27 / 4.13, n4m16p 2.29 / 4.20, n8m32p 2.55 / 4.68, n4m32p 2.66 / 4.84, dkv_w8 2.59 / 4.91. TW=2 / TW=1 variants MISMATCH (rms 1.6e2-7.6e3, rejected by _gl_check): a Hopper wgmma accumulator needs the 4 warps of a warpgroup stacked along M, so warps_per_cta [2, 2] / [1, 4] is invalid; now a static_assert. Plugin unchanged."
   },
   {
-   "job": null,
+   "job": 18,
    "kind": "smoke (hd128_verify per-op dkv timing + fp32 unit tests); a2dkv_smoke6.tar.gz = this dir + smoke5/train.py,budget.json + smoke6/{sr70_attn_dkv128.py,inkling_attn_fused.py}: TMA-fed s70t_n4m32 (STG 2) / s70t_n4m32s3 (STG 3, 0 B spill) vs s70_n4m32 / s70_n4m32s3",
    "tarball_sha256": "943adc7dc36c6567a346c6fd4bb8ce4f7470007a92a4ffd6bc8622a85dfa2e65",
-   "status": "preflight 9 pass / 1 tool-side fail (score: unexpected kwarg 'dump'); submitting 05:21 UTC"
+   "status": "queued 05:20 UTC (preflight 9 pass / 1 tool-side fail: score kwarg 'dump')"
   }
  ],
  "next": {
