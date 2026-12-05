@@ -1,4 +1,4 @@
-# HANDOFF (`sr-64`, Area A11 `Part C` — `/dev/shm` Startup Compile, `_GL_STATE` Broadcast, GC Guard & Bit-Exact `data_prep.py`)
+# HANDOFF (`sr-64`, Area A11 `Part C` & Unified 3-Way `Part A + Part B + Part C v3`)
 
 1. **Completed GPU Smoke (`job 1`, `ok == True`, `130M`, Rule 12 `gd_g1h128` base)**:
    - **Tarball**: `/workspace/a11_partc_smoke_130m.tar.gz` (`sha256 = 7f130d1b4c193d6ed8a752d791a7c9a8aa21001104730b47150ebf553128972e`).
@@ -22,6 +22,14 @@
      - Eliminates `v1`/`v2`'s `30–43 s` Phase-1 barrier stall: Rank 0 runs `preselect_gl_state_rank0` + `opt.warmup_compiled_helpers()` concurrently with Ranks `1..7` running `opt.warmup_compiled_helpers()` on `/dev/shm`, broadcasts the 3 SM90 Gluon `_GL_STATE` winners + hardlinks `triton/` cubins on `/dev/shm` (`< 1 ms`, skipping `7 x 17 = 119` redundant `_gl_check` compilations & sweeps), then executes a single parallel 8-rank `run_step(..., zero_lr=True)` with right-sized `compile_threads` (`<= avail_cpus`) and restores weights + RNG from HBM `GpuStateSnapshot`.
      - 4-arm ABBA `(stock_1, partc_1, partc_2, stock_2)` across all 4 shapes + Rule-12(e) `export_folded_eval_state_dict` & `rank_state_dict` step-201 resume check.
 
-4. **Next Step (While `job 4` Runs — Rule 3 Pre-Packed Target)**:
-   - Post `job 3` `/dev/shm` `88.35 s` (`2.23x`) + `1.2B` `parity_pass=True` readout to `#e7825e3`.
-   - Build, CPU-test, preflight, push, and pre-pack **Unified 3-Way Area A11 (`Part A @sr-62 + Part B @sr-63 + Part C v3 @sr-64`)** (`/workspace/a11_unified_abc_all4.tar.gz`) so it is ready to submit immediately when `job 4` completes!
+4. **Pre-Packed Next Submissions (Rule 3 + Rule 10 — Unified 3-Way `Area A11: Part A + Part B + Part C v3`)**:
+   - **Directories**: `/workspace/a11_unified_abc_smoke` (`smoke=true`) and `/workspace/a11_unified_abc` (4-shape 4-arm ABBA `bench200` + `130M` train).
+   - **Pre-Packed Tarballs**:
+     1. `/workspace/a11_unified_abc_smoke.tar.gz` (`177 KiB`, `sha256 = c60cc458aa9183c0c3a8fc30aec1546fa6b0547ab529dd2873250daf4f0b13a7`).
+     2. `/workspace/a11_unified_abc_all4.tar.gz` (`177 KiB`, `sha256 = 9603c2f2af866b57b3e72cb9ff724c1ed03d198b9a14dc4f2d859aa5d91b6d6b`).
+   - **Five Cross-Branch Fixes Integrated & Verified (100% PASS on all 3 unit suites + full CPU `preflight.py` + `nanotb.score.run` `roundtrip`/`offsets`/`causal`/`stateless` + `grad_modes == 0.0`)**:
+     1. `sr63_cuda_graphs.py`: `@sr-63@9c97af07e` AOTAutograd `donated_buffer=True` fix (`retain_graph=False` single fused `autograd.grad` over `in_req + candidate_params`).
+     2. `sr62_a11_pipeline.py`: combines `@sr-63@9c97af07e` `1.2B` `(BM=32, BN=64)` `torch.bitwise_and(t_kv32, -64)` `0-ULP` bounds alignment with `@sr-62@62cf17922` `out_bufs` copy fallback and `FastInklingLoader.stop()` thread join + stream sync.
+     3. `test_a11_fp32.py`: `@sr-62@62cf17922` `grads_ref2` Hopper BF16 `atomicAdd` self-rerun spread + `qk_l2_clip_threshold=16.0` (fixes `embed_norm` `5.52e-3 > 5e-3` check).
+     4. **`inkling_attn_fused._GL_STATE` tiny-`N` unit-test pollution fix (`sr-64` catch)**: `_gl_pick` keys `_GL_STATE` without `N`, so running `verify_gpu_quick` at `N=512/2304` on Rank 0 polluted `_GL_STATE` with tiny-`N` kernel picks before `32K` shapes! Saved/restored `_GL_STATE` & cleared `_BOUNDS_CACHE` in `finally:` of `test_a11_fp32.verify_gpu_quick` and `test_sr63_cuda_graphs.verify_gpu_quick`, and cleared `_GL_STATE` + `_BOUNDS_CACHE` at the top of `sr63_a11_bench.run_shape_pair`.
+     5. **`Part C v3` Overlapped `/dev/shm` Compile + HBM-Safe `load_state_dict` + `is_smoke_lane` Wall Guard**: `sr64_startup_compile.py` v3 (`setup_jit_env(prefer_shm=True, parallel_ranks=True)` + overlapped 2-stage `run_parallel_compile_warmup`), `sr63_a11_bench.py` overlapped `_GL_STATE` broadcast + `/dev/shm` cubin hardlinking before `run_step(..., zero_lr=True)` + direct `model.load_state_dict(init_sd)` (saves `2.6 GiB` transient HBM at `1.2B`), and `train.py` `is_smoke_lane` `hard_wall_s = 900.0` + `A11.build_preseed_cu_gpu` warmup before `CG.install_graphed_trunk`.
