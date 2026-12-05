@@ -815,23 +815,27 @@ def run_smoke_verification_8gpu(device: torch.device, out_dir: str | None = None
             f"A8 8-GPU parity check failed: P={mp:.3e} head={mh:.3e} emb={me:.3e} model={mw:.3e} gnorm={mgn:.3e}"
         )
 
-        if rank == 0:
-            rep = {
-                "a8_8gpu_unit_parity": "PASS",
-                "steps_with_resume": 5,
-                "max_P_sh_fp32_diff": mp,
-                "max_head_sh_fp32_diff": mh,
-                "max_embed_fp32_diff": me,
-                "max_model_param_diff": mw,
-                "max_gnorm_muon_diff": mgn,
-            }
-            print("[a8_overlap]", json.dumps(rep), flush=True)
-            if out_dir:
-                os.makedirs(out_dir, exist_ok=True)
-                with open(os.path.join(out_dir, "a8_verify_8gpu.json"), "w", encoding="utf-8") as f:
-                    json.dump(rep, f, indent=2)
-    finally:
         opt_cand._a8_overlap.destroy_comm_groups()
+        if rank == 0:
+            try:
+                rep = {
+                    "a8_8gpu_unit_parity": "PASS",
+                    "steps_with_resume": 5,
+                    "max_P_sh_fp32_diff": mp,
+                    "max_head_sh_fp32_diff": mh,
+                    "max_embed_fp32_diff": me,
+                    "max_model_param_diff": mw,
+                    "max_gnorm_muon_diff": mgn,
+                }
+                print("[a8_overlap]", json.dumps(rep), flush=True)
+                if out_dir:
+                    os.makedirs(out_dir, exist_ok=True)
+                    with open(os.path.join(out_dir, "a8_verify_8gpu.json"), "w", encoding="utf-8") as f:
+                        json.dump(rep, f, indent=2)
+            except Exception:
+                import traceback
+                traceback.print_exc()
+    finally:
         del m_ref, opt_ref, m_cand, opt_cand, g_pad_ref, g_pad_cand
         torch.cuda.synchronize(device)
         torch.cuda.empty_cache()

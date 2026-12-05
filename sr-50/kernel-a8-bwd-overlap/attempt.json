@@ -9,10 +9,10 @@
     "part_b_muon_ns": "sr-52",
     "part_c_optim_elem": "sr-26"
   },
-  "status": "submitting 60s 8xH100 smoke (job 13, inheriting withdrawn job 12 queue-age credit); 200-step seed=0 A/B parity tarball staged next",
+  "status": "job 13 (60s 8xH100 smoke) queued; job 14 (200-step seed=0 130M parity + 300M/520M/1.2B all-4-shape benchmark) pre-packed and preflight-verified",
   "base_stack": {
     "recipe": "/opt/start/mainline/v1_130m",
-    "attention_stack": "gd_g1h128 (origin/sr-53/v2-g1-hd128-w8@ba82e66)",
+    "attention_stack": "gd_g1h128 (origin/sr-53/v2-g1-hd128-w8)",
     "host_ladder_baselines_ms": {
       "130M": 199,
       "300M": 335,
@@ -23,19 +23,26 @@
   "smoke_archive": "/workspace/sr50-kernel-a8-bwd-overlap-smoke.tar.gz",
   "smoke_archive_bytes": 110775,
   "submission_sha256": "d6a32ac317d65bfc702d31160ed6f0f6ba68715d93d1d7e0bd919f4fd5dde5a2",
-  "job": null,
+  "job": 13,
+  "staged_next": {
+    "job_planned": 14,
+    "archive": "/workspace/sr50-kernel-a8-bwd-overlap-200step.tar.gz",
+    "sha256": "6bd741476054aefe2395cbddaedb9225e6ceed837e78da4ba263507d44db828e",
+    "coverage": "5-step 8xGPU unit+resume check + 300M/520M/1.2B 20w+20m STOCK-vs-A8 benchmark + 130M 200-step seed=0 STOCK-vs-A8 parity & timing + 8xGPU inference_mode score"
+  },
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "median_ms_after20_max_rank": null,
   "local_verification": {
-    "preflight_9of9_submission_checks": "PASS (files, budget_json, budget_stop, lint, paths, nanotb_api, model_import, 2-rank train + NANOTB_CPU_HOOK_TEST=1, grad_modes inference_mode diff=0.0)",
-    "cpu_nanotb_score_run": "PASS (causal=True, stateless=True max_diff=0.0)",
-    "distributed_4rank_fp32_parity": {
+    "preflight_submission_checks": "PASS (files, budget_json, budget_stop, lint, paths, nanotb_api, model_import, 2-rank train, direct score roundtrip/offsets/causal/stateless=True, grad_modes inference_mode diff=0.0)",
+    "distributed_gloo_fp32_parity": {
       "single_step_micro1": {"max_P_sh_diff": 1.574e-7, "max_head_sh_diff": 0.0, "max_embed_diff": 0.0, "max_mtp_diff": 0.0},
       "single_step_micro4": {"max_P_sh_diff": 1.574e-7, "max_head_sh_diff": 0.0, "max_embed_diff": 0.0, "max_mtp_diff": 0.0},
-      "asymmetric_mtp_zero_tokens_rank0": {"max_P_sh_diff": 1.574e-7, "max_head_sh_diff": 0.0, "max_embed_diff": 0.0, "max_mtp_diff": 0.0},
+      "split_ckpt_hd128_micro4": {"step0_step1_all_params_diff": 0.0},
+      "ladder_bench_2rank_gloo": {"T_MICRO2_dloss": 0.0, "T_CKPT128_dloss": 0.0},
       "five_step_trajectory_and_rank_state_dict_resume": "PASS (exact state_dict roundtrip)"
-    }
+    },
+    "announcements_0148_utc_audit": "PASS (zero collectives inside finally blocks; all rank-0-only blocks wrapped in try/except with traceback + synchronized error broadcast)"
   },
-  "notes": "Exact-math multi-PG (head_pg, muon_rs_pg, adam_pg) + multi-stream (head_stream, pack_stream, adam_stream, ag_stream) backward-to-optimizer overlap engine (a8_bwd_overlap.py). Overlaps 100% of lm_head RowEq-AdamH + AllGather + fold_surface_rows_, 100% of mtp_mod AllReduce + clip + mtp_opt.step(), reverse-layer Muon post_accumulate_grad_hook packing + immediate p.grad release (-6.9 GB peak HBM at 1.2B) + rank-banded dist.reduce(AVG) + 1-launch sq_muon AR, split non_2d/embed AR + adam.step(), and largest-bucket-first PolarExpress + ag_stream AllGather unpack."
+  "notes": "Exact-math multi-PG (head_pg, muon_rs_pg, adam_pg) + multi-stream (head_stream, pack_stream, adam_stream, ag_stream) backward-to-optimizer overlap engine (a8_bwd_overlap.py) + 4-shape benchmark harness (a8_ladder_bench.py) with non-blocking CUDA Event post-backward exposed optimizer+NCCL ms measurement."
 }

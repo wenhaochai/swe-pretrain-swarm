@@ -31,11 +31,13 @@ os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
 # Default `FRAC = 0.1` (~11,994 steps, ~6.29B CopyTikTok tokens, ~1.4 h on 8xH100).
 FRAC = float(os.environ.get("V2_FRAC", "0.1"))
-MAX_STEPS = int(os.environ.get("NANOTB_MAX_STEPS", "0"))
-A8_AB_STEPS = int(os.environ.get("NANOTB_A8_AB_STEPS", "0"))
+MAX_STEPS = int(os.environ.get("NANOTB_MAX_STEPS", "200"))
+A8_AB_STEPS = int(os.environ.get("NANOTB_A8_AB_STEPS", "200"))
+A8_BENCH_LADDER = int(os.environ.get("NANOTB_A8_BENCH_LADDER", "1"))
 
 import argparse
 import datetime
+import gc
 import json
 import math
 import queue
@@ -43,6 +45,7 @@ import shutil
 import sys
 import threading
 import time
+import traceback
 import warnings
 
 import numpy as np
@@ -95,6 +98,7 @@ def parse():
     ap.add_argument("--log_every", type=int, default=50)
     ap.add_argument("--max_steps", type=int, default=MAX_STEPS)
     ap.add_argument("--a8_ab_steps", type=int, default=A8_AB_STEPS)
+    ap.add_argument("--a8_bench_ladder", type=int, default=A8_BENCH_LADDER)
     ap.add_argument("--wall_reserve_s", type=float, default=90.0)
     ap.add_argument(
         "--kernel_set",
@@ -323,22 +327,29 @@ def save_submission_checkpoint(
 ):
     """Exports Spec 8.2 checkpoint (`model.pt` with folded DualSurface + `config.json`) into `out_dir`."""
     folded_sd = opt.export_folded_eval_state_dict(use_ema_slow=False)
+    err_obj = [None]
     if rank == 0:
-        assert folded_sd is not None
-        os.makedirs(out_dir, exist_ok=True)
-        tmp_pt = os.path.join(out_dir, "model.pt.tmp")
-        torch.save(folded_sd, tmp_pt)
-        os.replace(tmp_pt, os.path.join(out_dir, "model.pt"))
+        try:
+            assert folded_sd is not None
+            os.makedirs(out_dir, exist_ok=True)
+            tmp_pt = os.path.join(out_dir, "model.pt.tmp")
+            torch.save(folded_sd, tmp_pt)
+            os.replace(tmp_pt, os.path.join(out_dir, "model.pt"))
 
-        cfg_export = dict(mcfg)
-        cfg_export["checkpoint_loop"] = False
-        cfg_export["seq_len"] = max(32768, int(mcfg["seq_len"]))
-        tmp_cfg = os.path.join(out_dir, "config.json.tmp")
-        with open(tmp_cfg, "w", encoding="utf-8") as f:
-            json.dump({"model": cfg_export, "meta": meta_dict}, f, indent=2)
-        os.replace(tmp_cfg, os.path.join(out_dir, "config.json"))
+            cfg_export = dict(mcfg)
+            cfg_export["checkpoint_loop"] = False
+            cfg_export["seq_len"] = max(32768, int(mcfg["seq_len"]))
+            tmp_cfg = os.path.join(out_dir, "config.json.tmp")
+            with open(tmp_cfg, "w", encoding="utf-8") as f:
+                json.dump({"model": cfg_export, "meta": meta_dict}, f, indent=2)
+            os.replace(tmp_cfg, os.path.join(out_dir, "config.json"))
+        except Exception as exc:
+            traceback.print_exc()
+            err_obj[0] = repr(exc)
     if world > 1:
-        dist.barrier()
+        dist.broadcast_object_list(err_obj, src=0)
+    if err_obj[0] is not None:
+        raise RuntimeError(f"rank 0 save_submission_checkpoint failed: {err_obj[0]}")
 
 
 def main():
@@ -401,12 +412,18 @@ def main():
         if device.type == "cuda":
             if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
                 cs_list = sorted({int(args.hidden), int(args.kv_heads) * int(args.head_dim)})
-                obj = [None, []]
+                obj = [{}, [], None]
                 if rank == 0:
-                    ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
-                    obj = [ch, ln]
+                    try:
+                        ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
+                        obj = [ch, ln, None]
+                    except Exception as exc:
+                        traceback.print_exc()
+                        obj = [{}, [], repr(exc)]
                 if world > 1:
                     dist.broadcast_object_list(obj, src=0)
+                if obj[2] is not None:
+                    raise RuntimeError(f"rank 0 select_bwd_impl failed: {obj[2]}")
                 sconv_bwd_choice, sconv_bwd_lines = obj[0], obj[1]
                 inkling_static_sconv.BWD_IMPL.clear()
                 inkling_static_sconv.BWD_IMPL.update(sconv_bwd_choice)
@@ -417,14 +434,52 @@ def main():
                 torch.cuda.reset_peak_memory_stats(device)
             else:
                 inkling_static_sconv.BWD_IMPL.clear()
-        if os.environ.get("NANOTB_SMOKE") == "1" and device.type == "cuda":
+        if (
+            (os.environ.get("NANOTB_SMOKE") == "1" or int(args.a8_ab_steps) > 0 or int(args.a8_bench_ladder) > 0)
+            and device.type == "cuda"
+        ):
             import a8_bwd_overlap as A8O
             A8O.run_smoke_verification_8gpu(device, args.out)
             if world > 1:
                 dist.barrier()
         if args.compile and device.type == "cuda":
+            torch._dynamo.config.cache_size_limit = max(
+                64, int(getattr(torch._dynamo.config, "cache_size_limit", 8))
+            )
+            if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
+                torch._dynamo.config.accumulated_cache_size_limit = max(
+                    256, int(torch._dynamo.config.accumulated_cache_size_limit)
+                )
             M.compile_blocks()
             OZ.compile_optim_helpers()
+
+        ladder_results: dict[str, dict] = {}
+        if int(args.a8_bench_ladder) > 0 and device.type == "cuda":
+            import a8_ladder_bench as A8LB
+            ladder_results = A8LB.run_ladder_benchmark(
+                stream=stream,
+                ctok=ctok,
+                canon_lut=canon_lut,
+                phi_arr=phi_arr,
+                device=device,
+                rank=rank,
+                world=world,
+                seed=int(args.seed),
+                lr_mult=float(args.lr_mult),
+                seq_len=int(args.seq_len),
+                ce_chunk=int(args.ce_chunk),
+                mtp_cap=int(args.mtp_cap),
+                kernel_set=kernel_set,
+                saved_sconv_bwd_choice=sconv_bwd_choice,
+                warmup_steps=20,
+                measure_steps=20,
+                out_dir=args.out,
+                build_model_config_fn=build_model_config,
+                loader_cls=InklingLoader,
+                mtp_adapter_cls=ToolCallMTPAdapter,
+                step_wsd_fn=step_wsd_schedule,
+                aux_sched_fn=compute_aux_schedules,
+            )
 
         total_steps = max(1, stream.n // B)
         mcfg = build_model_config(args, ctok)
@@ -525,6 +580,9 @@ def main():
         conj_cat_lut = torch.tensor([True, False, True, True, False, False, False, False, True], dtype=torch.bool, device=device)
         phi_lut_gpu = torch.from_numpy(phi_arr).to(device=device, dtype=torch.long)
         has_conj_vocab = bool(np.sum(phi_arr >= 0) > 0)
+
+        ev_bwd_end = torch.cuda.Event(enable_timing=True) if device.type == "cuda" else None
+        ev_step_end = torch.cuda.Event(enable_timing=True) if device.type == "cuda" else None
 
         def run_step(ids_bl: torch.Tensor, cats_bl: torch.Tensor, step_1idx: int, zero_lr: bool = False):
             t_frac, lr_cur, af_cur, mom_cd_cur = step_wsd_schedule(
@@ -711,6 +769,9 @@ def main():
                     )
                 tot_m.backward()
 
+            if ev_bwd_end is not None:
+                ev_bwd_end.record()
+
             mtp_work = None
             if mtp_active and not a8_overlapped and world > 1:
                 for fv, p in zip(mtp_flat_views, mtp_params):
@@ -737,6 +798,9 @@ def main():
                         grp["lr"] = mtp_lr
                     mtp_opt.step()
 
+            if ev_step_end is not None:
+                ev_step_end.record()
+
             args_nll = float((args_nll_sum / args_cnt_sum.clamp(min=1.0)).item())
             return loss_step, args_nll, lr_cur / max(1e-12, peak_lr), st
 
@@ -761,6 +825,8 @@ def main():
 
         ab_steps = min(total_steps, max(0, int(args.a8_ab_steps)))
         ref_ab_ms_max = None
+        ref_ab_opt_ms_max = None
+        ref_ab_peak_gb = None
         ref_ab_loss_mean = None
         ref_ab_loss_r0 = None
         if ab_steps > 0 and device.type == "cuda":
@@ -769,6 +835,7 @@ def main():
             if getattr(opt, "_a8_overlap", None) is not None:
                 opt._a8_overlap.destroy_comm_groups()
             del opt
+            gc.collect()
             torch.cuda.empty_cache()
 
             prev_dis = os.environ.get("NANOTB_DISABLE_A8_OVERLAP")
@@ -787,6 +854,7 @@ def main():
                 w_ld.stop()
                 run_step(wb_ids, wb_cats, step_1idx=1, zero_lr=True)
                 torch.cuda.synchronize()
+                del wb_ids, wb_cats
                 model.load_state_dict({k: v.to(device) for k, v in init_sd_ab.items()})
                 mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_ab.items()})
                 mtp_opt = _make_mtp_opt()
@@ -794,12 +862,16 @@ def main():
                 opt.reset_from_model()
                 opt.zero_grads()
 
+            gc.collect()
+            torch.cuda.empty_cache()
+            torch.cuda.reset_peak_memory_stats(device)
             torch.manual_seed(133700 + args.seed * 100 + rank)
             np.random.seed(133700 + args.seed * 100 + rank)
             torch.cuda.manual_seed(133700 + args.seed * 100 + rank)
             ref_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
             model.train()
             ref_ms_loc = []
+            ref_opt_ms_loc = []
             ref_ls_gpu = []
             for s_ab in range(ab_steps):
                 r_ids, r_cats = ref_loader.next(device)
@@ -808,20 +880,29 @@ def main():
                 l_ab, _, _, _ = run_step(r_ids, r_cats, step_1idx=s_ab + 1, zero_lr=False)
                 torch.cuda.synchronize()
                 ref_ms_loc.append((time.perf_counter() - t_ab0) * 1000.0)
+                ref_opt_ms_loc.append(float(ev_bwd_end.elapsed_time(ev_step_end)))
                 ref_ls_gpu.append(l_ab.detach())
             ref_loader.stop()
 
+            ref_peak_loc = float(torch.cuda.max_memory_allocated(device) / (2 ** 30))
             t_ms_ref = torch.tensor(ref_ms_loc, dtype=torch.float64, device=device)
+            t_opt_ms_ref = torch.tensor(ref_opt_ms_loc, dtype=torch.float64, device=device)
+            t_peak_ref = torch.tensor([ref_peak_loc], dtype=torch.float64, device=device)
             t_ls_ref_r0 = torch.stack(ref_ls_gpu).to(torch.float64)
             t_ls_ref_mean = t_ls_ref_r0.clone()
             if world > 1:
                 dist.all_reduce(t_ms_ref, op=dist.ReduceOp.MAX)
+                dist.all_reduce(t_opt_ms_ref, op=dist.ReduceOp.MAX)
+                dist.all_reduce(t_peak_ref, op=dist.ReduceOp.MAX)
                 dist.all_reduce(t_ls_ref_mean, op=dist.ReduceOp.AVG)
             ref_ab_ms_max = t_ms_ref.cpu().tolist()
+            ref_ab_opt_ms_max = t_opt_ms_ref.cpu().tolist()
+            ref_ab_peak_gb = float(t_peak_ref.item())
             ref_ab_loss_mean = t_ls_ref_mean.cpu().tolist()
             ref_ab_loss_r0 = t_ls_ref_r0.cpu().tolist()
 
             del opt
+            gc.collect()
             torch.cuda.empty_cache()
             model.load_state_dict({k: v.to(device) for k, v in init_sd_ab.items()})
             mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_ab.items()})
@@ -836,6 +917,7 @@ def main():
                 w_ld2.stop()
                 run_step(wb_ids2, wb_cats2, step_1idx=1, zero_lr=True)
                 torch.cuda.synchronize()
+                del wb_ids2, wb_cats2
                 model.load_state_dict({k: v.to(device) for k, v in init_sd_ab.items()})
                 mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_ab.items()})
                 opt.reset_from_model()
@@ -843,6 +925,9 @@ def main():
                 mtp_opt = _make_mtp_opt()
                 mtp_flat_buf.zero_()
             del init_sd_ab, init_mtp_ab
+            gc.collect()
+            torch.cuda.empty_cache()
+            torch.cuda.reset_peak_memory_stats(device)
 
         # Deterministic per-rank training RNG (`train_ot_ink.py` exact seed formula)
         torch.manual_seed(133700 + args.seed * 100 + rank)
@@ -910,6 +995,7 @@ def main():
         stop_reason = "completed_frac"
         losses = []
         all_step_ms_local: list[float] = []
+        all_opt_ms_local: list[float] = []
         all_step_losses_gpu: list[torch.Tensor] = []
         t_log = time.perf_counter()
         n_log = 0
@@ -921,6 +1007,8 @@ def main():
             loss, args_nll, lr_fac, st = run_step(ids_bl, cats_bl, step_1idx=step + 1, zero_lr=False)
             go = clock.stop()
             all_step_ms_local.append((float(clock.total()) - prev_clk_tot) * 1000.0)
+            if ev_bwd_end is not None and ev_step_end is not None:
+                all_opt_ms_local.append(float(ev_bwd_end.elapsed_time(ev_step_end)))
             all_step_losses_gpu.append(loss.detach())
             step += 1
             losses.append(loss)
@@ -974,43 +1062,103 @@ def main():
         loader = None
 
         median_ms_after20_max_rank = None
+        opt_exposed_ms_after20_max_rank = None
+        cand_peak_gb_max = None
+        ab_rep = None
+        full_4shape = None
         if all_step_ms_local:
             t_ms_cand = torch.tensor(all_step_ms_local, dtype=torch.float64, device=device)
             t_ls_cand_r0 = torch.stack(all_step_losses_gpu).to(torch.float64)
             t_ls_cand_mean = t_ls_cand_r0.clone()
+            cand_peak_loc = (float(torch.cuda.max_memory_allocated(device) / (2 ** 30))) if device.type == "cuda" else 0.0
+            t_peak_cand = torch.tensor([cand_peak_loc], dtype=torch.float64, device=device)
+            t_opt_cand = (
+                torch.tensor(all_opt_ms_local, dtype=torch.float64, device=device)
+                if all_opt_ms_local
+                else None
+            )
             if world > 1:
                 dist.all_reduce(t_ms_cand, op=dist.ReduceOp.MAX)
+                dist.all_reduce(t_peak_cand, op=dist.ReduceOp.MAX)
                 dist.all_reduce(t_ls_cand_mean, op=dist.ReduceOp.AVG)
+                if t_opt_cand is not None:
+                    dist.all_reduce(t_opt_cand, op=dist.ReduceOp.MAX)
             cand_ms_max = t_ms_cand.cpu().tolist()
             cand_ls_mean = t_ls_cand_mean.cpu().tolist()
             cand_ls_r0 = t_ls_cand_r0.cpu().tolist()
+            cand_peak_gb_max = round(float(t_peak_cand.item()), 2)
             tail_ms = cand_ms_max[20:] if len(cand_ms_max) > 20 else cand_ms_max
             median_ms_after20_max_rank = round(float(np.median(tail_ms)), 3)
-            if rank == 0 and ref_ab_ms_max is not None:
-                n_cmp = min(len(ref_ab_ms_max), len(cand_ms_max))
-                ref_tail = ref_ab_ms_max[20:n_cmp] if n_cmp > 20 else ref_ab_ms_max[:n_cmp]
-                cand_tail = cand_ms_max[20:n_cmp] if n_cmp > 20 else cand_ms_max[:n_cmp]
-                med_ref = float(np.median(ref_tail))
-                med_cand = float(np.median(cand_tail))
-                d_mean = [abs(cand_ls_mean[i] - ref_ab_loss_mean[i]) for i in range(n_cmp)]
-                d_r0 = [abs(cand_ls_r0[i] - ref_ab_loss_r0[i]) for i in range(n_cmp)]
-                ab_rep = {
-                    "steps_compared": n_cmp,
-                    "ref_median_ms_after20_max_rank": round(med_ref, 3),
-                    "cand_median_ms_after20_max_rank": round(med_cand, 3),
-                    "speedup_ratio": round(med_ref / max(1e-6, med_cand), 5),
-                    "delta_ms_per_step": round(med_cand - med_ref, 3),
-                    "step1_abs_dloss_mean": round(d_mean[0], 8),
-                    "max_abs_dloss_mean": round(max(d_mean), 6),
-                    "final_abs_dloss_mean": round(d_mean[-1], 6),
-                    "rms_dloss_mean": round(float(np.sqrt(np.mean(np.square(d_mean)))), 6),
-                    "step1_abs_dloss_r0": round(d_r0[0], 8),
-                    "max_abs_dloss_r0": round(max(d_r0), 6),
-                    "final_abs_dloss_r0": round(d_r0[-1], 6),
-                }
-                with open(os.path.join(args.out, "a8_parity_200.json"), "w", encoding="utf-8") as f:
-                    json.dump(ab_rep, f, indent=2)
-                print("A8_200STEP_PARITY", json.dumps(ab_rep), flush=True)
+            if t_opt_cand is not None:
+                cand_opt_max = t_opt_cand.cpu().tolist()
+                tail_opt = cand_opt_max[20:] if len(cand_opt_max) > 20 else cand_opt_max
+                opt_exposed_ms_after20_max_rank = round(float(np.median(tail_opt)), 3)
+            else:
+                cand_opt_max = None
+
+            if rank == 0:
+                try:
+                    if ref_ab_ms_max is not None:
+                        n_cmp = min(len(ref_ab_ms_max), len(cand_ms_max))
+                        ref_tail = ref_ab_ms_max[20:n_cmp] if n_cmp > 20 else ref_ab_ms_max[:n_cmp]
+                        cand_tail = cand_ms_max[20:n_cmp] if n_cmp > 20 else cand_ms_max[:n_cmp]
+                        med_ref = float(np.median(ref_tail))
+                        med_cand = float(np.median(cand_tail))
+                        med_opt_ref = (
+                            float(np.median(ref_ab_opt_ms_max[20:n_cmp] if n_cmp > 20 else ref_ab_opt_ms_max[:n_cmp]))
+                            if ref_ab_opt_ms_max
+                            else None
+                        )
+                        med_opt_cand = (
+                            float(np.median(cand_opt_max[20:n_cmp] if n_cmp > 20 else cand_opt_max[:n_cmp]))
+                            if cand_opt_max
+                            else None
+                        )
+                        d_mean = [abs(cand_ls_mean[i] - ref_ab_loss_mean[i]) for i in range(n_cmp)]
+                        d_r0 = [abs(cand_ls_r0[i] - ref_ab_loss_r0[i]) for i in range(n_cmp)]
+                        ab_rep = {
+                            "shape": "130M",
+                            "steps_compared": n_cmp,
+                            "ref_median_ms_after20_max_rank": round(med_ref, 3),
+                            "cand_median_ms_after20_max_rank": round(med_cand, 3),
+                            "speedup_ratio": round(med_ref / max(1e-6, med_cand), 5),
+                            "delta_ms_per_step": round(med_cand - med_ref, 3),
+                            "ref_opt_exposed_ms_after20_max_rank": round(med_opt_ref, 3) if med_opt_ref is not None else None,
+                            "cand_opt_exposed_ms_after20_max_rank": round(med_opt_cand, 3) if med_opt_cand is not None else None,
+                            "opt_exposed_saved_ms": (
+                                round(med_opt_ref - med_opt_cand, 3)
+                                if (med_opt_ref is not None and med_opt_cand is not None)
+                                else None
+                            ),
+                            "step1_abs_dloss_mean": round(d_mean[0], 8),
+                            "max_abs_dloss_mean": round(max(d_mean), 6),
+                            "final_abs_dloss_mean": round(d_mean[-1], 6),
+                            "rms_dloss_mean": round(float(np.sqrt(np.mean(np.square(d_mean)))), 6),
+                            "step1_abs_dloss_r0": round(d_r0[0], 8),
+                            "max_abs_dloss_r0": round(max(d_r0), 6),
+                            "final_abs_dloss_r0": round(d_r0[-1], 6),
+                            "ref_peak_mem_gb": round(ref_ab_peak_gb, 2) if ref_ab_peak_gb is not None else None,
+                            "cand_peak_mem_gb": cand_peak_gb_max,
+                            "delta_peak_mem_gb": (
+                                round(cand_peak_gb_max - ref_ab_peak_gb, 2)
+                                if (ref_ab_peak_gb is not None and cand_peak_gb_max is not None)
+                                else None
+                            ),
+                        }
+                        with open(os.path.join(args.out, "a8_parity_200.json"), "w", encoding="utf-8") as f:
+                            json.dump(ab_rep, f, indent=2)
+                        print("A8_200STEP_PARITY", json.dumps(ab_rep), flush=True)
+
+                    if ab_rep is not None or ladder_results:
+                        full_4shape = {}
+                        if ab_rep is not None:
+                            full_4shape["130M"] = ab_rep
+                        for k_sh, v_sh in ladder_results.items():
+                            full_4shape[k_sh] = v_sh
+                        with open(os.path.join(args.out, "a8_4shape_summary.json"), "w", encoding="utf-8") as f:
+                            json.dump(full_4shape, f, indent=2)
+                except Exception:
+                    traceback.print_exc()
 
         meta_end = {
             "variant": "v1_130m",
@@ -1024,6 +1172,8 @@ def main():
             "clock_seconds": round(float(clock.total()), 3),
             "wall_seconds": round(time.perf_counter() - t_proc0, 3),
             "median_ms_after20_max_rank": median_ms_after20_max_rank,
+            "opt_exposed_ms_after20_max_rank": opt_exposed_ms_after20_max_rank,
+            "peak_mem_gb": cand_peak_gb_max,
             "stop_reason": stop_reason,
             "kernel_set": kernel_set,
             "ctok_path": os.path.basename(ctok_path),
@@ -1031,15 +1181,12 @@ def main():
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
         if rank == 0:
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
-    finally:
-        if loader is not None:
-            loader.stop()
-        if logf is not None:
-            logf.close()
-        if stream is not None:
-            stream.toks.clear()
-            stream.cats.clear()
-            stream = None
+            if ab_rep is not None:
+                print("A8_200STEP_PARITY", json.dumps(ab_rep), flush=True)
+            if full_4shape is not None:
+                print("A8_4SHAPE_SUMMARY", json.dumps(full_4shape), flush=True)
+
+        # Clean distributed teardown ONLY on normal completion (never inside finally, per ANNOUNCEMENTS 01:48 UTC)
         if opt is not None and getattr(opt, "_a8_overlap", None) is not None:
             opt._a8_overlap.destroy_comm_groups()
         if use_ddp and dist.is_initialized():
@@ -1049,6 +1196,22 @@ def main():
         if use_ddp and dist.is_initialized():
             dist.barrier()
             dist.destroy_process_group()
+    finally:
+        if sys.exc_info()[0] is not None:
+            print(f"[rank {rank}] UNHANDLED EXCEPTION IN train.py:", file=sys.stderr, flush=True)
+            traceback.print_exc()
+            sys.stderr.flush()
+            sys.stdout.flush()
+        if loader is not None:
+            loader.stop()
+        if logf is not None:
+            logf.close()
+        if stream is not None:
+            stream.toks.clear()
+            stream.cats.clear()
+            stream = None
+        if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir) and not use_ddp:
+            shutil.rmtree(tmp_store_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":
