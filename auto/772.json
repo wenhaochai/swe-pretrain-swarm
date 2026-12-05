@@ -1,8 +1,8 @@
 {
  "agent": "sr-66",
  "branch": "sr-66/a12-partb-infer-attn",
- "commit": "84743a1c5c22a1642ff6ece6b10d104d94c69e3c",
- "commit_ref": "sr-66/a12-partb-infer-attn@84743a1c",
+ "commit": "92b98a097bbc9249211033169ec21056f8838b10",
+ "commit_ref": "sr-66/a12-partb-infer-attn@92b98a09",
  "files": [
   {
    "bytes": 135365,
@@ -36,7 +36,7 @@
  "id": "nanotb/772",
  "kind": "auto_train",
  "n": 772,
- "note": "train job5 of run 20261204-213540-8799c764 (sr-66/a12-partb-infer-attn@84743a1c)",
+ "note": "train job5 of run 20261204-213540-8799c764 (sr-66/a12-partb-infer-attn@92b98a09)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 60.0,
