@@ -348,6 +348,132 @@ def test_dynamic_sconv_suite(sc_mod, device: torch.device, quick: bool = False):
 
         print(f"  PASS dynamic_sconv {shape_name:4s} (D={D:4d}, KV={KV}, hd={hd:3d}, C={C:3d}) [FP32 <1e-6, BF16 0-ULP vs stock, inference_mode exact]")
 
+    if hasattr(sc_mod, "dynamic_sconv_kv"):
+        print("=== [2b] Testing paired (K, V) dynamic_sconv_kv across all 4 ladder shapes ===")
+        for shape_name, cfg in shapes.items():
+            D, KV, hd = cfg["D"], cfg["KV"], cfg["hd"]
+            C = KV * hd
+            for N in ns:
+                same1, same2, same3 = make_doc_masks(N, avg_doc=13.0, gen=gen, device=device)
+                kx_f32 = torch.randn(N, C, generator=gen).to(device=device, dtype=torch.float32)
+                vx_f32 = torch.randn(N, C, generator=gen).to(device=device, dtype=torch.float32)
+                kin_f32 = torch.randn(N, D, generator=gen).to(device=device, dtype=torch.bfloat16).float()
+                vin_f32 = torch.randn(N, D, generator=gen).to(device=device, dtype=torch.bfloat16).float()
+                ksw = (torch.randn(4, 1, C, generator=gen) * 0.25).to(device=device, dtype=torch.float32)
+                vsw = (torch.randn(4, 1, C, generator=gen) * 0.25).to(device=device, dtype=torch.float32)
+                kwp = (torch.randn(4 * KV, D, generator=gen) * (D ** -0.5)).to(device=device, dtype=torch.bfloat16).float()
+                vwp = (torch.randn(4 * KV, D, generator=gen) * (D ** -0.5)).to(device=device, dtype=torch.bfloat16).float()
+                kgy_f32 = torch.randn(N, C, generator=gen).to(device=device, dtype=torch.float32)
+                vgy_f32 = torch.randn(N, C, generator=gen).to(device=device, dtype=torch.float32)
+
+                dt_lin = torch.bfloat16 if device.type == "cuda" else torch.float32
+                kxr = kx_f32.detach().clone().requires_grad_(True)
+                vxr = vx_f32.detach().clone().requires_grad_(True)
+                kinr = kin_f32.detach().clone().requires_grad_(True)
+                vinr = vin_f32.detach().clone().requires_grad_(True)
+                kswr = ksw.detach().clone().requires_grad_(True)
+                vswr = vsw.detach().clone().requires_grad_(True)
+                kwpr = kwp.detach().clone().requires_grad_(True)
+                vwpr = vwp.detach().clone().requires_grad_(True)
+                kyr = ref_dynamic_sconv_fp32(kxr, kinr.to(dt_lin), kswr, kwpr.to(dt_lin), same1, same2, same3, KV)
+                vyr = ref_dynamic_sconv_fp32(vxr, vinr.to(dt_lin), vswr, vwpr.to(dt_lin), same1, same2, same3, KV)
+                (kyr * kgy_f32 + vyr * vgy_f32).sum().backward()
+
+                kxc = kx_f32.detach().clone().requires_grad_(True)
+                vxc = vx_f32.detach().clone().requires_grad_(True)
+                kinc = kin_f32.detach().clone().requires_grad_(True)
+                vinc = vin_f32.detach().clone().requires_grad_(True)
+                kswc = ksw.detach().clone().requires_grad_(True)
+                vswc = vsw.detach().clone().requires_grad_(True)
+                kwpc = kwp.detach().clone().requires_grad_(True)
+                vwpc = vwp.detach().clone().requires_grad_(True)
+                kyc, vyc = sc_mod.dynamic_sconv_kv(
+                    kxc, kinc, kswc, kwpc, vxc, vinc, vswc, vwpc, same1, same2, same3, KV
+                )
+                (kyc * kgy_f32 + vyc * vgy_f32).sum().backward()
+
+                assert rel_rms(kyc, kyr) < 1e-5 and rel_rms(vyc, vyr) < 1e-5
+                assert rel_rms(kxc.grad, kxr.grad) < 1e-5 and rel_rms(vxc.grad, vxr.grad) < 1e-5
+                assert rel_rms(kswc.grad, kswr.grad) < 1e-5 and rel_rms(vswc.grad, vswr.grad) < 1e-5
+                assert rel_rms(kinc.grad, kinr.grad) < 1e-4 and rel_rms(vinc.grad, vinr.grad) < 1e-4
+                assert rel_rms(kwpc.grad, kwpr.grad) < 1e-4 and rel_rms(vwpc.grad, vwpr.grad) < 1e-4
+
+                # BF16 0-ULP bit-exactness between paired dynamic_sconv_kv and single dynamic_sconv
+                kx_b, vx_b = kx_f32.to(torch.bfloat16), vx_f32.to(torch.bfloat16)
+                kin_b, vin_b = kin_f32.to(torch.bfloat16), vin_f32.to(torch.bfloat16)
+                kgy_b, vgy_b = kgy_f32.to(torch.bfloat16), vgy_f32.to(torch.bfloat16)
+                kx_kv = kx_b.detach().clone().requires_grad_(True)
+                vx_kv = vx_b.detach().clone().requires_grad_(True)
+                ksw_kv = ksw.detach().clone().requires_grad_(True)
+                vsw_kv = vsw.detach().clone().requires_grad_(True)
+                ky_kv, vy_kv = sc_mod.dynamic_sconv_kv(
+                    kx_kv, kin_b, ksw_kv, kwp, vx_kv, vin_b, vsw_kv, vwp, same1, same2, same3, KV
+                )
+                (ky_kv.float() * kgy_b.float() + vy_kv.float() * vgy_b.float()).sum().backward()
+
+                kx_s = kx_b.detach().clone().requires_grad_(True)
+                vx_s = vx_b.detach().clone().requires_grad_(True)
+                ksw_s = ksw.detach().clone().requires_grad_(True)
+                vsw_s = vsw.detach().clone().requires_grad_(True)
+                ky_s = sc_mod.dynamic_sconv(kx_s, kin_b, ksw_s, kwp, same1, same2, same3, KV)
+                vy_s = sc_mod.dynamic_sconv(vx_s, vin_b, vsw_s, vwp, same1, same2, same3, KV)
+                (ky_s.float() * kgy_b.float() + vy_s.float() * vgy_b.float()).sum().backward()
+
+                assert torch.equal(ky_kv.detach(), ky_s.detach()) and torch.equal(vy_kv.detach(), vy_s.detach())
+                assert torch.equal(kx_kv.grad, kx_s.grad) and torch.equal(vx_kv.grad, vx_s.grad)
+                assert rel_rms(ksw_kv.grad, ksw_s.grad) < 1e-6 and rel_rms(vsw_kv.grad, vsw_s.grad) < 1e-6
+
+                with torch.inference_mode():
+                    ky_i, vy_i = sc_mod.dynamic_sconv_kv(
+                        kx_b, kin_b, ksw, kwp, vx_b, vin_b, vsw, vwp, same1, same2, same3, KV
+                    )
+                assert torch.equal(ky_i, ky_kv.detach()) and torch.equal(vy_i, vy_kv.detach())
+
+            if hasattr(sc_mod, "FWD_VARIANTS") and hasattr(sc_mod, "BWD_VARIANTS") and not (quick and is_interp):
+                N_v = max(ns)
+                same1, same2, same3 = make_doc_masks(N_v, avg_doc=9.0, gen=gen, device=device)
+                kx_v = torch.randn(N_v, C, generator=gen).to(device=device, dtype=torch.bfloat16)
+                vx_v = torch.randn(N_v, C, generator=gen).to(device=device, dtype=torch.bfloat16)
+                kin_v = torch.randn(N_v, D, generator=gen).to(device=device, dtype=torch.bfloat16)
+                vin_v = torch.randn(N_v, D, generator=gen).to(device=device, dtype=torch.bfloat16)
+                ksw_v = (torch.randn(4, 1, C, generator=gen) * 0.25).to(device=device, dtype=torch.float32)
+                vsw_v = (torch.randn(4, 1, C, generator=gen) * 0.25).to(device=device, dtype=torch.float32)
+                kwp_v = (torch.randn(4 * KV, D, generator=gen) * (D ** -0.5)).to(device=device, dtype=torch.bfloat16)
+                vwp_v = (torch.randn(4 * KV, D, generator=gen) * (D ** -0.5)).to(device=device, dtype=torch.bfloat16)
+                kgy_v = torch.randn(N_v, C, generator=gen).to(device=device, dtype=torch.bfloat16)
+                vgy_v = torch.randn(N_v, C, generator=gen).to(device=device, dtype=torch.bfloat16)
+
+                kx_ref = kx_v.detach().clone().requires_grad_(True)
+                vx_ref = vx_v.detach().clone().requires_grad_(True)
+                ksw_ref = ksw_v.detach().clone().requires_grad_(True)
+                vsw_ref = vsw_v.detach().clone().requires_grad_(True)
+                ky_r = sc_mod.dynamic_sconv(kx_ref, kin_v, ksw_ref, kwp_v, same1, same2, same3, KV)
+                vy_r = sc_mod.dynamic_sconv(vx_ref, vin_v, vsw_ref, vwp_v, same1, same2, same3, KV)
+                (ky_r.float() * kgy_v.float() + vy_r.float() * vgy_v.float()).sum().backward()
+
+                kv_nkey = ("kv", N_v, KV, hd)
+                for fnm in sc_mod.FWD_VARIANTS:
+                    sc_mod.FWD_IMPL[kv_nkey] = fnm
+                    ky_f, vy_f = sc_mod.dynamic_sconv_kv(
+                        kx_v, kin_v, ksw_v, kwp_v, vx_v, vin_v, vsw_v, vwp_v, same1, same2, same3, KV
+                    )
+                    assert torch.equal(ky_f, ky_r.detach()) and torch.equal(vy_f, vy_r.detach()), f"KV FWD {fnm} mismatch ({shape_name})"
+                sc_mod.FWD_IMPL.pop(kv_nkey, None)
+                for bnm in sc_mod.BWD_VARIANTS:
+                    sc_mod.BWD_IMPL[kv_nkey] = bnm
+                    kxb = kx_v.detach().clone().requires_grad_(True)
+                    vxb = vx_v.detach().clone().requires_grad_(True)
+                    kswb = ksw_v.detach().clone().requires_grad_(True)
+                    vswb = vsw_v.detach().clone().requires_grad_(True)
+                    ky_b, vy_b = sc_mod.dynamic_sconv_kv(
+                        kxb, kin_v, kswb, kwp_v, vxb, vin_v, vswb, vwp_v, same1, same2, same3, KV
+                    )
+                    (ky_b.float() * kgy_v.float() + vy_b.float() * vgy_v.float()).sum().backward()
+                    assert torch.equal(kxb.grad, kx_ref.grad) and torch.equal(vxb.grad, vx_ref.grad), f"KV BWD dx {bnm} mismatch ({shape_name})"
+                    assert rel_rms(kswb.grad, ksw_ref.grad) < 1e-6 and rel_rms(vswb.grad, vsw_ref.grad) < 1e-6
+                sc_mod.BWD_IMPL.pop(kv_nkey, None)
+            print(f"  PASS dynamic_sconv_kv {shape_name:4s} (D={D:4d}, KV={KV}, hd={hd:3d}, C={C:3d}) [0-ULP vs single across all 10 FWD & 16 BWD + inference_mode]")
+
 
 def audit_sm90_ptx(ss_mod, sc_mod):
     if os.environ.get("TRITON_INTERPRET") == "1":
@@ -387,8 +513,12 @@ def audit_sm90_ptx(ss_mod, sc_mod):
 
     base_ptrs = {
         "X_ptr": "*bf16", "DY_ptr": "*bf16", "GY_ptr": "*bf16", "OUT_ptr": "*bf16", "Y_ptr": "*bf16", "DX_ptr": "*bf16",
+        "KX_ptr": "*bf16", "VX_ptr": "*bf16", "KGY_ptr": "*bf16", "VGY_ptr": "*bf16",
+        "KOUT_ptr": "*bf16", "VOUT_ptr": "*bf16", "KDX_ptr": "*bf16", "VDX_ptr": "*bf16",
         "R_ptr": "*bf16", "GO_ptr": "*fp32", "DR_ptr": "*bf16",
-        "W_ptr": "*fp32", "SW_ptr": "*fp32", "DYN_ptr": "*bf16", "DDYN_ptr": "*bf16", "DST_ptr": "*fp32",
+        "W_ptr": "*fp32", "SW_ptr": "*fp32", "KSW_ptr": "*fp32", "VSW_ptr": "*fp32",
+        "DYN_ptr": "*bf16", "DDYN_ptr": "*bf16", "KDYN_ptr": "*bf16", "VDYN_ptr": "*bf16", "KDDYN_ptr": "*bf16", "VDDYN_ptr": "*bf16",
+        "DST_ptr": "*fp32", "KDSW_ptr": "*fp32", "VDSW_ptr": "*fp32",
         "S1_ptr": "*fp32", "S2_ptr": "*fp32", "S3_ptr": "*fp32",
         "DW_PART_ptr": "*fp32", "DSW_PART_ptr": "*fp32", "DSCALE_PART_ptr": "*fp32", "SCALE_ptr": "*fp32",
         "DS_ptr": "*i32",
@@ -412,10 +542,10 @@ def audit_sm90_ptx(ss_mod, sc_mod):
                          {"USE_DOC_START": 0, "ROWS": rows, "BLOCK_C": bc_v}, nw_v, ns_v)
 
     if hasattr(sc_mod, "PTX_AUDIT_CONFIGS"):
-        bf16_sw_ptrs = dict(base_ptrs, SW_ptr="*bf16")
+        bf16_sw_ptrs = dict(base_ptrs, SW_ptr="*bf16", KSW_ptr="*bf16", VSW_ptr="*bf16")
         for label, fn, cexpr, nw_c, ns_c in sc_mod.PTX_AUDIT_CONFIGS:
             check_kernel(label, fn, base_ptrs, cexpr, nw_c, ns_c)
-            if label.startswith("dyn_fwd_"):
+            if label.startswith("dyn_fwd_") or label.startswith("dyn_kv_fwd_"):
                 check_kernel(f"{label}_bf16sw", fn, bf16_sw_ptrs, cexpr, nw_c, ns_c)
 
 

@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "ceb2efc28f39eb3653ca00e99438f914b24c3470a6b503900e03de7a8a48212f",
+  "smoke_sha256": "88de7910f9f7f0ba266d2dc99fbe8071b5c6e6116ea26eb0073a4cb57eca7afc",
+  "notes": "Area A4 Part B Gen-4: paired (K, V) dynamic_sconv_kv (sr24::dyn_sconv_kv / sr24::dyn_sconv_kv_bwd) consolidating torch.compile(_full_attn_pre) from 3 subgraphs + 2 custom ops down to 2 subgraphs + 1 custom op across 130M/300M/520M/1.2B."
+}
