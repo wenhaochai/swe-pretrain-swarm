@@ -500,7 +500,7 @@ def main():
                             _m_meta = M.Inkling2Mini(build_model_config(args, ctok))
                         _ns_shapes = list(SR52.bucket_shapes_for_model(_m_meta, world))
                         del _m_meta
-                        if _is_smoke_env:
+                        if _is_smoke_env or int(args.a8_bench_ladder) > 0:
                             import a8_ladder_bench as _A8LB_SMK
                             for _sk_s, _sp_s in _A8LB_SMK.LADDER_SPECS.items():
                                 _ns_s = argparse.Namespace(
@@ -541,19 +541,25 @@ def main():
             and device.type == "cuda"
         ):
             A8O.run_smoke_verification_8gpu(device, args.out)
-            if _is_smoke_env:
+            if _is_smoke_env or int(args.a8_bench_ladder) > 0:
                 import a8_verify as _A8V_SMK
                 _smk_opt_bench = _A8V_SMK.run_gpu_4shape_optim_bench(
                     device=device,
                     rank=rank,
                     world=world,
-                    n_warmup=3,
-                    n_rounds=5,
-                    iters_per_slot=2,
+                    n_warmup=(3 if _is_smoke_env else 6),
+                    n_rounds=(5 if _is_smoke_env else 8),
+                    iters_per_slot=(2 if _is_smoke_env else 3),
                     shapes=("130M", "300M", "520M", "1.2B"),
                 )
                 if rank == 0:
-                    print("A8_SMOKE_4SHAPE_OPT_BENCH", json.dumps(_smk_opt_bench), flush=True)
+                    try:
+                        print("A8_SMOKE_4SHAPE_OPT_BENCH", json.dumps(_smk_opt_bench), flush=True)
+                        os.makedirs(args.out, exist_ok=True)
+                        with open(os.path.join(args.out, "a8_4shape_opt_bench.json"), "w", encoding="utf-8") as _fb:
+                            json.dump(_smk_opt_bench, _fb, indent=2)
+                    except Exception:
+                        traceback.print_exc()
                 torch.cuda.empty_cache()
                 torch.cuda.reset_peak_memory_stats(device)
             if world > 1:
