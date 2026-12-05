@@ -19,3 +19,4 @@ next to `s70_n4m32` and `s70_n4m16k` as references. HD == 64 is untouched.
   STG=3: n4m32s3 255 / 16 B / 108 KiB; n4m32p 255 / 20 B / 108 KiB (2 CTAs/SM); n4m16p 232 / 0 B / 74 KiB;
   n4m16kp 255 / 52 B / 74 KiB; n8m32p 255 / 0 B / 164 KiB (1 CTA/SM).
   TW=2 (bias t^T tile on [2, 2] warps instead of [4, 1]): n4m32t2 255 / 4 B / 91 KiB; n4m32pt2 255 / 8 B / 108 KiB.
+  TW=1 ([1, 4] warps): n4m32t1 246 / 0 B / 91 KiB; n4m32pt1 251 / 0 B / 108 KiB.

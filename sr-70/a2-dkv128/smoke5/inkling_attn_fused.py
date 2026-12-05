@@ -629,6 +629,14 @@ def _dkv_s70_n4m32pt2(*args):
     return _dkv_s70(*args, BM=32, NW=4, STG=3, PIPE=True, TW=2)
 
 
+def _dkv_s70_n4m32t1(*args):    # bias t^T tile on [1, 4] warps: 246 regs, 0 B spill (ptxas sm_90a)
+    return _dkv_s70(*args, BM=32, NW=4, TW=1)
+
+
+def _dkv_s70_n4m32pt1(*args):   # 251 regs, 0 B spill
+    return _dkv_s70(*args, BM=32, NW=4, STG=3, PIPE=True, TW=1)
+
+
 def _band_bwd(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
     """Gradients of the band part given the softmax statistics of the whole row (lse, delta = rowsum(do * out))."""
     args = (do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext)
@@ -710,7 +718,8 @@ _GL_IMPLS = {"fwd": (_band_fwd_v3, _band_fwd_gl, _band_fwd_gl2, _band_fwd_gl2p, 
              "dq": (_dq_v3, _dq_gl, _dq_gl2, _dq_gl2p, _dq_gl2h, _dq_w8),
              "dkv": (_dkv_v3, _dkv_gl, _dkv_gl2, None, _dkv_gl2h, _dkv_gl2s, _dkv_w8,
                      _dkv_s70_n4m32, _dkv_s70_n4m16k, _dkv_s70_n4m32s3, _dkv_s70_n4m32p, _dkv_s70_n4m16p,
-                     _dkv_s70_n4m16kp, _dkv_s70_n8m32p, _dkv_s70_n4m32t2, _dkv_s70_n4m32pt2)}
+                     _dkv_s70_n4m16kp, _dkv_s70_n8m32p, _dkv_s70_n4m32t2, _dkv_s70_n4m32pt2,
+                     _dkv_s70_n4m32t1, _dkv_s70_n4m32pt1)}
 
 
 def _gl_pick(op, args):
@@ -773,6 +782,8 @@ def _gl_check(op, args):
                     ("s70_n8m32p", impls[13], _S70, is128 and A.S70_DKV and DR == 16),
                     ("s70_n4m32t2", impls[14], _S70, is128 and A.S70_DKV and DR == 16),
                     ("s70_n4m32pt2", impls[15], _S70, is128 and A.S70_DKV and DR == 16),
+                    ("s70_n4m32t1", impls[16], _S70, is128 and A.S70_DKV and DR == 16),
+                    ("s70_n4m32pt1", impls[17], _S70, is128 and A.S70_DKV and DR == 16),
                 ]
             cands = [(name, f) for name, f, mod, on in cand_specs if mod is not None and on and f is not None]
             if not cands:

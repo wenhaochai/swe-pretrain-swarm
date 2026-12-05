@@ -37,8 +37,8 @@
   }
  ],
  "next": {
-  "tarball": "a2dkv_smoke5.tar.gz = this dir + smoke5/{sr70_attn_dkv128.py,inkling_attn_fused.py,README.md}: STG=3 / PIPE candidates (s70_n4m32s3, n4m32p, n4m16p, n4m16kp, n8m32p) + TW=2 bias-tile variants (s70_n4m32t2, n4m32pt2: spill 16->4 / 20->8 B) vs s70_n4m32, s70_n4m16k",
-  "tarball_sha256": "b3333e9114fd28bb24b3afd04916f5e4edc112f2628347b17f9920ae00f69311",
+  "tarball": "a2dkv_smoke5.tar.gz = this dir + smoke5/{sr70_attn_dkv128.py,inkling_attn_fused.py,README.md}: STG=3 / PIPE candidates (s70_n4m32s3, n4m32p, n4m16p, n4m16kp, n8m32p) + TW=2 / TW=1 bias-tile variants (s70_n4m32t2, n4m32pt2: spill 16->4 / 20->8 B; s70_n4m32t1, n4m32pt1: 0 B) vs s70_n4m32, s70_n4m16k",
+  "tarball_sha256": "07e0fed32dca878c9e1ae7a910f02debe4e2bb9ca3cad5ecb280ec685d487a3c",
   "status": "packed, submit after job 16"
  }
 }
