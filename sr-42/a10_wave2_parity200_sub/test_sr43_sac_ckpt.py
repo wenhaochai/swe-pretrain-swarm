@@ -219,19 +219,43 @@ def run_unit_tests(device: torch.device) -> dict:
             out_ms, gr_ms, nb_ms = _run_mlp_sac()
             df_m = float((out_mr - out_ms).abs().max().item())
             dg_m = max(float((x.float() - y.float()).abs().max().item()) for x, y in zip(gr_mr, gr_ms))
+            dg_a_rel = max(
+                float((x.float() - y.float()).abs().max().item()) / max(1.0, float(x.float().abs().max().item()))
+                for x, y in zip(gr_ar, gr_as)
+            )
+            dg_m_rel = max(
+                float((x.float() - y.float()).abs().max().item()) / max(1.0, float(x.float().abs().max().item()))
+                for x, y in zip(gr_mr, gr_ms)
+            )
+            dg_a_rms = max(_rel_rms(x, y) for x, y in zip(gr_ar, gr_as))
+            dg_m_rms = max(_rel_rms(x, y) for x, y in zip(gr_mr, gr_ms))
 
-            tol = 1e-5 if dt == torch.float32 else 2e-2
-            assert df_a <= tol and dg_a <= tol, f"attn_post {dt_name} mismatch: df={df_a} dg={dg_a}"
-            assert df_m <= tol and dg_m <= tol, f"mlp_post {dt_name} mismatch: df={df_m} dg={dg_m}"
+            if dt == torch.float32:
+                assert df_a <= 1e-5 and dg_a <= 1e-5, f"attn_post fp32 mismatch: df={df_a} dg={dg_a}"
+                assert df_m <= 1e-5 and dg_m <= 1e-5, f"mlp_post fp32 mismatch: df={df_m} dg={dg_m}"
+            else:
+                # BF16 weight grads accumulate over N=2048 tokens (|w.grad|_max ~ 19.1, 1 BF16 ULP = 0.125);
+                # Inductor-fused `_swiglu_bwd_act` (`fma.rn.f32`) vs uncompiled eager `_mlp_normed_and_sconv`
+                # can differ by 0.03125 (0.25 output ULP = 1.6e-3 scale-normalized max diff, <1e-4 rel RMS).
+                assert df_a <= 2e-2 and dg_a_rel <= 1e-2 and dg_a_rms <= 2e-3, (
+                    f"attn_post {dt_name} mismatch: df={df_a} dg={dg_a} rel_max={dg_a_rel} rms={dg_a_rms}"
+                )
+                assert df_m <= 2e-2 and dg_m_rel <= 1e-2 and dg_m_rms <= 2e-3, (
+                    f"mlp_post {dt_name} mismatch: df={df_m} dg={dg_m} rel_max={dg_m_rel} rms={dg_m_rms}"
+                )
             if dt == torch.bfloat16:
                 assert nb_as < int(0.60 * nb_ar), f"expected >=40% attn saved-byte cut, got {nb_as} vs {nb_ar}"
                 assert nb_ms * 2 < nb_mr, f"expected >2x mlp saved-byte cut, got {nb_ms} vs {nb_mr}"
             results[f"op_{dt_name}"] = {
                 "attn_dfwd": round(df_a, 8),
                 "attn_dbwd": round(dg_a, 8),
+                "attn_dbwd_rel": round(dg_a_rel, 8),
+                "attn_dbwd_rms": round(dg_a_rms, 8),
                 "attn_saved_b": [nb_ar, nb_as],
                 "mlp_dfwd": round(df_m, 8),
                 "mlp_dbwd": round(dg_m, 8),
+                "mlp_dbwd_rel": round(dg_m_rel, 8),
+                "mlp_dbwd_rms": round(dg_m_rms, 8),
                 "mlp_saved_b": [nb_mr, nb_ms],
             }
 
