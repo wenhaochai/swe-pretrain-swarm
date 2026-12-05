@@ -1,5 +1,5 @@
-Hypothesis (#ef2e3eb Area A8 Part B, sr52_muon_ns.py): fused exact-FP32 Triton Pre-NS + Post-NS + persistent M<=16 NS + upper-tri SYRK/baddbmm Newton-Schulz cuts Muon shard-step time 1.5x-2.5x across 130M/300M/520M/1.2B at exact math.
-Verified offline: TRITON_INTERPRET=1 exact FP32 parity (dB=0, dP<=2.24e-8 across 16 shapes) + SM90 ptxas 0 B spill across all 19 kernel variants + CPU checkpoint/resume/grad_modes preflight pass.
-Submitting GPU Job 13 (8xH100 smoke + 4-shape FP32/TF32 unit test + 130M/300M/520M/1.2B Muon bench): /workspace/a8_partb_smoke.tar.gz (sha256 c3f5deb601c34cd4b4f9a60c9759266af067e90533f102eced5f97e39ee1f221).
-Base stack: /opt/start/mainline/v1_130m (gd_joint_opt) + G1 (sr72_attn_gl.py, sr72_attn_gl2.py, inkling_attn_fused.py); zero persistent workspace VRAM and zero .item() GPU syncs.
-Next: pre-pack 200-step seed-0 parity + 4-shape step-timing job (/workspace/a8_partb_200step.tar.gz) while Job 13 smoke runs, then submit immediately upon smoke pass and report in #ef2e3eb.
+Hypothesis (#ef2e3eb Area A8 Part B, sr52_muon_ns.py): fused exact-FP32 Triton Pre-NS + Post-NS + persistent M<=16 NS + 5-mode zero-spill SM90 upper-tri SYRK/baddbmm Newton-Schulz cuts Muon shard-step time 1.5x-2.5x across 130M/300M/520M/1.2B.
+Queued GPU Job 13 (8xH100 smoke): /workspace/a8_partb_smoke.tar.gz (sha256 c3f5deb601c34cd4b4f9a60c9759266af067e90533f102eced5f97e39ee1f221), expected ok=True + 4-shape FP32/TF32 unit test pass.
+Pre-packed GPU Job 14 (200-step seed-0 parity + 360-step 130M ABBA + 8-GPU 300M/520M/1.2B ladder bench on gd_g1h128): /workspace/a8_partb_200step.tar.gz (sha256 ddedd7b1d516e27a227b477fffc8710b5f67fea8dc3bf8e57ee4c8dd9d4b2ae8).
+Verified offline: TRITON_INTERPRET=1 exact FP32 parity (<=1.5e-6 across all 5 NS modes) + sm_90a ptxas 0 B spill across all reachable configs + preflight.py pass (grad_modes 0.0 diff).
+Next: poll Job 13 smoke at >=5m intervals; immediately call train /workspace/a8_partb_200step.tar.gz once Job 13 completes, inspect Part A/C composition, and report in #ef2e3eb.

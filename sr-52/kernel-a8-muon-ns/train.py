@@ -34,10 +34,12 @@ FRAC = float(os.environ.get("V2_FRAC", "0.1"))
 
 import argparse
 import datetime
+import gc
 import json
 import math
 import queue
 import shutil
+import statistics
 import sys
 import threading
 import time
@@ -65,6 +67,7 @@ import lexical as LEX
 import model as M
 import optim_zero1 as OZ
 import sr52_muon_ns
+import a8_ladder_bench
 
 warnings.filterwarnings("ignore", message=".*No device id is provided via.*")
 warnings.filterwarnings("ignore", message=".*barrier\\(\\) is using the device under current context.*")
@@ -415,6 +418,9 @@ def main():
             else:
                 inkling_static_sconv.BWD_IMPL.clear()
         if args.compile and device.type == "cuda":
+            torch._dynamo.config.cache_size_limit = 128
+            if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
+                torch._dynamo.config.accumulated_cache_size_limit = 512
             M.compile_blocks()
             OZ.compile_optim_helpers()
 
@@ -474,7 +480,7 @@ def main():
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats(device)
         if args.compile and device.type == "cuda":
-            opt.warmup_compiled_helpers()
+            sr52_muon_ns.warmup_both_muon_modes(opt, OZ)
 
         mtp_cap_micro = max(16, min(int(args.mtp_cap) // n_micro, N_micro))
         mtp_mod = ToolCallMTPAdapter(mcfg["hidden"], eps=mcfg["eps"]).to(device)
@@ -529,7 +535,10 @@ def main():
         phi_lut_gpu = torch.from_numpy(phi_arr).to(device=device, dtype=torch.long)
         has_conj_vocab = bool(np.sum(phi_arr >= 0) > 0)
 
-        def run_step(ids_bl: torch.Tensor, cats_bl: torch.Tensor, step_1idx: int, zero_lr: bool = False):
+        ev_opt0 = torch.cuda.Event(enable_timing=True) if device.type == "cuda" else None
+        ev_opt1 = torch.cuda.Event(enable_timing=True) if device.type == "cuda" else None
+
+        def run_step(ids_bl: torch.Tensor, cats_bl: torch.Tensor, step_1idx: int, zero_lr: bool = False, time_opt: bool = False):
             t_frac, lr_cur, af_cur, mom_cd_cur = step_wsd_schedule(
                 step_1idx=step_1idx,
                 total_steps=total_steps,
@@ -701,11 +710,15 @@ def main():
                         p.grad = fv
                 mtp_work = dist.all_reduce(mtp_flat_buf, op=dist.ReduceOp.AVG, async_op=True)
 
+            if time_opt and ev_opt0 is not None:
+                ev_opt0.record()
             gW_src_for_gloo = gW_acc if (n_micro > 1) else ce_ws.gW_fp32_pad
             st = opt.step(
                 lr_cur, adam_lr_cur, gW_src_for_gloo, head_works,
                 mom_cd_frac=mom_cd_cur, batch_mult=batch_mult, fball_radius_scale=1.0,
             )
+            if time_opt and ev_opt1 is not None:
+                ev_opt1.record()
 
             if mtp_active:
                 if mtp_work is not None:
@@ -721,19 +734,40 @@ def main():
             args_nll = float((args_nll_sum / args_cnt_sum.clamp(min=1.0)).item())
             return loss_step, args_nll, lr_cur / max(1e-12, peak_lr), st
 
+        a8_eval_mode = (
+            device.type == "cuda"
+            and kernel_set == "gd_joint_opt"
+            and os.environ.get("NANOTB_SMOKE") != "1"
+            and int(args.seq_len) == 32768
+            and int(args.layers) == 12
+            and os.environ.get("NANOTB_A8_EVAL", "1") == "1"
+        )
+
         # Untimed Triton/Inductor compile warmup (`lr=0`), restoring exact initial weights before `clock.init()`
         t_comp0 = time.perf_counter()
+        init_sd = None
+        init_mtp_sd = None
         if args.compile and device.type == "cuda":
             init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
             init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
             warm_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
             b_ids, b_cats = warm_loader.next(device)
             warm_loader.stop()
-            run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
-            torch.cuda.synchronize()
+            if a8_eval_mode:
+                for warm_on in (False, True):
+                    sr52_muon_ns.set_sr52_enabled(OZ, warm_on)
+                    run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
+                    torch.cuda.synchronize()
+            else:
+                run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
+                torch.cuda.synchronize()
+            del b_ids, b_cats
             model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
             mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
-            del init_sd, init_mtp_sd
+            if not a8_eval_mode:
+                del init_sd, init_mtp_sd
+                init_sd = None
+                init_mtp_sd = None
             mtp_opt = _make_mtp_opt()
             mtp_flat_buf.zero_()
             opt.reset_from_model()
@@ -741,14 +775,73 @@ def main():
         compile_s = round(time.perf_counter() - t_comp0, 2)
 
         a8_smoke_lines: list[str] = list(muon_ns_lines)
-        if device.type == "cuda" and (os.environ.get("NANOTB_SMOKE") == "1" or os.environ.get("NANOTB_A8_BENCH") == "1"):
+        if device.type == "cuda" and (a8_eval_mode or os.environ.get("NANOTB_SMOKE") == "1" or os.environ.get("NANOTB_A8_BENCH") == "1"):
             if rank == 0:
                 v_lines = sr52_muon_ns.verify_fp32_all_shapes(device, check_tf32=True)
-                b_lines = sr52_muon_ns.bench_4_ladder_shapes_cuda(device, iters=12)
+                b_lines = sr52_muon_ns.bench_4_ladder_shapes_cuda(device, iters=20)
                 for line in v_lines + b_lines:
                     print(line, flush=True)
                 a8_smoke_lines.extend(v_lines)
                 a8_smoke_lines.extend(b_lines)
+            torch.cuda.empty_cache()
+            torch.cuda.reset_peak_memory_stats(device)
+            if world > 1:
+                dist.barrier()
+
+        # Pre-clock 200-step `seed=0` stock `torch.compile` reference trace for Rule-12 Gate (b) & (c)
+        ref_losses_200: list[float] = []
+        ref_step_ms_200: list[float] = []
+        ref_opt_ms_200: list[float] = []
+        if a8_eval_mode:
+            if init_sd is None:
+                init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+                init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
+            model.train()
+            sr52_muon_ns.set_sr52_enabled(OZ, False)
+            torch.manual_seed(133700 + args.seed * 100 + rank)
+            np.random.seed(133700 + args.seed * 100 + rank)
+            torch.cuda.manual_seed(133700 + args.seed * 100 + rank)
+            ref_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
+            t_ref0 = time.perf_counter()
+            n_ref_steps = min(200, total_steps)
+            for ref_s in range(1, n_ref_steps + 1):
+                r_ids, r_cats = ref_loader.next(device)
+                measure_ref = (ref_s > 20)
+                if measure_ref:
+                    if world > 1:
+                        dist.barrier()
+                    torch.cuda.synchronize(device)
+                    t_rs0 = time.perf_counter()
+                r_loss, _, _, _ = run_step(r_ids, r_cats, step_1idx=ref_s, zero_lr=False, time_opt=measure_ref)
+                if measure_ref:
+                    torch.cuda.synchronize(device)
+                    dt_rs = (time.perf_counter() - t_rs0) * 1000.0
+                    dt_ro = float(ev_opt0.elapsed_time(ev_opt1))
+                    r_pair = torch.tensor([dt_rs, dt_ro], dtype=torch.float64, device=device)
+                    if world > 1:
+                        dist.all_reduce(r_pair, op=dist.ReduceOp.MAX)
+                    ref_step_ms_200.append(float(r_pair[0].item()))
+                    ref_opt_ms_200.append(float(r_pair[1].item()))
+                ref_losses_200.append(float(r_loss.item()))
+                if rank == 0 and (ref_s in (1, 2, 3, 50, 100, 150, 200)):
+                    print(
+                        f"[sr52_muon_ns ref200] step={ref_s}/{n_ref_steps} loss={ref_losses_200[-1]:.6f} "
+                        f"elapsed={time.perf_counter() - t_ref0:.1f}s",
+                        flush=True,
+                    )
+            ref_loader.stop()
+            del ref_loader
+            model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
+            mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
+            del init_sd, init_mtp_sd
+            init_sd = None
+            init_mtp_sd = None
+            mtp_opt = _make_mtp_opt()
+            mtp_flat_buf.zero_()
+            opt.reset_from_model()
+            opt.zero_grads()
+            sr52_muon_ns.set_sr52_enabled(OZ, True)
+            gc.collect()
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats(device)
             if world > 1:
@@ -820,17 +913,96 @@ def main():
         losses = []
         t_log = time.perf_counter()
         n_log = 0
+        max_train_steps = min(total_steps, 360) if a8_eval_mode else total_steps
+        on_losses_200: list[float] = []
+        on_step_ms_200: list[float] = []
+        on_opt_ms_200: list[float] = []
+        abba130_step_off: list[float] = []
+        abba130_step_on: list[float] = []
+        abba130_opt_off: list[float] = []
+        abba130_opt_on: list[float] = []
 
-        while step < total_steps:
+        while step < max_train_steps:
+            next_step = step + 1
+            if a8_eval_mode:
+                if next_step <= 200:
+                    cur_mode_on = True
+                elif next_step <= 240:
+                    cur_mode_on = True
+                elif next_step <= 320:
+                    cur_mode_on = False
+                else:
+                    cur_mode_on = True
+                sr52_muon_ns.set_sr52_enabled(OZ, cur_mode_on)
+            else:
+                cur_mode_on = True
+
             ids_bl, cats_bl = loader.next(device)
+            measure_eval = a8_eval_mode and (next_step > 20)
+            if measure_eval:
+                if world > 1:
+                    dist.barrier()
+                torch.cuda.synchronize(device)
             clock.start()
-            loss, args_nll, lr_fac, st = run_step(ids_bl, cats_bl, step_1idx=step + 1, zero_lr=False)
+            t_ev0 = time.perf_counter() if measure_eval else 0.0
+            loss, args_nll, lr_fac, st = run_step(
+                ids_bl, cats_bl, step_1idx=next_step, zero_lr=False, time_opt=measure_eval
+            )
+            if measure_eval:
+                torch.cuda.synchronize(device)
+                dt_ev_step = (time.perf_counter() - t_ev0) * 1000.0
+                dt_ev_opt = float(ev_opt0.elapsed_time(ev_opt1))
             go = clock.stop()
             step += 1
             losses.append(loss)
             n_log += 1
 
-            if step % args.log_every == 0 or step <= 3 or step == total_steps or not go:
+            if a8_eval_mode:
+                if step <= 200:
+                    on_losses_200.append(float(loss.item()))
+                if measure_eval:
+                    ev_pair = torch.tensor([dt_ev_step, dt_ev_opt], dtype=torch.float64, device=device)
+                    if world > 1:
+                        dist.all_reduce(ev_pair, op=dist.ReduceOp.MAX)
+                    s_ms, o_ms = float(ev_pair[0].item()), float(ev_pair[1].item())
+                    if step <= 200:
+                        on_step_ms_200.append(s_ms)
+                        on_opt_ms_200.append(o_ms)
+                    else:
+                        slot_pos = (step - 201) % 40
+                        if slot_pos >= 1:
+                            if cur_mode_on:
+                                abba130_step_on.append(s_ms)
+                                abba130_opt_on.append(o_ms)
+                            else:
+                                abba130_step_off.append(s_ms)
+                                abba130_opt_off.append(o_ms)
+
+                if step == 200 and len(ref_losses_200) == 200:
+                    diffs_200 = [abs(a - b) for a, b in zip(on_losses_200, ref_losses_200)]
+                    d1 = diffs_200[0]
+                    d2 = diffs_200[1]
+                    d3 = diffs_200[2]
+                    d_max = max(diffs_200)
+                    d_fin = diffs_200[-1]
+                    med_r200 = statistics.median(ref_step_ms_200)
+                    med_o200 = statistics.median(on_step_ms_200)
+                    med_ropt = statistics.median(ref_opt_ms_200)
+                    med_oopt = statistics.median(on_opt_ms_200)
+                    gate_b_ok = (d1 <= 1e-4) and (d_max <= 0.14) and (d_fin <= 0.01)
+                    p200_line = (
+                        f"[sr52_muon_ns gate-b 130M 200step] {'PASS' if gate_b_ok else 'FAIL'}: "
+                        f"|dL1|={d1:.3e} (<=1e-4) |dL2|={d2:.3e} |dL3|={d3:.3e} "
+                        f"max|dL|={d_max:.3e} (<=0.14) final|dL|={d_fin:.3e} (<=0.01) | "
+                        f"traj21_200 step_ms: {med_r200:.2f} -> {med_o200:.2f}ms ({med_r200 / max(1e-6, med_o200):.4f}x) "
+                        f"in_step_opt_ms: {med_ropt:.2f} -> {med_oopt:.2f}ms"
+                    )
+                    if rank == 0:
+                        print(p200_line, flush=True)
+                    a8_smoke_lines.append(p200_line)
+                    assert gate_b_ok, p200_line
+
+            if step % args.log_every == 0 or step <= 3 or step == max_train_steps or not go:
                 ls = torch.stack(losses).float().mean().item()
                 dt = (time.perf_counter() - t_log) / max(1, n_log)
                 if rank == 0:
@@ -859,8 +1031,8 @@ def main():
             if not go:
                 stop_reason = "clock_budget"
                 break
-            if step >= total_steps:
-                stop_reason = "completed_frac"
+            if step >= max_train_steps:
+                stop_reason = "a8_eval_done" if a8_eval_mode else "completed_frac"
                 break
             if step % 10 == 0:
                 w_flag = torch.tensor(
@@ -876,6 +1048,32 @@ def main():
 
         loader.stop()
         loader = None
+        sr52_muon_ns.set_sr52_enabled(OZ, True)
+
+        if a8_eval_mode:
+            gate_e_line = a8_ladder_bench.verify_checkpoint_resume_gpu(model, opt, mcfg, rank, world, device)
+            if rank == 0:
+                print(gate_e_line, flush=True)
+            a8_smoke_lines.append(gate_e_line)
+
+            iso130_off, iso130_on = a8_ladder_bench.bench_opt_step_abba_8gpu(
+                opt, world, device, lr_val=peak_lr * 0.5, adam_lr_val=peak_adam_lr * 0.5, batch_mult=batch_mult, slots=12
+            )
+            if abba130_step_off and abba130_step_on:
+                m130_s_off = statistics.median(abba130_step_off)
+                m130_s_on = statistics.median(abba130_step_on)
+                m130_o_off = statistics.median(abba130_opt_off)
+                m130_o_on = statistics.median(abba130_opt_on)
+                l130 = (
+                    f"[sr52_muon_ns ladder 130M] step_ms: {m130_s_off:.2f} -> {m130_s_on:.2f}ms "
+                    f"({m130_s_off / max(1e-6, m130_s_on):.4f}x, {m130_s_on - m130_s_off:+.2f}ms) | "
+                    f"in_step_opt_ms: {m130_o_off:.2f} -> {m130_o_on:.2f}ms ({m130_o_on - m130_o_off:+.2f}ms) | "
+                    f"iso_opt_ms: {iso130_off:.2f} -> {iso130_on:.2f}ms ({iso130_off / max(1e-6, iso130_on):.2f}x, {iso130_on - iso130_off:+.2f}ms) | "
+                    f"mem={torch.cuda.max_memory_allocated(device) / (2 ** 30):.2f}GB"
+                )
+                if rank == 0:
+                    print(l130, flush=True)
+                a8_smoke_lines.append(l130)
 
         meta_end = {
             "variant": "v1_130m",
@@ -893,6 +1091,31 @@ def main():
             "ctok_path": os.path.basename(ctok_path),
         }
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
+
+        if a8_eval_mode:
+            del model, opt, mtp_mod, mtp_opt, mtp_ws, ce_ws, gW_acc, head_works, mtp_flat_buf, mtp_flat_views, mtp_params
+            gc.collect()
+            torch.cuda.empty_cache()
+            ladder_lines = a8_ladder_bench.run_ladder_benchmarks_8gpu(
+                base_args=args,
+                ctok=ctok,
+                canon_lut=canon_lut,
+                phi_arr=phi_arr,
+                stream=stream,
+                InklingLoaderCls=InklingLoader,
+                ToolCallMTPAdapterCls=ToolCallMTPAdapter,
+                build_model_config_fn=build_model_config,
+                step_wsd_schedule_fn=step_wsd_schedule,
+                compute_aux_schedules_fn=compute_aux_schedules,
+                rank=rank,
+                world=world,
+                device=device,
+                t_proc0=t_proc0,
+                wall_stop_s=wall_stop_s,
+            )
+            a8_smoke_lines.extend(ladder_lines)
+            meta_end["wall_seconds"] = round(time.perf_counter() - t_proc0, 3)
+
         if rank == 0:
             for line in a8_smoke_lines:
                 print(line, flush=True)

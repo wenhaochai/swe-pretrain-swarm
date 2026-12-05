@@ -190,19 +190,26 @@ _muon_shard_c_row_wd = _muon_shard_step_row_wd
 _muon_shard_c_col_wd = _muon_shard_step_col_wd
 
 
+_sr52_stock_compiled = None
+
+
 def compile_optim_helpers(**kw):
-    global _muon_shard_c_row, _muon_shard_c_col, _muon_shard_c_row_wd, _muon_shard_c_col_wd
+    global _sr52_stock_compiled, _muon_shard_c_row, _muon_shard_c_col, _muon_shard_c_row_wd, _muon_shard_c_col_wd
     global _adamh_sh1_c, _adamh_sh2_c, _adamh_sh2_wd_c
+    if _sr52_stock_compiled is None:
+        _sr52_stock_compiled = (
+            torch.compile(_SR52_MUON_NS.ref_muon_shard_step_row, **kw),
+            torch.compile(_SR52_MUON_NS.ref_muon_shard_step_col, **kw),
+            torch.compile(_SR52_MUON_NS.ref_muon_shard_step_row_wd, **kw),
+            torch.compile(_SR52_MUON_NS.ref_muon_shard_step_col_wd, **kw),
+        )
     if _SR52_MUON_NS.ENABLED:
         _muon_shard_c_row = _SR52_MUON_NS.muon_shard_step_row
         _muon_shard_c_col = _SR52_MUON_NS.muon_shard_step_col
         _muon_shard_c_row_wd = _SR52_MUON_NS.muon_shard_step_row_wd
         _muon_shard_c_col_wd = _SR52_MUON_NS.muon_shard_step_col_wd
     else:
-        _muon_shard_c_row = torch.compile(_muon_shard_step_row, **kw)
-        _muon_shard_c_col = torch.compile(_muon_shard_step_col, **kw)
-        _muon_shard_c_row_wd = torch.compile(_muon_shard_step_row_wd, **kw)
-        _muon_shard_c_col_wd = torch.compile(_muon_shard_step_col_wd, **kw)
+        _muon_shard_c_row, _muon_shard_c_col, _muon_shard_c_row_wd, _muon_shard_c_col_wd = _sr52_stock_compiled
     if not getattr(_adamh_sharded_part1, "_sr26_triton", False):
         _adamh_sh1_c = torch.compile(_adamh_sharded_part1, **kw)
     if not getattr(_adamh_sharded_part2, "_sr26_triton", False):

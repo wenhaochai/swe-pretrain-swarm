@@ -868,26 +868,44 @@ if _HAS_TRITON:
 # Host Dispatchers & Pre-Clock Auto-Selector
 # -----------------------------------------------------------------------------
 
-def _syrk_tile_cfg(M: int, allow_tf32: bool) -> tuple[int, int, int, int]:
-    """Returns `(BM, BK, num_warps, num_stages)` with 0 B register spills on SM90."""
-    if not allow_tf32:
-        return 32, 32, 4, 2
-    if M >= 1024 and (M % 128 == 0):
-        return 128, 32, 8, 3
-    return 64, 32, 4, 3
-
-
-def _run_pe_5steps_triton_syrk(
-    X0: torch.Tensor, X1: torch.Tensor, S_buf: torch.Tensor, Q_buf: torch.Tensor, allow_tf32: bool
+def _run_pe_5steps_syrk_cfg(
+    X0: torch.Tensor,
+    X1: torch.Tensor,
+    S_buf: torch.Tensor,
+    Q_buf: torch.Tensor,
+    allow_tf32: bool,
+    BM: int,
+    BK: int,
+    nw: int,
+    ns: int,
 ) -> torch.Tensor:
     B, M, N = X0.shape
-    BM, BK, nw, ns = _syrk_tile_cfg(M, allow_tf32)
     n_tiles = (M + BM - 1) // BM
     num_tri = n_tiles * (n_tiles + 1) // 2
     grid = (num_tri, B)
     cur, nxt = X0, X1
     for a, b_c, c_c in PE_COEFFS:
         _syrk_xxt_kernel[grid](cur, S_buf, M, N, ALLOW_TF32=allow_tf32, BM=BM, BK=BK, num_warps=nw, num_stages=ns)
+        _syrk_q_ss_kernel[grid](
+            S_buf, Q_buf, M, b_c, c_c, ALLOW_TF32=allow_tf32, BM=BM, BK=BK, num_warps=nw, num_stages=ns
+        )
+        torch.baddbmm(cur, Q_buf, cur, beta=a, alpha=1.0, out=nxt)
+        cur, nxt = nxt, cur
+    return cur
+
+
+def _run_pe_5steps_hybrid_q64(
+    X0: torch.Tensor, X1: torch.Tensor, S_buf: torch.Tensor, Q_buf: torch.Tensor, allow_tf32: bool
+) -> torch.Tensor:
+    """cuBLAS `bmm` for skinny `M << N` `X @ X.mT` + upper-triangular Triton SYRK for square `Q = b*S + c*(S@S)`."""
+    B, M, _ = X0.shape
+    BM, BK, nw, ns = (64, 32, 4, 2) if allow_tf32 else (32, 32, 4, 2)
+    n_tiles = (M + BM - 1) // BM
+    num_tri = n_tiles * (n_tiles + 1) // 2
+    grid = (num_tri, B)
+    cur, nxt = X0, X1
+    for a, b_c, c_c in PE_COEFFS:
+        torch.bmm(cur, cur.mT, out=S_buf)
         _syrk_q_ss_kernel[grid](
             S_buf, Q_buf, M, b_c, c_c, ALLOW_TF32=allow_tf32, BM=BM, BK=BK, num_warps=nw, num_stages=ns
         )
@@ -908,12 +926,32 @@ def _run_pe_5steps_cublas_pp(
     return cur
 
 
+def _run_pe_5steps_dispatch(
+    impl: str, X0: torch.Tensor, X1: torch.Tensor, S_buf: torch.Tensor, Q_buf: torch.Tensor, allow_tf32: bool
+) -> torch.Tensor:
+    if not allow_tf32:
+        return _run_pe_5steps_syrk_cfg(X0, X1, S_buf, Q_buf, False, BM=32, BK=32, nw=4, ns=2)
+    if impl == "cublas_pp":
+        return _run_pe_5steps_cublas_pp(X0, X1, S_buf, Q_buf)
+    if impl == "hybrid_q64":
+        return _run_pe_5steps_hybrid_q64(X0, X1, S_buf, Q_buf, allow_tf32)
+    if impl == "syrk_128_s3":
+        return _run_pe_5steps_syrk_cfg(X0, X1, S_buf, Q_buf, allow_tf32, BM=128, BK=32, nw=8, ns=3)
+    if impl == "syrk_64_s3":
+        return _run_pe_5steps_syrk_cfg(X0, X1, S_buf, Q_buf, allow_tf32, BM=64, BK=32, nw=4, ns=3)
+    return _run_pe_5steps_syrk_cfg(X0, X1, S_buf, Q_buf, allow_tf32, BM=64, BK=32, nw=4, ns=2)
+
+
 def _pick_ns_impl(B: int, M: int, N: int, allow_tf32: bool) -> str:
     key = (B, M, N, allow_tf32)
     choice = NS_IMPL.get(key)
     if choice is not None:
         return choice
-    return "triton_syrk"
+    if not allow_tf32:
+        return "syrk_ieee32"
+    if M >= 1024 and (M % 128 == 0):
+        return "syrk_128_s3"
+    return "syrk_64_s2"
 
 
 @torch.no_grad()
@@ -922,7 +960,7 @@ def select_ns_impl(
     shapes: list[tuple[int, int, int]],
     iters: int = 20,
 ) -> tuple[dict[tuple[int, int, int, bool], str], list[str]]:
-    """Pre-clock rank-0 microbenchmark selecting the faster exact 5-step NS backend per `(per, M, N)`."""
+    """Pre-clock rank-0 microbenchmark selecting the fastest exact 5-step NS backend per `(per, M, N)`."""
     choices: dict[tuple[int, int, int, bool], str] = {}
     lines: list[str] = []
     if device.type != "cuda" or not _HAS_TRITON:
@@ -940,35 +978,31 @@ def select_ns_impl(
         X_init = torch.randn((B, M, N), dtype=torch.float32, device=device)
         X_init.div_(torch.linalg.matrix_norm(X_init, keepdim=True) * 1.02 + 1e-6)
 
-        for _ in range(4):
-            X0.copy_(X_init)
-            _run_pe_5steps_triton_syrk(X0, X1, S_buf, Q_buf, allow_tf32)
-            X0.copy_(X_init)
-            _run_pe_5steps_cublas_pp(X0, X1, S_buf, Q_buf)
+        cands = ["syrk_64_s2", "syrk_64_s3", "hybrid_q64", "cublas_pp"]
+        if M >= 512 and (M % 128 == 0):
+            cands.insert(2, "syrk_128_s3")
+
+        for cname in cands:
+            for _ in range(3):
+                X0.copy_(X_init)
+                _run_pe_5steps_dispatch(cname, X0, X1, S_buf, Q_buf, allow_tf32)
         torch.cuda.synchronize(device)
 
         ev0 = torch.cuda.Event(enable_timing=True)
         ev1 = torch.cuda.Event(enable_timing=True)
-        ev0.record()
-        for _ in range(iters):
-            _run_pe_5steps_triton_syrk(X0, X1, S_buf, Q_buf, allow_tf32)
-        ev1.record()
-        torch.cuda.synchronize(device)
-        t_syrk = ev0.elapsed_time(ev1) / float(iters)
+        timings: dict[str, float] = {}
+        for cname in cands:
+            ev0.record()
+            for _ in range(iters):
+                _run_pe_5steps_dispatch(cname, X0, X1, S_buf, Q_buf, allow_tf32)
+            ev1.record()
+            torch.cuda.synchronize(device)
+            timings[cname] = ev0.elapsed_time(ev1) / float(iters)
 
-        ev0.record()
-        for _ in range(iters):
-            _run_pe_5steps_cublas_pp(X0, X1, S_buf, Q_buf)
-        ev1.record()
-        torch.cuda.synchronize(device)
-        t_cublas = ev0.elapsed_time(ev1) / float(iters)
-
-        winner = "triton_syrk" if t_syrk <= t_cublas else "cublas_pp"
+        winner = min(timings, key=timings.get)
         choices[(B, M, N, allow_tf32)] = winner
-        lines.append(
-            f"[sr52_muon_ns] ({B}, {M}, {N}) tf32={int(allow_tf32)}: "
-            f"triton_syrk={t_syrk:.3f}ms cublas_pp={t_cublas:.3f}ms -> {winner}"
-        )
+        t_str = " ".join(f"{k}={v:.3f}ms" for k, v in timings.items())
+        lines.append(f"[sr52_muon_ns] ({B}, {M}, {N}) tf32={int(allow_tf32)}: {t_str} -> {winner}")
     return choices, lines
 
 
@@ -1016,10 +1050,7 @@ def polar_express_fp32(G: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
         MN = M * N
         _muon_pre_ns_scale_kernel[(B, (MN + 1023) // 1024)](X0, u_sq, MN, float(eps), BLOCK=1024, num_warps=4)
         impl = _pick_ns_impl(B, M, N, allow_tf32)
-        if impl == "cublas_pp":
-            out = _run_pe_5steps_cublas_pp(X0, X1, S_buf, Q_buf)
-        else:
-            out = _run_pe_5steps_triton_syrk(X0, X1, S_buf, Q_buf, allow_tf32)
+        out = _run_pe_5steps_dispatch(impl, X0, X1, S_buf, Q_buf, allow_tf32)
 
     res_out = out.mT if tr else out
     return res_out.reshape(orig_shape)
@@ -1171,10 +1202,7 @@ def _muon_shard_step_impl(
 
     # 2. 5-step PolarExpress (`O` has shape `[B, M, N]` since `M <= N`)
     impl = _pick_ns_impl(B, M, N, allow_tf32)
-    if impl == "cublas_pp":
-        O = _run_pe_5steps_cublas_pp(X0, X1, S_buf, Q_buf)
-    else:
-        O = _run_pe_5steps_triton_syrk(X0, X1, S_buf, Q_buf, allow_tf32)
+    O = _run_pe_5steps_dispatch(impl, X0, X1, S_buf, Q_buf, allow_tf32)
 
     # 3. Post-NS Pass 1 + Pass 2
     sc_post = torch.zeros((B * 3,), dtype=torch.float64, device=P_sh.device)
@@ -1254,41 +1282,49 @@ _muon_shard_step_row_wd = muon_shard_step_row_wd
 _muon_shard_step_col_wd = muon_shard_step_col_wd
 
 
-def install_into_optim_zero1(oz_module, enabled: bool = True) -> None:
-    """Wires `sr52_muon_ns` into `optim_zero1` cleanly without altering checkpoint keys or AdamH helpers."""
+def set_sr52_enabled(oz_module, enabled: bool) -> None:
+    """Zero-overhead runtime switch between `sr52_muon_ns` and pre-compiled stock `torch.compile` Muon helpers."""
     global ENABLED
     ENABLED = bool(enabled)
-    if not enabled:
+    if enabled:
+        oz_module.polar_express_fp32 = polar_express_fp32
+        oz_module.norm_preserving = norm_preserving
+        oz_module._muon_shard_step_row = muon_shard_step_row
+        oz_module._muon_shard_step_col = muon_shard_step_col
+        oz_module._muon_shard_step_row_wd = muon_shard_step_row_wd
+        oz_module._muon_shard_step_col_wd = muon_shard_step_col_wd
+        oz_module._muon_shard_c_row = muon_shard_step_row
+        oz_module._muon_shard_c_col = muon_shard_step_col
+        oz_module._muon_shard_c_row_wd = muon_shard_step_row_wd
+        oz_module._muon_shard_c_col_wd = muon_shard_step_col_wd
+    else:
         oz_module.polar_express_fp32 = ref_polar_express_fp32
         oz_module.norm_preserving = ref_norm_preserving
         oz_module._muon_shard_step_row = ref_muon_shard_step_row
         oz_module._muon_shard_step_col = ref_muon_shard_step_col
         oz_module._muon_shard_step_row_wd = ref_muon_shard_step_row_wd
         oz_module._muon_shard_step_col_wd = ref_muon_shard_step_col_wd
-        oz_module._muon_shard_c_row = ref_muon_shard_step_row
-        oz_module._muon_shard_c_col = ref_muon_shard_step_col
-        oz_module._muon_shard_c_row_wd = ref_muon_shard_step_row_wd
-        oz_module._muon_shard_c_col_wd = ref_muon_shard_step_col_wd
-        return
+        stock_c = getattr(oz_module, "_sr52_stock_compiled", None)
+        if stock_c is not None:
+            oz_module._muon_shard_c_row, oz_module._muon_shard_c_col, oz_module._muon_shard_c_row_wd, oz_module._muon_shard_c_col_wd = stock_c
+        else:
+            oz_module._muon_shard_c_row = ref_muon_shard_step_row
+            oz_module._muon_shard_c_col = ref_muon_shard_step_col
+            oz_module._muon_shard_c_row_wd = ref_muon_shard_step_row_wd
+            oz_module._muon_shard_c_col_wd = ref_muon_shard_step_col_wd
 
-    oz_module.polar_express_fp32 = polar_express_fp32
-    oz_module.norm_preserving = norm_preserving
-    oz_module._muon_shard_step_row = muon_shard_step_row
-    oz_module._muon_shard_step_col = muon_shard_step_col
-    oz_module._muon_shard_step_row_wd = muon_shard_step_row_wd
-    oz_module._muon_shard_step_col_wd = muon_shard_step_col_wd
-    oz_module._muon_shard_c_row = muon_shard_step_row
-    oz_module._muon_shard_c_col = muon_shard_step_col
-    oz_module._muon_shard_c_row_wd = muon_shard_step_row_wd
-    oz_module._muon_shard_c_col_wd = muon_shard_step_col_wd
 
+def install_into_optim_zero1(oz_module, enabled: bool = True) -> None:
+    """Wires `sr52_muon_ns` into `optim_zero1` cleanly without altering checkpoint keys or AdamH helpers."""
     def _compile_optim_helpers_sr52(**kw):
-        # Keep `sr52_muon_ns` Triton/cuBLAS functions un-wrapped (zero Inductor overhead/graph breaks);
-        # still compile AdamH helpers unless Part C (`sr26_optim_elem`) already replaced them.
-        oz_module._muon_shard_c_row = muon_shard_step_row
-        oz_module._muon_shard_c_col = muon_shard_step_col
-        oz_module._muon_shard_c_row_wd = muon_shard_step_row_wd
-        oz_module._muon_shard_c_col_wd = muon_shard_step_col_wd
+        # Compile stock `ref_muon_shard_step_*` once so `set_sr52_enabled(oz, False)` runs genuine stock `torch.compile`.
+        oz_module._sr52_stock_compiled = (
+            torch.compile(ref_muon_shard_step_row, **kw),
+            torch.compile(ref_muon_shard_step_col, **kw),
+            torch.compile(ref_muon_shard_step_row_wd, **kw),
+            torch.compile(ref_muon_shard_step_col_wd, **kw),
+        )
+        set_sr52_enabled(oz_module, ENABLED)
         if not getattr(oz_module._adamh_sharded_part1, "_sr26_triton", False):
             oz_module._adamh_sh1_c = torch.compile(oz_module._adamh_sharded_part1, **kw)
         if not getattr(oz_module._adamh_sharded_part2, "_sr26_triton", False):
@@ -1298,6 +1334,19 @@ def install_into_optim_zero1(oz_module, enabled: bool = True) -> None:
 
     oz_module.compile_optim_helpers = _compile_optim_helpers_sr52
     oz_module.enable_compiled_helpers = _compile_optim_helpers_sr52
+    set_sr52_enabled(oz_module, enabled)
+
+
+@torch.no_grad()
+def warmup_both_muon_modes(opt, oz_module) -> None:
+    """Warms up both stock `torch.compile` Muon helpers (`enabled=False`) and `sr52_muon_ns` (`enabled=True`)."""
+    prev = ENABLED
+    if getattr(oz_module, "_sr52_stock_compiled", None) is not None:
+        set_sr52_enabled(oz_module, False)
+        opt.warmup_compiled_helpers()
+    set_sr52_enabled(oz_module, True)
+    opt.warmup_compiled_helpers()
+    set_sr52_enabled(oz_module, prev)
 
 
 # 4-Ladder-Shape Canonical `(per, d_out, d_in)` Bucket Table (`world = 8`)
