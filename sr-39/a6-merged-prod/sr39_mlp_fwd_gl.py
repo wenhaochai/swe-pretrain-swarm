@@ -47,6 +47,7 @@ FORCE_BACKEND: str = ""  # optional override for unit testing ("", "cublas_act",
 
 _FWD_STATE: dict[tuple, tuple[str, object]] = {}
 _FWD_REPORT: list[str] = []
+FWD_IMPL: dict[tuple[int, int, int, bool, bool], str] = {}
 
 # All 5 SM90 TMA + wgmma candidates verified offline with `ptxas --gpu-name sm_90a -v`:
 # 0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads, 0 serialization warnings.
@@ -388,6 +389,99 @@ def _bench_fn(fn, reps: int) -> float:
     return best_ms
 
 
+def _make_cand_fn(cname: str):
+    if cname in ("cublas_packed_act", "cublas_act"):
+        return lambda hh, wgg, wuu, gc, uc, sgu, wgu: _run_cublas_act(hh, wgg, wuu, gc, uc, sgu, wgu)
+    for cfg in _TMA_CANDIDATES:
+        if cfg[0] == cname:
+            return lambda hh, wgg, wuu, gc, uc, sgu, wgu, _c=cfg: _run_tma_candidate(_c, hh, wgg, wuu, gc, uc, sgu)
+    return None
+
+
+def select_fwd_impl(
+    device: torch.device,
+    shapes: list[tuple[int, int, int]],
+    save_gu_modes: tuple[bool, ...] = (True, False),
+    has_packed_modes: tuple[bool, ...] = (True,),
+    reps: int | None = None,
+) -> tuple[dict[tuple[int, int, int, bool, bool], str], list[str]]:
+    """Rank-0 startup selector for SM90 TMA + wgmma dual-projection forward vs cuBLAS+Triton.
+
+    Caller broadcasts the returned dict to all DDP ranks and populates `FWD_IMPL`, ensuring
+    identical kernel selection across ranks without 8-GPU concurrent benchmark contention.
+    """
+    chosen: dict[tuple[int, int, int, bool, bool], str] = {}
+    lines: list[str] = []
+    if device.type != "cuda" or not _HAS_TRITON or not _HAS_TMA_DESC:
+        return chosen, lines
+    cap = torch.cuda.get_device_capability(device)
+    if cap[0] < 9:
+        return chosen, lines
+
+    bench_reps = PICK_REPS if reps is None else int(reps)
+    with torch.cuda.device(device), torch.no_grad():
+        for N, D, I in shapes:
+            if N < 512 or D < 64 or I < 64 or (D % 64) != 0 or (I % 64) != 0:
+                continue
+            h_b = torch.randn((N, D), device=device, dtype=torch.bfloat16)
+            wgu_full = (torch.randn((2 * I, D), device=device, dtype=torch.bfloat16) * (D ** -0.5)).contiguous()
+            wg_b = wgu_full[:I]
+            wu_b = wgu_full[I:]
+            for has_packed in has_packed_modes:
+                wgu_b = wgu_full if has_packed else None
+                for save_gu in save_gu_modes:
+                    ref_act, ref_gu = _run_cublas_act(h_b, wg_b, wu_b, 4.0, 25.0, bool(save_gu), wgu_b)
+                    cands: list[tuple[str, object]] = [
+                        (
+                            "cublas_packed_act" if has_packed else "cublas_act",
+                            _make_cand_fn("cublas_packed_act" if has_packed else "cublas_act"),
+                        )
+                    ]
+                    for cfg in _TMA_CANDIDATES:
+                        cname, bm, _bn, bk, _, _, _ = cfg
+                        if D % bk != 0:
+                            continue
+                        if N < bm and cname != "tma_64x64x64_w4_s4":
+                            continue
+                        cands.append((cname, _make_cand_fn(cname)))
+                    timings: list[str] = []
+                    best_name = cands[0][0]
+                    best_ms = 1e9
+                    for cname, cfn in cands:
+                        assert cfn is not None
+                        try:
+                            out_act, out_gu = cfn(h_b, wg_b, wu_b, 4.0, 25.0, bool(save_gu), wgu_b)
+                            rms_a, mx_a = _rel_rms_and_max(out_act, ref_act)
+                            ok = (rms_a < 1e-2) and (mx_a < 1e-1)
+                            if save_gu and out_gu is not None and ref_gu is not None:
+                                rms_g, mx_g = _rel_rms_and_max(out_gu, ref_gu)
+                                ok = ok and (rms_g < 1e-2) and (mx_g < 1e-1)
+                            if not ok:
+                                timings.append(f"{cname}=MISMATCH(rms={rms_a:.2e},mx={mx_a:.2e})")
+                                continue
+                            ms = _bench_fn(
+                                lambda _cfn=cfn: _cfn(h_b, wg_b, wu_b, 4.0, 25.0, bool(save_gu), wgu_b),
+                                bench_reps,
+                            )
+                            timings.append(f"{cname}={ms:.3f}ms(rms={rms_a:.1e})")
+                            if ms < best_ms:
+                                best_ms = ms
+                                best_name = cname
+                        except Exception as exc:
+                            timings.append(f"{cname}=ERR({type(exc).__name__}:{str(exc)[:48]})")
+                    skey = (int(N), int(D), int(I), bool(save_gu), bool(has_packed))
+                    chosen[skey] = best_name
+                    msg = (
+                        f"[sr39_mlp_fwd] (N={N},D={D},I={I},save_gu={int(save_gu)},packed={int(has_packed)}) "
+                        + " | ".join(timings)
+                        + f" -> {best_name}"
+                    )
+                    lines.append(msg)
+                    del ref_act, ref_gu
+            del h_b, wgu_full, wg_b, wu_b
+    return chosen, lines
+
+
 def _pick_fwd(
     h: torch.Tensor,
     wg: torch.Tensor,
@@ -411,6 +505,14 @@ def _pick_fwd(
         if N >= 512:
             _FWD_STATE[key] = ("cublas_act", fn)
         return ("cublas_act", fn)
+
+    if not FORCE_BACKEND:
+        pre_name = FWD_IMPL.get((int(N), int(D), int(I), bool(save_gu), bool(has_packed)))
+        if pre_name is not None:
+            pre_fn = _make_cand_fn(pre_name)
+            if pre_fn is not None:
+                _FWD_STATE[key] = (pre_name, pre_fn)
+                return (pre_name, pre_fn)
 
     with torch.no_grad():
         # Fresh non-inference clones for safe warmup/timing even if first call happens in inference_mode

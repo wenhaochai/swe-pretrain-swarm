@@ -516,6 +516,34 @@ def main():
                 if rank == 0:
                     for line in sconv_bwd_lines:
                         print(line, flush=True)
+                if getattr(M, "sr39_mlp_fwd_gl", None) is not None and hasattr(M.sr39_mlp_fwd_gl, "select_fwd_impl"):
+                    fwd39_obj = [{}, [], None]
+                    save_modes = (True, False) if bool(args.act_ckpt) else (True,)
+                    if rank == 0:
+                        try:
+                            ch39, ln39 = M.sr39_mlp_fwd_gl.select_fwd_impl(
+                                device,
+                                [(N_micro, int(args.hidden), int(args.inter))],
+                                save_gu_modes=save_modes,
+                                has_packed_modes=(True,),
+                                reps=16,
+                            )
+                            fwd39_obj = [ch39, ln39, None]
+                        except BaseException as exc:  # noqa: BLE001
+                            import traceback
+                            traceback.print_exc()
+                            sys.stdout.flush()
+                            sys.stderr.flush()
+                            fwd39_obj = [{}, [], f"sr39 select_fwd_impl failed: {type(exc).__name__}: {exc}"]
+                    if world > 1:
+                        dist.broadcast_object_list(fwd39_obj, src=0)
+                    if fwd39_obj[2] is not None:
+                        raise RuntimeError(fwd39_obj[2])
+                    M.sr39_mlp_fwd_gl.FWD_IMPL.clear()
+                    M.sr39_mlp_fwd_gl.FWD_IMPL.update(fwd39_obj[0])
+                    if rank == 0:
+                        for line in fwd39_obj[1]:
+                            print(line, flush=True)
                 if getattr(M, "sr40_mlp_bwd_gl", None) is not None:
                     bwd40_obj = [{}, [], None]
                     if rank == 0:
@@ -546,6 +574,8 @@ def main():
                 torch.cuda.reset_peak_memory_stats(device)
             else:
                 inkling_static_sconv.BWD_IMPL.clear()
+                if getattr(M, "sr39_mlp_fwd_gl", None) is not None and hasattr(M.sr39_mlp_fwd_gl, "FWD_IMPL"):
+                    M.sr39_mlp_fwd_gl.FWD_IMPL.clear()
                 if getattr(M, "sr40_mlp_bwd_gl", None) is not None:
                     M.sr40_mlp_bwd_gl.BWD_IMPL.clear()
         if os.environ.get("NANOTB_SMOKE") == "1" and device.type == "cuda":

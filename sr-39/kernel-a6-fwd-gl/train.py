@@ -124,6 +124,8 @@ def parse():
     ap.add_argument("--wall_reserve_s", type=float, default=90.0)
     ap.add_argument("--ladder_shape", default="auto", choices=["auto", "none", "130m", "300m", "520m", "1.2b", "1_2b"])
     ap.add_argument("--a6_bench", type=int, default=1)
+    ap.add_argument("--a6_preclock_shapes", default="130m,520m,1_2b")
+    ap.add_argument("--a6_force_cpu_suite", type=int, default=0)
     ap.add_argument("--a6_ladder_sweep", type=int, default=1)
     ap.add_argument("--a6_bench_steps", type=int, default=200)
     ap.add_argument("--a6_cand_mode", type=int, default=3)
@@ -477,7 +479,7 @@ def main():
             seed=args.seed,
             frac=float(args.frac),
             T=T,
-            B=B,
+            B=(max(B, 32) if str(args.a6_preclock_shapes).strip() else B),
             rank=rank,
             world=world,
             use_ddp=use_ddp,
@@ -485,12 +487,67 @@ def main():
         )
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
+        surf_specials = (
+            *ctok.special_tokens.values(),
+            *getattr(ctok, "system_bodies", {}).values(),
+            ctok.bos_id,
+            ctok.eos_id,
+        )
+        surf_rows_all = LEX.surface_rows(ctok.pb, canon_lut, specials=surf_specials).to(device=device, dtype=torch.long)
 
-        kernel_set = M.configure_kernel_set(args.kernel_set, size=size_tag)
-        OZ.ShardedInklingMuonH.TAIL_ONLY_ZERO = (kernel_set == "gd_joint_opt")
         inkling_sconv.patch(M)
         inkling_static_sconv.patch(M)
         inkling_ckpt.patch(M)
+
+        is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
+        a6_summary_lines: list[str] = []
+        preclock_ran = False
+        preclock_shapes = [
+            s.strip() for s in str(args.a6_preclock_shapes).split(",") if s.strip() and s.strip() != shape_key
+        ]
+        if (
+            preclock_shapes
+            and bool(args.a6_bench)
+            and (not is_smoke_lane)
+            and (device.type == "cuda" or bool(args.a6_force_cpu_suite))
+        ):
+            import a6_ddp_4shape_suite
+
+            pre_reserve_s = max(float(args.wall_reserve_s), 900.0) if device.type == "cuda" else float(args.wall_reserve_s)
+            preclock_wall_stop_s = max(
+                60.0, float(os.environ.get("NANOTB_BUDGET_SECONDS") or 9000.0) - pre_reserve_s
+            )
+            suite_lines = a6_ddp_4shape_suite.run_preclock_ddp_shapes(
+                shape_names=preclock_shapes,
+                presets=LADDER_PRESETS,
+                args=args,
+                ctok=ctok,
+                stream=stream,
+                eos_id=eos_id,
+                phi_arr=phi_arr,
+                surf_rows_all=surf_rows_all,
+                build_model_config=build_model_config,
+                InklingLoader=InklingLoader,
+                ToolCallMTPAdapter=ToolCallMTPAdapter,
+                step_wsd_schedule=step_wsd_schedule,
+                compute_aux_schedules=compute_aux_schedules,
+                free_cuda_tensors_fn=_free_cuda_tensors,
+                M=M,
+                LEX=LEX,
+                OZ=OZ,
+                CK=CK,
+                inkling_static_sconv=inkling_static_sconv,
+                device=device,
+                rank=rank,
+                world=world,
+                t_proc0=t_proc0,
+                wall_stop_s=preclock_wall_stop_s,
+            )
+            a6_summary_lines.extend(suite_lines)
+            preclock_ran = len(suite_lines) > 0
+
+        kernel_set = M.configure_kernel_set(args.kernel_set, size=size_tag)
+        OZ.ShardedInklingMuonH.TAIL_ONLY_ZERO = (kernel_set == "gd_joint_opt")
         sconv_bwd_choice = {}
         if device.type == "cuda":
             if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
@@ -516,6 +573,33 @@ def main():
                 if rank == 0:
                     for line in sconv_bwd_lines:
                         print(line, flush=True)
+                if getattr(M, "sr39_mlp_fwd_gl", None) is not None and hasattr(M.sr39_mlp_fwd_gl, "select_fwd_impl"):
+                    fwd39_obj = [{}, [], None]
+                    save_modes = (True, False) if bool(args.act_ckpt) else (True,)
+                    if rank == 0:
+                        try:
+                            ch39, ln39 = M.sr39_mlp_fwd_gl.select_fwd_impl(
+                                device,
+                                [(N_micro, int(args.hidden), int(args.inter))],
+                                save_gu_modes=save_modes,
+                                has_packed_modes=(True, False),
+                                reps=16,
+                            )
+                            fwd39_obj = [ch39, ln39, None]
+                        except BaseException as exc:  # noqa: BLE001
+                            import traceback
+                            traceback.print_exc()
+                            sys.stdout.flush()
+                            sys.stderr.flush()
+                            fwd39_obj = [{}, [], f"sr39 select_fwd_impl failed: {type(exc).__name__}: {exc}"]
+                    if world > 1:
+                        dist.broadcast_object_list(fwd39_obj, src=0)
+                    if fwd39_obj[2] is not None:
+                        raise RuntimeError(fwd39_obj[2])
+                    M.sr39_mlp_fwd_gl.FWD_IMPL.update(fwd39_obj[0])
+                    if rank == 0:
+                        for line in fwd39_obj[1]:
+                            print(line, flush=True)
                 if getattr(M, "sr40_mlp_bwd_gl", None) is not None:
                     bwd40_obj = [{}, [], None]
                     if rank == 0:
@@ -537,7 +621,6 @@ def main():
                         dist.broadcast_object_list(bwd40_obj, src=0)
                     if bwd40_obj[2] is not None:
                         raise RuntimeError(bwd40_obj[2])
-                    M.sr40_mlp_bwd_gl.BWD_IMPL.clear()
                     M.sr40_mlp_bwd_gl.BWD_IMPL.update(bwd40_obj[0])
                     if rank == 0:
                         for line in bwd40_obj[1]:
@@ -565,6 +648,14 @@ def main():
             if smoke_obj[0] is not None:
                 raise RuntimeError(smoke_obj[0])
         if args.compile and device.type == "cuda":
+            from torch import _dynamo as _torch_dynamo
+            if hasattr(_torch_dynamo.config, "cache_size_limit"):
+                _torch_dynamo.config.cache_size_limit = max(64, int(_torch_dynamo.config.cache_size_limit))
+            if hasattr(_torch_dynamo.config, "accumulated_cache_size_limit"):
+                _torch_dynamo.config.accumulated_cache_size_limit = max(
+                    256, int(_torch_dynamo.config.accumulated_cache_size_limit)
+                )
+            _torch_dynamo.reset()
             M.compile_blocks(all_a6_modes=bool(args.a6_bench))
             OZ.compile_optim_helpers()
 
@@ -573,13 +664,6 @@ def main():
         model = M.Inkling2Mini(mcfg).to(device)
         model.init_weights(args.seed)
 
-        surf_specials = (
-            *ctok.special_tokens.values(),
-            *getattr(ctok, "system_bodies", {}).values(),
-            ctok.bos_id,
-            ctok.eos_id,
-        )
-        surf_rows_all = LEX.surface_rows(ctok.pb, canon_lut, specials=surf_specials).to(device=device, dtype=torch.long)
         model.surface_rows = surf_rows_all
         LEX.zero_non_owner_(model.embed.weight.data, surf_rows_all)
         model.head_surface_rows = surf_rows_all
@@ -874,9 +958,9 @@ def main():
         is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
         run_a6_bench = bool(args.a6_bench) and (device.type == "cuda") and (not is_smoke_lane)
         cand_mode = int(args.a6_cand_mode)
-        a6_summary_lines: list[str] = []
         ref_losses: list[float] = []
         ref_max_ms: list[float] = []
+        ref_folded_keys: list[tuple[str, tuple[int, ...], str]] | None = None
         cand_losses: list[float] = []
         cand_max_ms: list[float] = []
         bench_ids_cpu = None
@@ -972,7 +1056,7 @@ def main():
                             print(json.dumps({"phase": "stock_ref", "step": s_ref, "loss": round(g_ls_r, 6), "max_rank_ms": round(g_ms_r, 2)}), flush=True)
                         if s_ref % 10 == 0:
                             wf_r = torch.tensor(
-                                [1 if (rank == 0 and (time.perf_counter() - t_proc0) >= env_wall_s * 0.45) else 0],
+                                [1 if (rank == 0 and (time.perf_counter() - t_proc0) >= max(120.0, env_wall_s - 600.0)) else 0],
                                 dtype=torch.int32,
                                 device=device,
                             )
@@ -982,7 +1066,13 @@ def main():
                                 break
                 finally:
                     ref_loader.stop()
+                ref_sd_tmp = opt.export_folded_eval_state_dict()
+                if rank == 0 and ref_sd_tmp is not None:
+                    ref_folded_keys = sorted((k, tuple(v.shape), str(v.dtype)) for k, v in ref_sd_tmp.items())
+                del ref_sd_tmp
                 _restore_initial()
+                if device.type == "cuda":
+                    torch.cuda.reset_peak_memory_stats(device)
 
             M.set_a6_mode(cand_mode if run_a6_bench else 3)
         compile_s = round(time.perf_counter() - t_comp0, 2)
@@ -1123,12 +1213,21 @@ def main():
         loader.stop()
         loader = None
 
+        gate_e_300m_ok = None
+        if run_a6_bench and ref_folded_keys is not None:
+            cand_sd_tmp = opt.export_folded_eval_state_dict()
+            if rank == 0 and cand_sd_tmp is not None:
+                cand_folded_keys = sorted((k, tuple(v.shape), str(v.dtype)) for k, v in cand_sd_tmp.items())
+                gate_e_300m_ok = bool(cand_folded_keys == ref_folded_keys)
+            del cand_sd_tmp
+
         if run_a6_bench and rank == 0 and cand_losses and ref_losses:
             n_cmp = min(len(cand_losses), len(ref_losses))
             diffs = [abs(cand_losses[i] - ref_losses[i]) for i in range(n_cmp)]
             warm_k = 20 if n_cmp > 25 else 0
             ref_med_ms = statistics.median(ref_max_ms[warm_k:n_cmp])
             cand_med_ms = statistics.median(cand_max_ms[warm_k:n_cmp])
+            peak_mem_300m = (torch.cuda.max_memory_allocated(device) / (2 ** 30)) if device.type == "cuda" else 0.0
             p200 = {
                 "shape": shape_key,
                 "cand_mode": cand_mode,
@@ -1137,10 +1236,12 @@ def main():
                 "max_abs_dloss": round(max(diffs), 6),
                 "final_abs_dloss": round(diffs[-1], 6),
                 "gate_b_pass": bool(diffs[0] <= 1e-4 and max(diffs) <= 0.14 and diffs[-1] <= 0.01),
+                "gate_e_folded_keys_exact": gate_e_300m_ok,
                 "stock_med_ms_after20": round(ref_med_ms, 2),
                 "cand_med_ms_after20": round(cand_med_ms, 2),
                 "delta_ms_step": round(cand_med_ms - ref_med_ms, 2),
                 "speedup": round(ref_med_ms / max(1e-6, cand_med_ms), 4),
+                "peak_mem_gb": round(peak_mem_300m, 2),
             }
             ln_p200 = "[a6_parity200] " + json.dumps(p200)
             print(ln_p200, flush=True)
@@ -1179,7 +1280,7 @@ def main():
         }
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
 
-        if run_a6_bench and bool(args.a6_ladder_sweep) and bench_ids_cpu is not None:
+        if run_a6_bench and bool(args.a6_ladder_sweep) and (not preclock_ran) and bench_ids_cpu is not None:
             run_lad = torch.tensor(
                 [1 if (rank == 0 and (time.perf_counter() - t_proc0) + 180.0 < wall_stop_s) else 0],
                 dtype=torch.int32,
