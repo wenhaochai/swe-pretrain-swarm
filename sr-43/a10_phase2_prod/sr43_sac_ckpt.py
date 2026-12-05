@@ -374,7 +374,14 @@ def _get_active_a6_mlp(M, is_cuda: bool):
         return None
     if int(getattr(M, "A6_MODE", 3)) < 2:
         return None
-    if getattr(M, "ACTIVE_KERNEL_SET", "gd_joint_opt") == "v2_base":
+    ic_mod = sys.modules.get("inkling_ckpt")
+    kset = (
+        getattr(ic_mod, "ACTIVE_KERNEL_SET", None)
+        if (ic_mod is not None and getattr(ic_mod, "ACTIVE_KERNEL_SET", None) is not None)
+        else getattr(M, "ACTIVE_KERNEL_SET", "gd_joint_opt")
+    )
+    leg_sets = getattr(ic_mod, "LEGACY_KERNEL_SETS", {"v2_base"}) if ic_mod is not None else {"v2_base"}
+    if kset in leg_sets:
         return None
     if not bool(getattr(a6, "ENABLED", True)):
         return None
@@ -858,14 +865,15 @@ sac_mm_ns_block = sac_full_block
 def sac_full_attn_pre(M, blk, hidden_states, normed_blocks, messages, meta, mode: str = "sac_mm"):
     """Phase-2 A11 (`sr63_cuda_graphs._full_block_pre`) helper for full-attention layers (`L3, L9, L15`):
     runs uncheckpointed `IC._pre` under `sac_full`/`sac_mm_ns`/`sac_mm`/`mlp_only`/`direct` (zero QKV GEMM replay)
-    and `_torch_ckpt(IC._pre)` under `sac_post`/`fused_split`/`legacy_split`."""
+    and `_torch_ckpt(IC._pre)` / `_torch_ckpt(IC._pre_legacy)` under `sac_post`/`fused_split`/`legacy_split`."""
     import inkling_ckpt as IC
+    pre_fn = IC._pre_legacy if mode == "legacy_split" else IC._pre
     if torch.is_grad_enabled() and mode in ("sac_post", "fused_split", "legacy_split"):
         return _torch_ckpt(
-            IC._pre, M, blk, hidden_states, normed_blocks, messages, meta,
+            pre_fn, M, blk, hidden_states, normed_blocks, messages, meta,
             use_reentrant=False, preserve_rng_state=False,
         )
-    return IC._pre(M, blk, hidden_states, normed_blocks, messages, meta)
+    return pre_fn(M, blk, hidden_states, normed_blocks, messages, meta)
 
 
 def sac_full_attn_post(
@@ -875,12 +883,13 @@ def sac_full_attn_post(
     after dynamic varlen FA3 `_attn` ran between CUDAGraph Super-Segments."""
     import inkling_ckpt as IC
     if not torch.is_grad_enabled() or mode in ("fused_split", "legacy_split"):
+        post_fn = IC._post_legacy if mode == "legacy_split" else IC._post
         if torch.is_grad_enabled() and mode in ("fused_split", "legacy_split"):
             return _torch_ckpt(
-                IC._post, M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta,
+                post_fn, M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta,
                 use_reentrant=False, preserve_rng_state=False,
             )
-        return IC._post(M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta)
+        return post_fn(M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta)
     doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_sl, _far_or_fl = meta
     dtype = hidden_states.dtype
     fused = M._fused_ar(hidden_states)
@@ -1426,8 +1435,14 @@ def _sac_policy_fn(IC):
         mode = IC.MODE
         n_passes = int(getattr(blk, "_a10_num_passes", 1))
         I, D = blk.gate_proj.weight.shape
+        kset = (
+            getattr(IC, "ACTIVE_KERNEL_SET", None)
+            if getattr(IC, "ACTIVE_KERNEL_SET", None) is not None
+            else getattr(M, "ACTIVE_KERNEL_SET", "")
+        )
+        leg_sets = getattr(IC, "LEGACY_KERNEL_SETS", {"v2_base"})
 
-        if mode == "legacy_split" or (mode in ("auto", "sac_auto") and getattr(M, "ACTIVE_KERNEL_SET", "") == "v2_base"):
+        if mode == "legacy_split" or (mode in ("auto", "sac_auto") and kset in leg_sets):
             return ("legacy_split",) * L
         if mode == "fused_split":
             return ("fused_split",) * L
@@ -1500,10 +1515,7 @@ def _sac_policy_fn(IC):
     return _policy
 
 
-def register_modes(register_fn, model_mod=None) -> None:
-    """Part C (`sr59_ckpt_policy.try_autoload_part_b_modes`) 5-arg `(blk, h, nb, msg, meta)` registration hook."""
-    if model_mod is None:
-        import model as model_mod  # type: ignore
+def _bump_dynamo_limits() -> None:
     try:
         import torch._dynamo as _dynamo
         _dynamo.config.recompile_limit = max(int(getattr(_dynamo.config, "recompile_limit", 8)), 64)
@@ -1511,8 +1523,21 @@ def register_modes(register_fn, model_mod=None) -> None:
             _dynamo.config.accumulated_recompile_limit = max(
                 int(getattr(_dynamo.config, "accumulated_recompile_limit", 64)), 256
             )
+        if hasattr(_dynamo.config, "cache_size_limit"):
+            _dynamo.config.cache_size_limit = max(int(getattr(_dynamo.config, "cache_size_limit", 8)), 128)
+        if hasattr(_dynamo.config, "accumulated_cache_size_limit"):
+            _dynamo.config.accumulated_cache_size_limit = max(
+                int(getattr(_dynamo.config, "accumulated_cache_size_limit", 64)), 1024
+            )
     except Exception:
         pass
+
+
+def register_modes(register_fn, model_mod=None) -> None:
+    """Part C (`sr59_ckpt_policy.try_autoload_part_b_modes`) 5-arg `(blk, h, nb, msg, meta)` registration hook."""
+    if model_mod is None:
+        import model as model_mod  # type: ignore
+    _bump_dynamo_limits()
     if torch.cuda.is_available():
         compile_sac_helpers()
     install_a11_sr63_bridge()
@@ -1529,18 +1554,13 @@ def register_modes(register_fn, model_mod=None) -> None:
 
 def install(inkling_ckpt_mod, compile_helpers: bool = True) -> None:
     """Register `"sac_full"`, `"sac_mm_ns"`, `"sac_mm"`, `"sac_mm_ckpt"`, `"sac_post"`, `"mlp_only"`, and `"sac_ctx"` into `inkling_ckpt`."""
-    try:
-        import torch._dynamo as _dynamo
-        _dynamo.config.recompile_limit = max(int(getattr(_dynamo.config, "recompile_limit", 8)), 64)
-        if hasattr(_dynamo.config, "accumulated_recompile_limit"):
-            _dynamo.config.accumulated_recompile_limit = max(
-                int(getattr(_dynamo.config, "accumulated_recompile_limit", 64)), 256
-            )
-    except Exception:
-        pass
+    _bump_dynamo_limits()
     if compile_helpers and torch.cuda.is_available():
         compile_sac_helpers()
     install_a11_sr63_bridge()
+    reset_cbs = getattr(inkling_ckpt_mod, "_CACHE_RESET_CBS", None)
+    if isinstance(reset_cbs, list) and _SAC_PLAN_CACHE.clear not in reset_cbs:
+        reset_cbs.append(_SAC_PLAN_CACHE.clear)
     inkling_ckpt_mod.register_layer_fn("sac_full", sac_full_block)
     inkling_ckpt_mod.register_layer_fn(
         "sac_mm_ns",

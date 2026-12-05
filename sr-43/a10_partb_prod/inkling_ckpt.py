@@ -26,25 +26,34 @@ from torch.utils.checkpoint import checkpoint as _torch_ckpt
 MODE: str = os.environ.get("INKLING_CKPT_MODE", "auto")
 VRAM_UTIL_CAP: float = float(os.environ.get("INKLING_CKPT_VRAM_CAP", "0.875"))
 FORCE_FP32_MLP: bool = False
+LEGACY_KERNEL_SETS: set[str] = {"v2_base"}
+ACTIVE_KERNEL_SET: str | None = None
 
 STATS = {"split_visits": 0, "direct_visits": 0, "custom_visits": 0}
 LAYER_FNS: dict = {}
 POLICY_FN = None
 _PLAN_CACHE: dict = {}
 _VRAM_CACHE: dict = {}
+_CACHE_RESET_CBS: list = []
+
+
+def _reset_caches() -> None:
+    _PLAN_CACHE.clear()
+    for cb in list(_CACHE_RESET_CBS):
+        cb()
 
 
 def register_layer_fn(name: str, fn) -> None:
     """Register a pluggable per-block checkpoint backend `fn(M, blk, hidden_states, normed_blocks, messages, meta)`."""
     LAYER_FNS[str(name)] = fn
-    _PLAN_CACHE.clear()
+    _reset_caches()
 
 
 def set_policy_fn(fn) -> None:
     """Register a custom per-layer mode planner `fn(M, blk, hidden_states, messages) -> tuple[str, ...]`."""
     global POLICY_FN
     POLICY_FN = fn
-    _PLAN_CACHE.clear()
+    _reset_caches()
 
 
 def set_mode(mode: str, vram_util_cap: float | None = None) -> None:
@@ -53,7 +62,16 @@ def set_mode(mode: str, vram_util_cap: float | None = None) -> None:
     MODE = str(mode)
     if vram_util_cap is not None:
         VRAM_UTIL_CAP = float(vram_util_cap)
-    _PLAN_CACHE.clear()
+    _reset_caches()
+
+
+def set_kernel_set(kernel_set: str | None, *, legacy_sets=None) -> None:
+    """Notify A10 of the active `--kernel_set` so prior ladder sets in `LEGACY_KERNEL_SETS` stay 100% on `legacy_split`."""
+    global ACTIVE_KERNEL_SET, LEGACY_KERNEL_SETS
+    ACTIVE_KERNEL_SET = str(kernel_set) if kernel_set is not None else None
+    if legacy_sets is not None:
+        LEGACY_KERNEL_SETS = {str(s) for s in legacy_sets}
+    _reset_caches()
 
 
 def reset_stats() -> None:
@@ -461,15 +479,16 @@ def _resolve_plan(M, blk, hidden_states: torch.Tensor, messages) -> tuple[str, .
         return tuple(POLICY_FN(M, blk, hidden_states, messages, L, is_sl))
 
     mode = MODE
-    is_v2_base = (getattr(M, "ACTIVE_KERNEL_SET", "") == "v2_base")
+    kset = ACTIVE_KERNEL_SET if ACTIVE_KERNEL_SET is not None else getattr(M, "ACTIVE_KERNEL_SET", "")
+    is_legacy_kset = bool(kset in LEGACY_KERNEL_SETS)
     N = int(hidden_states.shape[0])
     total_vram = _device_total_vram(hidden_states.device) if hidden_states.is_cuda else 0
-    key = (mode, is_v2_base, VRAM_UTIL_CAP, L, is_sl, is_bd, D, I, int(blk.H), int(blk.KV), int(blk.hd), N, n_passes, messages is not None, total_vram)
+    key = (mode, is_legacy_kset, VRAM_UTIL_CAP, L, is_sl, is_bd, D, I, int(blk.H), int(blk.KV), int(blk.hd), N, n_passes, messages is not None, total_vram)
     cached = _PLAN_CACHE.get(key)
     if cached is not None:
         return cached
 
-    if mode == "legacy_split" or (mode in ("auto", "sac_auto") and is_v2_base):
+    if mode == "legacy_split" or (mode in ("auto", "sac_auto") and is_legacy_kset):
         plan = ("legacy_split",) * L
     elif mode == "fused_split":
         plan = ("fused_split",) * L
