@@ -1,17 +1,18 @@
-"""Area A4 Part C (`sr35_static_sconv_kv.py`) 8xH100 verification, 4-shape DDP paired benchmark,
-and 200-step `seed=0` loss-parity harness (`sr-35`).
+"""Area A4 Part C (`sr35_static_sconv_kv.py`) 8xH100 verification, 4-shape 200-step ABBA DDP benchmark,
+and `seed=0` loss-parity harness (`sr-35`).
 
 Executed before `clock.init()` on 8xH100 (non-smoke lane), leaving HBM and model state clean before
 the clocked 200-step `130M` `seed=0` run (`USE_KV_SCONV=True`) and official judge Dev scoring under `inference_mode`:
   1. Rank-0 FP32 + BF16 + `torch.inference_mode()` op & `_sliding_attn_pre` unit tests + compiled microbench,
      plus 8-GPU DDP `state_dict` / `rank_state_dict` / `export_folded_eval_state_dict` checkpoint & resume parity.
-  2. Paired `USE_KV_SCONV=False` (stock `gd_g1`/`gd_g1h128`) vs `USE_KV_SCONV=True` (`sr35_static_sconv_kv`)
-     8xH100 DDP full-step benchmarks (`median ms/step` after 20 warmup steps, `max over all 8 ranks`) across:
-       - `300M`: `(12,  768, 2688, 12/4,  64; B=16, micro=2, ckpt=0)` — 45 steps (20 warmup + 25 timed)
-       - `520M`: `(24, 1024, 3328, 16/4,  64; B=32, micro=1, ckpt=0)` — 40 steps (20 warmup + 20 timed)
-       - `1.2B`: `(18, 2048, 5696, 16/4, 128; B=32, micro=1, ckpt=1)` — 36 steps (20 warmup + 16 timed)
-  3. `130M` `(12, 512, 576, 8/2, 64; B=16, micro=2, ckpt=0)` 200-step `seed=0` stock baseline (`USE_KV_SCONV=False`,
-     20 warmup + 180 timed steps), paired directly against the clocked 200-step `seed=0` main run (`USE_KV_SCONV=True`).
+  2. Single-instantiation 4-arm `ABBA` (`base0, cand0, cand1, base1`) x 200-step `seed=0` 8xH100 DDP full-step
+     benchmarks (`median ms/step` after 20 warmup steps, `max over all 8 ranks`, drift-cancelled + self-rerun band
+     per `#8ed854e #13`) across:
+       - `300M`: `(12,  768, 2688, 12/4,  64; B=16, micro=2, ckpt=0)` — 4 x 200 steps (20 warmup + 180 timed/arm)
+       - `520M`: `(24, 1024, 3328, 16/4,  64; B=32, micro=1, ckpt=0)` — 4 x 200 steps (20 warmup + 180 timed/arm)
+       - `1.2B`: `(18, 2048, 5696, 16/4, 128; B=32, micro=1, ckpt=1)` — 4 x 200 steps (20 warmup + 180 timed/arm)
+  3. `130M` `(12, 512, 576, 8/2, 64; B=16, micro=2, ckpt=0)` 3-arm pre-clock `(base0, cand0, base1)` x 200-step `seed=0`
+     runs + clocked 200-step `seed=0` main run (`cand1`, `USE_KV_SCONV=True`), completing 4-arm `ABBA` across all 4 shapes.
 """
 from __future__ import annotations
 
@@ -285,9 +286,9 @@ def run_ddp_ckpt_resume_check(device: torch.device, rank: int, world: int) -> di
 # ==============================================================================
 LADDER_BENCH_SPECS = (
     # `(name, L, D, I, H, KV, hd, B, micro, ckpt, warmup_steps, total_bench_steps)`
-    ("300M", 12,  768, 2688, 12, 4,  64, 16, 2, 0, 20, 45),
-    ("520M", 24, 1024, 3328, 16, 4,  64, 32, 1, 0, 20, 40),
-    ("1.2B", 18, 2048, 5696, 16, 4, 128, 32, 1, 1, 20, 36),
+    ("300M", 12,  768, 2688, 12, 4,  64, 16, 2, 0, 20, 200),
+    ("520M", 24, 1024, 3328, 16, 4,  64, 32, 1, 0, 20, 200),
+    ("1.2B", 18, 2048, 5696, 16, 4, 128, 32, 1, 1, 20, 200),
 )
 
 
@@ -363,11 +364,13 @@ def summarize_timed_arrays(
     loss_gpu: torch.Tensor,
     device: torch.device,
     world: int,
+    gpu_ev_ms_list: list[float] | None = None,
 ) -> dict:
     """Reduce per-step timings across ranks with `MAX` (Rule 12c) and per-step losses with `AVG` + rank-0."""
     n_t = len(step_ms_list)
+    ev_list = gpu_ev_ms_list if (gpu_ev_ms_list is not None and len(gpu_ev_ms_list) == n_t) else step_ms_list
     local_mat = torch.tensor(
-        [step_ms_list, fwd_ms_list, bwd_ms_list, opt_ms_list], dtype=torch.float64, device=device
+        [step_ms_list, fwd_ms_list, bwd_ms_list, opt_ms_list, ev_list], dtype=torch.float64, device=device
     )
     max_mat = local_mat.clone()
     if world > 1:
@@ -377,7 +380,16 @@ def summarize_timed_arrays(
     fwd_max = max_mat[1].cpu().tolist()
     bwd_max = max_mat[2].cpu().tolist()
     opt_max = max_mat[3].cpu().tolist()
+    ev_max = max_mat[4].cpu().tolist()
     step_r0 = local_mat[0].cpu().tolist()
+
+    local_med_t = torch.tensor(
+        [float(statistics.median(step_ms_list)), float(statistics.median(ev_list))],
+        dtype=torch.float64,
+        device=device,
+    )
+    if world > 1:
+        dist.all_reduce(local_med_t, op=dist.ReduceOp.MAX)
 
     loss_r0 = loss_gpu.detach().float().cpu().tolist()
     loss_glob_t = loss_gpu.detach().double().clone()
@@ -395,6 +407,9 @@ def summarize_timed_arrays(
     return {
         "n_timed": n_t,
         "median_ms": round(float(statistics.median(step_max)), 3),
+        "max_rank_median_ms": round(float(local_med_t[0].item()), 3),
+        "gpu_ev_median_ms": round(float(statistics.median(ev_max)), 3),
+        "gpu_ev_max_rank_median_ms": round(float(local_med_t[1].item()), 3),
         "mean_ms": round(float(statistics.mean(step_max)), 3),
         "p10_ms": round(float(s_sorted[p10_idx]), 3),
         "p90_ms": round(float(s_sorted[p90_idx]), 3),
@@ -408,7 +423,7 @@ def summarize_timed_arrays(
     }
 
 
-def run_shape_arm(
+def run_shape_abba(
     *,
     shape_name: str,
     layers: int,
@@ -422,7 +437,7 @@ def run_shape_arm(
     act_ckpt: int,
     n_warmup: int,
     n_steps: int,
-    kv_sconv: bool,
+    arms_spec: tuple[tuple[bool, str], ...],
     seed: int,
     lr_mult: float,
     T: int,
@@ -434,8 +449,10 @@ def run_shape_arm(
     rank: int,
     world: int,
     train_mod,
+    t_proc0: float = 0.0,
+    wall_stop_s: float = 9600.0,
 ) -> dict:
-    M.set_kv_sconv_mode(kv_sconv)
+    M.set_kv_sconv_mode(False)
     gc.collect()
     if device.type == "cuda":
         torch.cuda.empty_cache()
@@ -756,137 +773,349 @@ def run_shape_arm(
         _ = float((args_nll_sum / args_cnt_sum.clamp(min=1.0)).item())
         return loss_step
 
-    # Untimed compile warmup (`zero_lr=True`), restoring exact `seed` weights before step 1
+    def _reset_state(sd_cpu: dict, mtp_sd_cpu: dict) -> None:
+        nonlocal mtp_opt
+        model.load_state_dict({k: v.to(device) for k, v in sd_cpu.items()})
+        mtp_mod.load_state_dict({k: v.to(device) for k, v in mtp_sd_cpu.items()})
+        mtp_opt = _make_mtp_opt()
+        mtp_flat_buf.zero_()
+        for fv, p in zip(mtp_flat_views, mtp_params):
+            p.grad = fv
+        if gW_acc is not None:
+            gW_acc.zero_()
+        opt.reset_from_model()
+        opt.zero_grads()
+        gc.collect()
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
+            torch.cuda.reset_peak_memory_stats(device)
+
+    # Untimed compile warmup (`zero_lr=True`) for BOTH `_SLIDE_PRE_STOCK_COMP` and `_SLIDE_PRE_KV_COMP`
     init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
     init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
     warm_loader = train_mod.InklingLoader(stream, B, rank, world, 42 + seed, start_step=0, pin=True)
     b_ids, b_cats = warm_loader.next(device)
     warm_loader.stop()
+
+    M.set_kv_sconv_mode(False)
+    _run_step(b_ids, b_cats, step_1idx=1, zero_lr=True, rec_ev=False)
+    torch.cuda.synchronize()
+    _reset_state(init_sd, init_mtp_sd)
+    M.set_kv_sconv_mode(True)
     _run_step(b_ids, b_cats, step_1idx=1, zero_lr=True, rec_ev=False)
     torch.cuda.synchronize()
     _sync_gl_choices(world)
-    model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
-    mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
-    del init_sd, init_mtp_sd, b_ids, b_cats
-    mtp_opt = _make_mtp_opt()
-    mtp_flat_buf.zero_()
-    opt.reset_from_model()
-    opt.zero_grads()
+    _reset_state(init_sd, init_mtp_sd)
+
+    # Full-trunk `model.hidden` bit-exactness check across all layers (`no_grad` + `inference_mode`)
+    ids_chk = b_ids[:micro]
+    cu_chk, mx_chk = M.doc_boundaries(ids_chk, eos_id=eos_id)
+    ids_1d_chk = ids_chk.reshape(-1)
+    model.eval()
+    with torch.no_grad():
+        M.set_kv_sconv_mode(False)
+        h_ref_ng = model.hidden(ids_1d_chk, cu_chk, mx_chk)
+        M.set_kv_sconv_mode(True)
+        h_opt_ng = model.hidden(ids_1d_chk, cu_chk, mx_chk)
+    with torch.inference_mode():
+        M.set_kv_sconv_mode(False)
+        h_ref_im = model.hidden(ids_1d_chk, cu_chk, mx_chk)
+        M.set_kv_sconv_mode(True)
+        h_opt_im = model.hidden(ids_1d_chk, cu_chk, mx_chk)
+    ulp_ng = int((h_opt_ng.view(torch.int16).int() - h_ref_ng.view(torch.int16).int()).abs().max().item())
+    ulp_im = int((h_opt_im.view(torch.int16).int() - h_ref_im.view(torch.int16).int()).abs().max().item())
+    abs_ng = float((h_opt_ng.float() - h_ref_ng.float()).abs().max().item())
+    abs_im = float((h_opt_im.float() - h_ref_im.float()).abs().max().item())
+    h_chk_t = torch.tensor([float(max(ulp_ng, ulp_im)), max(abs_ng, abs_im)], dtype=torch.float64, device=device)
+    if world > 1:
+        dist.all_reduce(h_chk_t, op=dist.ReduceOp.MAX)
+    trunk_h_ulp = int(round(float(h_chk_t[0].item())))
+    trunk_h_abs = float(h_chk_t[1].item())
+    del h_ref_ng, h_opt_ng, h_ref_im, h_opt_im, ids_chk, cu_chk, mx_chk, ids_1d_chk, b_ids, b_cats
+    _reset_state(init_sd, init_mtp_sd)
+
+    def _run_pass(kv_flag: bool, arm_tag: str, max_s: int) -> dict:
+        _reset_state(init_sd, init_mtp_sd)
+        M.set_kv_sconv_mode(kv_flag)
+        torch.manual_seed(133700 + seed * 100 + rank)
+        np.random.seed(133700 + seed * 100 + rank)
+        torch.cuda.manual_seed(133700 + seed * 100 + rank)
+
+        loader = train_mod.InklingLoader(stream, B, rank, world, 42 + seed, start_step=0, pin=True)
+        model.train()
+        flag = torch.ones(1, dtype=torch.int32, device=device)
+        loss_gpu = torch.zeros(max_s, dtype=torch.float32, device=device)
+        step_ms_list: list[float] = []
+        gpu_ev_ms_list: list[float] = []
+        fwd_ms_list: list[float] = []
+        bwd_ms_list: list[float] = []
+        opt_ms_list: list[float] = []
+        losses_log_buf: list[torch.Tensor] = []
+        t_log = time.perf_counter()
+        n_log = 0
+        steps_done = 0
+
+        try:
+            for s in range(1, max_s + 1):
+                ids_bl, cats_bl = loader.next(device)
+                rec_ev = (s > n_warmup)
+                torch.cuda.synchronize()
+                t0 = time.perf_counter()
+                loss_s = _run_step(ids_bl, cats_bl, step_1idx=s, zero_lr=False, rec_ev=rec_ev)
+                torch.cuda.synchronize()
+                dt_ms = (time.perf_counter() - t0) * 1000.0
+                if world > 1:
+                    dist.broadcast(flag, src=0)
+                    _ = bool(flag.item())
+
+                steps_done = s
+                loss_gpu[s - 1] = loss_s
+                losses_log_buf.append(loss_s)
+                n_log += 1
+
+                if rec_ev:
+                    step_ms_list.append(dt_ms)
+                    gpu_ev_ms_list.append(float(ev_fwd.elapsed_time(ev_end)))
+                    opt_t = float(ev_opt.elapsed_time(ev_end))
+                    if n_micro == 1:
+                        fwd_t = float(ev_fwd.elapsed_time(ev_bwd))
+                        bwd_t = float(ev_bwd.elapsed_time(ev_opt))
+                    else:
+                        fwd_t = 0.0
+                        bwd_t = float(ev_fwd.elapsed_time(ev_opt))
+                    fwd_ms_list.append(fwd_t)
+                    bwd_ms_list.append(bwd_t)
+                    opt_ms_list.append(opt_t)
+
+                if s % 25 == 0 or s == 1 or s == max_s:
+                    ls_mean = torch.stack(losses_log_buf).float().mean().item()
+                    dt_win_ms = ((time.perf_counter() - t_log) / max(1, n_log)) * 1000.0
+                    if rank == 0:
+                        mem_cur = torch.cuda.max_memory_allocated(device) / (2 ** 30)
+                        print(
+                            json.dumps(
+                                {
+                                    "a4_arm": arm_tag,
+                                    "shape": shape_name,
+                                    "kv_sconv": bool(kv_flag),
+                                    "step": s,
+                                    "loss_r0": round(ls_mean, 6),
+                                    "win_ms": round(dt_win_ms, 2),
+                                    "mem_gb": round(mem_cur, 2),
+                                    "wall_s": round(time.perf_counter() - t_proc0, 1) if t_proc0 > 0 else 0.0,
+                                },
+                                separators=(",", ":"),
+                            ),
+                            flush=True,
+                        )
+                    if not math.isfinite(ls_mean):
+                        raise SystemExit(f"non-finite loss in {shape_name}:{arm_tag} at step {s}")
+                    losses_log_buf.clear()
+                    t_log = time.perf_counter()
+                    n_log = 0
+
+                if s % 10 == 0 and s < max_s:
+                    w_stop = torch.tensor(
+                        [1 if (rank == 0 and t_proc0 > 0 and (time.perf_counter() - t_proc0) >= (wall_stop_s - 600.0)) else 0],
+                        dtype=torch.int32,
+                        device=device,
+                    )
+                    if world > 1:
+                        dist.broadcast(w_stop, src=0)
+                    if bool(w_stop.item()):
+                        break
+        finally:
+            loader.stop()
+
+        res = summarize_timed_arrays(
+            step_ms_list, fwd_ms_list, bwd_ms_list, opt_ms_list, loss_gpu[:steps_done], device, world,
+            gpu_ev_ms_list=gpu_ev_ms_list,
+        )
+        res["shape"] = shape_name
+        res["arm"] = arm_tag
+        res["kv_sconv"] = bool(kv_flag)
+        res["steps_done"] = steps_done
+        del loss_gpu
+        return res
+
+    arms_out: dict[str, dict] = {}
+    first_two = arms_spec[:2]
+    mirror_arms = arms_spec[2:]
+    eff_steps = n_steps
+    for kv_f, a_tag in first_two:
+        r_arm = _run_pass(kv_f, a_tag, eff_steps)
+        arms_out[a_tag] = r_arm
+        eff_steps = min(eff_steps, int(r_arm["steps_done"]))
+
+    if mirror_arms:
+        run_mirror = 0
+        if rank == 0:
+            try:
+                b0 = arms_out[first_two[0][1]]["loss_glob"]
+                c0 = arms_out[first_two[1][1]]["loss_glob"]
+                nc = min(len(b0), len(c0))
+                d0 = [abs(c0[i] - b0[i]) for i in range(nc)] if nc > 0 else [0.0]
+                need_rerun_band = (max(d0) > 0.14) or (d0[-1] > 0.01)
+                elapsed_now = (time.perf_counter() - t_proc0) if t_proc0 > 0 else 0.0
+                reserve_needed = 900.0 if need_rerun_band else 1800.0
+                if t_proc0 <= 0 or elapsed_now < (wall_stop_s - reserve_needed):
+                    run_mirror = 1
+            except Exception:
+                traceback.print_exc()
+                run_mirror = 0
+        mirror_flag = torch.tensor([run_mirror], dtype=torch.int32, device=device)
+        if world > 1:
+            dist.broadcast(mirror_flag, src=0)
+        if bool(mirror_flag.item()):
+            for kv_f, a_tag in mirror_arms:
+                r_arm = _run_pass(kv_f, a_tag, eff_steps)
+                arms_out[a_tag] = r_arm
+
+    del init_sd, init_mtp_sd, model, opt, mtp_mod, mtp_opt, mtp_ws, ce_ws, gW_acc
     gc.collect()
     if device.type == "cuda":
         torch.cuda.empty_cache()
         torch.cuda.reset_peak_memory_stats(device)
-
-    # Exact `train.py` per-rank RNG seed
-    torch.manual_seed(133700 + seed * 100 + rank)
-    np.random.seed(133700 + seed * 100 + rank)
-    torch.cuda.manual_seed(133700 + seed * 100 + rank)
-
-    loader = train_mod.InklingLoader(stream, B, rank, world, 42 + seed, start_step=0, pin=True)
-    model.train()
-    flag = torch.ones(1, dtype=torch.int32, device=device)
-    loss_gpu = torch.zeros(n_steps, dtype=torch.float32, device=device)
-    step_ms_list: list[float] = []
-    fwd_ms_list: list[float] = []
-    bwd_ms_list: list[float] = []
-    opt_ms_list: list[float] = []
-    losses_log_buf: list[torch.Tensor] = []
-
-    try:
-        for s in range(1, n_steps + 1):
-            ids_bl, cats_bl = loader.next(device)
-            rec_ev = (s > n_warmup)
-            torch.cuda.synchronize()
-            t0 = time.perf_counter()
-            loss_s = _run_step(ids_bl, cats_bl, step_1idx=s, zero_lr=False, rec_ev=rec_ev)
-            torch.cuda.synchronize()
-            dt_ms = (time.perf_counter() - t0) * 1000.0
-            if world > 1:
-                dist.broadcast(flag, src=0)
-                _ = bool(flag.item())
-
-            loss_gpu[s - 1] = loss_s
-            losses_log_buf.append(loss_s)
-            if s % 50 == 0 or s <= 3 or s == n_steps:
-                _ = torch.stack(losses_log_buf).float().mean().item()
-                losses_log_buf.clear()
-
-            if rec_ev:
-                step_ms_list.append(dt_ms)
-                opt_t = float(ev_opt.elapsed_time(ev_end))
-                if n_micro == 1:
-                    fwd_t = float(ev_fwd.elapsed_time(ev_bwd))
-                    bwd_t = float(ev_bwd.elapsed_time(ev_opt))
-                else:
-                    fwd_t = 0.0
-                    bwd_t = float(ev_fwd.elapsed_time(ev_opt))
-                fwd_ms_list.append(fwd_t)
-                bwd_ms_list.append(bwd_t)
-                opt_ms_list.append(opt_t)
-
-            if s % 10 == 0 and s < n_steps and world > 1:
-                dist.broadcast(flag, src=0)
-                _ = bool(flag.item())
-    finally:
-        loader.stop()
-
-    res = summarize_timed_arrays(step_ms_list, fwd_ms_list, bwd_ms_list, opt_ms_list, loss_gpu, device, world)
-    res["shape"] = shape_name
-    res["kv_sconv"] = bool(kv_sconv)
-
-    del model, opt, mtp_mod, mtp_opt, mtp_ws, ce_ws, gW_acc, loss_gpu
-    gc.collect()
-    if device.type == "cuda":
-        torch.cuda.empty_cache()
-        torch.cuda.reset_peak_memory_stats(device)
-    return res
+    return {
+        "shape": shape_name,
+        "trunk_h_max_ulp_diff": trunk_h_ulp,
+        "trunk_h_max_abs_diff": round(trunk_h_abs, 8),
+        "arms": arms_out,
+    }
 
 
-def compare_pair(shape_name: str, base_res: dict, opt_res: dict, kcfg: dict | None = None) -> dict:
-    lg_b = base_res["loss_glob"]
-    lg_o = opt_res["loss_glob"]
-    lr0_b = base_res["loss_r0"]
-    lr0_o = opt_res["loss_r0"]
-    n = min(len(lg_b), len(lg_o))
-    diffs_g = [abs(lg_o[i] - lg_b[i]) for i in range(n)]
-    diffs_r0 = [abs(lr0_o[i] - lr0_b[i]) for i in range(n)]
-    before_ms = base_res["median_ms"]
-    after_ms = opt_res["median_ms"]
+def compare_abba(
+    shape_name: str,
+    base0: dict,
+    cand0: dict,
+    cand1: dict | None = None,
+    base1: dict | None = None,
+    *,
+    trunk_h_max_ulp_diff: int = 0,
+    trunk_h_max_abs_diff: float = 0.0,
+    kcfg: dict | None = None,
+) -> dict:
+    lg_b0 = base0["loss_glob"]
+    lg_c0 = cand0["loss_glob"]
+    lr0_b0 = base0["loss_r0"]
+    lr0_c0 = cand0["loss_r0"]
+    n = min(len(lg_b0), len(lg_c0))
+    diffs_g = [abs(lg_c0[i] - lg_b0[i]) for i in range(n)]
+    diffs_r0 = [abs(lr0_c0[i] - lr0_b0[i]) for i in range(n)]
+    max_dl = max(diffs_g)
+    max_dl_step = int(diffs_g.index(max_dl) + 1)
+    tail_k = min(10, n)
+    tail10_dl = abs(sum(lg_c0[n - tail_k : n]) / tail_k - sum(lg_b0[n - tail_k : n]) / tail_k)
+
+    has_4arm = (
+        cand1 is not None
+        and base1 is not None
+        and len(cand1["loss_glob"]) >= n
+        and len(base1["loss_glob"]) >= n
+    )
+    has_base_pair = base1 is not None and len(base1["loss_glob"]) >= n
+
+    if has_4arm:
+        before_ms = round(0.5 * (base0["median_ms"] + base1["median_ms"]), 3)
+        after_ms = round(0.5 * (cand0["median_ms"] + cand1["median_ms"]), 3)
+        before_rmed_ms = round(0.5 * (base0["max_rank_median_ms"] + base1["max_rank_median_ms"]), 3)
+        after_rmed_ms = round(0.5 * (cand0["max_rank_median_ms"] + cand1["max_rank_median_ms"]), 3)
+        before_ev_ms = round(0.5 * (base0["gpu_ev_median_ms"] + base1["gpu_ev_median_ms"]), 3)
+        after_ev_ms = round(0.5 * (cand0["gpu_ev_median_ms"] + cand1["gpu_ev_median_ms"]), 3)
+    elif has_base_pair:
+        before_ms = round(0.5 * (base0["median_ms"] + base1["median_ms"]), 3)
+        after_ms = cand0["median_ms"]
+        before_rmed_ms = round(0.5 * (base0["max_rank_median_ms"] + base1["max_rank_median_ms"]), 3)
+        after_rmed_ms = cand0["max_rank_median_ms"]
+        before_ev_ms = round(0.5 * (base0["gpu_ev_median_ms"] + base1["gpu_ev_median_ms"]), 3)
+        after_ev_ms = cand0["gpu_ev_median_ms"]
+    else:
+        before_ms = base0["median_ms"]
+        after_ms = cand0["median_ms"]
+        before_rmed_ms = base0["max_rank_median_ms"]
+        after_rmed_ms = cand0["max_rank_median_ms"]
+        before_ev_ms = base0["gpu_ev_median_ms"]
+        after_ev_ms = cand0["gpu_ev_median_ms"]
+
     saved_ms = round(before_ms - after_ms, 3)
     speedup = round(before_ms / max(1e-6, after_ms), 4)
+
+    self_info: dict = {"abba_4arm": bool(has_4arm)}
+    if has_base_pair:
+        lg_b1 = base1["loss_glob"]
+        sb_diffs = [abs(lg_b1[i] - lg_b0[i]) for i in range(n)]
+        self_info["base0_ms"] = base0["median_ms"]
+        self_info["base1_ms"] = base1["median_ms"]
+        self_info["self_base_max_dloss"] = round(max(sb_diffs), 6)
+        self_info["self_base_final_dloss"] = round(sb_diffs[-1], 6)
+    else:
+        self_info["base0_ms"] = base0["median_ms"]
+    self_info["cand0_ms"] = cand0["median_ms"]
+
+    if cand1 is not None and len(cand1["loss_glob"]) >= n:
+        lg_c1 = cand1["loss_glob"]
+        sc_diffs = [abs(lg_c1[i] - lg_c0[i]) for i in range(n)]
+        self_info["cand1_ms"] = cand1["median_ms"]
+        self_info["self_cand_max_dloss"] = round(max(sc_diffs), 6)
+        self_info["self_cand_final_dloss"] = round(sc_diffs[-1], 6)
+
+    literal_b_ok = (diffs_g[0] <= 1e-4) and (max_dl <= 0.14) and (diffs_g[-1] <= 0.01)
+    rerun_band_ok = False
+    if "self_base_max_dloss" in self_info and "self_cand_max_dloss" in self_info:
+        band_max = max(0.14, self_info["self_base_max_dloss"], self_info["self_cand_max_dloss"])
+        band_fin = max(0.01, self_info["self_base_final_dloss"], self_info["self_cand_final_dloss"])
+        rerun_band_ok = (diffs_g[0] <= 1e-4) and (max_dl <= band_max) and (diffs_g[-1] <= band_fin)
+
     out = {
         "shape": shape_name,
         "steps_compared": n,
-        "timed_steps": opt_res["n_timed"],
+        "timed_steps_per_arm": cand0["n_timed"],
         "before_ms": before_ms,
         "after_ms": after_ms,
         "saved_ms": saved_ms,
         "speedup_x": speedup,
-        "rule12_line": f"sr35_static_sconv_kv: {speedup:.2f} times faster at {shape_name} ({before_ms:.2f} -> {after_ms:.2f} ms/step, saved {saved_ms:+.2f} ms)",
-        "before_mean_ms": base_res["mean_ms"],
-        "after_mean_ms": opt_res["mean_ms"],
-        "before_p10_ms": base_res["p10_ms"],
-        "after_p10_ms": opt_res["p10_ms"],
-        "before_p90_ms": base_res["p90_ms"],
-        "after_p90_ms": opt_res["p90_ms"],
-        "before_r0_median_ms": base_res["r0_median_ms"],
-        "after_r0_median_ms": opt_res["r0_median_ms"],
-        "before_fwd_ce_ms": base_res["fwd_ce_median_ms"],
-        "after_fwd_ce_ms": opt_res["fwd_ce_median_ms"],
-        "before_bwd_ms": base_res["bwd_median_ms"],
-        "after_bwd_ms": opt_res["bwd_median_ms"],
-        "before_opt_ms": base_res["opt_median_ms"],
-        "after_opt_ms": opt_res["opt_median_ms"],
-        "before_mem_gb": base_res["peak_mem_gb"],
-        "after_mem_gb": opt_res["peak_mem_gb"],
-        "step1_loss_base": round(lg_b[0], 6),
-        "step1_loss_opt": round(lg_o[0], 6),
+        "before_max_rank_med_ms": before_rmed_ms,
+        "after_max_rank_med_ms": after_rmed_ms,
+        "before_gpu_ev_ms": before_ev_ms,
+        "after_gpu_ev_ms": after_ev_ms,
+        "rule12_line": (
+            f"sr35_static_sconv_kv: {speedup:.2f} times faster at {shape_name} "
+            f"({before_ms:.2f} -> {after_ms:.2f} ms/step, saved {saved_ms:+.2f} ms; {speedup:.4f}x)"
+        ),
+        "before_mean_ms": base0["mean_ms"],
+        "after_mean_ms": cand0["mean_ms"],
+        "before_p10_ms": base0["p10_ms"],
+        "after_p10_ms": cand0["p10_ms"],
+        "before_p90_ms": base0["p90_ms"],
+        "after_p90_ms": cand0["p90_ms"],
+        "before_r0_median_ms": base0["r0_median_ms"],
+        "after_r0_median_ms": cand0["r0_median_ms"],
+        "before_fwd_ce_ms": base0["fwd_ce_median_ms"],
+        "after_fwd_ce_ms": cand0["fwd_ce_median_ms"],
+        "before_bwd_ms": base0["bwd_median_ms"],
+        "after_bwd_ms": cand0["bwd_median_ms"],
+        "before_opt_ms": base0["opt_median_ms"],
+        "after_opt_ms": cand0["opt_median_ms"],
+        "before_mem_gb": base0["peak_mem_gb"],
+        "after_mem_gb": cand0["peak_mem_gb"],
+        "trunk_h_max_ulp_diff": int(trunk_h_max_ulp_diff),
+        "trunk_h_max_abs_diff": trunk_h_max_abs_diff,
+        "step1_loss_base": round(lg_b0[0], 6),
+        "step1_loss_opt": round(lg_c0[0], 6),
+        "final_loss_base": round(lg_b0[n - 1], 6),
+        "final_loss_opt": round(lg_c0[n - 1], 6),
         "step1_dloss": round(diffs_g[0], 8),
-        "max_dloss": round(max(diffs_g), 6),
+        "max_dloss": round(max_dl, 6),
+        "max_dloss_step": max_dl_step,
         "final_dloss": round(diffs_g[-1], 6),
+        "tail10_dloss": round(tail10_dl, 6),
         "step1_dloss_r0": round(diffs_r0[0], 8),
         "max_dloss_r0": round(max(diffs_r0), 6),
         "final_dloss_r0": round(diffs_r0[-1], 6),
+        "pass_gate_b_literal": bool(literal_b_ok),
+        "pass_gate_b_with_rerun_band": bool(literal_b_ok or rerun_band_ok),
+        "pass_gate_c_faster": bool(after_ms < before_ms),
+        **self_info,
     }
     if kcfg:
         out.update(kcfg)
@@ -904,6 +1133,8 @@ def run_pre_clock_suite(
     rank: int,
     world: int,
     train_mod,
+    t_proc0: float = 0.0,
+    wall_stop_s: float = 9600.0,
 ) -> dict:
     suite_t0 = time.perf_counter()
 
@@ -926,35 +1157,41 @@ def run_pre_clock_suite(
     # 1b. 8-GPU DDP FP32 checkpoint keys & mid-run resume check (`Rule 12e`)
     ddp_res = run_ddp_ckpt_resume_check(device, rank, world)
 
-    # 2. Paired `USE_KV_SCONV=False` vs `USE_KV_SCONV=True` 8xH100 DDP benchmarks on `300M`, `520M`, `1.2B`
+    # 2. Single-instantiation 4-arm `ABBA` (`base0, cand0, cand1, base1`) x 200-step DDP benchmarks on `300M`, `520M`, `1.2B`
     T = int(args.seq_len)
     pair_reports: dict[str, dict] = {}
+    abba_4_spec = ((False, "base0"), (True, "cand0"), (True, "cand1"), (False, "base1"))
     for name, L, D, I, H, KV, hd, B_s, mic_s, ckpt_s, n_warm, n_tot in LADDER_BENCH_SPECS:
         t_sh = time.perf_counter()
         kcfg = prepare_shape_kernels(device, rank, world, D, KV, hd, N_micro=mic_s * T)
-        base_r = run_shape_arm(
+        abba_r = run_shape_abba(
             shape_name=name, layers=L, hidden=D, inter=I, heads=H, kv_heads=KV, head_dim=hd,
-            B=B_s, micro=mic_s, act_ckpt=ckpt_s, n_warmup=n_warm, n_steps=n_tot, kv_sconv=False,
+            B=B_s, micro=mic_s, act_ckpt=ckpt_s, n_warmup=n_warm, n_steps=n_tot, arms_spec=abba_4_spec,
             seed=int(args.seed), lr_mult=float(args.lr_mult), T=T, ctok=ctok, phi_arr=phi_arr,
             canon_lut=canon_lut, stream=stream, device=device, rank=rank, world=world, train_mod=train_mod,
+            t_proc0=t_proc0, wall_stop_s=wall_stop_s,
         )
-        opt_r = run_shape_arm(
-            shape_name=name, layers=L, hidden=D, inter=I, heads=H, kv_heads=KV, head_dim=hd,
-            B=B_s, micro=mic_s, act_ckpt=ckpt_s, n_warmup=n_warm, n_steps=n_tot, kv_sconv=True,
-            seed=int(args.seed), lr_mult=float(args.lr_mult), T=T, ctok=ctok, phi_arr=phi_arr,
-            canon_lut=canon_lut, stream=stream, device=device, rank=rank, world=world, train_mod=train_mod,
+        arms_d = abba_r["arms"]
+        comp = compare_abba(
+            name,
+            arms_d["base0"],
+            arms_d["cand0"],
+            arms_d.get("cand1"),
+            arms_d.get("base1"),
+            trunk_h_max_ulp_diff=abba_r["trunk_h_max_ulp_diff"],
+            trunk_h_max_abs_diff=abba_r["trunk_h_max_abs_diff"],
+            kcfg=kcfg,
         )
-        comp = compare_pair(name, base_r, opt_r, kcfg=kcfg)
         comp["wall_s"] = round(time.perf_counter() - t_sh, 2)
         pair_reports[name] = comp
         emit_a4_kv(f"shape_{name}", comp, rank=rank)
 
-    # 3. Prepare `130M` compiled kernels once so both 200-step `130M` arms (`kv_sconv=False` pre-clock +
-    # `kv_sconv=True` clocked main run) share identical compiled non-`_SLIDE_PRE` subgraphs & `_GL_STATE`.
+    # 3. Prepare `130M` compiled kernels once and run pre-clock `(base0, cand0, base1)` x 200 steps (`~120 s`);
+    # the clocked 200-step `train.py` main run (`USE_KV_SCONV=True`) provides `cand1` + official Dev checkpoint!
     kcfg_130m = prepare_shape_kernels(
         device, rank, world, int(args.hidden), int(args.kv_heads), int(args.head_dim), N_micro=int(args.micro) * T
     )
-    base_130m = run_shape_arm(
+    pre_130m = run_shape_abba(
         shape_name="130M",
         layers=int(args.layers),
         hidden=int(args.hidden),
@@ -967,7 +1204,7 @@ def run_pre_clock_suite(
         act_ckpt=int(args.act_ckpt),
         n_warmup=20,
         n_steps=200,
-        kv_sconv=False,
+        arms_spec=((False, "base0"), (True, "cand0"), (False, "base1")),
         seed=int(args.seed),
         lr_mult=float(args.lr_mult),
         T=T,
@@ -979,8 +1216,10 @@ def run_pre_clock_suite(
         rank=rank,
         world=world,
         train_mod=train_mod,
+        t_proc0=t_proc0,
+        wall_stop_s=wall_stop_s,
     )
-    # Switch back to candidate `USE_KV_SCONV=True` for the clocked 200-step main run in `train.py`
+    # Switch back to candidate `USE_KV_SCONV=True` for the clocked 200-step main run (`cand1`) in `train.py`
     M.set_kv_sconv_mode(True)
     gc.collect()
     if device.type == "cuda":
@@ -990,7 +1229,7 @@ def run_pre_clock_suite(
         "op_verify": op_verify,
         "ddp_resume_fp32": ddp_res,
         "pairs": pair_reports,
-        "base_130m": base_130m,
+        "pre_130m": pre_130m,
         "kcfg_130m": kcfg_130m,
         "pre_clock_wall_s": round(time.perf_counter() - suite_t0, 2),
     }

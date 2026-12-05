@@ -426,7 +426,14 @@ def main():
         a4_pre_suite = None
         sconv_bwd_choice = {}
         if a4_suite_active:
+            import types
             import sr35_a4_kv_bench_parity as A4B
+            train_helpers = types.SimpleNamespace(
+                InklingLoader=InklingLoader,
+                ToolCallMTPAdapter=ToolCallMTPAdapter,
+                step_wsd_schedule=step_wsd_schedule,
+                compute_aux_schedules=compute_aux_schedules,
+            )
             a4_pre_suite = A4B.run_pre_clock_suite(
                 args=args,
                 ctok=ctok,
@@ -436,7 +443,9 @@ def main():
                 device=device,
                 rank=rank,
                 world=world,
-                train_mod=sys.modules[__name__],
+                train_mod=train_helpers,
+                t_proc0=t_proc0,
+                wall_stop_s=9600.0,
             )
             sconv_bwd_choice = {int(k): v for k, v in a4_pre_suite["kcfg_130m"]["stock_bwd_impl"].items()}
         elif device.type == "cuda":
@@ -910,6 +919,7 @@ def main():
         t_log = time.perf_counter()
         n_log = 0
         a4_step_ms: list[float] = []
+        a4_gpu_ev_ms: list[float] = []
         a4_fwd_ms: list[float] = []
         a4_bwd_ms: list[float] = []
         a4_opt_ms: list[float] = []
@@ -930,6 +940,7 @@ def main():
                 a4_loss_gpu[step - 1] = loss
             if rec_130m:
                 a4_step_ms.append(dt_130m_ms)
+                a4_gpu_ev_ms.append(float(ev_fwd_130m.elapsed_time(ev_end_130m)))
                 opt_t_130m = float(ev_opt_130m.elapsed_time(ev_end_130m))
                 if n_micro == 1:
                     fwd_t_130m = float(ev_fwd_130m.elapsed_time(ev_bwd_130m))
@@ -991,38 +1002,63 @@ def main():
         loader = None
 
         if a4_suite_active and a4_pre_suite is not None and a4_loss_gpu is not None and len(a4_step_ms) > 0:
-            opt_130m = A4B.summarize_timed_arrays(
-                a4_step_ms, a4_fwd_ms, a4_bwd_ms, a4_opt_ms, a4_loss_gpu[:step], device, world
+            cand1_130m = A4B.summarize_timed_arrays(
+                a4_step_ms, a4_fwd_ms, a4_bwd_ms, a4_opt_ms, a4_loss_gpu[:step], device, world,
+                gpu_ev_ms_list=a4_gpu_ev_ms,
             )
-            comp_130m = A4B.compare_pair("130M", a4_pre_suite["base_130m"], opt_130m, kcfg=a4_pre_suite["kcfg_130m"])
+            pre_130m = a4_pre_suite["pre_130m"]
+            arms_130m = pre_130m["arms"]
+            comp_130m = A4B.compare_abba(
+                "130M",
+                arms_130m["base0"],
+                arms_130m["cand0"],
+                cand1_130m,
+                arms_130m.get("base1"),
+                trunk_h_max_ulp_diff=pre_130m["trunk_h_max_ulp_diff"],
+                trunk_h_max_abs_diff=pre_130m["trunk_h_max_abs_diff"],
+                kcfg=a4_pre_suite["kcfg_130m"],
+            )
             A4B.emit_a4_kv("shape_130M_200step", comp_130m, rank=rank)
             all_pairs = {"130M": comp_130m, **a4_pre_suite["pairs"]}
             gates = {
                 "gate_a_fp32_unit": bool(
                     a4_pre_suite["op_verify"] is None or a4_pre_suite["op_verify"]["unit_tests"]["fp32_op_max_dx"] <= 5e-6
                 ),
-                "gate_b_step1_dloss_le_1e4": bool(comp_130m["step1_dloss"] <= 1e-4),
-                "gate_b_200step_max_dloss_le_0p14": bool(comp_130m["max_dloss"] <= 0.14),
-                "gate_b_200step_final_dloss_le_0p01": bool(comp_130m["final_dloss"] <= 0.01),
+                "gate_b_130m_literal": bool(comp_130m["pass_gate_b_literal"]),
+                "gate_b_all_shapes_step1_le_1e4": bool(
+                    all(p["step1_dloss"] <= 1e-4 for p in all_pairs.values())
+                ),
+                "gate_b_all_shapes_with_rerun_band": bool(
+                    all(p["pass_gate_b_with_rerun_band"] for p in all_pairs.values())
+                ),
+                "gate_c_all_shapes_faster": bool(
+                    all(p["pass_gate_c_faster"] for p in all_pairs.values())
+                ),
                 "gate_e_ckpt_keys_resume": bool(a4_pre_suite["ddp_resume_fp32"]["ok"]),
+                "trunk_h_0ulp_all_shapes": bool(
+                    all(p["trunk_h_max_ulp_diff"] == 0 for p in all_pairs.values())
+                ),
             }
             A4B.emit_a4_kv("gates", gates, rank=rank)
             for sh_key in ("130M", "300M", "520M", "1.2B"):
                 if sh_key in all_pairs:
                     A4B.emit_a4_kv(f"rule12_{sh_key}", all_pairs[sh_key]["rule12_line"], rank=rank)
             if rank == 0:
-                os.makedirs(args.out, exist_ok=True)
-                with open(os.path.join(args.out, "a4_kv_bench_parity.json"), "w", encoding="utf-8") as f:
-                    json.dump(
-                        {
-                            "gates": gates,
-                            "ddp_resume_fp32": a4_pre_suite["ddp_resume_fp32"],
-                            "pairs": all_pairs,
-                            "pre_clock_wall_s": a4_pre_suite["pre_clock_wall_s"],
-                        },
-                        f,
-                        indent=2,
-                    )
+                try:
+                    os.makedirs(args.out, exist_ok=True)
+                    with open(os.path.join(args.out, "a4_kv_bench_parity.json"), "w", encoding="utf-8") as f:
+                        json.dump(
+                            {
+                                "gates": gates,
+                                "ddp_resume_fp32": a4_pre_suite["ddp_resume_fp32"],
+                                "pairs": all_pairs,
+                                "pre_clock_wall_s": a4_pre_suite["pre_clock_wall_s"],
+                            },
+                            f,
+                            indent=2,
+                        )
+                except Exception:
+                    traceback.print_exc()
 
         meta_end = {
             "variant": "v1_130m",
