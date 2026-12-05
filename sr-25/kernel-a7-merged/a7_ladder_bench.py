@@ -363,7 +363,7 @@ def run_single_shape_suite(
                 "total_steps": total_steps,
                 "tokens": s_idx * tok_step,
                 "loss": round(cand_losses[-1], 6),
-                "args_nll": round(last_args_nll, 6),
+                "args_nll": round(float(last_args_nll.item()) if torch.is_tensor(last_args_nll) else float(last_args_nll), 6),
                 "lr_factor": round(last_lr_fac, 6),
                 "step_ms": round(cand_step_ms[-1], 2),
                 "tok_s": round(tok_step / max(1e-6, cand_step_ms[-1] / 1000.0), 1),

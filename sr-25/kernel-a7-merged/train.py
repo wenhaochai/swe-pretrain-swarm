@@ -1,12 +1,14 @@
-"""Main Line v2 baseline submission (`v1_130m`) with full 3-way Area A7 stack (`#90c1a4b`):
-  - Part 1 (`@sr-47`, Gen-12c `cuda_kernels.py`): zero-spill SM90 `reg1024`/`smem256` auto-selected CE,
+"""Main Line v2 baseline submission (`v1_130m`) with full Gen-14 3-way Area A7 stack (`#90c1a4b`):
+  - Part 1 (`@sr-47`, Gen-13 `cuda_kernels.py`): zero-spill SM90 `reg1024`/`smem256` auto-selected CE,
     `out_dtype=torch.float32` Hopper `addmm`, cross-micro `gW_fp32_pad`, `FusedBatchedMTPDenseBF16CE`,
     zero-copy `unit_grad_out=True` backward, and `ws.world > 1` DDP guard.
   - Part 2 (`@sr-48`, Gen-3 `lexical.py`): contention-free SM90 `DualSurface` `embed` fwd/bwd, direct
     cross-micro `begin_step_embed_grad` / `finish_step_embed_grad` scatter into FP32 `embed.weight.grad`
     with single-pass CSR `scatter_surface_grad_`, and single-launch in-place `fold_surface_rows_`.
-  - Part 3 (`@sr-25`, `mtp_kernels.py` + 1-shot detached `LEX.embed` MTP gather): 24 zero-spill SM90
-    NVRTC kernels (`StepMTPPrepWorkspace`, `MTPForkGather`, `FusedMTPHorizonOp`, `FusedMTPAdamW`).
+  - Part 3 (`@sr-25`, Gen-2 `mtp_kernels.py` + 1-shot detached `LEX.embed` MTP gather): 37 zero-spill SM90
+    NVRTC kernels (`StepMTPPrepWorkspace` with 1-launch `doc_boundaries_all_micro_kernel` + `defer_doc_sync=True`,
+    single-alloc `MTPForkGather`, `FusedDualMTPHorizonOp` `horizon_heads_dual_forward` + mixed `(bf16, fp32)`
+    RMSNorm + `UntypedStorage` wgrad guard, `FusedMTPAdamW`, and deferred `args_nll` sync).
 """
 from __future__ import annotations
 
@@ -582,6 +584,7 @@ def build_merged_shape_runner(args, ctok, canon_lut, phi_arr, stream, device, ra
                 lam2_cur,
                 lam3_cur,
                 M.doc_boundaries,
+                defer_doc_sync=True,
             )
         else:
             w_lut_cur = (
@@ -673,6 +676,7 @@ def build_merged_shape_runner(args, ctok, canon_lut, phi_arr, stream, device, ra
                         tok_ids_step = torch.cat([mi[13] for mi in micro_inputs], dim=0)
                     e_step_all = LEX.embed(tok_ids_step, model.embed.weight.detach(), model.surface_rows)
             LEX.begin_step_embed_grad(model.embed.weight, model.surface_rows)
+            micro_inputs = mtp_prep_ws.resolve_doc_slices(micro_inputs)
         else:
             LEX.finish_step_embed_grad()
             if gW_acc_stock is not None:
@@ -752,8 +756,14 @@ def build_merged_shape_runner(args, ctok, canon_lut, phi_arr, stream, device, ra
                         m2 = idx2.numel() if do_m2 else 0
                         m3 = idx3.numel() if do_m3 else 0
                         if do_m2 and do_m3:
-                            z2 = mtp_mod.head2(h2_in, e_all[:m2])
-                            z3 = mtp_mod.head3(h3_in, e_all[m2 : m2 + m3], e_all[m2 + m3 : m2 + 2 * m3])
+                            z2, z3 = MK.horizon_heads_dual_forward(
+                                mtp_mod,
+                                h2_in,
+                                h3_in,
+                                e_all[:m2],
+                                e_all[m2 : m2 + m3],
+                                e_all[m2 + m3 : m2 + 2 * m3],
+                            )
                             loss_mtp = CK.FusedBatchedMTPDenseBF16CE.apply(
                                 z2, z3, W_det, tgt2_pre, tgt3_pre, w2_sel, w3_sel, w_stats,
                                 lam2_cur, lam3_cur, 8.0, mtp_ws, True, True,
@@ -840,8 +850,8 @@ def build_merged_shape_runner(args, ctok, canon_lut, phi_arr, stream, device, ra
                         grp["lr"] = mtp_lr
                     mtp_opt.step()
 
-        args_nll = float((args_nll_sum / args_cnt_sum.clamp(min=1.0)).item())
-        return loss_step, args_nll, lr_cur / max(1e-12, peak_lr), st
+        args_nll_t = (args_nll_sum / args_cnt_sum.clamp(min=1.0)).detach()
+        return loss_step, args_nll_t, lr_cur / max(1e-12, peak_lr), st
 
     return {
         "model": model,
@@ -1095,12 +1105,13 @@ def main():
                     dt = (time.perf_counter() - t_log) / max(1, n_log)
                     if rank == 0:
                         mem_gb = (torch.cuda.max_memory_allocated(device) / (2 ** 30)) if device.type == "cuda" else 0.0
+                        anll_val = float(args_nll.item()) if isinstance(args_nll, torch.Tensor) else float(args_nll)
                         rec = {
                             "step": step,
                             "total_steps": total_steps,
                             "tokens": step * tok_step,
                             "loss": round(ls, 6),
-                            "args_nll": round(args_nll, 6),
+                            "args_nll": round(anll_val, 6),
                             "lr_factor": round(lr_fac, 6),
                             "step_ms": round(dt * 1000.0, 2),
                             "tok_s": round(tok_step / max(1e-6, dt), 1),
