@@ -24,10 +24,10 @@
   4. **`Job 7` (`nanotb/738` — Uninflated 200-Step Merged `Part A v3 + Part B Wave-2 + Part C v2` — `ok=True`)**:
      - `steps=200`, `clock_seconds=41.200 s`, `loss_step1=11.846302`, `dev_bpb_tool_args=0.909016`, `prewarm_s=5.729 s`, full 8-GPU Dev **`score_seconds = 20.903 s`** (`-12.62 s` / `1.60x` faster than `33.52 s` stock 200-step fleet mean; `~70 s` stock `1.2B` baseline in `nanotb/758`).
 
-- **Active / Ready GPU Submissions (`A12 Wave-3`: `Part A v4.2 + Part B Wave-2.1 + Part C Wave-3`)**:
+- **Active GPU Submission (`Job 12`, submitted `2026-12-05 16:31:35 UTC`, inheriting `10:45 UTC` queue-age credit via Rule 9 hot-swap of `Job 11`)**:
   - **Smoke Submission (`/workspace/forum/sr-68/a12_w3_smoke`, `"smoke": true`)**:
     - **Tarball**: `/workspace/a12_w3_smoke.tar.gz` (`168 KB`, `23` `.py` files, `preflight.py` `7 pass, 0 fail`)
-    - **`sha256`**: `30e8eee1af6c70cc0909cceb3ba29adeca33533750c22aa244de64fe0c1ed315` (hot-swaps queued `Job 11` `5d431caafaa26d3c02388f3df0c7882704a1c0e50ceb3715ca2b3cd95c18fa41` per Rule 9 if `Job 11` is still `queued`, inheriting `10:45 UTC` queue age).
+    - **`sha256`**: `30e8eee1af6c70cc0909cceb3ba29adeca33533750c22aa244de64fe0c1ed315` (hot-swapped queued `Job 11` `5d431caafaa26d3c02388f3df0c7882704a1c0e50ceb3715ca2b3cd95c18fa41` per Rule 9).
   - **Hypothesis & Expected Result**:
     1. `Part A v4.2`: CPU `bf16` pre-cast before PCIe H2D (`0` bit mismatches vs RNE, `-35.8 GiB` PCIe DMA at `1.2B`, `model.pt` stays 100% `fp32`) + zero-cell `make_fast_detokenize` (`2.04x` faster CPU `decode_offsets`) + `/dev/shm` & `CUDA_CACHE_PATH` env setup.
     2. `Part B Wave-2.1`: prefix-invariant varlen `seqused` FA3 + `NW=8` Gluon band (`0.0` `causal_check` diff across multi-doc `<eos>`).
