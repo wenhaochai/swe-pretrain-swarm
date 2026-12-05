@@ -511,6 +511,37 @@ def main():
             sr39_mod = getattr(M, "_SR39_FWD", None)
             if sr39_mod is not None and _is_smoke_env:
                 sr39_mod.PICK_REPS = 6
+            if sr39_mod is not None and hasattr(sr39_mod, "select_fwd_impl"):
+                fwd39_obj = [None, [], None]
+                if rank == 0:
+                    try:
+                        fwd39_shapes = (
+                            [(65536, 512, 576), (65536, 768, 2688), (32768, 1024, 3328), (32768, 2048, 5696)]
+                            if _is_smoke_env
+                            else [(N_micro, int(args.hidden), int(args.inter))]
+                        )
+                        ch39, ln39 = sr39_mod.select_fwd_impl(
+                            device,
+                            fwd39_shapes,
+                            save_gu_modes=(True, False),
+                            has_packed_modes=(True,),
+                            reps=(6 if _is_smoke_env else 24),
+                        )
+                        fwd39_obj = [ch39, ln39, None]
+                    except BaseException:
+                        fwd39_obj = [None, [], traceback.format_exc()]
+                if world > 1:
+                    dist.broadcast_object_list(fwd39_obj, src=0)
+                if fwd39_obj[2] is not None:
+                    raise RuntimeError(f"sr39 select_fwd_impl failed on rank 0:\n{fwd39_obj[2]}")
+                sr39_mod.FWD_IMPL.clear()
+                sr39_mod.FWD_IMPL.update(fwd39_obj[0])
+                if rank == 0:
+                    for line in fwd39_obj[1]:
+                        print(line, flush=True)
+                        a6_summary_lines.append(line)
+                torch.cuda.empty_cache()
+                torch.cuda.reset_peak_memory_stats(device)
             sr40_mod = getattr(M, "_SR40_BWD", None)
             if sr40_mod is not None and hasattr(sr40_mod, "select_bwd_impl"):
                 bwd40_obj = [None, [], None]

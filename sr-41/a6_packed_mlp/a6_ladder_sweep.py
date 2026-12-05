@@ -97,6 +97,32 @@ def _run_one_shape(
         inkling_static_sconv.BWD_IMPL.clear()
         inkling_static_sconv.BWD_IMPL.update(obj[0])
 
+    sr39_mod = getattr(M, "_SR39_FWD", None)
+    if device.type == "cuda" and sr39_mod is not None and hasattr(sr39_mod, "select_fwd_impl"):
+        fwd39_obj = [None, [], None]
+        if rank == 0:
+            try:
+                ch39, ln39 = sr39_mod.select_fwd_impl(
+                    device,
+                    [(N_micro, int(shape_cfg["hidden"]), int(shape_cfg["inter"]))],
+                    save_gu_modes=(True, False),
+                    has_packed_modes=(True,),
+                    reps=24,
+                )
+                fwd39_obj = [ch39, ln39, None]
+            except BaseException as exc:
+                fwd39_obj = [None, [], repr(exc)]
+        if world > 1:
+            dist.broadcast_object_list(fwd39_obj, src=0)
+        if fwd39_obj[2] is not None:
+            raise RuntimeError(f"sr39 select_fwd_impl failed on {shape_name}: {fwd39_obj[2]}")
+        sr39_mod.FWD_IMPL.clear()
+        sr39_mod.FWD_IMPL.update(fwd39_obj[0])
+        if rank == 0:
+            for line in fwd39_obj[1]:
+                print(line, flush=True)
+                out_lines.append(line)
+
     sr40_mod = getattr(M, "_SR40_BWD", None)
     if device.type == "cuda" and sr40_mod is not None and hasattr(sr40_mod, "select_bwd_impl"):
         bwd40_obj = [None, [], None]
@@ -120,6 +146,7 @@ def _run_one_shape(
         if rank == 0:
             for line in bwd40_obj[1]:
                 print(line, flush=True)
+                out_lines.append(line)
 
     total_steps = max(1, stream.n // B)
     sh_args = argparse.Namespace(

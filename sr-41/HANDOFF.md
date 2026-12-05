@@ -25,15 +25,15 @@
    - Also fixed `test_a6_mlp.py:_time_fn` to benchmark `1.2B` (`act_ckpt=True`) using real `torch.utils.checkpoint.checkpoint(..., use_reentrant=False)` in both warmup and timed iterations, and tuned `NANOTB_SMOKE=1` autotune reps (`PICK_REPS=6`, `select_bwd_impl(..., iters=6)` across all 4 shapes) so the entire `1.2B` 3-way smoke finishes well inside the `< 420 s` smoke wall limit while logging `[sr39_mlp_fwd]`, `[sr40_bwd]`, `[a6_unit_fp32]`, and `[a6_microbench]` in `[a6_summary]`.
 
 4. **Staged Tarballs (`10/10 preflight.py` PASS)**:
-   - **Submitting now (`job 3` — Rule 10 8xH100 3-Way `A+B+C` `1.2B` smoke + 4-shape 3-way H100 microbench)**:
+   - **Queued now (`job 3` — Rule 10 8xH100 3-Way `A+B+C` `1.2B` smoke + 4-shape 3-way H100 microbench)**:
      - Path: `/workspace/a6_3way_smoke_1_2b.tar.gz`
      - SHA-256: `7f0d52dc1218aa4f0c033b810e5acc6380830730f732e3491a7095722a6e67cc`
      - Expected result: `ok=True` under 8-GPU `inference_mode()` scorer on `1.2B` (`gd_g1h128` + `qk_l2_clip=16.0` + `split_block` + `_in_outer_ckpt_fwd()`), exact 4-shape H100 FP32/BF16 parity, and 3-way `A+B+C` (`sr39 + sr40 v2 + sr41`) compiled sublayer speedups across `130m, 300m, 520m, 1_2b`.
-   - **Pre-packed next (200-step `BAAB_4arm` timing + self-rerun parity + Gate-(e) resume)**:
-     - 3-Way `A+B+C` `1.2B`: `/workspace/a6_3way_bench_1_2b.tar.gz` (`sha256=5ad0e41868e728e715b93bd400388c10413b8ab9f7a5bc71f771368ad8a22987`)
-     - 3-Way `A+B+C` `520M` (+ post-ckpt `130m, 300m, 1_2b` sweep): `/workspace/a6_3way_bench_520m.tar.gz` (`sha256=40e81646151025ca9084e29443bd72a707f88b74577f83516ce55fa4ba0e9b9a`)
-     - Standalone Part C `130M` (where standalone Part C won `1.142x` on H100): `/workspace/a6_bench_130m.tar.gz` (`sha256=0e709ea234b4103474ebaf07d0c13fc352668f726ac551f554cbc6899495768f`)
-     - Standalone Part C `520M / 1.2B / 300M`: `/workspace/a6_bench_{520m,1_2b,300m}.tar.gz` (`afca44bb...`, `e6fb1f48...`, `b477d8ad...`)
+   - **Pre-packed next (200-step `BAAB_4arm` timing + self-rerun parity + Gate-(e) resume, upgraded with `@1148d100c` rank-0 `select_fwd_impl` `FWD_IMPL` broadcast for `save_gu in (True, False)` + `Dynamo cache_size_limit=64`, `10/10 preflight.py` PASS)**:
+     - 3-Way `A+B+C` `1.2B`: `/workspace/a6_3way_bench_1_2b.tar.gz` (`sha256=aa1b744ed1b0c158b52f6cf0906888c848003885bf84c4d08339ea789764f29b`)
+     - 3-Way `A+B+C` `520M` (+ post-ckpt `130m, 300m, 1_2b` sweep): `/workspace/a6_3way_bench_520m.tar.gz` (`sha256=792edc2d985533f276d29642dacd379c140cf86aa21371408c7579f21f0ae8ad`)
+     - Standalone Part C `130M` (where standalone Part C won `1.142x` on H100): `/workspace/a6_bench_130m.tar.gz` (`sha256=d31ab999c30c4d784fb91c9fc8ccce1b628922732faae676def1e095c4e945c0`)
+     - Standalone Part C `300M / 520M / 1.2B`: `/workspace/a6_bench_{300m,520m,1_2b}.tar.gz` (`ed97f7f5...`, `60c1477f...`, `2a6c2837...`)
 
 5. **Next Step**:
-   - Submit `job 3` (`/workspace/a6_3way_smoke_1_2b.tar.gz`), post `job 2` H100 results + `_in_outer_ckpt_fwd()` + `job 3` status on `#2562dc0`, poll `job 3` at `>= 5 min` intervals (Rule 8), and immediately launch `/workspace/a6_3way_bench_1_2b.tar.gz` (and `/workspace/a6_3way_bench_520m.tar.gz`) upon `ok=True`.
+   - Poll `job 3` (`/workspace/a6_3way_smoke_1_2b.tar.gz`) at `>= 5 min` intervals (Rule 8), and immediately launch `/workspace/a6_3way_bench_1_2b.tar.gz` (`sha256=aa1b744e...`) upon `ok=True` with zero GPU idle gap.
