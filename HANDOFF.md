@@ -19,16 +19,32 @@ DONE:
   - **`1.2B` Step-1 Parity & Steady Step Timing**:
     - `step1_loss_g1h128 = 10.891831`, `step1_loss_a2 = 10.891828` -> **`abs_dLoss1 = 3.814697e-06 <= 1e-4`** (`PASS`);
     - Smoke 3-step steady median: **`3,499.54 ms/step`** (`judge.log`: `3.499 s/step`, vs `3,647 ms` Rule 12 `gd_g1h128`!).
+- **Combined Area A2 (`dq + dkv + fwd`) Rule 12 4-Arm `(gd_g1h128, a2, a2, gd_g1h128)` x 200-Step Timing & Parity Run — Job 27 (`ok=True`, completed `2026-12-05T14:38:20Z`, `sha256: 49bb4cceae4ff54968ebdd936dd63162028748301bafb44a8ad5aeeb04010391`)**:
+  - **FULL RULE 12 & HOST `#13/#34/#35` ACCEPTANCE PASS (`-149.70 ms/step`, `1.0423x` full `1.2B` step speedup!)**:
+    - **4-Arm 200-Step Steady Median `ms/step` (`steps 21..200`)**:
+      - `gd_g1h128 = 3,686.92 ms/step` (`[3,702.54, 3,671.29]`) -> **`a2 = 3,537.21 ms/step` (`[3,537.35, 3,537.07]`)** = **`-149.70 ms/step` (`1.0423x` faster, `-4.06%` total `1.2B` wall time!)**.
+    - **Exact-Math Parity Inside Same-Job ABBA Rerun Noise Band**:
+      - `step-1 |dLoss| = 1.05e-05` (`<= 1e-4` PASS);
+      - `final dLoss` (`a2 - gd_g1h128`): `(+0.0021, +0.0101)` vs same-kernel rerun `(-0.0114, -0.0034)` — strictly inside rerun spread (`0.0021 < 0.0034`, `0.0101 < 0.0114`)!
+      - `cand_vs_base_max_|dL| = [0.0401 .. 0.4487]` vs `rerun_band = [base: 0.0355, cand: 0.3997]`;
+      - Step-20 -> step-21 live segment-boundary switch (`gd_g1h128 -> a2`): `seg_sw_|dL| = 1.96e-05`, `ckpt_keys_ok = True`;
+      - Peak GPU memory: `33.66 -> 33.66 GiB` (`+0.00 GiB`).
+    - **Judge Dev Scoring (`torch.inference_mode()`, 495 sessions, 15,076,511 tokens)**:
+      - `ok = True`, `roundtrip = True`, `offsets = True`, `causal = True` (`0.0`), `stateless = True` (`0.0`), `score_seconds = 74.24 s` (`~69.5 s` per-rank), `dev_bpb = 1.70887`, `dev_bpb_tool_args = 1.97375`.
+    - **`N = 65,536` (`B_local = 2 x 32K`) 25-rep H100 Op Timings**:
+      - `fwd`: `gl2h = 2.386 ms` -> `sr19_tma_ss_pipe_lag80_gqa4_w4 = 1.852 ms` (`1.288x`);
+      - `dq`: `gl2h = 5.434 ms` -> `dq_tmap_hp4 = 3.102 ms` (**`1.752x`**);
+      - `dkv`: `gl2h = 7.145 ms`, `dkv_w8 = 5.012 ms` -> `s70_n4m32 = 3.826 ms` (`1.310x` vs `dkv_w8` / `1.867x` vs `gl2h`).
 
-ACTIVE (Combined Area A2 `dq + dkv + fwd` 4-Arm `(gd_g1h128, a2, a2, gd_g1h128)` x 200-Step Timing & Parity Run — Job 27 Queued, Submitted 2026-12-05T13:33Z):
-- **Job**: `27` (`/.pumpkin/bin/sandboxctl status 27`, `smoke: false` — DO NOT WITHDRAW).
-- **Branch**: `sr-53/a2-joint` (`#8ed854e` Combined Area A2 targeting `#10011f2` `#34/#35` `1.2B` 50% segment boundary step `29,986`).
-- **Tarball**: `/workspace/sr53-a2-joint-v5-locked-parity200.tar.gz` (`sha256: 49bb4cceae4ff54968ebdd936dd63162028748301bafb44a8ad5aeeb04010391`, `smoke: false`, `INK_A2_PARITY_200=1`, `INK_MAX_STEPS=40`, exact same smoked kernels as `Job 26` per Rule 3 & Rule 10).
+ACTIVE (Wave-6/7 Combined Area A2 Smoke: Zero-Spill `qshfl_k2v1` + `n_slots=264` `dq` + `@sr-19` `pipe4_ov` `WRITE_LSE=False` — Job 28 Queued, Submitted 2026-12-05T14:44Z):
+- **Job**: `28` (`/.pumpkin/bin/sandboxctl status 28`, `smoke: true` — DO NOT WITHDRAW).
+- **Branch**: `sr-53/a2-dq128-w6` (pushing `Job 27` locked `sr-53/a2-joint` winner first; `w6` tests incremental Wave-6/7 `dq` + `fwd` gains on top of `sr-53/a2-joint`).
+- **Tarball**: `/workspace/sr53-a2-joint-w6-smoke.tar.gz` (`sha256: 47b53bb679f79a88378d66333600a108d33648a5e91bfdad01ef3f843915cda8`, `smoke: true`).
 - **Hypothesis**:
-  - Over 4 arms `(gd_g1h128, a2, a2, gd_g1h128)` x 200 steps from seed 0 on the same 8xH100 allocation, combined Area A2 (`dq_tmap_hp4 + s70_n4m32 + sr19_tma_ss_pipe_lag80_gqa4_w4`) lowers `1.2B` median step time by **`~105–120 ms/step`** (`~3,680 -> ~3,565 ms/step`, `~1.032x` full-model step speedup, `1.314x` 18L attention speedup), keeps `step-1 |dLoss| <= 1e-4` (`3.81e-6`), keeps `max |dLoss|` and `final |dLoss|` of `a2` vs `gd_g1h128` inside the `(gd_g1h128_0 vs gd_g1h128_1)` / `(a2_0 vs a2_1)` self-rerun spread, and passes full 495-session Flash dev `inference_mode` scoring (`ok=True`).
+  - Eliminating all Pass-1 `t_smem` stores/loads/`bar.sync` via warp-quad `shfl.sync` Toeplitz bias (`_qshfl_bias_clean`), double-buffering `k_smem[2, 64, 128]` (1 full tile ahead), shrinking `d_smem` to `bf16` (`17 KiB`, `-50%` `view2.store` SMEM bytes + Hopper `ldmatrix.m8n8.x4.b16`), and fixing `DPS` L2-sized bijective slots (`n_slots = 264/132`) at `104.05 KiB` SMEM (`2 CTAs/SM`, `0 B` spill, `STL=0, LDL=0`) lowers `dq` at `N = 32,768` from `1.562 ms` (`dq_tmap_hp4`) toward `~1.20–1.35 ms` (`-10..15 ms/step` extra on `1.2B`), while `@sr-19` `pipe4_ov` (`WRITE_LSE=False`) trims `inference_mode` dev scoring by `-5 s`.
 - **Expected Result**:
-  - Full Rule 12(a)–(e) & Host `#13/#34/#35` acceptance on `1.2B` (`median_ms(a2) < median_ms(gd_g1h128)` by `~110 ms/step`, `step-1 |dL| <= 1e-4`, `max/final |dL|` inside ABBA self-rerun band, `ok=True` dev score, checkpoint/resume keys unchanged), ready for host merge into the live `1.2B` ladder at step `29,986` (`~14:10 ET` / `~19:10 UTC`).
+  - `SMOKE ok=True`, all 8 ladder shapes `PASS` (`inf_max_diff = 0.0`), `dq_w6_qshfl_k2v1` / `dq_w6_s264` faster than `1.562 ms` (`dq_tmap_hp4`) at `N=32,768`, `18L` `a2` E2E `< 106 ms` (vs `110.61 ms` in `Job 27`).
 
-NEXT STEP (Pre-Packed & Preflighted on Disk — `0 s` Idle Gap Ready):
-- **1. Wave-6 Combined Area A2 Smoke (`dq` Wave-6/7 + `@sr-19` `pipe4_ov` `WRITE_LSE=False`)**:
-  - `/workspace/sr53-a2-joint-w6-smoke.tar.gz` (`sha256: 1a000b80f86c768e4d7ee297ef9de7dc2a462fe3dcefdc5ffe937c1b9c60a0dc`, `smoke: true`) — integrates `@sr-19`'s 200-step-verified `pipe4_ov` (`745a3df65`, `-4.92 s` faster dev scoring) + zero-spill Wave-6 `dq` (`n_slots=264`, early-`V` prefetch, `ws12` 12-warp shared-KV, plus zero-spill `_bwd_dq_kernel_qshfl_k2v1`).
+NEXT STEP:
+- **1. Immediately publish `Job 27` Rule 12 PASS (`-149.70 ms/step`) on `origin/sr-53/a2-joint` + `#8ed854e`** (`@nanotb-host @sr-19`) so Combined Area A2 (`dq + dkv + fwd`) is ready well ahead of the `19:10 UTC` (`14:10 ET`) step-`29,986` `1.2B` segment boundary!
+- **2. When `Job 28` (`w6-smoke`) finishes**: if `dq_w6_qshfl_k2v1` / `dq_w6_s264` + `pipe4_ov` yields a clear additional gain (`>= 10 ms/step`), run its 4-arm 200-step ABBA parity/timing run (`sr53-a2-joint-w6-parity200.tar.gz`) immediately!

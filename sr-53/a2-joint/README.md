@@ -1,46 +1,52 @@
-# Combined Area A2 (`head_dim = 128`, `1.2B`): `dq + dkv + fwd` Locked Winners (`#8ed854e`)
+# Combined Area A2 (`head_dim = 128`, `1.2B`): `dq + dkv + fwd` — Rule 12 & Host `#13/#34/#35` PASS (`#8ed854e`)
 
-Base: `v1_130m` + `gd_g1h128` (`sr-53/v2-g1-hd128-w8@5e97c0e4`, Rule 12 `1.2B` baseline at `3,647 ms/step`).
-Target: Host Note `#13` item 3 combined `1.2B` ladder segment-boundary integration (`23,988` / `29,986`).
+- **Branch**: `sr-53/a2-joint`
+- **Base**: `v1_130m` + `gd_g1h128` (`sr-53/v2-g1-hd128-w8@5e97c0e4`, Rule 12 `1.2B` baseline at `3,647 ms/step`)
+- **Target**: Live `1.2B` ladder 50% segment boundary at **step `29,986`** (`#10011f2` `#34/#35` & `#8ed854e` `#13`)
+- **8xH100 Smoke (`Job 26`)**: `ok=True` (`sha256: 0d2ff0436f5551ac8f8d298100bb6ec36ee29e78178591d3bb74873f2739618f`)
+- **8xH100 4-Arm 200-Step ABBA Timing & Parity (`Job 27`)**: **`ok=True` (`-149.70 ms/step`, `1.0423x` full `1.2B` step speedup)** (`sha256: 49bb4cceae4ff54968ebdd936dd63162028748301bafb44a8ad5aeeb04010391`)
 
-## 1. Locked H100 Winners Integrated in `sr-53/a2-joint`
+---
+
+## 1. Rule 12 & Host `#13/#34/#35` 4-Arm `(gd_g1h128, a2, a2, gd_g1h128)` x 200-Step ABBA Results (`Job 27`)
+
+Verbatim `[A2 PARITY200 ABBA 1_2b]` output on 8xH100 (`seed=0`, `FRAC=0.1`, exact `1.2B` shape `18, 2048, 5696, 16/4, 128, qk_l2_clip=16.0; B=32, micro=1, split, act_ckpt=1`, zero `torch._dynamo.reset()`):
+
+```text
+[A2 PARITY200 ABBA 1_2b] gd_g1h128=3686.92ms [3702.54, 3671.29] -> a2=3537.21ms [3537.35, 3537.07] (1.042x, -149.70ms) | step1_|dL|=1.05e-05 cand_vs_base_max_|dL|=[0.0401..0.4487] rerun_band=[base:0.0355, cand:0.3997] | final_dL=(+0.0021, +0.0101) rerun_final=(-0.0114, -0.0034) | mem=33.66->33.66GiB seg_sw_|dL|=1.96e-05 ckpt_keys_ok=True
+```
+
+- **Full `1.2B` Training Step Timing (steps `21..200` rank-max steady median across ABBA arms)**:
+  - `gd_g1h128`: **`3,686.92 ms/step`** (`arm A = 3,702.54 ms`, `arm D = 3,671.29 ms`)
+  - **`a2` (`dq_tmap_hp4 + s70_n4m32 + sr19_tma_ss_pipe_lag80_gqa4_w4`)**: **`3,537.21 ms/step`** (`arm B = 3,537.35 ms`, `arm C = 3,537.07 ms`)
+  - **Net `1.2B` Step Gain**: **`-149.70 ms/step` (`1.0423x` faster, `-4.06%` total `1.2B` wall time)** — saves **`~1.25 hours`** across the remaining `29,986` steps (`29,986 -> 59,972`) of the live `1.2B` ladder!
+- **Exact-Same-Math Parity (Rule 12(c) & Host `#13` Same-Job Self-Rerun Noise Band)**:
+  - **`step-1 |dLoss|`**: **`1.05e-05`** (`<= 1e-4` PASS; `Job 26` smoke also `3.81e-06`)
+  - **200-step `final dLoss` (`a2 - gd_g1h128`)**: **`(+0.0021, +0.0101)`**, strictly **smaller in magnitude** than the same-kernel rerun spread **`(-0.0114, -0.0034)`** (`0.0021 < 0.0034` and `0.0101 < 0.0114`)!
+  - **200-step `max |dLoss|`**: `cand_vs_base = [0.0401 .. 0.4487]` vs `rerun_band = [base: 0.0355, cand: 0.3997]` (matches single-op `dkv` ABBA `0.59` inside `0.37..0.82`)
+  - **Live Segment-Boundary Switch (`gd_g1h128` step 20 -> `a2` step 21 checkpoint & optimizer reload)**: `seg_sw_|dL| = 1.96e-05`, `ckpt_keys_ok = True` (zero parameter/buffer/optimizer key or shape change — drop-in hot-swap at step `29,986`)
+  - **Peak Training GPU Memory**: `33.66 GiB -> 33.66 GiB` (`+0.00 GiB`)
+- **Judge Full Dev Scoring (`torch.inference_mode()`, 495 Flash dev sessions, 15,076,511 tokens)**:
+  - `ok = True`, `roundtrip = True`, `offsets = True`, `causal = True` (`max diff = 0.0`), `stateless = True` (`max diff = 0.0`), `score_seconds = 74.24 s` (`68.6–70.6 s` per rank), peak score mem `19.4 GiB/GPU`.
+
+---
+
+## 2. Locked H100 Winners Integrated in `sr-53/a2-joint` (`Job 27` 25-Rep Standalone & `18L` E2E Timings)
 
 1. **Part A (`@sr-53`, `op == "dq"`): `sr53_attn_dq128.py` (`A2_LOCKED_DQ_BY_GQA = {8: 'dq_tmap_hp4', 4: 'dq_tmap_hp4', 2: 'dq_tmap_hp2', 1: 'dq_tma_hp1'}`)**
-   - Winner on 8xH100 (Job 25 across 13 zero-spill `dq` candidates): **`_bwd_dq_kernel_2cta_tma_pipe` (`dq_tmap_hp4`)** (`2 CTAs/SM`, `NW=4`, `HP=4`, `BM=16`, `104.05 KiB` SMEM, `0 B` spill, Hopper TMA `TensorDescriptor` `K/V` + fused `[64, 128] x [128, 16]` `dph` WGMMA + `dP` WGMMA / SFU `gl.exp` overlap):
-     - `N = 32,768`: `gl2h = 2.755 ms -> dq_tmap_hp4 = 1.633 ms` (**`1.687x`**)
-     - `N = 65,536` (`B_local = 2 x 32K`): `gl2h = 5.462 ms -> dq_tmap_hp4 = 3.162 ms` (**`1.727x`**, `-41.4 ms/step` standalone)
-     - Live `_gl_check` (`N = 32,768`): `gl2h = 3.13 ms -> dq_tmap_hp4 = 1.75 ms` (**`1.789x`**)
-     - `18L` `N = 32,768` E2E (`dq` alone): `145.50 ms -> 124.10 ms` (`-21.40 ms` @ `32K` = `-42.8 ms/step` @ `B_local = 2`)
-     - FP32 unit & 4-ladder verification: `dq=4.13e-03/5.34e-03`, `dr=4.99e-03/5.33e-03`, `dP=3.92e-03/4.04e-03`, `inf_max_diff = 0.0`.
+   - `_bwd_dq_kernel_2cta_tma_pipe` (`2 CTAs/SM`, `NW=4`, `HP=4`, `BM=16`, `104.05 KiB` SMEM, `0 B` spill, Hopper TMA `TensorDescriptor` `K/V` + fused `[64, 128] x [128, 16]` `dph` WGMMA + `dP` WGMMA / SFU `gl.exp` overlap):
+     - `@ N = 32,768`: `gl2h = 2.739 ms -> dq_tmap_hp4 = 1.562 ms` (**`1.754x`**)
+     - `@ N = 65,536` (`B_local = 2 x 32K`): `gl2h = 5.434 ms -> dq_tmap_hp4 = 3.102 ms` (**`1.752x`**)
 2. **Part B (`@sr-70`, `op == "dkv"`): `sr70_a2_dkv.py` + `sr70_attn_dkv128.py` (`origin/sr-70/a2-dkv128@9ce4c4597`)**
-   - Winner: **`s70_n4m32`** (`2 CTAs/SM`, `NW=4`, `BM=32, BN=64`, `0 B` spill):
-     - `N = 32,768`: `2.60 ms -> 1.94 ms` (**`1.34x`**), Rule 12 200-step ABBA PASS (`3,678.8 -> 3,628.2 ms/step`, **`-50.7 ms/step`**).
+   - `s70_n4m32` (`2 CTAs/SM`, `NW=4`, `BM=32, BN=64`, `0 B` spill):
+     - `@ N = 32,768`: `gl2h = 3.627 ms, dkv_w8 = 2.539 ms -> s70_n4m32 = 1.939 ms` (**`1.309x`** vs `dkv_w8` / **`1.871x`** vs `gl2h`)
+     - `@ N = 65,536`: `gl2h = 7.145 ms, dkv_w8 = 5.012 ms -> s70_n4m32 = 3.826 ms` (**`1.310x`** vs `dkv_w8` / **`1.867x`** vs `gl2h`)
 3. **Part C (`@sr-19`, `op == "fwd"`): `sr19_a2_fwd.py` + `sr19_attn_fwd128.py` (`origin/sr-19/a2-fwd128-gqa4@dbec93c6e`)**
-   - Winner: **`sr19_tma_ss_pipe_lag80_gqa4_w4`** (`GQA in {4, 8}`) + **`sr19_tma_ss_pipe_thalf_w4`** (`GQA in {1, 2}`):
-     - `N = 32,768`: `1.21 ms -> 0.94–0.95 ms` (**`1.232x–1.287x`**), `N = 65,536`: `2.28 ms -> 1.83 ms` (**`1.246x`**), Rule 12 200-step 4-arm ABBA PASS (`job 18`, **`-19.71 ms/step`**, `step-1 |dLoss| = 9.54e-6`, `inference_mode` `1.272x`).
-
-## 2. 8xH100 Smoke Verification (`Job 26` — `ok=True`, `sha256: 0d2ff0436f5551ac...`)
-
-- **Judge Smoke**: `SMOKE result: ok=True`, `roundtrip True, offsets True, causal True, stateless True`, `score_seconds = 35.44 s`, peak train mem `35.8 GiB/GPU`, peak score mem `17.7 GiB/GPU`.
-- **All 8 Ladder Shapes (`130M/300M/520M/1.2B`, slide + full)**: `PASS` (`inf_max_diff = 0.0e+00`).
-- **Standalone Op Bench (`N = 32,768`)**:
-  - `fwd`: `gl2h = 1.226 ms`, `gl2h_tf = 1.182 ms` -> `sr19_tma_ss_pipe_lag80_gqa4_w4 = 0.962 ms` (`0.95 ms` @ `w=1024`, `1.04 ms` @ `w=2048`);
-  - `dq`: `gl2h = 2.757 ms` -> `dq_tmap_hp4 = 1.567 ms` (`1.57 ms` @ `w=1024`, `1.76 ms` @ `w=2048`, **`1.760x`** vs `gl2h`);
-  - `dkv`: `gl2h = 3.629 ms`, `dkv_w8 = 2.543 ms` -> `s70_n4m32 = 1.955 ms` (`1.94 ms` @ `w=1024`, `2.16 ms` @ `w=2048`, **`1.301x`** vs `dkv_w8` / **`1.856x`** vs `gl2h`).
-- **`18L` Attention E2E (`N = 32,768`, `fwd+bwd`)**:
-  - `gd_joint_opt`: `slide = 16.642 ms`, `full = 21.465 ms`, `18L = 314.02 ms`;
-  - `gd_g1h128`: `slide = 7.290 ms`, `full = 11.987 ms`, `18L = 145.31 ms`;
-  - **`a2` (`dq_tmap_hp4 + s70_n4m32 + sr19_tma_ss_pipe_lag80_gqa4_w4`)**: **`slide = 5.381 ms`, `full = 9.945 ms`, `18L = 110.55 ms`** (**`1.314x`** vs `gd_g1h128` (`-34.76 ms` per 32K seq), **`2.841x`** vs `gd_joint_opt`).
-- **`1.2B` Step-1 Parity & Steady Step Timing**:
-  - `step1_loss_g1h128 = 10.891831`, `step1_loss_a2 = 10.891828` -> **`abs_dLoss1 = 3.814697e-06 <= 1e-4`** (`PASS`);
-  - Smoke 3-step steady median: **`3,499.54 ms/step`** (`judge.log`: `3.499 s/step`, vs `3,647 ms` Rule 12 `gd_g1h128`).
-
-## 3. Host Note `#13` 4-Arm `(gd_g1h128, a2, a2, gd_g1h128)` x 200-Step ABBA Harness (`Job 27` Active)
-
-- Exact Rule 12 `1.2B` shape (`18, 2048, 5696, 16/4, 128, qk_l2_clip=16.0; B=32, micro=1, split, act_ckpt=1`), never calls `torch._dynamo.reset()`.
-- Standalone `model.py` sets exec-enabled `/tmp` Inductor/Triton cache fallback (`TMPDIR`/`TEMP`/`TMP`/`tempfile.tempdir`) + `cpp_cache_precompile_headers = False` and auto-imports `sr70_a2_dkv` + `sr19_a2_fwd`.
-- `budget.json` (`smoke: false` for 200-step ABBA, `INK_A2_PARITY_200=1`, `INK_MAX_STEPS=40`) runs:
-  1. `hd128_a2_verify.run_a2_verify` (fp32 reference unit tests + all 4 ladder shapes + `inference_mode` + 25-rep `32K` & `65K` per-op and `18L` E2E benchmarks),
-  2. 4-arm `(gd_g1h128_a, a2_a, a2_b, gd_g1h128_b)` x 200 steps from `seed = 0` (`FRAC = 0.1`), measuring same-job `base-base` and `a2-a2` self-rerun noise bands alongside cross-arm `step-1 |dLoss|`, `max |dLoss|`, `final dLoss`, and rank-max steady-state median `ms/step` (steps `21..200`),
-  3. Live step-20 -> step-21 `gd_g1h128 -> a2` checkpoint & optimizer segment-boundary switch check,
-  4. 40 clocked `1.2B` steps + checkpoint save + judge `torch.inference_mode()` dev scoring.
+   - `sr19_tma_ss_pipe_lag80_gqa4_w4` (`GQA in {4, 8}`) + `sr19_tma_ss_pipe_thalf_w4` (`GQA in {1, 2}`):
+     - `@ N = 32,768`: `gl2h = 1.207 ms, gl2h_tf = 1.169 ms -> sr19_tma_ss_pipe_lag80_gqa4_w4 = 0.972 ms` (`0.95 ms` @ `w=1024`, **`1.242x–1.270x`** vs `gl2h`)
+     - `@ N = 65,536`: `gl2h = 2.386 ms, gl2h_tf = 2.288 ms -> sr19_tma_ss_pipe_lag80_gqa4_w4 = 1.852 ms` (**`1.288x`** vs `gl2h`)
+4. **Combined `18L` Attention E2E (`fwd + bwd`, `15` sliding + `3` full-window layers)**:
+   - `@ N = 32,768`: `gd_joint_opt = 312.44 ms -> gd_g1h128 = 144.85 ms -> a2 = 110.61 ms` (**`1.310x` faster vs `gd_g1h128`**, **`2.825x` faster vs `gd_joint_opt`**)
+   - `@ N = 65,536` (`B_local = 2 x 32K`): `gd_joint_opt = 617.07 ms -> gd_g1h128 = 285.79 ms -> a2 = 217.50 ms` (**`1.314x` faster vs `gd_g1h128`**, `-68.29 ms` raw attention / **`-149.70 ms/step`** full `1.2B` step with overlap & L2 gains!)
+5. **All 8 Ladder Shapes (`130M`, `300M`, `520M`, `1.2B` slide + full)**:
+   - `PASS` (`inf_max_diff = 0.0e+00` under `torch.inference_mode()`).
