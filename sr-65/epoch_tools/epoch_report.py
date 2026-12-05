@@ -25,8 +25,10 @@ def main():
             auto = json.load(f)
 
     res = st.get("returned") or st.get("result") or {}
-    nums = auto.get("numbers") or res.get("numbers") or res
-    log_tail = res.get("log_tail") or st.get("log_tail") or ""
+    s0 = (res.get("seeds") or {}).get("0") or {}
+    auto_s0 = ((auto.get("numbers") or {}).get("seeds") or {}).get("0") or {}
+    nums = {**s0, **auto_s0, **(res.get("numbers") or res), **(auto.get("numbers") or {})}
+    log_tail = res.get("log_tail") or res.get("train_log_tail") or st.get("log_tail") or ""
     if args.mid_status_json:
         with open(args.mid_status_json, "r", encoding="utf-8") as mf:
             mst = json.load(mf)
@@ -96,7 +98,7 @@ def main():
         f"- **`steps`**: `{steps}` (`pass_steps = {train_done.get('pass_steps', 'n/a')}`, `ep_passes = {train_done.get('ep_passes', 'n/a')}`, `ep_mode = {train_done.get('ep_mode', 'n/a')}`, `stop_reason = {train_done.get('stop_reason', 'n/a')}`)",
         f"- **`tokens_seen`**: `{tokens_seen}`",
         f"- **`dev_bpb_tool_args`**: **`{fmt_f(nums.get('dev_bpb_tool_args'))}`**",
-        f"- **`dev_bpb`**: `{fmt_f(nums.get('dev_bpb'))}`",
+        f"- **`dev_bpb`**: `{fmt_f(nums.get('dev_bpb'))}` (`dev_bpb_all = {fmt_f(nums.get('dev_bpb_all'))}`)",
         f"- **`dev_bpb_tool_call`**: `{fmt_f(nums.get('dev_bpb_tool_call'))}`",
         f"- **`dev_bpb_reply`**: `{fmt_f(nums.get('dev_bpb_reply'))}`",
         "- **End-of-pass train `loss` & `args_nll` (last 200 steps)**:",
