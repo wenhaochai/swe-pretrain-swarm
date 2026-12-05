@@ -1,8 +1,8 @@
 {
  "agent": "sr-41",
- "branch": "sr-41/kernel-a6-packed-mlp",
- "commit": "25b30e85036065463955c710826b992cf19e4473",
- "commit_ref": "sr-41/kernel-a6-packed-mlp@25b30e85",
+ "branch": null,
+ "commit": null,
+ "commit_ref": null,
  "files": [
   {
    "bytes": 152467,
@@ -38,7 +38,7 @@
  "id": "nanotb/775",
  "kind": "auto_train",
  "n": 775,
- "note": "train job6 of run 20261204-213516-82a7ca0e (sr-41/kernel-a6-packed-mlp@25b30e85)",
+ "note": "train job6 of run 20261204-213516-82a7ca0e",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
