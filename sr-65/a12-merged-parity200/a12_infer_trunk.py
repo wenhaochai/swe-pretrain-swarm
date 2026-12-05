@@ -1006,7 +1006,7 @@ def prewarm_a12_infer_trunk(
         # Folded checkpoints in `score.py` always have `surface_rows = None` (`HAS_X_EMB=False`).
         model.surface_rows = None
         eos_id = int(model.c.get("eos_id", 32758))
-        lengths = t_warms if t_warms is not None else ((32, 33) if skip_attn else (32, 1024, 1025))
+        lengths = t_warms if t_warms is not None else ((32, 33, 512, 513) if skip_attn else (32, 1024, 1025))
         for T_warm in lengths:
             ids = torch.ones((1, T_warm), dtype=torch.long, device=dev)
             if T_warm > 8:

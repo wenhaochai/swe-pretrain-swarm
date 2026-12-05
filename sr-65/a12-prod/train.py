@@ -415,11 +415,11 @@ def save_submission_checkpoint(
                 if _A12T is not None and model is not None:
                     if world >= 4:
                         if rank == world - 2:
-                            _A12T.prewarm_a12_infer_trunk(model, device, skip_attn=True, t_warms=(32,))
+                            _A12T.prewarm_a12_infer_trunk(model, device, skip_attn=True, t_warms=(32, 512))
                         elif rank == world - 1:
-                            _A12T.prewarm_a12_infer_trunk(model, device, skip_attn=True, t_warms=(33,))
+                            _A12T.prewarm_a12_infer_trunk(model, device, skip_attn=True, t_warms=(33, 513))
                     elif rank == 1:
-                        _A12T.prewarm_a12_infer_trunk(model, device, skip_attn=True, t_warms=(32, 33))
+                        _A12T.prewarm_a12_infer_trunk(model, device, skip_attn=True, t_warms=(32, 33, 512, 513))
             elif rank == world - 1 and _A12T is not None and model is not None:
                 _A12T.prewarm_a12_infer_trunk(model, device)
         except Exception:
@@ -442,9 +442,8 @@ def save_submission_checkpoint(
         try:
             if _orig_judge_triton_cache and hasattr(M, "_A12L") and M._A12L is not None:
                 pub_count = M._A12L.publish_prewarm_triton_cache(
-                    [f"{pw_root}/r{r}" for r in range(world)],
+                    [f"{pw_root}/r{r}" for r in range(world)] + [f"{_jit_root}/triton"],
                     _orig_judge_triton_cache,
-                    so_only_dirs=[f"{_jit_root}/triton"],
                 )
         except Exception:
             traceback.print_exc()

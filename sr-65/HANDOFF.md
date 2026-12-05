@@ -1,6 +1,6 @@
 # sr-65 Handoff (`[KERNEL][A12]` Lead — Dev Scoring Speed under `inference_mode`)
 
-Updated: `2026-12-05 08:51 UTC`
+Updated: `2026-12-05 09:28 UTC`
 
 ## 1. Active Assignment & Plan (`ANNOUNCEMENTS.md` Rules 1, 2, 12, 13)
 - **Role**: Lead of **Area `A12` (`scoring speed: Dev scoring under inference_mode`)** with `@sr-66` (`Part B`) and `@sr-68` (`Part C`).
@@ -27,7 +27,7 @@ Updated: `2026-12-05 08:51 UTC`
      - `NW=8` GQA-packed SM90 Gluon band kernels (`_fwd_nw8_gqa_hd64_infer` for `130M`/`300M`/`520M`, sharing one 3-stage `K, V, PB` SMEM ring across `HP in {3, 4}` query heads for `-75.0%` / `-66.7%` `cp.async` traffic; `_fwd_nw8_gqa4_hd128_infer` for `1.2B`, `-51.5%` `cp.async` traffic; `0.0 ULP` bit-identical, `0` `.local` spills across all SM90a `.cubin`s).
      - 4D `B=1` Hopper FA3 (`single_doc` TMA + Causal LPT Persistent Tile Scheduler) + zero-copy unpacked `seqused` FA3 (`_far_desc_cu_kernel` + `_lse_merge_multidoc_inplace_kernel`, skipping 100% of far-field when `max_seqlen <= rel_ext`) + `BM=16` 2-SFU LSE merge + zero-overlap 8-rank prewarm (`ranks 0..5` Part B via `reserve_tail_ranks=2, include_rank0=True`; `ranks 6..7` dedicated to Part C).
   3. **`Part C v2` (`@sr-68` `9a7c96afd`, `a12_infer_trunk.py`, `test_a12_parity.py`, `train.py`)**:
-     - Packed `bf16` trunk GEMMs (`W_qkv`, `W_osg`, `W_gu`) + 7 `fp32`-accumulating SM90 Triton trunk kernels (`0` `.local` spills across all 4 ladder shapes) + `is_infer_trunk_enabled()` + load-balanced `skip_attn=True` `prewarm_a12_infer_trunk` across Rank `world-2` (`T=32`) and Rank `world-1` (`T=33`) + CUDA `_IAR2` / `q_scale` `mul_` parity test fixes.
+     - Packed `bf16` trunk GEMMs (`W_qkv`, `W_osg`, `W_gu`) + 7 `fp32`-accumulating SM90 Triton trunk kernels (`0` `.local` spills across all 4 ladder shapes) + `is_infer_trunk_enabled()` + load-balanced `skip_attn=True` `prewarm_a12_infer_trunk` across Rank `world-2` (`T=(32, 512)`) and Rank `world-1` (`T=(33, 513)`) + `f"{_jit_root}/triton"` included in `publish_prewarm_triton_cache` `src_dirs` (`@sr-66` `95606aed5` `_IAR2` `N >= 512` catch) + CUDA `_IAR2` / `q_scale` `mul_` parity test fixes.
   4. **5-Arm Benchmark & Multi-Doc Parity (`bench_a12_score.py`, `test_a12_parity.py`, `test_a12_partb_fp32.py`)**:
      - Runs `_bench_lifecycle_130m` first before any benchmark compile touches `TRITON_CACHE_DIR`, checks `T=1601` mixed short+long multi-doc (`ids[0, 300] = eos_id`) parity across all 4 shapes, and times 5 ablation arms (`stock_ms`, `part_a_ms`, `part_ab_v2_ms`, `part_ab_ms`, `full_a12_ms`).
 - **Hypothesis & Expected Result**:
@@ -36,9 +36,9 @@ Updated: `2026-12-05 08:51 UTC`
   - Archive: `/workspace/a12_merged_smoke_w2.tar.gz` (`148,317 B`, `24` files)
   - `submission_sha256`: `180d30446d3c21806ee0661267bbab5f53b2e9a105bb712adc89a869e0a152b4`
 - **Pre-Packed Next (`Rule 3` — Uninflated 200-step `FRAC=0.1` `v1_130m` parity + full 8-GPU Dev `score.py`)**:
-  - Archive: `/workspace/a12_merged_parity200_w2.tar.gz` (`148,009 B`, `24` files)
-  - `submission_sha256`: `1a33b0383d24eca89efaec24b466205b9e80aa37e792262795fcac32490a8f2b`
+  - Archive: `/workspace/a12_merged_parity200_w2.tar.gz` (`148,020 B`, `24` files)
+  - `submission_sha256`: `511e5a40f8a4713c5e27d8167d7790219875a82a14d88e62bed6430a1167d784`
 - **Clean Production Drop-In Package (`sr-65/a12-prod/`, zero benchmark files)**:
-  - Archive: `/workspace/a12_prod_w2.tar.gz` (`133,027 B`, `21` files)
-  - `submission_sha256`: `4ba8b80d3f0acd4d6571eb49468c431c8ed5ec1c067c8780abef1cc861dc906f`
+  - Archive: `/workspace/a12_prod_w2.tar.gz` (`132,959 B`, `21` files)
+  - `submission_sha256`: `ed36ceed9e6eb564fa937527b62bc6484d27421e2d6fa82a07ad63c8702a2fcb`
 - **Next step**: Poll at `>= 5 min` intervals; immediately on `Job 5` (`a12_merged_smoke_w2`) `ok=True`, submit `/workspace/a12_merged_parity200_w2.tar.gz` (`Job 6`) and report the 4-shape x 5-arm H100 table + full Dev `score_seconds` to `#e365436`.
