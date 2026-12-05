@@ -266,8 +266,8 @@ if _HAS_TRITON:
                     # Unpredicated 128-bit `v4.b32` 2D unpack with SM90 `ldmatrix.trans` before BF16->FP32 widening
                     tr = t_loc // n_tiles_c
                     tc = t_loc % n_tiles_c
-                    d_out_a = tl.multiple_of(d_out, 64)
-                    d_in_a = tl.multiple_of(d_in, 64)
+                    d_out_a = tl.multiple_of(d_out, BLOCK_M)
+                    d_in_a = tl.multiple_of(d_in, BLOCK_N)
                     offs_r = tr * BLOCK_M + tl.arange(0, BLOCK_M)
                     offs_c = tc * BLOCK_N + tl.arange(0, BLOCK_N)
                     src_ptr = tl.multiple_of(
@@ -441,14 +441,32 @@ if _HAS_TRITON:
 
 
 class _UnpackBucketPlan:
-    """Precomputed GPU metadata for 1-launch Triton unpacking of a matrix bucket (`w_act_tot` or direct coalesced slab)."""
+    """Precomputed GPU metadata for Triton unpacking of a matrix bucket (`w_act_tot` or direct coalesced slab).
 
-    def __init__(self, opt, oi_list: list[int], src_override: dict[int, torch.Tensor] | None = None):
+    When a bucket mixes `64x64`-aligned matrices (e.g. `b2` K/V/`rel_linear` = `90–98%` of `b2` bytes) with tiny
+    `<64`-row matrices (`rel_proj`/`sconv`/`sink`), automatically splits into a zero-smem/unpredicated `64x64`
+    `v4.b32` fast sub-plan plus a compact `16x64` tail sub-plan so large K/V matrices never fall back to masked scalar loads.
+    """
+
+    def __init__(
+        self,
+        opt,
+        oi_list: list[int],
+        src_override: dict[int, torch.Tensor] | None = None,
+        *,
+        block_m: int = BLOCK_UNPACK_M,
+        block_n: int = BLOCK_UNPACK_N,
+        allow_split: bool = True,
+    ):
         self.oi_list = list(oi_list)
         self.n_mats = len(self.oi_list)
         self.dev = opt.dev
         self.src_bf16 = (opt.act_dtype == torch.bfloat16)
         self._src_override = dict(src_override) if src_override is not None else None
+        self.block_m = int(block_m)
+        self.block_n = int(block_n)
+        self._allow_split = bool(allow_split)
+        self._subplans: tuple[_UnpackBucketPlan, _UnpackBucketPlan] | None = None
         self.total_tiles = 0
         self.tiles_per_cta = 1
         self.num_ctas = 0
@@ -465,9 +483,63 @@ class _UnpackBucketPlan:
         if self.n_mats > 0:
             self.refresh(opt)
 
+    def _get_src_dst(self, opt, oi: int):
+        key, pos = opt.param_to_slot[oi]
+        if self._src_override is not None and oi in self._src_override:
+            src_t = self._src_override[oi]
+        else:
+            src_t = opt.w_act_tot[key][pos]
+        dst_t = opt.muon_params[oi].data
+        return key, src_t, dst_t
+
     def refresh(self, opt):
         if self.n_mats == 0:
+            self._subplans = None
             return
+
+        if self._allow_split and self.block_m == 64 and self.block_n == 64:
+            fast_ois = []
+            tail_ois = []
+            for oi in self.oi_list:
+                (d_out, d_in), src_t, dst_t = self._get_src_dst(opt, oi)
+                sp = int(src_t.data_ptr())
+                dp = int(dst_t.data_ptr())
+                if (
+                    d_out > 0
+                    and d_in > 0
+                    and (d_out % 64 == 0)
+                    and (d_in % 64 == 0)
+                    and (sp % 16 == 0)
+                    and (dp % 16 == 0)
+                ):
+                    fast_ois.append(oi)
+                else:
+                    tail_ois.append(oi)
+            if fast_ois and tail_ois:
+                tail_bm = 16 if self.block_n == 64 else self.block_m
+                if (
+                    self._subplans is not None
+                    and self._subplans[0].oi_list == fast_ois
+                    and self._subplans[1].oi_list == tail_ois
+                ):
+                    self._subplans[0]._src_override = self._src_override
+                    self._subplans[1]._src_override = self._src_override
+                    self._subplans[0].refresh(opt)
+                    self._subplans[1].refresh(opt)
+                else:
+                    p_fast = _UnpackBucketPlan(
+                        opt, fast_ois, self._src_override, block_m=64, block_n=64, allow_split=False
+                    )
+                    p_tail = _UnpackBucketPlan(
+                        opt, tail_ois, self._src_override, block_m=tail_bm, block_n=64, allow_split=False
+                    )
+                    self._subplans = (p_fast, p_tail)
+                self.total_tiles = self._subplans[0].total_tiles + self._subplans[1].total_tiles
+                return
+            self._subplans = None
+
+        bm = self.block_m
+        bn = self.block_n
         src_p = []
         dst_p = []
         cum = [0]
@@ -477,16 +549,10 @@ class _UnpackBucketPlan:
         all_fp32 = True
         all_bf16 = True
         any_tr = False
-        aligned_64 = (BLOCK_UNPACK_M == 64 and BLOCK_UNPACK_N == 64)
+        aligned_bm_bn = (bm >= 16 and bn >= 16 and ((bm * bn) % 1024 == 0))
 
         for oi in self.oi_list:
-            key, pos = opt.param_to_slot[oi]
-            d_out, d_in = key
-            if self._src_override is not None and oi in self._src_override:
-                src_t = self._src_override[oi]
-            else:
-                src_t = opt.w_act_tot[key][pos]
-            dst_t = opt.muon_params[oi].data
+            (d_out, d_in), src_t, dst_t = self._get_src_dst(opt, oi)
             assert src_t.is_contiguous() and dst_t.is_contiguous()
             is_tr = 1 if opt.is_transposed[oi] else 0
             if is_tr != 0:
@@ -500,11 +566,11 @@ class _UnpackBucketPlan:
 
             sp = int(src_t.data_ptr())
             dp = int(dst_t.data_ptr())
-            if (d_out <= 0) or (d_in <= 0) or (d_out % 64 != 0) or (d_in % 64 != 0) or (sp % 16 != 0) or (dp % 16 != 0):
-                aligned_64 = False
+            if (d_out <= 0) or (d_in <= 0) or (d_out % bm != 0) or (d_in % bn != 0) or (sp % 16 != 0) or (dp % 16 != 0):
+                aligned_bm_bn = False
 
-            nt_r = (d_out + BLOCK_UNPACK_M - 1) // BLOCK_UNPACK_M
-            nt_c = (d_in + BLOCK_UNPACK_N - 1) // BLOCK_UNPACK_N
+            nt_r = (d_out + bm - 1) // bm
+            nt_c = (d_in + bn - 1) // bn
             cum.append(cum[-1] + nt_r * nt_c)
             src_p.append(sp)
             dst_p.append(dp)
@@ -517,7 +583,7 @@ class _UnpackBucketPlan:
         self.tiles_per_cta = choose_tiles_per_cta(self.total_tiles)
         self.num_ctas = (self.total_tiles + self.tiles_per_cta - 1) // self.tiles_per_cta
         self.all_dst_fp32 = all_fp32
-        self.all_aligned_64 = bool(aligned_64 and (all_fp32 or all_bf16))
+        self.all_aligned_64 = bool(aligned_bm_bn and (all_fp32 or all_bf16))
         self.any_trans = any_tr
         self._fallback_dsts = fb_dsts
         self._fallback_srcs = fb_srcs
@@ -528,6 +594,10 @@ class _UnpackBucketPlan:
 
     def launch(self, use_triton: bool):
         if self.n_mats == 0 or self.total_tiles == 0:
+            return
+        if self._subplans is not None:
+            self._subplans[0].launch(use_triton)
+            self._subplans[1].launch(use_triton)
             return
         if use_triton and _HAS_TRITON:
             _bucket_unpack_multitile_kernel[(self.num_ctas,)](
@@ -540,12 +610,12 @@ class _UnpackBucketPlan:
                 LOG2_STEPS=self.log2_steps,
                 SRC_BF16=self.src_bf16,
                 ALL_DST_FP32=self.all_dst_fp32,
-                BLOCK_M=BLOCK_UNPACK_M,
-                BLOCK_N=BLOCK_UNPACK_N,
+                BLOCK_M=self.block_m,
+                BLOCK_N=self.block_n,
                 TILES_PER_CTA=self.tiles_per_cta,
                 ALL_ALIGNED_64=self.all_aligned_64,
                 ANY_TRANS=self.any_trans,
-                num_warps=4 if self.all_aligned_64 else 8,
+                num_warps=4 if (self.all_aligned_64 or self.block_m <= 16) else 8,
             )
         else:
             torch._foreach_copy_(self._fallback_dsts, self._fallback_srcs)

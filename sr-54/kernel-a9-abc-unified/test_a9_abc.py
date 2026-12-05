@@ -95,12 +95,13 @@ def test_triton_kernels_interpret():
     # 2. Part B v5: `_bucket_unpack_multitile_kernel` (1D/2D `ALL_ALIGNED_64` + general), `_fold_head_surface_kernel`, `_fold_head_active_quads_kernel`
     sr27_comm_ag.verify_sr27_cuda(dev)
 
-    # 3. Part C v2: `_sr36_partial_sq_2group_kernel`, `_sr36_reduce_partials_2group_kernel`, `_sr36_clipped_adamw_2group_kernel`
+    # 3. Part C v2.1: `_sr36_partial_sq_2group_kernel`, `_sr36_reduce_partials_2group_kernel`, `_sr36_clipped_adamw_2group_kernel`
+    # Use `TILE=2048` so BOTH unpredicated `v4.b32` interior tiles (`base + TILE <= valid_elems`) and masked tail tiles execute!
     gen_c = torch.Generator(device="cpu").manual_seed(20261205)
-    emb_rows, D_c, emb_pad_rows = 123, 64, 128
-    n2d_valid, n2d_pad = 1037, 1040
-    tile_c = sr36_zero1_adam.ZeRO1AdamController.SQ_TILE
-    blk_c = sr36_zero1_adam.ZeRO1AdamController.SQ_BLOCK
+    emb_rows, D_c, emb_pad_rows = 83, 64, 96
+    n2d_valid, n2d_pad = 3109, 3120
+    tile_c = 2048
+    blk_c = 512
     ublk_c = sr36_zero1_adam.ZeRO1AdamController.UPD_BLOCK
     g0 = (torch.randn((emb_pad_rows, D_c), generator=gen_c, dtype=torch.float32) * 3.0).to(dev)
     g0[emb_rows:].fill_(999.0)
@@ -199,6 +200,51 @@ def test_triton_kernels_interpret():
     assert torch.equal(p0.data, slab[0])
     assert torch.equal(p1.data, slab[1].t())
     assert torch.equal(p2.data, s2_flat.to(torch.bfloat16))
+
+    # 5. Verify `Part B v6` automatic `64x64` fast + `16x64` tail `_subplans` split & zero-RAM in-place `init_weights` reset
+    s_fast0 = torch.randn((64, 128), generator=g, dtype=torch.float32).to(torch.bfloat16).float().to(device=dev)
+    s_tail0 = torch.randn((16, 128), generator=g, dtype=torch.float32).to(torch.bfloat16).float().to(device=dev)
+    pf0 = torch.nn.Parameter(torch.zeros((64, 128), dtype=torch.float32, device=dev))
+    pt0 = torch.nn.Parameter(torch.zeros((128, 16), dtype=torch.float32, device=dev))
+    fake_mix = type("FakeMix", (), {
+        "dev": dev,
+        "act_dtype": torch.float32,
+        "w_act_tot": {},
+        "param_to_slot": {0: ((64, 128), 0), 1: ((16, 128), 0)},
+        "muon_params": [pf0, pt0],
+        "is_transposed": [False, True],
+    })()
+    plan_mix = sr27_comm_ag._UnpackBucketPlan(fake_mix, [0, 1], src_override={0: s_fast0, 1: s_tail0})
+    assert plan_mix._subplans is not None
+    assert plan_mix._subplans[0].block_m == 64 and plan_mix._subplans[1].block_m == 16
+    plan_mix.launch(use_triton=True)
+    assert torch.equal(pf0.data, s_fast0)
+    assert torch.equal(pt0.data, s_tail0.t())
+
+    # Verify bit-exactness of zero-RAM in-place `init_weights(seed) + zero_non_owner_` vs `state_dict` cloning
+    import train as T_MOD
+    sr_chk = _make_surface_rows(cfg["vocab"])
+    mod_rst = M.Inkling2Mini(cfg)
+    mod_rst.init_weights(seed=7)
+    LEX.zero_non_owner_(mod_rst.embed.weight.data, sr_chk)
+    LEX.zero_non_owner_(mod_rst.lm_head.weight.data, sr_chk)
+    mtp_rst = T_MOD.ToolCallMTPAdapter(cfg["hidden"], eps=cfg["eps"])
+    mtp_rst.init_weights(7)
+    sd_ref = {k: v.clone() for k, v in mod_rst.state_dict().items()}
+    mtp_sd_ref = {k: v.clone() for k, v in mtp_rst.state_dict().items()}
+    with torch.no_grad():
+        for p in mod_rst.parameters():
+            p.add_(1.25)
+        for p in mtp_rst.parameters():
+            p.sub_(0.75)
+    mod_rst.init_weights(seed=7)
+    LEX.zero_non_owner_(mod_rst.embed.weight.data, sr_chk)
+    LEX.zero_non_owner_(mod_rst.lm_head.weight.data, sr_chk)
+    mtp_rst.init_weights(7)
+    for k, v in mod_rst.state_dict().items():
+        assert torch.equal(v, sd_ref[k]), f"in-place reset mismatch on {k}"
+    for k, v in mtp_rst.state_dict().items():
+        assert torch.equal(v, mtp_sd_ref[k]), f"in-place MTP reset mismatch on {k}"
 
 
 def _audit_four_ladder_shapes():
@@ -568,24 +614,24 @@ def test_sm90_ptx_compile_all_kernels():
     assert sum(1 for ln in ptx_pack.splitlines() if "st.global" in ln and "v4.b32" in ln) >= 128
     assert sum(1 for ln in ptx_pack.splitlines() if "L1::evict_first" in ln) >= 512
 
-    # 2. Part B v5: `_bucket_unpack_multitile_kernel` (1D `ANY_TRANS=False` and 2D `ANY_TRANS=True`)
-    for any_tr in (False, True):
+    # 2. Part B v6: `_bucket_unpack_multitile_kernel` (`64x64` 1D/2D + `16x64` tail sub-plan)
+    for bm_u, any_tr in ((64, False), (64, True), (16, True)):
         cc_unp = triton.compile(
             ASTSource(
                 fn=sr27_comm_ag._bucket_unpack_multitile_kernel,
                 signature={"SRC_PTRS": "*i64", "DST_PTRS": "*i64", "CUM_TILES": "*i32", "MAT_META": "*i32", "TOTAL_TILES": "i32"},
                 constexprs={
                     "N_MATS": 36, "LOG2_STEPS": 6, "SRC_BF16": True, "ALL_DST_FP32": True,
-                    "BLOCK_M": 64, "BLOCK_N": 64, "TILES_PER_CTA": 4, "ALL_ALIGNED_64": True, "ANY_TRANS": any_tr,
+                    "BLOCK_M": bm_u, "BLOCK_N": 64, "TILES_PER_CTA": 4, "ALL_ALIGNED_64": True, "ANY_TRANS": any_tr,
                 },
             ),
             target=target,
             options={"num_warps": 4},
         )
         ptx_unp = cc_unp.asm["ptx"]
-        assert ".local" not in ptx_unp, f"SM90 spill in _bucket_unpack_multitile_kernel (any_tr={any_tr})"
+        assert ".local" not in ptx_unp, f"SM90 spill in _bucket_unpack_multitile_kernel (bm={bm_u}, any_tr={any_tr})"
         assert "v4.b32" in ptx_unp and "L1::evict_first" in ptx_unp
-        if not any_tr:
+        if bm_u == 64 and not any_tr:
             assert "bar.sync" not in ptx_unp, "1D streaming unpack must use 0 bar.sync"
 
     # 3. Part B v5: `_fold_head_active_quads_kernel` (`num_warps=1`, `D=2048`)
@@ -638,7 +684,9 @@ def test_sm90_ptx_compile_all_kernels():
         options={"num_warps": 4},
     )
     for nm, cc_x in (("sq1", cc_sq1), ("sq2", cc_sq2), ("adam", cc_adam)):
-        assert ".local" not in cc_x.asm["ptx"], f"SM90 spill in Part C v2 {nm}"
+        assert ".local" not in cc_x.asm["ptx"], f"SM90 spill in Part C v2.1 {nm}"
+    assert "v4.b32" in cc_sq1.asm["ptx"], "Part C v2.1 sq1 missing v4.b32"
+    assert "v4.b32" in cc_adam.asm["ptx"] and "L1::evict_first" in cc_adam.asm["ptx"], "Part C v2.1 adam missing v4.b32 / evict_first"
 
 
 def main():

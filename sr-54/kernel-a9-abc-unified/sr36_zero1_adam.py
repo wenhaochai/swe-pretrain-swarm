@@ -71,19 +71,31 @@ if _HAS_TRITON:
         acc = tl.zeros((), dtype=tl.float64)
         if pid < N_TILES_EMB:
             base = pid * TILE
-            for sub in tl.static_range(0, TILE, BLOCK):
-                offs = base + sub + tl.arange(0, BLOCK)
-                m = offs < emb_valid_elems
-                x = tl.load(emb_g_ptr + offs, mask=m, other=0.0).to(tl.float64)
-                acc += tl.sum(x * x, axis=0)
+            if base + TILE <= emb_valid_elems:
+                for sub in tl.static_range(0, TILE, BLOCK):
+                    p_sub = tl.multiple_of(emb_g_ptr + base + sub, 16)
+                    x = tl.load(p_sub + tl.arange(0, BLOCK)).to(tl.float64)
+                    acc += tl.sum(x * x, axis=0)
+            else:
+                for sub in tl.static_range(0, TILE, BLOCK):
+                    offs = base + sub + tl.arange(0, BLOCK)
+                    m = offs < emb_valid_elems
+                    x = tl.load(emb_g_ptr + offs, mask=m, other=0.0).to(tl.float64)
+                    acc += tl.sum(x * x, axis=0)
         else:
             t_i = pid - N_TILES_EMB
             base = t_i * TILE
-            for sub in tl.static_range(0, TILE, BLOCK):
-                offs = base + sub + tl.arange(0, BLOCK)
-                m = offs < n2d_valid_elems
-                x = tl.load(n2d_g_ptr + offs, mask=m, other=0.0).to(tl.float64)
-                acc += tl.sum(x * x, axis=0)
+            if base + TILE <= n2d_valid_elems:
+                for sub in tl.static_range(0, TILE, BLOCK):
+                    p_sub = tl.multiple_of(n2d_g_ptr + base + sub, 16)
+                    x = tl.load(p_sub + tl.arange(0, BLOCK)).to(tl.float64)
+                    acc += tl.sum(x * x, axis=0)
+            else:
+                for sub in tl.static_range(0, TILE, BLOCK):
+                    offs = base + sub + tl.arange(0, BLOCK)
+                    m = offs < n2d_valid_elems
+                    x = tl.load(n2d_g_ptr + offs, mask=m, other=0.0).to(tl.float64)
+                    acc += tl.sum(x * x, axis=0)
         tl.store(partials_ptr + pid, acc)
 
     @triton.jit
@@ -158,40 +170,81 @@ if _HAS_TRITON:
             sq = tl.load(sq_pair_ptr + 0)
             gn = tl.sqrt(tl.maximum(sq, 0.0)).to(tl.float32)
             clip = tl.minimum(1.0, mgn / tl.maximum(gn, 1e-12))
-            offs = pid * BLOCK_UPD + tl.arange(0, BLOCK_UPD)
-            mask = offs < emb_numel
-            p = tl.load(emb_p_ptr + offs, mask=mask, other=0.0).to(tl.float32)
-            g = tl.load(emb_g_ptr + offs, mask=mask, other=0.0).to(tl.float32)
-            m = tl.load(emb_m_ptr + offs, mask=mask, other=0.0).to(tl.float32)
-            v = tl.load(emb_v_ptr + offs, mask=mask, other=0.0).to(tl.float32)
-            gc = g * clip
-            p_dec = p * wd_fac_0
-            m_new = b1 * m + one_m_b1 * gc
-            v_new = b2 * v + one_m_b2 * (gc * gc)
-            denom = (tl.sqrt(v_new) / bc2_sqrt_0) + eps
-            p_new = p_dec - step_sz_0 * (m_new / denom)
-            tl.store(emb_p_ptr + offs, p_new, mask=mask)
-            tl.store(emb_m_ptr + offs, m_new, mask=mask)
-            tl.store(emb_v_ptr + offs, v_new, mask=mask)
+            base = pid * BLOCK_UPD
+            if base + BLOCK_UPD <= emb_numel:
+                o = tl.arange(0, BLOCK_UPD)
+                pp = tl.multiple_of(emb_p_ptr + base, 16)
+                gp = tl.multiple_of(emb_g_ptr + base, 16)
+                mp = tl.multiple_of(emb_m_ptr + base, 16)
+                vp = tl.multiple_of(emb_v_ptr + base, 16)
+                p = tl.load(pp + o).to(tl.float32)
+                g = tl.load(gp + o, eviction_policy="evict_first").to(tl.float32)
+                m = tl.load(mp + o, eviction_policy="evict_first").to(tl.float32)
+                v = tl.load(vp + o, eviction_policy="evict_first").to(tl.float32)
+                gc = g * clip
+                p_dec = p * wd_fac_0
+                m_new = b1 * m + one_m_b1 * gc
+                v_new = b2 * v + one_m_b2 * (gc * gc)
+                denom = (tl.sqrt(v_new) / bc2_sqrt_0) + eps
+                p_new = p_dec - step_sz_0 * (m_new / denom)
+                tl.store(pp + o, p_new)
+                tl.store(mp + o, m_new)
+                tl.store(vp + o, v_new)
+            else:
+                offs = base + tl.arange(0, BLOCK_UPD)
+                mask = offs < emb_numel
+                p = tl.load(emb_p_ptr + offs, mask=mask, other=0.0).to(tl.float32)
+                g = tl.load(emb_g_ptr + offs, mask=mask, other=0.0, eviction_policy="evict_first").to(tl.float32)
+                m = tl.load(emb_m_ptr + offs, mask=mask, other=0.0, eviction_policy="evict_first").to(tl.float32)
+                v = tl.load(emb_v_ptr + offs, mask=mask, other=0.0, eviction_policy="evict_first").to(tl.float32)
+                gc = g * clip
+                p_dec = p * wd_fac_0
+                m_new = b1 * m + one_m_b1 * gc
+                v_new = b2 * v + one_m_b2 * (gc * gc)
+                denom = (tl.sqrt(v_new) / bc2_sqrt_0) + eps
+                p_new = p_dec - step_sz_0 * (m_new / denom)
+                tl.store(emb_p_ptr + offs, p_new, mask=mask)
+                tl.store(emb_m_ptr + offs, m_new, mask=mask)
+                tl.store(emb_v_ptr + offs, v_new, mask=mask)
         elif HAS_N2D:
             t_id = pid - N_UPD_EMB
             sq = tl.load(sq_pair_ptr + 1)
             gn = tl.sqrt(tl.maximum(sq, 0.0)).to(tl.float32)
             clip = tl.minimum(1.0, mgn / tl.maximum(gn, 1e-12))
-            offs = t_id * BLOCK_UPD + tl.arange(0, BLOCK_UPD)
-            mask = offs < n2d_numel
-            p = tl.load(n2d_p_ptr + offs, mask=mask, other=0.0).to(tl.float32)
-            g = tl.load(n2d_g_ptr + offs, mask=mask, other=0.0).to(tl.float32)
-            m = tl.load(n2d_m_ptr + offs, mask=mask, other=0.0).to(tl.float32)
-            v = tl.load(n2d_v_ptr + offs, mask=mask, other=0.0).to(tl.float32)
-            gc = g * clip
-            m_new = b1 * m + one_m_b1 * gc
-            v_new = b2 * v + one_m_b2 * (gc * gc)
-            denom = (tl.sqrt(v_new) / bc2_sqrt_1) + eps
-            p_new = p - step_sz_1 * (m_new / denom)
-            tl.store(n2d_p_ptr + offs, p_new, mask=mask)
-            tl.store(n2d_m_ptr + offs, m_new, mask=mask)
-            tl.store(n2d_v_ptr + offs, v_new, mask=mask)
+            base = t_id * BLOCK_UPD
+            if base + BLOCK_UPD <= n2d_numel:
+                o = tl.arange(0, BLOCK_UPD)
+                pp = tl.multiple_of(n2d_p_ptr + base, 16)
+                gp = tl.multiple_of(n2d_g_ptr + base, 16)
+                mp = tl.multiple_of(n2d_m_ptr + base, 16)
+                vp = tl.multiple_of(n2d_v_ptr + base, 16)
+                p = tl.load(pp + o).to(tl.float32)
+                g = tl.load(gp + o, eviction_policy="evict_first").to(tl.float32)
+                m = tl.load(mp + o, eviction_policy="evict_first").to(tl.float32)
+                v = tl.load(vp + o, eviction_policy="evict_first").to(tl.float32)
+                gc = g * clip
+                m_new = b1 * m + one_m_b1 * gc
+                v_new = b2 * v + one_m_b2 * (gc * gc)
+                denom = (tl.sqrt(v_new) / bc2_sqrt_1) + eps
+                p_new = p - step_sz_1 * (m_new / denom)
+                tl.store(pp + o, p_new)
+                tl.store(mp + o, m_new)
+                tl.store(vp + o, v_new)
+            else:
+                offs = base + tl.arange(0, BLOCK_UPD)
+                mask = offs < n2d_numel
+                p = tl.load(n2d_p_ptr + offs, mask=mask, other=0.0).to(tl.float32)
+                g = tl.load(n2d_g_ptr + offs, mask=mask, other=0.0, eviction_policy="evict_first").to(tl.float32)
+                m = tl.load(n2d_m_ptr + offs, mask=mask, other=0.0, eviction_policy="evict_first").to(tl.float32)
+                v = tl.load(n2d_v_ptr + offs, mask=mask, other=0.0, eviction_policy="evict_first").to(tl.float32)
+                gc = g * clip
+                m_new = b1 * m + one_m_b1 * gc
+                v_new = b2 * v + one_m_b2 * (gc * gc)
+                denom = (tl.sqrt(v_new) / bc2_sqrt_1) + eps
+                p_new = p - step_sz_1 * (m_new / denom)
+                tl.store(n2d_p_ptr + offs, p_new, mask=mask)
+                tl.store(n2d_m_ptr + offs, m_new, mask=mask)
+                tl.store(n2d_v_ptr + offs, v_new, mask=mask)
 
 
 class ZeRO1AdamController:

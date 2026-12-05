@@ -1,4 +1,4 @@
-"""Unified Area A9 (`Part A v2` `sr-54` + `Part B v4` `@sr-27` + `Part C` `@sr-36`) 8xH100
+"""Unified Area A9 (`Part A v3` `sr-54` + `Part B v6` `@sr-27` + `Part C v2.1` `@sr-36`) 8xH100
 verification, 3-arm 4-shape paired step benchmark, and 200-step `seed=0` loss-parity harness.
 
 Executed before `clock.init()` on 8xH100 (non-smoke lane), leaving HBM and model state clean before
@@ -888,17 +888,17 @@ def run_shape_arm(
         return loss_step, args_nll_sum, args_cnt_sum
 
     try:
-        # Untimed compile warmup (`zero_lr=True`), restoring exact `seed` weights before step 1
-        init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-        init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
+        # Untimed compile warmup (`zero_lr=True`), restoring exact `seed` weights in-place (`-38.4 GiB` RAM at `1.2B`)
         warm_loader = train_mod.InklingLoader(stream, B, rank, world, 42 + seed, start_step=0, pin=True)
         b_ids, b_cats = warm_loader.next(device)
         warm_loader.stop()
         _run_step(b_ids, b_cats, step_1idx=1, zero_lr=True, ev_idx=-1)
+        del b_ids, b_cats
         torch.cuda.synchronize()
-        model.load_state_dict(init_sd)
-        mtp_mod.load_state_dict(init_mtp_sd)
-        del init_sd, init_mtp_sd, b_ids, b_cats
+        model.init_weights(seed)
+        LEX.zero_non_owner_(model.embed.weight.data, surf_rows_all)
+        LEX.zero_non_owner_(model.lm_head.weight.data, surf_rows_all)
+        mtp_mod.init_weights(seed)
         mtp_opt = _make_mtp_opt()
         mtp_flat_buf.zero_()
         opt.reset_from_model()

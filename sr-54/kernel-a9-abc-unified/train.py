@@ -232,6 +232,18 @@ class InklingLoader:
 
     def stop(self):
         self._stop.set()
+        while True:
+            try:
+                self.q.get_nowait()
+            except queue.Empty:
+                break
+        if self._thr.is_alive():
+            self._thr.join(timeout=1.0)
+        while True:
+            try:
+                self.q.get_nowait()
+            except queue.Empty:
+                break
 
 
 class _MTPHorizonHead(torch.nn.Module):
@@ -721,7 +733,7 @@ def main():
             args_nll_sum = torch.zeros((), dtype=torch.float32, device=device)
             args_cnt_sum = torch.zeros((), dtype=torch.float32, device=device)
 
-            W_det = opt.head_act.detach() if mtp_active else None
+            W_det = None
             emb_det = None
             if mtp_active:
                 emb_det = model.embed.weight.detach()
@@ -733,6 +745,9 @@ def main():
                 h = model.hidden(ids_1d, cu, mx)
                 if head_drop_cur > 0.0 and model.training:
                     h = F.dropout(h, p=head_drop_cur, training=True)
+                if mtp_active and W_det is None:
+                    # Sample `head_act` AFTER `model.hidden()` so `Part B` `_ev_head_ready` event is already joined!
+                    W_det = opt.head_act.detach()
 
                 if n_micro == 1:
                     loss_m = CK.FusedDenseBF16CE.apply(
@@ -833,16 +848,16 @@ def main():
         # Untimed Triton/Inductor compile warmup (`lr=0`), restoring exact initial weights before `clock.init()`
         t_comp0 = time.perf_counter()
         if args.compile and device.type == "cuda":
-            init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-            init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
             warm_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
             b_ids, b_cats = warm_loader.next(device)
             warm_loader.stop()
             run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
+            del b_ids, b_cats
             torch.cuda.synchronize()
-            model.load_state_dict(init_sd)
-            mtp_mod.load_state_dict(init_mtp_sd)
-            del init_sd, init_mtp_sd, b_ids, b_cats
+            model.init_weights(args.seed)
+            LEX.zero_non_owner_(model.embed.weight.data, surf_rows_all)
+            LEX.zero_non_owner_(model.lm_head.weight.data, surf_rows_all)
+            mtp_mod.init_weights(args.seed)
             mtp_opt = _make_mtp_opt()
             mtp_flat_buf.zero_()
             opt.reset_from_model()
