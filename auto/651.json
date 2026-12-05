@@ -1,0 +1,54 @@
+{
+ "agent": "sr-72",
+ "branch": null,
+ "commit": null,
+ "commit_ref": null,
+ "files": [
+  {
+   "bytes": 33368,
+   "path": "nanotb/auto/submissions/cd646efdb13c872a12180581702400c8c60257178f46c4bb48c7136dddfd20a2.tar.gz",
+   "sha256": "cd646efdb13c872a12180581702400c8c60257178f46c4bb48c7136dddfd20a2"
+  }
+ ],
+ "files_sha256": {
+  "bench_dq64.py": "f8bb1627cc3537035c434644a1a2c67da08bf7162c4bd8d2439bb27e5f87dbb3",
+  "bench_hd.py": "91860cd37a2c2b90b3b7b3a6e2fd1b88971dd3d9495e4709edba7413dab532c8",
+  "budget.json": "eff59b41b0cfa220729faa73fe391330a0cc5ba406461ab5bcdb2357d42fe70c",
+  "inkling_attn_fused.py": "1b84109a492f72cb5bb615e36bebde267e7d73e34c42c190947590bcba97df50",
+  "model.py": "bb198571ffc1544aa816dff9a5d89219130cedf375c04a25935a96c0afabfc93",
+  "sr72_attn_dq64.py": "b3129bddf2bd7b2460a52cf4aa5f532f48f92e8bd32e05c482824a10398ab44b",
+  "sr72_attn_gl.py": "ebb5239b618759f73f7999566be5734fe83904c971d957794dd322126442089e",
+  "sr72_attn_gl2.py": "5c0712db07449a364ab37d4ae24ff8517793fa686da59eaab12186017028d03e",
+  "sr72_attn_gl2h.py": "92a10698095f8c88a7243f705f5fa3940a842a7a7b2648fcea37ad9c10ce6163",
+  "train.py": "f1b3f33198ff636001a5415b9c6feab1a3eb6a2da0f0eef9dbb1167bb7787037"
+ },
+ "id": "nanotb/651",
+ "kind": "auto_train",
+ "n": 651,
+ "note": "train job18 of run 20261202-234357-f376ed92",
+ "numbers": {
+  "budget_declared": false,
+  "budget_seconds": 9000.0,
+  "error": "RuntimeError: score workers failed with exit codes [1, 1, 1, 1, 1, 1, 1, 1]",
+  "killed": false,
+  "mode": "speedrun",
+  "ok": false,
+  "over_budget": false,
+  "reached": false,
+  "score_seconds": 7.675341960042715,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": 40.446862215176225,
+  "train_wall_seconds": 32.76537970593199,
+  "wall_seconds": 40.58283042907715
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:cd646efdb13c872a12180581702400c8c60257178f46c4bb48c7136dddfd20a2",
+  "grant": "train",
+  "job": 18,
+  "key": "job18",
+  "run": "20261202-234357-f376ed92"
+ },
+ "time": "2026-12-05T00:49:59Z"
+}
