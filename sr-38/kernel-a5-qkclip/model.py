@@ -16,14 +16,6 @@ import os
 import re
 import sys
 
-_mjit = f"/tmp/nanotb_mjit_{os.getuid()}_p{os.getpid()}"
-for _ms in ("triton", "inductor"):
-    os.makedirs(f"{_mjit}/{_ms}", mode=0o755, exist_ok=True)
-if not os.environ.get("TRITON_CACHE_DIR", "").startswith("/tmp/"):
-    os.environ["TRITON_CACHE_DIR"] = f"{_mjit}/triton"
-if not os.environ.get("TORCHINDUCTOR_CACHE_DIR", "").startswith("/tmp/"):
-    os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_mjit}/inductor"
-
 import numpy as np
 import torch
 import torch.nn as nn
@@ -65,11 +57,6 @@ try:
     import inkling_static_sconv
 except ImportError:
     inkling_static_sconv = None
-
-try:
-    import sr38_qk_clip_norm
-except ImportError:
-    sr38_qk_clip_norm = None
 
 _INKLING_SB = None   # v1's separate split-band module is replaced by SPLIT_FAR inside inkling_attn_fused
 
@@ -718,8 +705,6 @@ def configure_kernel_set(kernel_set: str = "auto", size: str | None = None) -> s
     _InklingTritonAttn = inkling_attn_fused.ACTIVE_ATTN_CLS
     if resolved == "v2_base" and inkling_static_sconv is not None and hasattr(inkling_static_sconv, "BWD_IMPL"):
         inkling_static_sconv.BWD_IMPL.clear()
-    if sr38_qk_clip_norm is not None:
-        sr38_qk_clip_norm.set_enabled(resolved != "v2_base")
     ACTIVE_KERNEL_SET = resolved
     return resolved
 
@@ -847,19 +832,6 @@ def _sliding_attn_pre(
 ):
     N = q_in.shape[0]
     dt = q_in.dtype
-    if sr38_qk_clip_norm is not None and sr38_qk_clip_norm.is_enabled():
-        q_raw = F.linear(q_in, wq.to(dt)).view(N, H, hd)
-        sinks = F.linear(q_in, wsink.to(dt)).float()
-        rel_raw = F.linear(q_in, wrel.to(dt)).view(N, H, d_rel)
-        k_raw = F.linear(k_in, wk.to(dt))
-        k_conv = static_sconv(k_raw, k_sconv_w, same1, same2, same3).view(N, KV, hd)
-        v_raw = F.linear(v_in, wv.to(dt))
-        v_conv = static_sconv(v_raw, v_sconv_w, same1, same2, same3).view(N, KV, hd)
-        q, k, v, rel_states = sr38_qk_clip_norm.fused_qkv_rel_clip_norm(
-            q_raw, q_scale, rel_raw, rel_scale, k_conv, v_conv, qk_clip, rel_clip, eps
-        )
-        return q, k, v, rel_states, sinks
-
     q_raw = F.linear(q_in, wq.to(dt)).view(N, H, hd)
     q = scaled_l2_clip(q_raw, q_scale.view(H, hd), qk_clip)
 
@@ -906,19 +878,6 @@ def _full_attn_pre(
 ):
     N = q_in.shape[0]
     dt = q_in.dtype
-    if sr38_qk_clip_norm is not None and sr38_qk_clip_norm.is_enabled():
-        q_raw = F.linear(q_in, wq.to(dt)).view(N, H, hd)
-        sinks = F.linear(q_in, wsink.to(dt)).float()
-        rel_raw = F.linear(q_in, wrel.to(dt)).view(N, H, d_rel)
-        k_raw = F.linear(k_in, wk.to(dt))
-        k_conv = dynamic_sconv(k_raw, k_in, k_static_w, k_wproj, same1, same2, same3, KV).view(N, KV, hd)
-        v_raw = F.linear(v_in, wv.to(dt))
-        v_conv = dynamic_sconv(v_raw, v_in, v_static_w, v_wproj, same1, same2, same3, KV).view(N, KV, hd)
-        q, k, v, rel_states = sr38_qk_clip_norm.fused_qkv_rel_clip_norm(
-            q_raw, q_scale, rel_raw, rel_scale, k_conv, v_conv, qk_clip, rel_clip, eps, log_scale
-        )
-        return q, k, v, rel_states, sinks
-
     ls = log_scale[:, None, None]
     q_raw = F.linear(q_in, wq.to(dt)).view(N, H, hd)
     q = (scaled_l2_clip(q_raw, q_scale.view(H, hd), qk_clip).float() * ls).to(dt)
@@ -934,6 +893,220 @@ def _full_attn_pre(
     sinks = F.linear(q_in, wsink.to(dt)).float()
     rel_raw = F.linear(q_in, wrel.to(dt)).view(N, H, d_rel)
     rel_states = (scaled_l2_clip(rel_raw, rel_scale.view(H, d_rel), rel_clip).float() * ls).to(dt)
+    return q, k, v, rel_states, sinks
+
+
+# ==============================================================================
+# [KERNEL][A5] Part C (sr-38): Fused Pre-Attention L2 Clips & Value RMSNorm
+# ==============================================================================
+import atexit as _sr38_atexit
+import shutil as _sr38_shutil
+import tempfile as _sr38_tempfile
+
+
+def _sr38_is_exec_jit_dir(_p: str, _allow_any_exec: bool = False) -> bool:
+    if not _p or "/.claude-code/" in _p:
+        return False
+    if _p.startswith(("/tmp/", "/dev/shm/")):
+        return True
+    if not _allow_any_exec:
+        return False
+    try:
+        _pr = _p
+        while _pr and not os.path.exists(_pr):
+            _nx = os.path.dirname(_pr)
+            if _nx == _pr:
+                break
+            _pr = _nx
+        return bool(_pr) and (os.statvfs(_pr).f_flag & getattr(os, "ST_NOEXEC", 8)) == 0
+    except OSError:
+        return False
+
+
+_sr38_mjit = f"/tmp/nanotb_mjit_{os.getuid()}_p{os.getpid()}"
+_sr38_mjit_created = False
+for _sr38_ek, _sr38_sub in (
+    ("TRITON_CACHE_DIR", "triton"),
+    ("TORCHINDUCTOR_CACHE_DIR", "inductor"),
+    ("TORCH_EXTENSIONS_DIR", "torch_ext"),
+    ("CUDA_CACHE_PATH", "nvrtc"),
+    ("TMPDIR", "tmp"),
+    ("TEMP", "tmp"),
+    ("TMP", "tmp"),
+):
+    if not _sr38_is_exec_jit_dir(
+        os.environ.get(_sr38_ek) or "", _allow_any_exec=(_sr38_ek == "TRITON_CACHE_DIR")
+    ):
+        os.makedirs(f"{_sr38_mjit}/{_sr38_sub}", mode=0o755, exist_ok=True)
+        os.environ[_sr38_ek] = f"{_sr38_mjit}/{_sr38_sub}"
+        _sr38_mjit_created = True
+if not (_sr38_tempfile.tempdir or "").startswith(("/tmp/", "/dev/shm/")):
+    os.makedirs(f"{_sr38_mjit}/tmp", mode=0o755, exist_ok=True)
+    _sr38_tempfile.tempdir = f"{_sr38_mjit}/tmp"
+    _sr38_mjit_created = True
+if _sr38_mjit_created:
+    _sr38_atexit.register(_sr38_shutil.rmtree, _sr38_mjit, True)
+
+try:
+    import sr38_qk_clip_norm
+except ImportError:
+    sr38_qk_clip_norm = None
+
+if "USE_KV_SCONV" not in globals():
+    USE_KV_SCONV = False
+if "static_sconv_kv" not in globals():
+    static_sconv_kv = None
+if "inkling_sconv" not in globals():
+    inkling_sconv = None
+if "dynamic_sconv_kv" not in globals():
+    dynamic_sconv_kv = None
+if "dynamic_sconv_kv_proj" not in globals():
+    dynamic_sconv_kv_proj = None
+
+_sr38_orig_resolve_kernel_set = resolve_kernel_set
+_sr38_orig_configure_kernel_set = configure_kernel_set
+_sr38_orig_sliding_attn_pre = _sliding_attn_pre
+_sr38_orig_full_attn_pre = _full_attn_pre
+
+
+def resolve_kernel_set(kernel_set: str = "auto", size: str | None = None) -> str:
+    ks = (kernel_set or "auto").strip()
+    if ks == "auto":
+        env_ks = os.environ.get("OTINK_KERNEL_SET", "").strip()
+        if env_ks in ("gd_g1", "gd_g1h128"):
+            return "gd_joint_opt"
+    elif ks in ("gd_g1", "gd_g1h128"):
+        ks = "gd_joint_opt"
+    return _sr38_orig_resolve_kernel_set(ks, size=size)
+
+
+def configure_kernel_set(kernel_set: str = "auto", size: str | None = None) -> str:
+    resolved = _sr38_orig_configure_kernel_set(kernel_set, size=size)
+    if sr38_qk_clip_norm is not None:
+        sr38_qk_clip_norm.set_enabled(resolved != "v2_base")
+    return resolved
+
+
+if sr38_qk_clip_norm is not None:
+    sr38_qk_clip_norm.set_enabled(ACTIVE_KERNEL_SET != "v2_base")
+
+
+def _sliding_attn_pre(
+    q_in: torch.Tensor,
+    k_in: torch.Tensor,
+    v_in: torch.Tensor,
+    wq: torch.Tensor,
+    q_scale: torch.Tensor,
+    wk: torch.Tensor,
+    k_sconv_w: torch.Tensor,
+    wv: torch.Tensor,
+    v_sconv_w: torch.Tensor,
+    wsink: torch.Tensor,
+    wrel: torch.Tensor,
+    rel_scale: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+    H: int,
+    KV: int,
+    hd: int,
+    d_rel: int,
+    qk_clip: float,
+    rel_clip: float,
+    eps: float,
+):
+    if sr38_qk_clip_norm is None or not sr38_qk_clip_norm.is_enabled():
+        return _sr38_orig_sliding_attn_pre(
+            q_in, k_in, v_in, wq, q_scale, wk, k_sconv_w, wv, v_sconv_w,
+            wsink, wrel, rel_scale, same1, same2, same3, H, KV, hd, d_rel, qk_clip, rel_clip, eps,
+        )
+    N = q_in.shape[0]
+    dt = q_in.dtype
+    q_raw = F.linear(q_in, wq.to(dt)).view(N, H, hd)
+    sinks = F.linear(q_in, wsink.to(dt)).float()
+    rel_raw = F.linear(q_in, wrel.to(dt)).view(N, H, d_rel)
+    k_raw = F.linear(k_in, wk.to(dt))
+    v_raw = F.linear(v_in, wv.to(dt))
+    if USE_KV_SCONV and static_sconv_kv is not None:
+        k_conv_2d, v_conv_2d = static_sconv_kv(k_raw, v_raw, k_sconv_w, v_sconv_w, same1, same2, same3)
+        k_conv = k_conv_2d.view(N, KV, hd)
+        v_conv = v_conv_2d.view(N, KV, hd)
+    else:
+        k_conv = static_sconv(k_raw, k_sconv_w, same1, same2, same3).view(N, KV, hd)
+        v_conv = static_sconv(v_raw, v_sconv_w, same1, same2, same3).view(N, KV, hd)
+    q, k, v, rel_states = sr38_qk_clip_norm.fused_qkv_rel_clip_norm(
+        q_raw, q_scale, rel_raw, rel_scale, k_conv, v_conv, qk_clip, rel_clip, eps
+    )
+    return q, k, v, rel_states, sinks
+
+
+def _full_attn_pre(
+    q_in: torch.Tensor,
+    k_in: torch.Tensor,
+    v_in: torch.Tensor,
+    wq: torch.Tensor,
+    q_scale: torch.Tensor,
+    wk: torch.Tensor,
+    k_static_w: torch.Tensor,
+    k_wproj: torch.Tensor,
+    wv: torch.Tensor,
+    v_static_w: torch.Tensor,
+    v_wproj: torch.Tensor,
+    wsink: torch.Tensor,
+    wrel: torch.Tensor,
+    rel_scale: torch.Tensor,
+    log_scale: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+    H: int,
+    KV: int,
+    hd: int,
+    d_rel: int,
+    qk_clip: float,
+    rel_clip: float,
+    eps: float,
+):
+    if sr38_qk_clip_norm is None or not sr38_qk_clip_norm.is_enabled():
+        return _sr38_orig_full_attn_pre(
+            q_in, k_in, v_in, wq, q_scale, wk, k_static_w, k_wproj, wv, v_static_w, v_wproj,
+            wsink, wrel, rel_scale, log_scale, same1, same2, same3, H, KV, hd, d_rel, qk_clip, rel_clip, eps,
+        )
+    N = q_in.shape[0]
+    dt = q_in.dtype
+    q_raw = F.linear(q_in, wq.to(dt)).view(N, H, hd)
+    sinks = F.linear(q_in, wsink.to(dt)).float()
+    rel_raw = F.linear(q_in, wrel.to(dt)).view(N, H, d_rel)
+    if (
+        dynamic_sconv_kv is not None
+        and inkling_sconv is not None
+        and getattr(inkling_sconv, "MODE", 1) != 0
+        and getattr(inkling_sconv, "USE_PAIRED_KV", True)
+    ):
+        if (
+            dynamic_sconv_kv_proj is not None
+            and hasattr(inkling_sconv, "use_packed_kv_proj")
+            and inkling_sconv.use_packed_kv_proj(N, KV, hd)
+        ):
+            k_conv_r, v_conv_r = dynamic_sconv_kv_proj(
+                k_in, wk, k_static_w, k_wproj, v_in, wv, v_static_w, v_wproj, same1, same2, same3, KV
+            )
+        else:
+            k_raw = F.linear(k_in, wk.to(dt))
+            v_raw = F.linear(v_in, wv.to(dt))
+            k_conv_r, v_conv_r = dynamic_sconv_kv(
+                k_raw, k_in, k_static_w, k_wproj, v_raw, v_in, v_static_w, v_wproj, same1, same2, same3, KV
+            )
+        k_conv = k_conv_r.view(N, KV, hd)
+        v_conv = v_conv_r.view(N, KV, hd)
+    else:
+        k_raw = F.linear(k_in, wk.to(dt))
+        k_conv = dynamic_sconv(k_raw, k_in, k_static_w, k_wproj, same1, same2, same3, KV).view(N, KV, hd)
+        v_raw = F.linear(v_in, wv.to(dt))
+        v_conv = dynamic_sconv(v_raw, v_in, v_static_w, v_wproj, same1, same2, same3, KV).view(N, KV, hd)
+    q, k, v, rel_states = sr38_qk_clip_norm.fused_qkv_rel_clip_norm(
+        q_raw, q_scale, rel_raw, rel_scale, k_conv, v_conv, qk_clip, rel_clip, eps, log_scale
+    )
     return q, k, v, rel_states, sinks
 
 

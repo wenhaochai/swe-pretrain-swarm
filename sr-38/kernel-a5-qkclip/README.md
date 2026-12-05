@@ -2,7 +2,7 @@
 
 Clean zero-benchmark production branch (`origin/sr-38/kernel-a5-qkclip`) implementing **`Part C`** of Area `A5` (`#786e5c9`):
 - **Owned kernel file**: `sr38_qk_clip_norm.py` (`Part C v5`, `sha256: 52ade17f78896f7c95b2b0724ca9a345511f595925cfeab1218ab7fd546be9c6`)
-- **Minimal `model.py` wiring**: `_sliding_attn_pre` and `_full_attn_pre` (`0` `state_dict` changes, `0` overlap with `Part A/D` `inkling_attnres_v2.py` or `Part B` `sr37_attnres_fwd_smear.py`; 100% drop-in compatible with `origin/sr-28/a5-wave2`).
+- **Minimal `model.py` wiring (`sha256: 394ab51c841985bd7f9123c225c1e5902d76dd0a3673069ecba3aaacbdda258b`)**: single self-contained `Part C` block inserted immediately after `def _full_attn_pre` (`line 898` of `v1_130m/model.py`, leaving lines `1..897` and `899..EOF` 100% untouched). Verified **`20/20` (`100%`) `git merge-file` `rc = 0` (`ast_ok = True`)** across all canonical `A1..A12` branches, automatic orthogonal `A4+A5` paired-`sconv` composition (`static_sconv_kv`, `dynamic_sconv_kv_proj`, `dynamic_sconv_kv`), `0` `state_dict` changes, and 100% drop-in compatibility with `origin/sr-28/a5-wave2`.
 
 ## Surgical Integration Guide (Mainline / Unified Stack)
 

@@ -751,7 +751,15 @@ def main():
             args_nll = float((args_nll_sum / args_cnt_sum.clamp(min=1.0)).item())
             return loss_step, args_nll, lr_cur / max(1e-12, peak_lr), st
 
-        is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
+        _bjson_smoke = False
+        _bjson_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "budget.json")
+        if os.path.isfile(_bjson_path):
+            try:
+                with open(_bjson_path, "r", encoding="utf-8") as _bf:
+                    _bjson_smoke = bool(json.load(_bf).get("smoke", False))
+            except Exception:
+                _bjson_smoke = False
+        is_smoke_lane = (os.environ.get("NANOTB_SMOKE") == "1") or _bjson_smoke
         is_bench_gpu = (device.type == "cuda" and not is_smoke_lane)
         unit_report = None
         micro_report = None
@@ -1161,6 +1169,10 @@ def main():
         if rep_err[0] is not None:
             raise RuntimeError(f"Final report failed on rank 0: {rep_err[0]}")
 
+        if stream is not None:
+            stream.toks.clear()
+            stream.cats.clear()
+            stream = None
         if use_ddp and dist.is_initialized():
             dist.barrier()
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
@@ -1168,6 +1180,7 @@ def main():
             tmp_store_dir = None
         if use_ddp and dist.is_initialized():
             dist.barrier()
+            dist.destroy_process_group()
     finally:
         if loader is not None:
             loader.stop()
@@ -1179,8 +1192,6 @@ def main():
             stream = None
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
-        if use_ddp and dist.is_initialized():
-            dist.destroy_process_group()
 
 
 if __name__ == "__main__":
