@@ -609,6 +609,34 @@ def static_sconv(x: torch.Tensor, w3: torch.Tensor, same1: torch.Tensor, same2: 
 _static_sconv_ref = static_sconv
 if inkling_static_sconv is not None:
     static_sconv = inkling_static_sconv.static_sconv
+static_sconv_res = getattr(inkling_static_sconv, "static_sconv_res", None)   # sr-71 G2 phase 1-4 (fused epilogue op)
+static_sconv_scale = getattr(inkling_static_sconv, "static_sconv_scale", None)   # sr-71 G2 phase 5 (no residual)
+
+try:
+    import sr35_static_sconv_kv
+except ImportError:
+    sr35_static_sconv_kv = None
+
+try:
+    import inkling_sconv
+except ImportError:
+    inkling_sconv = None
+
+
+def static_sconv_kv(
+    k: torch.Tensor,
+    v: torch.Tensor,
+    wk: torch.Tensor,
+    wv: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+):
+    return static_sconv(k, wk, same1, same2, same3), static_sconv(v, wv, same1, same2, same3)
+
+
+if sr35_static_sconv_kv is not None:
+    static_sconv_kv = sr35_static_sconv_kv.static_sconv_kv
 
 
 def dynamic_sconv(
@@ -637,6 +665,43 @@ def dynamic_sconv(
     if N > 3:
         y = y + F.pad(xf[:-3] * same3, (0, 0, 3, 0)) * w[3]
     return ((y + xf) * (1.0 / 3.0)).to(x.dtype)
+
+
+def _dynamic_sconv_kv_fallback(
+    kx, k_in, k_static_w, k_wproj,
+    vx, v_in, v_static_w, v_wproj,
+    same1, same2, same3, num_heads,
+):
+    return (
+        dynamic_sconv(kx, k_in, k_static_w, k_wproj, same1, same2, same3, num_heads),
+        dynamic_sconv(vx, v_in, v_static_w, v_wproj, same1, same2, same3, num_heads),
+    )
+
+
+def _dynamic_sconv_kv_proj_fallback(
+    k_in, wk, k_static_w, k_wproj,
+    v_in, wv, v_static_w, v_wproj,
+    same1, same2, same3, num_heads,
+):
+    dt = k_in.dtype
+    k_raw = F.linear(k_in, wk.to(dt))
+    v_raw = F.linear(v_in, wv.to(dt))
+    return dynamic_sconv_kv(
+        k_raw, k_in, k_static_w, k_wproj,
+        v_raw, v_in, v_static_w, v_wproj,
+        same1, same2, same3, num_heads,
+    )
+
+
+_dynamic_sconv_ref = dynamic_sconv
+dynamic_sconv_kv = _dynamic_sconv_kv_fallback
+dynamic_sconv_kv_proj = _dynamic_sconv_kv_proj_fallback
+if inkling_sconv is not None:
+    dynamic_sconv = inkling_sconv.dynamic_sconv
+    if hasattr(inkling_sconv, "dynamic_sconv_kv"):
+        dynamic_sconv_kv = inkling_sconv.dynamic_sconv_kv
+    if hasattr(inkling_sconv, "dynamic_sconv_kv_proj"):
+        dynamic_sconv_kv_proj = inkling_sconv.dynamic_sconv_kv_proj
 
 
 def inkling_attn_ref(
@@ -698,6 +763,35 @@ def resolve_kernel_set(kernel_set: str = "auto", size: str | None = None) -> str
     return ks
 
 
+# Pre-A4 kernel sets preserve stock short-conv paths unchanged if `model.py` is taken whole into the ladder repo.
+PRE_A4_KERNEL_SETS = ("v2_base", "gd_g1", "gd_g1h128", "gd_a2")
+USE_KV_SCONV = sr35_static_sconv_kv is not None
+G2_EPILOGUE = True
+G2_KERNEL = True
+G2_BWD2 = 3
+G2_BOUNDARY = True
+G8_ACCUM = True
+_G8_LIVE = False
+_COMPILE_KW = None
+
+
+def set_a4_enabled(enabled: bool) -> None:
+    """Toggle all three Area A4 short-conv paths (Part A post-sublayer, Part B full-attn, Part C sliding-attn)."""
+    global G2_EPILOGUE, G2_KERNEL, G2_BOUNDARY, G8_ACCUM, USE_KV_SCONV
+    on = bool(enabled)
+    G2_EPILOGUE = on
+    G2_KERNEL = on
+    G2_BOUNDARY = on
+    G8_ACCUM = on
+    if inkling_sconv is not None:
+        inkling_sconv.MODE = 1 if on else 0
+    kv_fn = globals().get("set_kv_sconv_mode")
+    if kv_fn is not None:
+        kv_fn(on)
+    else:
+        USE_KV_SCONV = on and (sr35_static_sconv_kv is not None)
+
+
 def configure_kernel_set(kernel_set: str = "auto", size: str | None = None) -> str:
     global _InklingTritonAttn, ACTIVE_KERNEL_SET
     resolved = resolve_kernel_set(kernel_set, size=size)
@@ -705,6 +799,7 @@ def configure_kernel_set(kernel_set: str = "auto", size: str | None = None) -> s
     _InklingTritonAttn = inkling_attn_fused.ACTIVE_ATTN_CLS
     if resolved == "v2_base" and inkling_static_sconv is not None and hasattr(inkling_static_sconv, "BWD_IMPL"):
         inkling_static_sconv.BWD_IMPL.clear()
+    set_a4_enabled(resolved not in PRE_A4_KERNEL_SETS)
     ACTIVE_KERNEL_SET = resolved
     return resolved
 
@@ -806,7 +901,7 @@ class MessageGate(nn.Module):
         )
 
 
-def _sliding_attn_pre(
+def _sliding_attn_pre_stock(
     q_in: torch.Tensor,
     k_in: torch.Tensor,
     v_in: torch.Tensor,
@@ -849,6 +944,53 @@ def _sliding_attn_pre(
     return q, k, v, rel_states, sinks
 
 
+def _sliding_attn_pre_kv(
+    q_in: torch.Tensor,
+    k_in: torch.Tensor,
+    v_in: torch.Tensor,
+    wq: torch.Tensor,
+    q_scale: torch.Tensor,
+    wk: torch.Tensor,
+    k_sconv_w: torch.Tensor,
+    wv: torch.Tensor,
+    v_sconv_w: torch.Tensor,
+    wsink: torch.Tensor,
+    wrel: torch.Tensor,
+    rel_scale: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+    H: int,
+    KV: int,
+    hd: int,
+    d_rel: int,
+    qk_clip: float,
+    rel_clip: float,
+    eps: float,
+):
+    N = q_in.shape[0]
+    dt = q_in.dtype
+    q_raw = F.linear(q_in, wq.to(dt)).view(N, H, hd)
+    q = scaled_l2_clip(q_raw, q_scale.view(H, hd), qk_clip)
+
+    k_raw = F.linear(k_in, wk.to(dt))
+    v_raw = F.linear(v_in, wv.to(dt))
+    sinks = F.linear(q_in, wsink.to(dt)).float()
+    rel_raw = F.linear(q_in, wrel.to(dt)).view(N, H, d_rel)
+    rel_states = scaled_l2_clip(rel_raw, rel_scale.view(H, d_rel), rel_clip)
+
+    k_conv_2d, v_conv_2d = static_sconv_kv(k_raw, v_raw, k_sconv_w, v_sconv_w, same1, same2, same3)
+    k = l2_clip(k_conv_2d.view(N, KV, hd), qk_clip)
+    v = unweighted_rms_norm_f32(v_conv_2d.view(N, KV, hd), eps).to(dt)
+    return q, k, v, rel_states, sinks
+
+
+def _sliding_attn_pre(*args, **kwargs):
+    if USE_KV_SCONV:
+        return _sliding_attn_pre_kv(*args, **kwargs)
+    return _sliding_attn_pre_stock(*args, **kwargs)
+
+
 def _full_attn_pre(
     q_in: torch.Tensor,
     k_in: torch.Tensor,
@@ -882,13 +1024,31 @@ def _full_attn_pre(
     q_raw = F.linear(q_in, wq.to(dt)).view(N, H, hd)
     q = (scaled_l2_clip(q_raw, q_scale.view(H, hd), qk_clip).float() * ls).to(dt)
 
-    k_raw = F.linear(k_in, wk.to(dt))
-    k_conv = dynamic_sconv(k_raw, k_in, k_static_w, k_wproj, same1, same2, same3, KV).view(N, KV, hd)
-    k = l2_clip(k_conv, qk_clip)
+    if inkling_sconv is not None and getattr(inkling_sconv, "MODE", 1) != 0 and getattr(inkling_sconv, "USE_PAIRED_KV", True):
+        if hasattr(inkling_sconv, "use_packed_kv_proj") and inkling_sconv.use_packed_kv_proj(N, KV, hd):
+            k_conv, v_conv = dynamic_sconv_kv_proj(
+                k_in, wk, k_static_w, k_wproj,
+                v_in, wv, v_static_w, v_wproj,
+                same1, same2, same3, KV,
+            )
+        else:
+            k_raw = F.linear(k_in, wk.to(dt))
+            v_raw = F.linear(v_in, wv.to(dt))
+            k_conv, v_conv = dynamic_sconv_kv(
+                k_raw, k_in, k_static_w, k_wproj,
+                v_raw, v_in, v_static_w, v_wproj,
+                same1, same2, same3, KV,
+            )
+        k = l2_clip(k_conv.view(N, KV, hd), qk_clip)
+        v = unweighted_rms_norm_f32(v_conv.view(N, KV, hd), eps).to(dt)
+    else:
+        k_raw = F.linear(k_in, wk.to(dt))
+        k_conv = dynamic_sconv(k_raw, k_in, k_static_w, k_wproj, same1, same2, same3, KV).view(N, KV, hd)
+        k = l2_clip(k_conv, qk_clip)
 
-    v_raw = F.linear(v_in, wv.to(dt))
-    v_conv = dynamic_sconv(v_raw, v_in, v_static_w, v_wproj, same1, same2, same3, KV).view(N, KV, hd)
-    v = unweighted_rms_norm_f32(v_conv, eps).to(dt)
+        v_raw = F.linear(v_in, wv.to(dt))
+        v_conv = dynamic_sconv(v_raw, v_in, v_static_w, v_wproj, same1, same2, same3, KV).view(N, KV, hd)
+        v = unweighted_rms_norm_f32(v_conv, eps).to(dt)
 
     sinks = F.linear(q_in, wsink.to(dt)).float()
     rel_raw = F.linear(q_in, wrel.to(dt)).view(N, H, d_rel)
@@ -912,6 +1072,16 @@ def _attn_out_and_sconv(
     gate = torch.sigmoid(F.linear(q_in, wo_gate.to(dt)).float())
     gated = (attn_out.reshape(N, -1).float() * gate).to(dt)
     proj = F.linear(gated, wo.to(dt))
+    if (
+        pa_scale is not None
+        and ACTIVE_KERNEL_SET != "v2_base"
+        and G2_KERNEL
+        and G2_BOUNDARY
+        and G2_BWD2 >= 2
+        and static_sconv_scale is not None
+        and proj.dtype in (torch.bfloat16, torch.float32)
+    ):
+        return static_sconv_scale(proj, pa_sconv_w, same1, same2, same3, pa_scale)
     out = static_sconv(proj, pa_sconv_w, same1, same2, same3).float()
     return out * pa_scale.float() if pa_scale is not None else out
 
@@ -937,6 +1107,16 @@ def _mlp_and_sconv(
     up = F.linear(h, wu.to(dt)).float()
     act = (softcap(gate, gate_cap) * torch.sigmoid(gate) * softcap(up, up_cap)).to(dt)
     out = F.linear(act, wd.to(dt))
+    if (
+        pm_scale is not None
+        and ACTIVE_KERNEL_SET != "v2_base"
+        and G2_KERNEL
+        and G2_BOUNDARY
+        and G2_BWD2 >= 2
+        and static_sconv_scale is not None
+        and out.dtype in (torch.bfloat16, torch.float32)
+    ):
+        return static_sconv_scale(out, pm_sconv_w, same1, same2, same3, pm_scale)
     res = static_sconv(out, pm_sconv_w, same1, same2, same3).float()
     return res * pm_scale.float() if pm_scale is not None else res
 
@@ -960,22 +1140,187 @@ def _mlp_normed_and_sconv(
     up = F.linear(h, wu.to(dt)).float()
     act = (softcap(gate, gate_cap) * torch.sigmoid(gate) * softcap(up, up_cap)).to(dt)
     out = F.linear(act, wd.to(dt))
+    if (
+        pm_scale is not None
+        and ACTIVE_KERNEL_SET != "v2_base"
+        and G2_KERNEL
+        and G2_BOUNDARY
+        and G2_BWD2 >= 2
+        and static_sconv_scale is not None
+        and out.dtype in (torch.bfloat16, torch.float32)
+    ):
+        return static_sconv_scale(out, pm_sconv_w, same1, same2, same3, pm_scale)
     res = static_sconv(out, pm_sconv_w, same1, same2, same3).float()
     return res * pm_scale.float() if pm_scale is not None else res
 
 
+def _attn_out_sconv_res(
+    attn_out: torch.Tensor,
+    q_in: torch.Tensor,
+    wo_gate: torch.Tensor,
+    wo: torch.Tensor,
+    pa_sconv_w: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+    pa_scale: torch.Tensor,
+    block_residual: torch.Tensor,
+):
+    """sr-71 G2: `block_residual.float() + _attn_out_and_sconv(...)` in one compiled graph."""
+    return block_residual.float() + _attn_out_and_sconv(
+        attn_out, q_in, wo_gate, wo, pa_sconv_w, same1, same2, same3, pa_scale
+    )
+
+
+def _mlp_normed_sconv_res(
+    h: torch.Tensor,
+    wg: torch.Tensor,
+    wu: torch.Tensor,
+    wd: torch.Tensor,
+    pm_sconv_w: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+    gate_cap: float,
+    up_cap: float,
+    pm_scale: torch.Tensor,
+    residual: torch.Tensor,
+    out_dtype: torch.dtype,
+):
+    """sr-71 G2: `(residual + _mlp_normed_and_sconv(...)).to(out_dtype)` in one compiled graph."""
+    return (residual + _mlp_normed_and_sconv(
+        h, wg, wu, wd, pm_sconv_w, same1, same2, same3, gate_cap, up_cap, pm_scale
+    )).to(out_dtype)
+
+
+def _attn_out_sconv_res_k(
+    attn_out: torch.Tensor,
+    q_in: torch.Tensor,
+    wo_gate: torch.Tensor,
+    wo: torch.Tensor,
+    pa_sconv_w: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+    pa_scale: torch.Tensor,
+    block_residual: torch.Tensor,
+    bwd2: int = 0,
+):
+    """sr-71 G2 phase 1-4: `_attn_out_sconv_res` with sconv + scale + residual add in one Triton kernel (fp32 out)."""
+    N = q_in.shape[0]
+    dt = q_in.dtype
+    gate = torch.sigmoid(F.linear(q_in, wo_gate.to(dt)).float())
+    gated = (attn_out.reshape(N, -1).float() * gate).to(dt)
+    proj = F.linear(gated, wo.to(dt))
+    return static_sconv_res(proj, pa_sconv_w, same1, same2, same3, pa_scale, block_residual, False, bwd2)
+
+
+def _attn_out_sconv_scale_k(
+    attn_out: torch.Tensor,
+    q_in: torch.Tensor,
+    wo_gate: torch.Tensor,
+    wo: torch.Tensor,
+    pa_sconv_w: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+    pa_scale: torch.Tensor,
+):
+    """sr-71 G2 phase 5: `_attn_out_and_sconv` (block-boundary layers, no residual add) with sconv + scale in one
+    Triton kernel (fp32 out, y not stored; the phase-3 backward scan)."""
+    N = q_in.shape[0]
+    dt = q_in.dtype
+    gate = torch.sigmoid(F.linear(q_in, wo_gate.to(dt)).float())
+    gated = (attn_out.reshape(N, -1).float() * gate).to(dt)
+    proj = F.linear(gated, wo.to(dt))
+    return static_sconv_scale(proj, pa_sconv_w, same1, same2, same3, pa_scale)
+
+
+def _mlp_normed_sconv_res_k(
+    h: torch.Tensor,
+    wg: torch.Tensor,
+    wu: torch.Tensor,
+    wd: torch.Tensor,
+    pm_sconv_w: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+    gate_cap: float,
+    up_cap: float,
+    pm_scale: torch.Tensor,
+    residual: torch.Tensor,
+    out_dtype: torch.dtype,
+    bwd2: int = 0,
+):
+    """sr-71 G2 phase 1-4: `_mlp_normed_sconv_res` with sconv + scale + residual add + cast in one Triton kernel."""
+    dt = h.dtype
+    gate = F.linear(h, wg.to(dt)).float()
+    up = F.linear(h, wu.to(dt)).float()
+    act = (softcap(gate, gate_cap) * torch.sigmoid(gate) * softcap(up, up_cap)).to(dt)
+    out = F.linear(act, wd.to(dt))
+    return static_sconv_res(out, pm_sconv_w, same1, same2, same3, pm_scale, residual, out_dtype == torch.bfloat16, bwd2)
+
+
+def _g2k_disable(e):
+    global G2_KERNEL
+    G2_KERNEL = False
+    print(f"[g2k] phase 1 kernel disabled, phase 0 fallback: {type(e).__name__}: {str(e)[:200]}", flush=True)
+
+
 _SLIDE_PRE = _sliding_attn_pre
+_SLIDE_PRE_STOCK_COMP = None
+_SLIDE_PRE_KV_COMP = None
 _FULL_PRE = _full_attn_pre
 _ATTN_POST = _attn_out_and_sconv
 _MLP_POST = _mlp_and_sconv
 _MLP_POST_NORMED = _mlp_normed_and_sconv
+_ATTN_POST_RES = _attn_out_sconv_res
+_MLP_POST_RES = _mlp_normed_sconv_res
+_ATTN_POST_RES_K = _attn_out_sconv_res_k
+_MLP_POST_RES_K = _mlp_normed_sconv_res_k
+_ATTN_POST_SCALE_K = _attn_out_sconv_scale_k
+
+
+def set_kv_sconv_mode(enabled: bool) -> None:
+    """Switch sliding-layer K/V short-conv between sr35 paired kernel (`True`) and stock (`False`)."""
+    global USE_KV_SCONV, _SLIDE_PRE
+    USE_KV_SCONV = bool(enabled) and (sr35_static_sconv_kv is not None)
+    if _COMPILE_KW is not None:
+        if USE_KV_SCONV and _SLIDE_PRE_KV_COMP is not None:
+            _SLIDE_PRE = _SLIDE_PRE_KV_COMP
+            return
+        if (not USE_KV_SCONV) and _SLIDE_PRE_STOCK_COMP is not None:
+            _SLIDE_PRE = _SLIDE_PRE_STOCK_COMP
+            return
+    fn = _sliding_attn_pre_kv if USE_KV_SCONV else _sliding_attn_pre_stock
+    _SLIDE_PRE = torch.compile(fn, **_COMPILE_KW) if _COMPILE_KW is not None else _sliding_attn_pre
+
+
+set_a4_enabled(ACTIVE_KERNEL_SET not in PRE_A4_KERNEL_SETS)
 
 
 def compile_blocks(**kw):
     """Compile the fixed-shape dense projection/norm/short-conv/gate stages; Triton attention runs directly."""
-    global _SLIDE_PRE, _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _MLP_POST_NORMED
+    global _SLIDE_PRE, _SLIDE_PRE_STOCK_COMP, _SLIDE_PRE_KV_COMP
+    global _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _MLP_POST_NORMED, _COMPILE_KW
+    global _ATTN_POST_RES, _MLP_POST_RES, _ATTN_POST_RES_K, _MLP_POST_RES_K, _ATTN_POST_SCALE_K
+    torch._dynamo.config.cache_size_limit = max(int(getattr(torch._dynamo.config, "cache_size_limit", 8)), 64)
+    if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
+        torch._dynamo.config.accumulated_cache_size_limit = max(
+            int(getattr(torch._dynamo.config, "accumulated_cache_size_limit", 64)), 256
+        )
+    _COMPILE_KW = dict(kw)
+    _ATTN_POST_SCALE_K = torch.compile(_attn_out_sconv_scale_k, **kw)
+    _ATTN_POST_RES_K = torch.compile(_attn_out_sconv_res_k, **kw)
+    _MLP_POST_RES_K = torch.compile(_mlp_normed_sconv_res_k, **kw)
+    _ATTN_POST_RES = torch.compile(_attn_out_sconv_res, **kw)
+    _MLP_POST_RES = torch.compile(_mlp_normed_sconv_res, **kw)
     _MLP_POST_NORMED = torch.compile(_mlp_normed_and_sconv, **kw)
-    _SLIDE_PRE = torch.compile(_sliding_attn_pre, **kw)
+    _SLIDE_PRE_STOCK_COMP = torch.compile(_sliding_attn_pre_stock, **kw)
+    _SLIDE_PRE_KV_COMP = (
+        torch.compile(_sliding_attn_pre_kv, **kw) if sr35_static_sconv_kv is not None else _SLIDE_PRE_STOCK_COMP
+    )
+    _SLIDE_PRE = _SLIDE_PRE_KV_COMP if USE_KV_SCONV else _SLIDE_PRE_STOCK_COMP
     _FULL_PRE = torch.compile(_full_attn_pre, **kw)
     _ATTN_POST = torch.compile(_attn_out_and_sconv, **kw)
     _MLP_POST = torch.compile(_mlp_and_sconv, **kw)
@@ -1063,11 +1408,21 @@ class Block(nn.Module):
         dtype = hidden_states.dtype
         block_residual = hidden_states
 
+        has_g8 = _IAR2 is not None and hasattr(_IAR2, "G8Tap") and hasattr(_IAR2, "g8_tap")
+        g8 = bool(has_g8 and _G8_LIVE and G2_EPILOGUE and messages is None and _fused_ar(hidden_states))
+        tap_h = _IAR2.G8Tap() if g8 else None
+        tap_q = _IAR2.G8Tap() if g8 else None
         if self.is_sliding:
             if messages is None and _fused_ar(hidden_states):
-                q_in = k_in = v_in = _IAR2.block_attn_res_rms_norm(
-                    normed_blocks, hidden_states, self.attn_res_query, self.input_layernorm, self.eps, dtype
-                )
+                if g8:
+                    q_in = k_in = v_in = _IAR2.block_attn_res_rms_norm(
+                        normed_blocks, hidden_states, self.attn_res_query, self.input_layernorm, self.eps, dtype,
+                        dp_tap=tap_h, dy_tap=tap_q,
+                    )
+                else:
+                    q_in = k_in = v_in = _IAR2.block_attn_res_rms_norm(
+                        normed_blocks, hidden_states, self.attn_res_query, self.input_layernorm, self.eps, dtype
+                    )
             elif messages is None:
                 h_in = hidden_states if self.attn_res_query is None else _BLOCK_AR(
                     normed_blocks, hidden_states, self.attn_res_query, self.eps
@@ -1092,10 +1447,17 @@ class Block(nn.Module):
             )
         else:
             if messages is None and _fused_ar(hidden_states):
-                q_in, k_in, v_in = _IAR2.block_attn_res_rms_norm_3way(
-                    normed_blocks, hidden_states, self.attn_res_query,
-                    self.q_input_layernorm, self.k_input_layernorm, self.v_input_layernorm, self.eps, dtype,
-                )
+                if g8:
+                    q_in, k_in, v_in = _IAR2.block_attn_res_rms_norm_3way(
+                        normed_blocks, hidden_states, self.attn_res_query,
+                        self.q_input_layernorm, self.k_input_layernorm, self.v_input_layernorm, self.eps, dtype,
+                        dp_tap=tap_h, dy_tap=tap_q,
+                    )
+                else:
+                    q_in, k_in, v_in = _IAR2.block_attn_res_rms_norm_3way(
+                        normed_blocks, hidden_states, self.attn_res_query,
+                        self.q_input_layernorm, self.k_input_layernorm, self.v_input_layernorm, self.eps, dtype,
+                    )
             else:
                 if self.attn_res_query is None:
                     qh = kh = vh = hidden_states
@@ -1120,6 +1482,75 @@ class Block(nn.Module):
             )
 
         attn_out = _attn_call(self, q, k, v, rel_states, sinks, meta)
+
+        if G2_EPILOGUE and messages is None and _fused_ar(hidden_states):
+            g2k = (
+                G2_KERNEL and static_sconv_res is not None and dtype in (torch.bfloat16, torch.float32)
+                and self.post_attn_scale is not None and self.post_mlp_scale is not None
+            )
+            q_g = _IAR2.g8_tap(q_in, tap_q) if g8 else q_in
+            br_g = _IAR2.g8_tap(block_residual, tap_h) if g8 else block_residual
+            if self.is_block_boundary:
+                if g2k and G2_BOUNDARY and G2_BWD2 >= 2 and static_sconv_scale is not None:
+                    residual = _ATTN_POST_SCALE_K(
+                        attn_out, q_g, self.o_gate_proj.weight, self.o_proj.weight,
+                        self.post_attn_sconv, same1, same2, same3, self.post_attn_scale,
+                    )
+                else:
+                    residual = _ATTN_POST(
+                        attn_out, q_g, self.o_gate_proj.weight, self.o_proj.weight,
+                        self.post_attn_sconv, same1, same2, same3, self.post_attn_scale,
+                    )
+                normed_br = _IAR2.unweighted_rms_norm_bf16(br_g, self.eps, dtype)
+                if g8 and hasattr(_IAR2, "g8_sink"):
+                    normed_br = _IAR2.g8_sink(normed_br)
+                mlp_blocks = [*normed_blocks, normed_br]
+            elif g2k:
+                try:
+                    residual = _ATTN_POST_RES_K(
+                        attn_out, q_g, self.o_gate_proj.weight, self.o_proj.weight,
+                        self.post_attn_sconv, same1, same2, same3, self.post_attn_scale, br_g, G2_BWD2,
+                    )
+                except Exception as e:
+                    _g2k_disable(e)
+                    residual = _ATTN_POST_RES(
+                        attn_out, q_g, self.o_gate_proj.weight, self.o_proj.weight,
+                        self.post_attn_sconv, same1, same2, same3, self.post_attn_scale, br_g,
+                    )
+                    g2k = False
+                normed_br = None
+                mlp_blocks = normed_blocks
+            else:
+                residual = _ATTN_POST_RES(
+                    attn_out, q_g, self.o_gate_proj.weight, self.o_proj.weight,
+                    self.post_attn_sconv, same1, same2, same3, self.post_attn_scale, br_g,
+                )
+                normed_br = None
+                mlp_blocks = normed_blocks
+            tap_r = _IAR2.G8Tap() if g8 else None
+            if g8:
+                m_h = _IAR2.block_attn_res_rms_norm(
+                    mlp_blocks, residual, self.mlp_res_query, self.post_attention_layernorm, self.eps, torch.bfloat16,
+                    dp_tap=tap_r,
+                )
+                residual = _IAR2.g8_tap(residual, tap_r)
+            else:
+                m_h = _IAR2.block_attn_res_rms_norm(
+                    mlp_blocks, residual, self.mlp_res_query, self.post_attention_layernorm, self.eps, torch.bfloat16,
+                )
+            if g2k:
+                out = _MLP_POST_RES_K(
+                    m_h, self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
+                    self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.post_mlp_scale,
+                    residual, dtype, G2_BWD2,
+                )
+                return out, normed_br
+            out = _MLP_POST_RES(
+                m_h, self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
+                self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.post_mlp_scale,
+                residual, dtype,
+            )
+            return out, normed_br
 
         a_f32 = _ATTN_POST(
             attn_out, q_in, self.o_gate_proj.weight, self.o_proj.weight,
@@ -1321,6 +1752,11 @@ class Inkling2Mini(nn.Module):
         normed_blocks: list = []
 
         use_ckpt = torch.is_grad_enabled() and self.c.get("checkpoint_loop", True)
+        global _G8_LIVE
+        _G8_LIVE = bool(
+            G8_ACCUM and torch.is_grad_enabled() and n_passes == 1 and _IAR2 is not None
+            and hasattr(_IAR2, "G8Tap") and _SLIDE_PRE is not _sliding_attn_pre
+        )
         if n_passes == 1:
             for blk in self.layers:
                 if use_ckpt:

@@ -453,6 +453,9 @@ def main():
         inkling_sconv.patch(M)
         inkling_static_sconv.patch(M)
         inkling_ckpt.patch(M)
+        if hasattr(M, "set_a4_enabled"):
+            M.set_a4_enabled(False)
+            M.G2_BWD2 = 0
         sconv_bwd_choice = {}
         if device.type == "cuda":
             if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):

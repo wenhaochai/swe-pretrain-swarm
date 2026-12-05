@@ -52,11 +52,13 @@ from torch.utils.checkpoint import checkpoint as _torch_raw_ckpt
 import cuda_kernels as CK
 import inkling_attn_fused
 import inkling_ckpt
+import inkling_sconv
 import inkling_static_sconv
 import lexical as LEX
 import model as M
 import optim_zero1 as OZ
 import sr27_comm_ag
+import sr35_static_sconv_kv
 import sr36_zero1_adam as Z1
 import sr43_sac_ckpt
 import sr54_comm_rs
@@ -135,6 +137,228 @@ def restore_from_stripped_sac_full(model_mod, saved: dict) -> None:
         sr43_sac_ckpt.sac_mm_linear_swiglu = saved["sac_mm_fn"]
     if saved.get("grad_ckpt") is not None:
         model_mod.grad_ckpt = saved["grad_ckpt"]
+
+
+def _save_a4_state(model_mod) -> dict:
+    return {
+        "g2_epilogue": getattr(model_mod, "G2_EPILOGUE", False),
+        "g2_kernel": getattr(model_mod, "G2_KERNEL", False),
+        "g2_bwd2": getattr(model_mod, "G2_BWD2", 0),
+        "g2_boundary": getattr(model_mod, "G2_BOUNDARY", False),
+        "g8_accum": getattr(model_mod, "G8_ACCUM", False),
+        "use_kv_sconv": getattr(model_mod, "USE_KV_SCONV", False),
+        "sconv_mode": getattr(inkling_sconv, "MODE", 0),
+        "sconv_fwd_impl": dict(getattr(inkling_sconv, "FWD_IMPL", {})),
+        "sconv_bwd_impl": dict(getattr(inkling_sconv, "BWD_IMPL", {})),
+        "static_bwd_impl": dict(getattr(inkling_static_sconv, "BWD_IMPL", {})),
+        "res_bwd_impl": dict(getattr(inkling_static_sconv, "RES_BWD_IMPL", {})),
+        "res3_bwd_impl": dict(getattr(inkling_static_sconv, "RES3_BWD_IMPL", {})),
+        "a2_mode": getattr(inkling_attn_fused, "_A2_ATTN_MODE", "gd_g1"),
+    }
+
+
+def _restore_a4_state(model_mod, st: dict) -> None:
+    inkling_attn_fused.set_a2_attn_mode(str(st.get("a2_mode", "gd_g1")))
+    if hasattr(model_mod, "set_a4_enabled"):
+        model_mod.set_a4_enabled(bool(st.get("g2_kernel", False)))
+    model_mod.G2_EPILOGUE = bool(st.get("g2_epilogue", False))
+    model_mod.G2_KERNEL = bool(st.get("g2_kernel", False))
+    model_mod.G2_BWD2 = int(st.get("g2_bwd2", 0))
+    model_mod.G2_BOUNDARY = bool(st.get("g2_boundary", False))
+    model_mod.G8_ACCUM = bool(st.get("g8_accum", False))
+    if hasattr(model_mod, "set_kv_sconv_mode"):
+        model_mod.set_kv_sconv_mode(bool(st.get("use_kv_sconv", False)))
+    if hasattr(inkling_sconv, "set_mode"):
+        inkling_sconv.set_mode(int(st.get("sconv_mode", 0)))
+    inkling_sconv.FWD_IMPL.clear()
+    inkling_sconv.FWD_IMPL.update(st.get("sconv_fwd_impl", {}))
+    inkling_sconv.BWD_IMPL.clear()
+    inkling_sconv.BWD_IMPL.update(st.get("sconv_bwd_impl", {}))
+    inkling_static_sconv.BWD_IMPL.clear()
+    inkling_static_sconv.BWD_IMPL.update(st.get("static_bwd_impl", {}))
+    if hasattr(inkling_static_sconv, "RES_BWD_IMPL"):
+        inkling_static_sconv.RES_BWD_IMPL.clear()
+        inkling_static_sconv.RES_BWD_IMPL.update(st.get("res_bwd_impl", {}))
+    if hasattr(inkling_static_sconv, "RES3_BWD_IMPL"):
+        inkling_static_sconv.RES3_BWD_IMPL.clear()
+        inkling_static_sconv.RES3_BWD_IMPL.update(st.get("res3_bwd_impl", {}))
+
+
+def configure_live_a4_deterministic(
+    *,
+    device: torch.device,
+    rank: int,
+    world: int,
+    hid_c: int,
+    kv_heads: int,
+    hd: int,
+    N_micro: int,
+    run_selectors: bool,
+) -> dict:
+    """Enable `@sr-24` Area A4 (`ea0ce6adb`: Part A `static_sconv_res`/`static_sconv_scale`, Part B
+    `dynamic_sconv_kv_proj`, Part C `sr35_static_sconv_kv`) on `@nanotb-host`'s live `1.2B` `gd_a2 + sac_full` stack
+    (`#aad67c1 #37/#38`), pinning Part B's backward to `@nanotb-host`'s exact deterministic non-atomic launch config
+    `"scan_r32_u1_w1"` (`ATOMIC_DSW == 0`, `#dbc99fe #25` Note 4).
+    """
+    inkling_sconv.patch(M)
+    inkling_static_sconv.patch(M)
+    kv_c = int(kv_heads) * int(hd)
+    cs_list = sorted({int(hid_c), kv_c})
+    g2_lv = 4
+    kv_fwd_impl = getattr(sr35_static_sconv_kv, "FWD_KV_IMPL", "default")
+    kv_bwd_impl = getattr(sr35_static_sconv_kv, "BWD_KV_IMPL", "default")
+
+    if run_selectors and device.type == "cuda":
+        if hasattr(inkling_static_sconv, "select_bwd_impl"):
+            obj = [{c: "sr54" for c in cs_list}]
+            if rank == 0:
+                try:
+                    ch, _ = inkling_static_sconv.select_bwd_impl(device, cs_list, N=int(N_micro), iters=15)
+                    obj = [ch]
+                except Exception:
+                    traceback.print_exc()
+                    sys.stderr.flush()
+            if world > 1:
+                dist.broadcast_object_list(obj, src=0)
+            inkling_static_sconv.BWD_IMPL.clear()
+            inkling_static_sconv.BWD_IMPL.update(obj[0])
+
+        g2_lv = 0
+        if hasattr(inkling_static_sconv, "select_res_bwd_impl"):
+            o2 = [{}]
+            if rank == 0:
+                try:
+                    c2, _ = inkling_static_sconv.select_res_bwd_impl(device, [int(hid_c)], N=int(N_micro), iters=15)
+                    o2 = [c2]
+                except Exception:
+                    traceback.print_exc()
+                    sys.stderr.flush()
+            if world > 1:
+                dist.broadcast_object_list(o2, src=0)
+            inkling_static_sconv.RES_BWD_IMPL.clear()
+            inkling_static_sconv.RES_BWD_IMPL.update(o2[0])
+            if o2[0]:
+                g2_lv = 1
+        if hasattr(inkling_static_sconv, "select_res3_bwd_impl"):
+            o3 = [{}]
+            if rank == 0:
+                try:
+                    c3, _ = inkling_static_sconv.select_res3_bwd_impl(device, [int(hid_c)], N=int(N_micro), iters=15)
+                    o3 = [c3]
+                except Exception:
+                    traceback.print_exc()
+                    sys.stderr.flush()
+            if world > 1:
+                dist.broadcast_object_list(o3, src=0)
+            inkling_static_sconv.RES3_BWD_IMPL.clear()
+            inkling_static_sconv.RES3_BWD_IMPL.update(o3[0])
+            if o3[0]:
+                g2_lv = 2
+        if g2_lv >= 2 and hasattr(inkling_static_sconv, "check_res4_bwd"):
+            o4 = [[]]
+            if rank == 0:
+                try:
+                    ok4, _ = inkling_static_sconv.check_res4_bwd(device, [int(hid_c)], N=int(N_micro))
+                    o4 = [list(ok4 or [])]
+                except Exception:
+                    traceback.print_exc()
+                    sys.stderr.flush()
+            if world > 1:
+                dist.broadcast_object_list(o4, src=0)
+            if int(hid_c) in (o4[0] or []):
+                g2_lv = 3
+        if g2_lv >= 3 and hasattr(inkling_static_sconv, "check_scale3"):
+            o5 = [[]]
+            if rank == 0:
+                try:
+                    ok5, _ = inkling_static_sconv.check_scale3(device, [int(hid_c)], N=int(N_micro))
+                    o5 = [list(ok5 or [])]
+                except Exception:
+                    traceback.print_exc()
+                    sys.stderr.flush()
+            if world > 1:
+                dist.broadcast_object_list(o5, src=0)
+            if int(hid_c) in (o5[0] or []):
+                g2_lv = 4
+
+        if hasattr(sr35_static_sconv_kv, "select_kv_impl"):
+            kv_o = [sr35_static_sconv_kv.FWD_KV_IMPL, sr35_static_sconv_kv.BWD_KV_IMPL]
+            if rank == 0:
+                try:
+                    fk, bk, _ = sr35_static_sconv_kv.select_kv_impl(int(N_micro), kv_c, device=device, warmup=5, iters=15)
+                    kv_o = [fk, bk]
+                except Exception:
+                    traceback.print_exc()
+                    sys.stderr.flush()
+            if world > 1:
+                dist.broadcast_object_list(kv_o, src=0)
+            kv_fwd_impl, kv_bwd_impl = kv_o[0], kv_o[1]
+            sr35_static_sconv_kv.FWD_KV_IMPL = kv_fwd_impl
+            sr35_static_sconv_kv.BWD_KV_IMPL = kv_bwd_impl
+            sr35_static_sconv_kv.FWD_KV_BY_C[kv_c] = kv_fwd_impl
+            sr35_static_sconv_kv.BWD_KV_BY_C[kv_c] = kv_bwd_impl
+
+        if hasattr(inkling_sconv, "select_impl"):
+            cur_dyn_shape = (int(N_micro), int(kv_heads), int(hd), int(hid_c))
+            d_obj = [{}, {}]
+            if rank == 0:
+                try:
+                    f_ch, b_ch, _ = inkling_sconv.select_impl(device, [cur_dyn_shape], N=int(N_micro), iters=15)
+                    d_obj = [f_ch, b_ch]
+                except Exception:
+                    traceback.print_exc()
+                    sys.stderr.flush()
+            if world > 1:
+                dist.broadcast_object_list(d_obj, src=0)
+            inkling_sconv.FWD_IMPL.clear()
+            inkling_sconv.FWD_IMPL.update(d_obj[0])
+            inkling_sconv.BWD_IMPL.clear()
+            inkling_sconv.BWD_IMPL.update(d_obj[1])
+
+    M.set_a4_enabled(True)
+    M.G2_EPILOGUE = True
+    M.G2_KERNEL = True
+    M.G2_BWD2 = min(g2_lv, 3)
+    M.G2_BOUNDARY = bool(g2_lv >= 4)
+    M.set_kv_sconv_mode(True)
+    inkling_sconv.set_mode(1)
+
+    # Pin Part B `dynamic_sconv` backward to `@nanotb-host`'s exact deterministic non-atomic `"scan_r32_u1_w1"`
+    # (`ATOMIC_DSW == 0`, `#dbc99fe #25` Note 4 & `#aad67c1 #38`), scrubbing any `_at` atomic entries.
+    bwd_vars = getattr(inkling_sconv, "BWD_VARIANTS", {})
+    for k_existing, v_existing in list(inkling_sconv.BWD_IMPL.items()):
+        cfg_tup = bwd_vars.get(v_existing)
+        if cfg_tup is None or int(cfg_tup[5]) != 0:
+            inkling_sconv.BWD_IMPL[k_existing] = "scan_r32_u1_w1"
+    for k_pin in (
+        ("kv", int(N_micro), int(kv_heads), int(hd)),
+        ("kv", int(kv_heads), int(hd)),
+        (int(N_micro), int(kv_heads), int(hd)),
+        (int(kv_heads), int(hd)),
+    ):
+        inkling_sconv.BWD_IMPL[k_pin] = "scan_r32_u1_w1"
+
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+
+    packed_on = bool(inkling_sconv.use_packed_kv_proj(int(N_micro), int(kv_heads), int(hd)))
+    return {
+        "a4_commit": "ea0ce6adb",
+        "g2_epilogue": bool(M.G2_EPILOGUE),
+        "g2_kernel": bool(M.G2_KERNEL),
+        "g2_bwd2": int(M.G2_BWD2),
+        "g2_boundary": bool(M.G2_BOUNDARY),
+        "res3_bwd_impl": dict(getattr(inkling_static_sconv, "RES3_BWD_IMPL", {})),
+        "use_kv_sconv": bool(M.USE_KV_SCONV),
+        "kv_sconv_fwd": str(kv_fwd_impl),
+        "kv_sconv_bwd": str(kv_bwd_impl),
+        "dyn_sconv_mode": int(getattr(inkling_sconv, "MODE", 0)),
+        "dyn_sconv_packed_kv_proj": packed_on,
+        "dyn_sconv_bwd_pinned": inkling_sconv.BWD_IMPL.get(("kv", int(N_micro), int(kv_heads), int(hd))),
+        "dyn_sconv_bwd_atomic_dsw": int(
+            bwd_vars[inkling_sconv.BWD_IMPL[("kv", int(N_micro), int(kv_heads), int(hd))]][5]
+        ),
+    }
 
 
 def _verify_sr36_triton_2group_cuda(device: torch.device) -> dict:
@@ -344,14 +568,24 @@ def _unit_step(model, opt, rank: int, world: int, step_idx: int, n_micro: int, d
 
 
 def _verify_stripped_sac_full_on_sm90(rank: int, world: int, device: torch.device) -> dict:
-    """8-rank CUDA SM90 verification of `@nanotb-host` stripped `sac_full` (`#aad67c1 #33` item 5) + `Unified A9 v9.4`:
+    """8-rank CUDA SM90 verification of `@nanotb-host` live `gd_a2` + stripped `sac_full` + `A4` (`ea0ce6adb`
+    deterministic `scan_r32_u1_w1`, `#aad67c1 #37/#38`) + `Unified A9 v10.3`:
     Verifies both `patch_before_opt` and `patch_after_opt` orderings, exact callback trace
     `['blk0_entry', 'blk0_pre_mlp', 'blk1_entry', 'head_wait']`, NaN shard-poison stream safety (`poison_nan == False`),
-    and 3-step BF16 loss parity vs `Stock OFF`.
+    and 3-step BF16 loss parity vs `Stock OFF` (`gd_a2 + stripped sac_full + A4`) on `hd=128` (CUDA) / `hd=64` (CPU).
     """
+    saved_a4 = _save_a4_state(M)
+    prev_a2_mode = getattr(inkling_attn_fused, "A2_ATTN_MODE", "gd_g1")
     saved_sac = install_host_stripped_sac_full(M, compile_helpers=False)
     try:
-        V, D, I, L, H, KV, hd, T = 512, 256, 384, 6, 4, 2, 64, 512
+        if device.type == "cuda":
+            V, D, I, L, H, KV, hd, T = 512, 512, 768, 6, 4, 2, 128, 512
+        else:
+            V, D, I, L, H, KV, hd, T = 512, 256, 384, 6, 4, 2, 64, 128
+        inkling_attn_fused.set_a2_attn_mode("gd_a2")
+        a4_sm90_cfg = configure_live_a4_deterministic(
+            device=device, rank=rank, world=world, hid_c=D, kv_heads=KV, hd=hd, N_micro=T, run_selectors=False
+        )
         eos_id = V - 1
         cfg = dict(
             M.CONFIG,
@@ -493,9 +727,12 @@ def _verify_stripped_sac_full_on_sm90(rank: int, world: int, device: torch.devic
             "trace": list(observed_trace),
             "poison_nan": False,
             "max_3step_abs_dloss": round(max_dloss, 8),
+            "a4_sm90_cfg": a4_sm90_cfg,
         }
     finally:
         restore_from_stripped_sac_full(M, saved_sac)
+        _restore_a4_state(M, saved_a4)
+        inkling_attn_fused.set_a2_attn_mode(prev_a2_mode)
 
 
 def run_gpu_sm90_unit_and_ckpt_tests(rank: int, world: int, device: torch.device) -> dict:
@@ -669,7 +906,7 @@ def run_gpu_sm90_unit_and_ckpt_tests(rank: int, world: int, device: torch.device
             torch.backends.cuda.matmul.allow_tf32 = prev_tf32
 
     sac_check = {}
-    if device.type == "cuda":
+    if device.type == "cuda" or os.environ.get("SR36_TEST_SAC_CPU") == "1":
         sac_check = _verify_stripped_sac_full_on_sm90(rank=rank, world=world, device=device)
 
     return {
@@ -737,8 +974,10 @@ def run_1p2b_gda2_sac_abba_and_sweep(
     torch.cuda.empty_cache()
     torch.cuda.reset_peak_memory_stats(device)
 
-    saved_sac = install_host_stripped_sac_full(M, compile_helpers=bool(base_args.compile))
+    saved_a4 = _save_a4_state(M)
+    prev_a2_mode = getattr(inkling_attn_fused, "A2_ATTN_MODE", "gd_g1")
     inkling_attn_fused.set_a2_attn_mode("gd_a2")
+    saved_sac = None
     try:
         ns = argparse.Namespace(**vars(base_args))
         ns.layers = L
@@ -752,21 +991,19 @@ def run_1p2b_gda2_sac_abba_and_sweep(
         ns.act_ckpt = ckpt
         ns.qk_l2_clip = qk_clip
 
-        if hasattr(inkling_static_sconv, "select_bwd_impl"):
-            cs_list = sorted({D, KV * hd})
-            obj = [{c: "triton" for c in cs_list}]
-            if rank == 0:
-                try:
-                    ch, _ = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=15)
-                    obj = [ch]
-                except Exception:
-                    traceback.print_exc()
-                    sys.stderr.flush()
-            if world > 1:
-                dist.broadcast_object_list(obj, src=0)
-            inkling_static_sconv.BWD_IMPL.clear()
-            inkling_static_sconv.BWD_IMPL.update(obj[0])
-            torch.cuda.empty_cache()
+        a4_cfg = configure_live_a4_deterministic(
+            device=device,
+            rank=rank,
+            world=world,
+            hid_c=D,
+            kv_heads=KV,
+            hd=hd,
+            N_micro=N_micro,
+            run_selectors=True,
+        )
+        if rank == 0:
+            print("SR36_1P2B_A4_CONFIG", a4_cfg, flush=True)
+        saved_sac = install_host_stripped_sac_full(M, compile_helpers=bool(base_args.compile))
 
         if base_args.compile:
             M.compile_blocks()
@@ -1405,8 +1642,12 @@ def run_1p2b_gda2_sac_abba_and_sweep(
         torch.cuda.empty_cache()
 
         return {
-            "shape": "1.2B_gd_a2_stripped_sac_full",
-            "spec": f"({L}, {D}, {I}, {H}/{KV}, {hd}; B={B}, micro={micro}, T={T}, gd_a2 + host_stripped_sac_full)",
+            "shape": "1.2B_gd_a2_stripped_sac_full_a4",
+            "spec": (
+                f"({L}, {D}, {I}, {H}/{KV}, {hd}; B={B}, micro={micro}, T={T}, "
+                "gd_a2 + host_stripped_sac_full + A4[ea0ce6adb, scan_r32_u1_w1])"
+            ),
+            "a4_config": a4_cfg,
             "abba_arms": {
                 "OFF_0": off0,
                 "A9_V94_0": a9_0,
@@ -1444,6 +1685,7 @@ def run_1p2b_gda2_sac_abba_and_sweep(
                 "cross_pairs": cross_pairs,
                 "max_step1_abs_dloss": max_step1_dloss,
                 "max_cross_abs_dloss_40": max_cross_dloss,
+                "a9_rerun_le_host_spread_1p94e4": bool(a9_rerun["max_abs_dloss_40"] <= max(1.94e-4, off_rerun["max_abs_dloss_40"])),
                 "passes_live_ckpt_gate_5e3": bool(max_step1_dloss <= 1e-4 and max_cross_dloss <= 5e-3),
             },
             "ablations_from_snap20": {
@@ -1472,5 +1714,7 @@ def run_1p2b_gda2_sac_abba_and_sweep(
         }
     finally:
         os.environ["OTINK_RS_TAIL_L0"] = "1"
-        restore_from_stripped_sac_full(M, saved_sac)
-        inkling_attn_fused.set_a2_attn_mode("gd_g1")
+        if saved_sac is not None:
+            restore_from_stripped_sac_full(M, saved_sac)
+        _restore_a4_state(M, saved_a4)
+        inkling_attn_fused.set_a2_attn_mode(prev_a2_mode)
