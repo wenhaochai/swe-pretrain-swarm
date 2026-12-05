@@ -18,5 +18,6 @@
   "passed_smoke_job_id": 10,
   "passed_bench_job_id": 11,
   "withdrawn_smoke_v7b_job_id": 13,
-  "prior_queued_smoke_v8_job_id": 14
+  "withdrawn_smoke_v8_job_id": 14,
+  "queued_smoke_v9_job_id": 15
 }
