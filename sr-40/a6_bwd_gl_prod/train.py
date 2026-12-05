@@ -20,23 +20,12 @@ reading ONLY sandbox mounts (`--data/train`, `--data/train/extra/*`, `--data/tok
 from __future__ import annotations
 
 import os
-import shutil
-import tempfile
 
-_orig_tmpdir = os.environ.get("TMPDIR", "")
-if _orig_tmpdir and os.path.isdir(_orig_tmpdir):
-    os.environ.setdefault("NANOTB_DATA_TMPDIR", _orig_tmpdir)
-_local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_{os.getpid()}_r{_local_rank_env}"
-for _jit_sub in ("tmp", "triton", "inductor", "torch_ext"):
-    os.makedirs(f"{_jit_root}/{_jit_sub}", mode=0o755, exist_ok=True)
-os.environ["TMPDIR"] = f"{_jit_root}/tmp"
-os.environ["TEMP"] = f"{_jit_root}/tmp"
-os.environ["TMP"] = f"{_jit_root}/tmp"
-tempfile.tempdir = f"{_jit_root}/tmp"
-os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
-os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
-os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
+_local_rank_env = os.environ.get("LOCAL_RANK", "0")
+_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
+os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
+os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
+os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
@@ -935,7 +924,6 @@ def main():
             stream = None
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
-        shutil.rmtree(_jit_root, ignore_errors=True)
 
 
 if __name__ == "__main__":

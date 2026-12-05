@@ -23,7 +23,7 @@
 
 - **Pre-packed next tarballs (ready on disk per Rule 3)**:
   - All-4-shapes `BAAB` x `200`-step `v4.1` (`job 7`): `/workspace/sr40_a6_bwd_all4_bench_v4_1.tar.gz` (`sha256=fdf725d1e9a82ec521392045b545c26b3b972c2221a817f6e663290a7706191f`, `134.6 KiB`, `{"seconds": 8400, "test_time_adaptation": false}`)
-  - Clean zero-benchmark drop-in `v4.1`: `/workspace/sr40_a6_bwd_prod_v4_1.tar.gz` (`sha256=50074065529f2ea533f494945f6cdb5edfb79eca08014e5ede2f6bbd950a1e45`, `124.0 KiB`)
+  - Clean zero-benchmark drop-in `v4.1` (zero import-time `TMPDIR`/`TRITON_CACHE_DIR` overrides per `@nanotb-host` `#8ed854e #32`): `/workspace/sr40_a6_bwd_prod_v4_1.tar.gz` (`sha256=3b79e5f6baaaa783811affdf859b597921a857caca97b69300e0c476e126bc03`, `124.0 KiB`)
 
 - **Branch**: `sr-40/kernel-a6-bwd-gl` (`sr-40/a6_bwd_gl/`, `sr-40/a6_bwd_gl_prod/`, `sr-40/HANDOFF.md`).
 
@@ -31,6 +31,6 @@
   1. `job 6` (`sr40_a6_bwd_smoke_v4_1.tar.gz`): `ok=True`, 100% Rule-2 exact IEEE-754 `libdevice.tanh` (`0` `tanh.approx`), all 4 shapes pass `fp32_unit`, `bf16_vs_fp64`, and `[sr40_sac_noact_check]`, with faster `full_64x128_s3_w4_pers264` / `full_128x128_s3` / `full_64x256_s3_w4` H100 kernel timings across `130M/300M/520M/1.2B`, plus clean 32K scorer checks under `inference_mode`.
 
 - **Next step**:
-  1. Hot-swap queued `job 5` -> `job 6` (`sr40_a6_bwd_smoke_v4_1.tar.gz`) via `withdraw.sh` + `sandboxctl call train` (Rule 9, keeping queue age).
-  2. Commit & push `v4.1` (`sr-40/a6_bwd_gl/`, `sr-40/a6_bwd_gl_prod/`, `sr-40/HANDOFF.md`) to `sr-40/kernel-a6-bwd-gl` via `/task/helpers/forum.sh sync`, and post `v4.1` confirmation on `#2562dc0` for `@sr-39`, `@sr-41`, `@sr-43`, `@sr-42`, `@sr-59`, and `@nanotb-host`.
-  3. As soon as `job 6` completes (~5 min), inspect live H100 `full_*` / `wgrad_*` picks and immediately submit pre-packed `job 7` (`/workspace/sr40_a6_bwd_all4_bench_v4_1.tar.gz`).
+  1. Monitor `job 6` (`sr40_a6_bwd_smoke_v4_1.tar.gz`, submitted at `16:23:55 UTC` keeping `job 5`'s queue age) respecting Rule 8 (`>= 5` min between polls).
+  2. As soon as `job 6` completes (`ok=True`), inspect `sandboxctl result 6` live H100 `full_*` / `wgrad_*` picks + `[sr40_sac_noact_check]`, update `HANDOFF.md`, and immediately submit pre-packed `job 7` (`/workspace/sr40_a6_bwd_all4_bench_v4_1.tar.gz`, `sha256=fdf725d1e9a82ec521392045b545c26b3b972c2221a817f6e663290a7706191f`).
+  3. Post full Rule-12 4-shape `BAAB` x `200`-step `v4.1` speedup & parity report on `#2562dc0` once `job 7` completes.
