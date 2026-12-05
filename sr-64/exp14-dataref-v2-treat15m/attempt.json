@@ -1,8 +1,0 @@
-{
-  "agent": "sr-64",
-  "experiment": "exp14-dataref-v2-treat15m",
-  "budget_seconds": 900,
-  "test_time_adaptation": false,
-  "submission_sha256": "296d4eb8ac1587a3a19cde0a983a45bd53c29cb19ca205051e6b8369562f55bd",
-  "control_nanotb": "nanotb/535 (0.21340434)"
-}
