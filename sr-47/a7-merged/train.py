@@ -1,21 +1,14 @@
-"""Main Line v2 baseline submission (`v1_130m`): frozen Inkling 2 Mini 130M recipe with `FRAC` knob.
-
-    torchrun --standalone --nproc_per_node=8 train.py --data /data --out /out --seed 0 [--frac 0.1]
-
-Exact frozen Main Line v1 130M recipe packaged as a standard `nanotb.judge --mode speedrun` submission
-reading ONLY sandbox mounts (`--data/train`, `--data/train/extra/*`, `--data/tokenizer`):
-  - Model: 12-layer Inkling 2 Mini (`hidden=512`, `inter=576`, `heads=8`, `kv_heads=2`, `head_dim=64`,
-    `qk_l2_clip=16.0`, `5:1` sliding-1024 : full-32K attention at L3 & L9, `BlockAttnRes` every 3 layers,
-    `SmearGate`, `SublayerScale(2.0, 0.5)`, `56,341,505` total / `22,787,073` non-embedding params).
-  - Kernels (`data_ref` v2): `inkling_attn_fused` (`SPLIT_FAR=True`, `BIAS_MODE="hyb"`), `inkling_attnres_v2`,
-    `inkling_static_sconv`, `inkling_sconv`, `inkling_ckpt`, SM90 396-CTA `FusedDenseBF16CE`.
-  - Data & Objective: deterministic `SystemBodyMacro + IsoHomoCopyTikTok` (`V=32,768`, `seed=0`), compile-away
-    4-channel `DualSurface` folded on save, 9-category `ToolArgsTokenTagger` role/copy loss weights, context-only
-    `HomoConj-CE`, detached `<tool_call>` `TF-MTP-{2,3}`, `head_drop=0.03` annealed after `0.82`.
-  - Optimizer & Schedule: ZeRO-1 `ShardedInklingMuonH` (`RowEq-AdamH=0.15`, `emb_wd=0.04`), `B=16`, `T=32,768`
-    (`524,288` tok/step, `micro=2`), `lr_mult=0.90`, step-based Linear WSD (`wsd_decay=0.78`, `min_lr_frac=0.015`,
-    `mom_cooldown=True`) compressed to `total_steps = stream.n // B` over the first `FRAC` of the 1-epoch all-data
-    session order (`perm = np.random.default_rng(seed).permutation(N_sess)`).
+"""Main Line v2 baseline submission (`v1_130m`) with Gen-16 3-Way Area A7 (`#90c1a4b`):
+  - Part 1 (`@sr-47`, Gen-13 `cuda_kernels.py`): zero-spill SM90 `reg1024`/`smem256` auto-selected CE,
+    `out_dtype=torch.float32` Hopper `addmm`, cross-micro `gW_fp32_pad`, `FusedBatchedMTPDenseBF16CE`,
+    zero-copy `unit_grad_out=True` backward, and `ws.world > 1` DDP guard.
+  - Part 2 (`@sr-48`, SM90 Gen-5 `lexical.py`): `128`-bit vectorized `MLP=4` multi-row CTA `DualSurface` `embed`/compose/fold,
+    wide-1024 `ATOMG.E.ADD.F32x4` sorted `embed` bwd, zero-split `BLOCK_D=512` `ALIGN16` CSR `scatter_surface_grad_`, and
+    direct cross-micro `begin_step_embed_grad` / `finish_step_embed_grad` (`0.0 ULP` bit-exact).
+  - Part 3 (`@sr-25`, SM90 Gen-3 `v14` `mtp_kernels.py` + 1-shot detached `LEX.embed` MTP gather): 44 zero-spill SM90
+    NVRTC kernels (2-stage tile-parallel `doc_boundaries` + `defer_doc_sync=True`, batched `2*n_micro` `topk`,
+    single-alloc `MTPForkGather`, `FusedDualMTPHorizonOp` `horizon_heads_dual_forward` + co-located `w_proj_both` `bmm`
+    + `comm_pack` NVLink `all_reduce` overlap, and vectorized `FusedMTPAdamW(..., zero_grad_after_step=True)`).
 """
 from __future__ import annotations
 
@@ -23,28 +16,28 @@ import atexit
 import os
 import shutil
 import tempfile
+import traceback
 
 _orig_judge_tmp = os.environ.get("TMPDIR") or ""
-_local_rank_env = os.environ.get("LOCAL_RANK", "0")
+_local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
+_run_tag_env = os.environ.get("NANOTB_RUN_TAG", f"local_{os.getppid()}")
+_shared_tmp = f"/tmp/nanotb_tmp_{os.getuid()}_{_run_tag_env}"
 _jit_root = f"/tmp/nanotb_jit_{os.getuid()}_p{os.getpid()}_r{_local_rank_env}"
-for _ek, _sub in (
-    ("TRITON_CACHE_DIR", "triton"),
-    ("TORCHINDUCTOR_CACHE_DIR", "inductor"),
-    ("TORCH_EXTENSIONS_DIR", "torch_ext"),
-    ("CUDA_CACHE_PATH", "nv_cache"),
-):
-    os.makedirs(f"{_jit_root}/{_sub}", mode=0o755, exist_ok=True)
-    os.environ[_ek] = f"{_jit_root}/{_sub}"
-os.makedirs(f"{_jit_root}/tmp", mode=0o755, exist_ok=True)
-os.environ["TMPDIR"] = f"{_jit_root}/tmp"
-os.environ["TEMP"] = f"{_jit_root}/tmp"
-os.environ["TMP"] = f"{_jit_root}/tmp"
-tempfile.tempdir = f"{_jit_root}/tmp"
-atexit.register(shutil.rmtree, _jit_root, True)
+os.makedirs(_shared_tmp, mode=0o755, exist_ok=True)
+for _jit_sub in ("triton", "inductor", "torch_ext", "nvrtc"):
+    os.makedirs(f"{_jit_root}/{_jit_sub}", mode=0o755, exist_ok=True)
+os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
+os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
+os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
+os.environ["CUDA_CACHE_PATH"] = f"{_jit_root}/nvrtc"
+os.environ["TMPDIR"] = _shared_tmp
+os.environ["TEMP"] = _shared_tmp
+os.environ["TMP"] = _shared_tmp
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
+tempfile.tempdir = _shared_tmp
+atexit.register(shutil.rmtree, _jit_root, True)
 
-# Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
-# Default `FRAC = 0.1` (~11,994 steps, ~6.29B CopyTikTok tokens, ~1.4 h on 8xH100).
 FRAC = float(os.environ.get("V2_FRAC", "0.1"))
 
 import argparse
@@ -63,7 +56,8 @@ import torch.distributed as dist
 import torch.nn.functional as F
 
 try:
-    torch._inductor.config.cpp_cache_precompile_headers = False
+    import torch._inductor.config as _ind_cfg
+    _ind_cfg.cpp_cache_precompile_headers = False
 except Exception:
     pass
 
@@ -211,11 +205,11 @@ class InklingLoader:
 
     def stop(self):
         self._stop.set()
-        while True:
-            try:
+        try:
+            while not self.q.empty():
                 self.q.get_nowait()
-            except queue.Empty:
-                break
+        except Exception:
+            pass
         if self._thr.is_alive():
             self._thr.join(timeout=2.0)
 
@@ -339,25 +333,6 @@ def compute_aux_schedules(t_frac: float, has_conj_vocab: bool, use_mtp: bool, an
     return af_dead, af_src, w6_cur, w7_cur, beta_conj, lam2, lam3, head_drop
 
 
-def _rank0_checked(rank: int, world: int, fn, tag: str = "rank0"):
-    res = None
-    err_msg = None
-    if rank == 0:
-        try:
-            res = fn()
-        except BaseException:
-            import traceback
-            err_msg = f"[{tag}] rank-0 exception:\n{traceback.format_exc()}"
-            print(err_msg, flush=True)
-    if world > 1 and dist.is_initialized():
-        box = [err_msg, res]
-        dist.broadcast_object_list(box, src=0)
-        err_msg, res = box[0], box[1]
-    if err_msg is not None:
-        raise RuntimeError(err_msg)
-    return res
-
-
 def save_submission_checkpoint(
     out_dir: str,
     rank: int,
@@ -368,23 +343,30 @@ def save_submission_checkpoint(
 ):
     """Exports Spec 8.2 checkpoint (`model.pt` with folded DualSurface + `config.json`) into `out_dir`."""
     folded_sd = opt.export_folded_eval_state_dict(use_ema_slow=False)
+    payload = [0, ""]
+    if rank == 0:
+        try:
+            assert folded_sd is not None
+            os.makedirs(out_dir, exist_ok=True)
+            tmp_pt = os.path.join(out_dir, "model.pt.tmp")
+            torch.save(folded_sd, tmp_pt)
+            os.replace(tmp_pt, os.path.join(out_dir, "model.pt"))
 
-    def _write_ckpt():
-        assert folded_sd is not None
-        os.makedirs(out_dir, exist_ok=True)
-        tmp_pt = os.path.join(out_dir, "model.pt.tmp")
-        torch.save(folded_sd, tmp_pt)
-        os.replace(tmp_pt, os.path.join(out_dir, "model.pt"))
-
-        cfg_export = dict(mcfg)
-        cfg_export["checkpoint_loop"] = False
-        cfg_export["seq_len"] = max(32768, int(mcfg["seq_len"]))
-        tmp_cfg = os.path.join(out_dir, "config.json.tmp")
-        with open(tmp_cfg, "w", encoding="utf-8") as f:
-            json.dump({"model": cfg_export, "meta": meta_dict}, f, indent=2)
-        os.replace(tmp_cfg, os.path.join(out_dir, "config.json"))
-
-    _rank0_checked(rank, world, _write_ckpt, tag="save_submission_checkpoint")
+            cfg_export = dict(mcfg)
+            cfg_export["checkpoint_loop"] = False
+            cfg_export["seq_len"] = max(32768, int(mcfg["seq_len"]))
+            tmp_cfg = os.path.join(out_dir, "config.json.tmp")
+            with open(tmp_cfg, "w", encoding="utf-8") as f:
+                json.dump({"model": cfg_export, "meta": meta_dict}, f, indent=2)
+            os.replace(tmp_cfg, os.path.join(out_dir, "config.json"))
+        except BaseException as exc:
+            tb = traceback.format_exc()
+            print(f"[rank 0] ERROR in save_submission_checkpoint:\n{tb}", flush=True)
+            payload = [1, f"{type(exc).__name__}: {exc}"]
+    if world > 1 and dist.is_initialized():
+        dist.broadcast_object_list(payload, src=0)
+    if payload[0] != 0:
+        raise RuntimeError(f"save_submission_checkpoint failed on rank 0: {payload[1]}")
 
 
 def main():
@@ -405,8 +387,6 @@ def main():
         torch.backends.cuda.matmul.allow_tf32 = True
     else:
         device = torch.device("cpu")
-        args.seq_len = min(int(args.seq_len), 256)
-        args.batch = min(int(args.batch), max(world, 4))
 
     T = int(args.seq_len)
     B = max(world, int(args.batch))
@@ -424,9 +404,8 @@ def main():
     loader = None
     logf = None
     try:
-        _prev_td = tempfile.tempdir
-        if _orig_judge_tmp and os.path.isdir(_orig_judge_tmp):
-            tempfile.tempdir = _orig_judge_tmp
+        _store_tmp_base = _orig_judge_tmp if (_orig_judge_tmp and os.path.isdir(_orig_judge_tmp)) else _shared_tmp
+        tempfile.tempdir = _store_tmp_base
         try:
             ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
                 data_dir=args.data,
@@ -441,11 +420,12 @@ def main():
                 is_cpu_only=(device.type == "cpu"),
             )
         finally:
-            tempfile.tempdir = _prev_td
+            tempfile.tempdir = _shared_tmp
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
 
-        kernel_set = M.configure_kernel_set(args.kernel_set, size="130m")
+        size_tag = "1_2b" if int(args.head_dim) == 128 else "130m"
+        kernel_set = M.configure_kernel_set(args.kernel_set, size=size_tag)
         OZ.ShardedInklingMuonH.TAIL_ONLY_ZERO = (kernel_set == "gd_joint_opt")
         inkling_sconv.patch(M)
         inkling_static_sconv.patch(M)
@@ -460,8 +440,6 @@ def main():
                         ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
                         obj = [ch, ln, None]
                     except BaseException:
-                        import traceback
-
                         err_s = traceback.format_exc()
                         print(f"[select_bwd_impl] rank-0 exception:\n{err_s}", flush=True)
                         obj = [None, [], err_s]
@@ -534,6 +512,7 @@ def main():
         mtp_params = list(mtp_mod.parameters())
         mtp_flat_numel = sum(p.numel() for p in mtp_params)
         mtp_flat_buf = torch.zeros(mtp_flat_numel, dtype=torch.float32, device=device)
+        _mtp_buf_dirty = [False]
         mtp_flat_views = []
         off_m = 0
         for p in mtp_params:
@@ -562,8 +541,8 @@ def main():
             surf_rows=model.head_surface_rows,
         )
         head_works: list = []
+        mtp_works: list = []
 
-        # Exact frozen v1 9-category loss weights (`all_manifest.json` `adapted_weights`)
         w_tc_shell = 0.36
         w_reply = 0.28
         anneal_min = 0.15
@@ -624,12 +603,16 @@ def main():
             w_work = dist.all_reduce(w_stats, op=dist.ReduceOp.AVG, async_op=True) if world > 1 else None
 
             opt.zero_grads()
-            if mtp_active:
+            if _mtp_buf_dirty[0]:
                 mtp_flat_buf.zero_()
+                _mtp_buf_dirty[0] = False
+            if mtp_active:
+                _mtp_buf_dirty[0] = True
                 for fv, p in zip(mtp_flat_views, mtp_params):
                     if p.grad is not fv:
                         p.grad = fv
             head_works.clear()
+            mtp_works.clear()
             ce_ws.reset_step_stats()
 
             W_det = opt.head_act.detach() if mtp_active else None
@@ -646,8 +629,8 @@ def main():
                     e_step_all = LEX.embed(tok_ids_step, model.embed.weight.detach(), model.surface_rows)
 
             LEX.begin_step_embed_grad(model.embed.weight, model.surface_rows)
+            micro_inputs = mtp_prep_ws.resolve_doc_slices(micro_inputs)
             try:
-                micro_inputs = mtp_prep_ws.resolve_doc_slices(micro_inputs)
                 for m_i, (
                     ids_1d, cu, mx, tgt_1d, w_m, a_mask_m, conj_m,
                     idx2, w2_sel, tgt2_pre, idx3, w3_sel, tgt3_pre, tok_ids_m,
@@ -686,6 +669,11 @@ def main():
                         m2 = idx2.numel() if do_m2 else 0
                         m3 = idx3.numel() if do_m3 else 0
                         if do_m2 and do_m3:
+                            mtp_comm = (
+                                (mtp_flat_buf, mtp_works, getattr(opt, "pg_ctrl", None))
+                                if (is_last and world > 1 and dist.get_backend() != "gloo")
+                                else None
+                            )
                             z2, z3 = MK.horizon_heads_dual_forward(
                                 mtp_mod,
                                 h2_in,
@@ -693,6 +681,7 @@ def main():
                                 e_all[:m2],
                                 e_all[m2 : m2 + m3],
                                 e_all[m2 + m3 : m2 + 2 * m3],
+                                mtp_comm,
                             )
                             loss_mtp = CK.FusedBatchedMTPDenseBF16CE.apply(
                                 z2, z3, W_det, tgt2_pre, tgt3_pre, w2_sel, w3_sel, w_stats,
@@ -723,8 +712,8 @@ def main():
 
             loss_step, args_nll_sum, args_cnt_sum = ce_ws.read_step_stats()
 
-            mtp_work = None
-            if mtp_active and world > 1:
+            mtp_work = mtp_works[0] if mtp_works else None
+            if mtp_work is None and mtp_active and world > 1:
                 for fv, p in zip(mtp_flat_views, mtp_params):
                     if p.grad is not fv:
                         if p.grad is not None:
@@ -742,12 +731,12 @@ def main():
                     mtp_work.wait()
                 if lr_cur > 0.0:
                     mtp_lr = peak_mtp_lr * (lr_cur / max(1e-12, peak_lr))
-                    fused_mtp_opt.clip_and_step(mtp_lr)
+                    fused_mtp_opt.clip_and_step(mtp_lr, zero_grad_after_step=True)
+                    _mtp_buf_dirty[0] = False
 
             args_nll_t = (args_nll_sum / args_cnt_sum.clamp(min=1.0)).detach()
             return loss_step, args_nll_t, lr_cur / max(1e-12, peak_lr), st
 
-        # Untimed Triton/Inductor compile warmup (`lr=0`), restoring exact initial weights before `clock.init()`
         t_comp0 = time.perf_counter()
         if args.compile and device.type == "cuda":
             warm_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
@@ -767,11 +756,11 @@ def main():
             mtp_opt = _make_mtp_opt()
             fused_mtp_opt = MK.FusedMTPAdamW(mtp_mod, mtp_params, mtp_flat_buf, mtp_opt)
             mtp_flat_buf.zero_()
+            _mtp_buf_dirty[0] = False
             opt.reset_from_model()
             opt.zero_grads()
         compile_s = round(time.perf_counter() - t_comp0, 2)
 
-        # Deterministic per-rank training RNG (`train_ot_ink.py` exact seed formula)
         torch.manual_seed(133700 + args.seed * 100 + rank)
         np.random.seed(133700 + args.seed * 100 + rank)
         if device.type == "cuda":
@@ -781,14 +770,23 @@ def main():
         raw_budget_s = float(clock.budget_seconds())
         declared_budget = os.environ.get("NANOTB_BUDGET_DECLARED") == "1"
         is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
+        if not is_smoke_lane:
+            _bpath = os.path.join(HERE, "budget.json")
+            if os.path.isfile(_bpath):
+                try:
+                    with open(_bpath, "r", encoding="utf-8") as _bf:
+                        is_smoke_lane = bool(json.load(_bf).get("smoke", False))
+                except Exception:
+                    is_smoke_lane = False
         if is_smoke_lane:
-            hard_wall_s = 420.0
+            hard_wall_s = 395.0
         elif declared_budget:
             hard_wall_s = raw_budget_s
         else:
             job_s = float(os.environ.get("NANOTB_JOB_SECONDS") or (10800.0 if raw_budget_s <= 9000.0 else 23400.0))
             hard_wall_s = max(raw_budget_s, job_s - 600.0)
-        wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
+        eff_reserve_s = min(20.0, float(args.wall_reserve_s)) if is_smoke_lane else float(args.wall_reserve_s)
+        wall_stop_s = max(30.0, hard_wall_s - eff_reserve_s)
 
         pc = model.param_counts()
         tok_step = B * T
@@ -886,7 +884,7 @@ def main():
             if step >= total_steps:
                 stop_reason = "completed_frac"
                 break
-            if step % 10 == 0:
+            if (is_smoke_lane and step % 2 == 0) or step % 10 == 0:
                 w_flag = torch.tensor(
                     [1 if (rank == 0 and (time.perf_counter() - t_proc0) >= wall_stop_s) else 0],
                     dtype=torch.int32,
@@ -945,16 +943,23 @@ def main():
                 print("PARITY200_SUMMARY", json.dumps(p_summary), flush=True)
                 print("PARITY200_CURVE", json.dumps(p_vals), flush=True)
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+        if loader is not None:
+            loader.stop()
+            loader = None
+        if stream is not None:
+            stream.toks.clear()
+            stream.cats.clear()
+            stream = None
         if use_ddp and dist.is_initialized():
             dist.barrier()
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
+            tmp_store_dir = None
         if use_ddp and dist.is_initialized():
             dist.barrier()
             dist.destroy_process_group()
     finally:
         if sys.exc_info()[0] is not None:
-            import traceback
             print(f"[rank {rank}] UNCAUGHT EXCEPTION in train.py:", file=sys.stderr, flush=True)
             traceback.print_exc()
             sys.stdout.flush()

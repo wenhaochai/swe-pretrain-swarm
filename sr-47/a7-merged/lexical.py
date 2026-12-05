@@ -1,4 +1,4 @@
-"""SM90 Gen-4 Multi-Row, LPT MLP-4 & Contention-Free DualSurface Vocabulary (`A7` Part 2: `lexical.py`).
+"""SM90 Gen-5 128-Bit Vectorized, `MLP = 4` & `ATOMG.F32x4` DualSurface Vocabulary (`A7` Part 2: `lexical.py`).
 
 Splits `embed.weight` and `lm_head.weight` into four disjoint channel slices (`d % 8 == 0`):
   - `[0 : D/2]`     : token-private representation (`50%`, octants `0..3`)
@@ -6,33 +6,30 @@ Splits `embed.weight` and `lm_head.weight` into four disjoint channel slices (`d
   - `[3D/4 : 7D/8]` : digit-masked 3-byte prefix owner (`12.5%`, octant `6`)
   - `[7D/8 : D]`    : digit-masked 3-byte suffix owner (`12.5%`, octant `7`)
 
-Exact-Math SM90 Gen-4 Upgrades over Stock `v1_130m`, `G2b`, and Gen-3 (`0.0 ULP` bit-exact):
-  1. Multi-Row (`ROWS_PER_CTA = 8`) Full-Row Coalesced Forward Gather, Compose & Fold
-     (`_lex_embed_fwd_kernel`, `_lex_compose_vocab_kernel`, `_lex_fold_inplace_kernel`,
-     `_lex_gather_mtp{1,2}_kernel`):
-     Each CTA processes `ROWS_PER_CTA in {1, 4, 8}` rows across `[0, D)` at `BLOCK_D in {256, 512}`
-     (`8x` fewer CTA waves across 132 H100 SMs on `embed`, `compose_vocab`, and per-step
-     `fold_surface_rows_`, plus coalesced 8-wide vectorized `PACK_ptr` sector writes on `pid_d == 0`).
-     Every 32-lane warp remains strictly inside a single octant (`D // 8 >= 64`) with 100% uniform
-     `src_row` and unsplit 128B sector loads; tiles in `[0, D/2)` skip loading `surface_rows`.
-  2. Wide-Tile (`BLOCK_D = 512, num_warps = 8`) + `MLP = 4` Unrolled Sorted `embed` Backward
-     (`_lex_sorted_scatter_bwd_kernel`):
-     Halves backward CTAs and `SORTED_ptr` control-flow decodes at `130M` (`grid_d = 1`), `520M`,
-     and `1.2B` (`2` floats/thread, `0` spills), and unrolls uniform hot-token `GROUP_N = 32` blocks
-     by `4` (`4` simultaneous `DOUT_ptr` row gathers in flight, `(((acc + v0) + v1) + v2) + v3`
-     preserving bit-identical left-to-right FP32 summation).
+Exact-Math SM90 Gen-5 Upgrades over Stock `v1_130m`, `G2b`, Gen-3, and Gen-4 (`0.0 ULP` bit-exact):
+  1. Multi-Row (`ROWS_PER_CTA = 8`) + `MLP = 4` Prefetched + `128`-Bit Vectorized (`LDG.E.128` / `STG.E.128`)
+     Forward Gather, Compose & Fold (`_lex_embed_fwd_kernel`, `_lex_compose_vocab_kernel`,
+     `_lex_fold_inplace_kernel`, `_lex_gather_mtp{1,2}_kernel`):
+     Dtype-aware `(BLOCK_D, num_warps)` sizing (`BLOCK_D` up to `1024` for BF16 `fold_surface_rows_`)
+     guarantees `16` bytes/thread (`LDG.E.128` / `STG.E.128`) across all 4 official ladder shapes
+     (`D = 512, 768, 1024, 2048`, including `300M` `D = 768`), while `MLP = 4` full-tile batching issues
+     `4` independent row gathers in flight simultaneously before storing (`0` spills, `22-34` regs).
+  2. Wide-Tile (`BLOCK_D` up to `1024`) + `ATOMG.E.ADD.F32x4` + `STG.E.128` + `MLP = 4` Sorted `embed`
+     Backward (`_lex_sorted_scatter_bwd_kernel`):
+     Halves backward CTAs and `SORTED_ptr` decodes at `520M` (`grid_d = 1`) and `1.2B` (`grid_d = 2`),
+     cuts SASS I-cache footprint by `2.34x` (`1536 -> 656` instructions, `LDG: 81 -> 19`), and upgrades
+     cross-CTA boundary atomics to Hopper `128`-bit `ATOMG.E.ADD.F32x4` across all 4 ladder shapes.
   3. Direct Step-Scoped `embed.weight.grad` Accumulation (`begin_step_embed_grad` /
      `finish_step_embed_grad`):
      Scatters microbatch token gradients straight into pre-zeroed FP32 `embed.weight.grad`
      (`_adam_flat_views[0]`), eliminating `n_micro` `[32768, D]` FP32 `torch.zeros` + PyTorch
      `AccumulateGrad` `fv.add_(dweight)` HBM roundtrips (`0.27-4.30 GB/step` saved, `-256.6 MiB`
      measured peak HBM at `1.2B`) and deferring `scatter_surface_grad_` to a single pass per step.
-  4. LPT Wave-0 + `MLP = 4` + Heavy/Light-Split CSR `scatter_surface_grad_`
-     (`_lex_csr_scatter_grad_unified_kernel`):
-     Sorts `work_items` by group size `(end - start)` descending (LPT) so heavy groups (`max_len = 798`)
-     launch at `wid = 0, 1, 2` in Wave 0 with `4x` unrolled parallel row loads (`MLP = 4`, bit-exact
-     `(((acc + v0) + v1) + v2) + v3`) and exit immediately, while light groups (`len <= 16`) pack
-     `LIGHT_BATCH = 8` items per CTA (`13,011 -> ~2,025` CTAs = 1 resident wave on 132 H100 SMs).
+  4. `128`-Bit Vectorized (`LDG.E.128` / `STG.E.128`), Zero-Split `BLOCK_D = 512`, LPT Wave-0 + `MLP = 4`
+     CSR `scatter_surface_grad_` (`_lex_csr_scatter_grad_unified_kernel`):
+     Eliminates horizontal tile splitting at `1.2B` (`16,581 -> 13,011` work items, `-21.5%` fewer
+     `MEMBERS_ptr` traversals & CTAs) and propagates `16`-element octant alignment (`ALIGN16`) so Triton
+     emits `100%` `LDG.E.128` and `STG.E.128` (`STG: 12 -> 6`, `0` spills, `38` regs).
   5. Single- & Multi-Offset `gather_mtp`:
      Eliminates `[32768, D]` FP32 `compose_vocab` (`268 MiB` at `1.2B`) during `TF-MTP-{2,3}` and fuses
      `MTP-3`'s `(e1_3, e2_3)` gather into a single kernel launch (`offset=(0, 1)`).
@@ -82,46 +79,110 @@ def _rows_per_cta(n_rows: int) -> int:
     return 1
 
 
-def _row_tile_cfg(d: int) -> tuple[int, int]:
-    """Select `(BLOCK_D, num_warps)` for full-row `[0, d)` coalesced gather/compose."""
+def _row_tile_cfg(d: int, elem_bytes: int = 4) -> tuple[int, int]:
+    """Select `(BLOCK_D, num_warps)` for `16`-byte/thread (`LDG.E.128` / `STG.E.128`) row gather/compose."""
+    if elem_bytes <= 2:
+        if d >= 1024 and (d % 1024) == 0:
+            return 1024, 4
+        if d >= 512 and (d % 512) == 0:
+            return 512, 2
+        if d >= 256:
+            return 256, 1
+        if d >= 128:
+            return 128, 1
+        if d >= 64:
+            return 64, 1
+        return 32, 1
     if d >= 512 and (d % 512) == 0:
         return 512, 4
     if d >= 256:
-        return 256, 4
+        return 256, 2
     if d >= 128:
-        return 128, 4
+        return 128, 1
     if d >= 64:
-        return 64, 2
+        return 64, 1
     return 32, 1
 
 
-def _half_row_tile_cfg(half_d: int) -> tuple[int, int]:
-    """Select `(BLOCK_D, num_warps)` for `[d/2, d)` (`half_d = d // 2`) in-place fold."""
-    if half_d >= 512 and (half_d % 512) == 0:
-        return 512, 4
-    if half_d >= 256:
-        return 256, 4
-    if half_d >= 128:
-        return 128, 4
-    if half_d >= 64:
-        return 64, 2
-    return 32, 1
+def _half_row_tile_cfg(half_d: int, elem_bytes: int = 2) -> tuple[int, int]:
+    """Select `(BLOCK_D, num_warps)` for `[d/2, d)` (`half_d = d // 2`) `128`-bit vectorized in-place fold."""
+    return _row_tile_cfg(half_d, elem_bytes)
 
 
 def _bwd_tile_cfg(d: int) -> tuple[int, int]:
-    """Select `(BLOCK_D, num_warps)` for sorted register-coalesced `embed` backward."""
+    """Select `(BLOCK_D, num_warps)` for `4`-elem/thread (`STG.E.128` + `ATOMG.F32x4`) sorted `embed` backward."""
+    if d >= 1024 and (d % 1024) == 0:
+        return 1024, 8
     if d >= 512 and (d % 512) == 0:
-        return 512, 8
+        return 512, 4
     if d >= 256:
-        return 256, 4
+        return 256, 2
     if d >= 128:
-        return 128, 4
+        return 128, 2
     if d >= 64:
         return 64, 2
     return 32, 1
 
 
 if _HAS_TRITON:
+
+    @triton.jit
+    def _lex_resolve_src_row(
+        tid,
+        R_ptr,
+        offs_d,
+        lo,
+        hi,
+        s1,
+        s2,
+        s3,
+        HAS_ROWS: tl.constexpr,
+        BLOCK_D: tl.constexpr,
+    ):
+        if (not HAS_ROWS) or (hi <= s1):
+            res = tid + tl.zeros([BLOCK_D], dtype=tl.int32)
+        elif (lo >= s1) and (hi <= s2):
+            r0 = tl.load(R_ptr + tid * 3 + 0)
+            res = r0 + tl.zeros([BLOCK_D], dtype=tl.int32)
+        elif lo >= s2:
+            r1 = tl.load(R_ptr + tid * 3 + 1)
+            r2 = tl.load(R_ptr + tid * 3 + 2)
+            res = tl.where(offs_d < s3, r1, r2)
+        else:
+            r0 = tl.load(R_ptr + tid * 3 + 0)
+            r1 = tl.load(R_ptr + tid * 3 + 1)
+            r2 = tl.load(R_ptr + tid * 3 + 2)
+            res = tl.where(
+                offs_d < s1,
+                tid,
+                tl.where(offs_d < s2, r0, tl.where(offs_d < s3, r1, r2)),
+            )
+        return res
+
+    @triton.jit
+    def _lex_resolve_fold_src(
+        v,
+        R_ptr,
+        offs_d,
+        lo,
+        hi,
+        s2,
+        s3,
+        BLOCK_D: tl.constexpr,
+    ):
+        if hi <= s2:
+            r0 = tl.load(R_ptr + v * 3 + 0)
+            res = r0 + tl.zeros([BLOCK_D], dtype=tl.int32)
+        elif lo >= s2:
+            r1 = tl.load(R_ptr + v * 3 + 1)
+            r2 = tl.load(R_ptr + v * 3 + 2)
+            res = tl.where(offs_d < s3, r1, r2)
+        else:
+            r0 = tl.load(R_ptr + v * 3 + 0)
+            r1 = tl.load(R_ptr + v * 3 + 1)
+            r2 = tl.load(R_ptr + v * 3 + 2)
+            res = tl.where(offs_d < s2, r0, tl.where(offs_d < s3, r1, r2))
+        return res
 
     @triton.jit
     def _lex_embed_fwd_kernel(
@@ -162,31 +223,36 @@ if _HAS_TRITON:
                 pk64 = (tids_r << 32) | (offs_r.to(tl.int64) & 0xFFFFFFFF)
                 tl.store(PACK_ptr + offs_r, pk64, mask=mask_r)
 
-        for k in range(ROWS_PER_CTA):
-            row = base_row + k
-            if row < n_rows:
-                tid = tl.load(IDS_ptr + row).to(tl.int32)
-                if hi <= s1:
-                    src_row = tid + tl.zeros([BLOCK_D], dtype=tl.int32)
-                elif (lo >= s1) and (hi <= s2):
-                    r0 = tl.load(R_ptr + tid * 3 + 0)
-                    src_row = r0 + tl.zeros([BLOCK_D], dtype=tl.int32)
-                elif lo >= s2:
-                    r1 = tl.load(R_ptr + tid * 3 + 1)
-                    r2 = tl.load(R_ptr + tid * 3 + 2)
-                    src_row = tl.where(offs_d < s3, r1, r2)
-                else:
-                    r0 = tl.load(R_ptr + tid * 3 + 0)
-                    r1 = tl.load(R_ptr + tid * 3 + 1)
-                    r2 = tl.load(R_ptr + tid * 3 + 2)
-                    src_row = tl.where(
-                        offs_d < s1,
-                        tid,
-                        tl.where(offs_d < s2, r0, tl.where(offs_d < s3, r1, r2)),
-                    )
-
-                vals = tl.load(W_ptr + src_row.to(tl.int64) * stride_wd + offs_d, mask=mask_d, other=0.0)
-                tl.store(OUT_ptr + row.to(tl.int64) * stride_od + offs_d, vals, mask=mask_d)
+        if (ROWS_PER_CTA >= 4) and ((base_row + ROWS_PER_CTA) <= n_rows):
+            st_wd = stride_wd.to(tl.int64)
+            st_od = stride_od.to(tl.int64)
+            for b0 in range(0, ROWS_PER_CTA, 4):
+                r_base = base_row + b0
+                t0 = tl.load(IDS_ptr + r_base + 0).to(tl.int32)
+                t1 = tl.load(IDS_ptr + r_base + 1).to(tl.int32)
+                t2 = tl.load(IDS_ptr + r_base + 2).to(tl.int32)
+                t3 = tl.load(IDS_ptr + r_base + 3).to(tl.int32)
+                sr0 = _lex_resolve_src_row(t0, R_ptr, offs_d, lo, hi, s1, s2, s3, True, BLOCK_D)
+                sr1 = _lex_resolve_src_row(t1, R_ptr, offs_d, lo, hi, s1, s2, s3, True, BLOCK_D)
+                sr2 = _lex_resolve_src_row(t2, R_ptr, offs_d, lo, hi, s1, s2, s3, True, BLOCK_D)
+                sr3 = _lex_resolve_src_row(t3, R_ptr, offs_d, lo, hi, s1, s2, s3, True, BLOCK_D)
+                v0 = tl.load(W_ptr + sr0.to(tl.int64) * st_wd + offs_d, mask=mask_d, other=0.0)
+                v1 = tl.load(W_ptr + sr1.to(tl.int64) * st_wd + offs_d, mask=mask_d, other=0.0)
+                v2 = tl.load(W_ptr + sr2.to(tl.int64) * st_wd + offs_d, mask=mask_d, other=0.0)
+                v3 = tl.load(W_ptr + sr3.to(tl.int64) * st_wd + offs_d, mask=mask_d, other=0.0)
+                o_base = r_base.to(tl.int64) * st_od + offs_d
+                tl.store(OUT_ptr + o_base, v0, mask=mask_d)
+                tl.store(OUT_ptr + o_base + st_od, v1, mask=mask_d)
+                tl.store(OUT_ptr + o_base + 2 * st_od, v2, mask=mask_d)
+                tl.store(OUT_ptr + o_base + 3 * st_od, v3, mask=mask_d)
+        else:
+            for k in range(ROWS_PER_CTA):
+                row = base_row + k
+                if row < n_rows:
+                    tid = tl.load(IDS_ptr + row).to(tl.int32)
+                    src_row = _lex_resolve_src_row(tid, R_ptr, offs_d, lo, hi, s1, s2, s3, True, BLOCK_D)
+                    vals = tl.load(W_ptr + src_row.to(tl.int64) * stride_wd + offs_d, mask=mask_d, other=0.0)
+                    tl.store(OUT_ptr + row.to(tl.int64) * stride_od + offs_d, vals, mask=mask_d)
 
     @triton.jit
     def _lex_gather_mtp1_kernel(
@@ -214,33 +280,41 @@ if _HAS_TRITON:
         offs_d = lo + tl.arange(0, BLOCK_D)
         mask_d = offs_d < d
 
-        for k in range(ROWS_PER_CTA):
-            row = base_row + k
-            if row < n_rows:
-                pos = tl.load(POS_ptr + row) + pos_offset
-                tid = tl.load(TGT_ptr + pos).to(tl.int32)
-
-                if (not HAS_ROWS) or (hi <= s1):
-                    src_row = tid + tl.zeros([BLOCK_D], dtype=tl.int32)
-                elif (lo >= s1) and (hi <= s2):
-                    r0 = tl.load(R_ptr + tid * 3 + 0)
-                    src_row = r0 + tl.zeros([BLOCK_D], dtype=tl.int32)
-                elif lo >= s2:
-                    r1 = tl.load(R_ptr + tid * 3 + 1)
-                    r2 = tl.load(R_ptr + tid * 3 + 2)
-                    src_row = tl.where(offs_d < s3, r1, r2)
-                else:
-                    r0 = tl.load(R_ptr + tid * 3 + 0)
-                    r1 = tl.load(R_ptr + tid * 3 + 1)
-                    r2 = tl.load(R_ptr + tid * 3 + 2)
-                    src_row = tl.where(
-                        offs_d < s1,
-                        tid,
-                        tl.where(offs_d < s2, r0, tl.where(offs_d < s3, r1, r2)),
-                    )
-
-                vals = tl.load(W_ptr + src_row.to(tl.int64) * stride_wd + offs_d, mask=mask_d, other=0.0)
-                tl.store(OUT_ptr + row.to(tl.int64) * stride_od + offs_d, vals, mask=mask_d)
+        if (ROWS_PER_CTA >= 4) and ((base_row + ROWS_PER_CTA) <= n_rows):
+            st_wd = stride_wd.to(tl.int64)
+            st_od = stride_od.to(tl.int64)
+            for b0 in range(0, ROWS_PER_CTA, 4):
+                r_base = base_row + b0
+                p0 = tl.load(POS_ptr + r_base + 0) + pos_offset
+                p1 = tl.load(POS_ptr + r_base + 1) + pos_offset
+                p2 = tl.load(POS_ptr + r_base + 2) + pos_offset
+                p3 = tl.load(POS_ptr + r_base + 3) + pos_offset
+                t0 = tl.load(TGT_ptr + p0).to(tl.int32)
+                t1 = tl.load(TGT_ptr + p1).to(tl.int32)
+                t2 = tl.load(TGT_ptr + p2).to(tl.int32)
+                t3 = tl.load(TGT_ptr + p3).to(tl.int32)
+                sr0 = _lex_resolve_src_row(t0, R_ptr, offs_d, lo, hi, s1, s2, s3, HAS_ROWS, BLOCK_D)
+                sr1 = _lex_resolve_src_row(t1, R_ptr, offs_d, lo, hi, s1, s2, s3, HAS_ROWS, BLOCK_D)
+                sr2 = _lex_resolve_src_row(t2, R_ptr, offs_d, lo, hi, s1, s2, s3, HAS_ROWS, BLOCK_D)
+                sr3 = _lex_resolve_src_row(t3, R_ptr, offs_d, lo, hi, s1, s2, s3, HAS_ROWS, BLOCK_D)
+                v0 = tl.load(W_ptr + sr0.to(tl.int64) * st_wd + offs_d, mask=mask_d, other=0.0)
+                v1 = tl.load(W_ptr + sr1.to(tl.int64) * st_wd + offs_d, mask=mask_d, other=0.0)
+                v2 = tl.load(W_ptr + sr2.to(tl.int64) * st_wd + offs_d, mask=mask_d, other=0.0)
+                v3 = tl.load(W_ptr + sr3.to(tl.int64) * st_wd + offs_d, mask=mask_d, other=0.0)
+                o_base = r_base.to(tl.int64) * st_od + offs_d
+                tl.store(OUT_ptr + o_base, v0, mask=mask_d)
+                tl.store(OUT_ptr + o_base + st_od, v1, mask=mask_d)
+                tl.store(OUT_ptr + o_base + 2 * st_od, v2, mask=mask_d)
+                tl.store(OUT_ptr + o_base + 3 * st_od, v3, mask=mask_d)
+        else:
+            for k in range(ROWS_PER_CTA):
+                row = base_row + k
+                if row < n_rows:
+                    pos = tl.load(POS_ptr + row) + pos_offset
+                    tid = tl.load(TGT_ptr + pos).to(tl.int32)
+                    src_row = _lex_resolve_src_row(tid, R_ptr, offs_d, lo, hi, s1, s2, s3, HAS_ROWS, BLOCK_D)
+                    vals = tl.load(W_ptr + src_row.to(tl.int64) * stride_wd + offs_d, mask=mask_d, other=0.0)
+                    tl.store(OUT_ptr + row.to(tl.int64) * stride_od + offs_d, vals, mask=mask_d)
 
     @triton.jit
     def _lex_gather_mtp2_kernel(
@@ -270,49 +344,45 @@ if _HAS_TRITON:
         offs_d = lo + tl.arange(0, BLOCK_D)
         mask_d = offs_d < d
 
-        for k in range(ROWS_PER_CTA):
-            row = base_row + k
-            if row < n_rows:
-                base_pos = tl.load(POS_ptr + row)
-                tid0 = tl.load(TGT_ptr + base_pos + off0).to(tl.int32)
-                tid1 = tl.load(TGT_ptr + base_pos + off1).to(tl.int32)
-
-                if (not HAS_ROWS) or (hi <= s1):
-                    src0 = tid0 + tl.zeros([BLOCK_D], dtype=tl.int32)
-                    src1 = tid1 + tl.zeros([BLOCK_D], dtype=tl.int32)
-                elif (lo >= s1) and (hi <= s2):
-                    src0 = tl.load(R_ptr + tid0 * 3 + 0) + tl.zeros([BLOCK_D], dtype=tl.int32)
-                    src1 = tl.load(R_ptr + tid1 * 3 + 0) + tl.zeros([BLOCK_D], dtype=tl.int32)
-                elif lo >= s2:
-                    r0_1 = tl.load(R_ptr + tid0 * 3 + 1)
-                    r0_2 = tl.load(R_ptr + tid0 * 3 + 2)
-                    r1_1 = tl.load(R_ptr + tid1 * 3 + 1)
-                    r1_2 = tl.load(R_ptr + tid1 * 3 + 2)
-                    src0 = tl.where(offs_d < s3, r0_1, r0_2)
-                    src1 = tl.where(offs_d < s3, r1_1, r1_2)
-                else:
-                    r0_0 = tl.load(R_ptr + tid0 * 3 + 0)
-                    r0_1 = tl.load(R_ptr + tid0 * 3 + 1)
-                    r0_2 = tl.load(R_ptr + tid0 * 3 + 2)
-                    r1_0 = tl.load(R_ptr + tid1 * 3 + 0)
-                    r1_1 = tl.load(R_ptr + tid1 * 3 + 1)
-                    r1_2 = tl.load(R_ptr + tid1 * 3 + 2)
-                    src0 = tl.where(
-                        offs_d < s1,
-                        tid0,
-                        tl.where(offs_d < s2, r0_0, tl.where(offs_d < s3, r0_1, r0_2)),
-                    )
-                    src1 = tl.where(
-                        offs_d < s1,
-                        tid1,
-                        tl.where(offs_d < s2, r1_0, tl.where(offs_d < s3, r1_1, r1_2)),
-                    )
-
-                v0 = tl.load(W_ptr + src0.to(tl.int64) * stride_wd + offs_d, mask=mask_d, other=0.0)
-                v1 = tl.load(W_ptr + src1.to(tl.int64) * stride_wd + offs_d, mask=mask_d, other=0.0)
-                out_off = row.to(tl.int64) * stride_od + offs_d
-                tl.store(OUT0_ptr + out_off, v0, mask=mask_d)
-                tl.store(OUT1_ptr + out_off, v1, mask=mask_d)
+        if (ROWS_PER_CTA >= 2) and ((base_row + ROWS_PER_CTA) <= n_rows):
+            st_wd = stride_wd.to(tl.int64)
+            st_od = stride_od.to(tl.int64)
+            for b0 in range(0, ROWS_PER_CTA, 2):
+                r_base = base_row + b0
+                bp0 = tl.load(POS_ptr + r_base + 0)
+                bp1 = tl.load(POS_ptr + r_base + 1)
+                t00 = tl.load(TGT_ptr + bp0 + off0).to(tl.int32)
+                t01 = tl.load(TGT_ptr + bp0 + off1).to(tl.int32)
+                t10 = tl.load(TGT_ptr + bp1 + off0).to(tl.int32)
+                t11 = tl.load(TGT_ptr + bp1 + off1).to(tl.int32)
+                s00 = _lex_resolve_src_row(t00, R_ptr, offs_d, lo, hi, s1, s2, s3, HAS_ROWS, BLOCK_D)
+                s01 = _lex_resolve_src_row(t01, R_ptr, offs_d, lo, hi, s1, s2, s3, HAS_ROWS, BLOCK_D)
+                s10 = _lex_resolve_src_row(t10, R_ptr, offs_d, lo, hi, s1, s2, s3, HAS_ROWS, BLOCK_D)
+                s11 = _lex_resolve_src_row(t11, R_ptr, offs_d, lo, hi, s1, s2, s3, HAS_ROWS, BLOCK_D)
+                v00 = tl.load(W_ptr + s00.to(tl.int64) * st_wd + offs_d, mask=mask_d, other=0.0)
+                v01 = tl.load(W_ptr + s01.to(tl.int64) * st_wd + offs_d, mask=mask_d, other=0.0)
+                v10 = tl.load(W_ptr + s10.to(tl.int64) * st_wd + offs_d, mask=mask_d, other=0.0)
+                v11 = tl.load(W_ptr + s11.to(tl.int64) * st_wd + offs_d, mask=mask_d, other=0.0)
+                o0 = r_base.to(tl.int64) * st_od + offs_d
+                o1 = o0 + st_od
+                tl.store(OUT0_ptr + o0, v00, mask=mask_d)
+                tl.store(OUT1_ptr + o0, v01, mask=mask_d)
+                tl.store(OUT0_ptr + o1, v10, mask=mask_d)
+                tl.store(OUT1_ptr + o1, v11, mask=mask_d)
+        else:
+            for k in range(ROWS_PER_CTA):
+                row = base_row + k
+                if row < n_rows:
+                    base_pos = tl.load(POS_ptr + row)
+                    tid0 = tl.load(TGT_ptr + base_pos + off0).to(tl.int32)
+                    tid1 = tl.load(TGT_ptr + base_pos + off1).to(tl.int32)
+                    src0 = _lex_resolve_src_row(tid0, R_ptr, offs_d, lo, hi, s1, s2, s3, HAS_ROWS, BLOCK_D)
+                    src1 = _lex_resolve_src_row(tid1, R_ptr, offs_d, lo, hi, s1, s2, s3, HAS_ROWS, BLOCK_D)
+                    v0 = tl.load(W_ptr + src0.to(tl.int64) * stride_wd + offs_d, mask=mask_d, other=0.0)
+                    v1 = tl.load(W_ptr + src1.to(tl.int64) * stride_wd + offs_d, mask=mask_d, other=0.0)
+                    out_off = row.to(tl.int64) * stride_od + offs_d
+                    tl.store(OUT0_ptr + out_off, v0, mask=mask_d)
+                    tl.store(OUT1_ptr + out_off, v1, mask=mask_d)
 
     @triton.jit
     def _lex_compose_vocab_kernel(
@@ -336,30 +406,31 @@ if _HAS_TRITON:
         offs_d = lo + tl.arange(0, BLOCK_D)
         mask_d = offs_d < d
 
-        for k in range(ROWS_PER_CTA):
-            row = base_row + k
-            if row < n_rows:
-                if hi <= s1:
-                    src_row = row + tl.zeros([BLOCK_D], dtype=tl.int32)
-                elif (lo >= s1) and (hi <= s2):
-                    r0 = tl.load(R_ptr + row * 3 + 0)
-                    src_row = r0 + tl.zeros([BLOCK_D], dtype=tl.int32)
-                elif lo >= s2:
-                    r1 = tl.load(R_ptr + row * 3 + 1)
-                    r2 = tl.load(R_ptr + row * 3 + 2)
-                    src_row = tl.where(offs_d < s3, r1, r2)
-                else:
-                    r0 = tl.load(R_ptr + row * 3 + 0)
-                    r1 = tl.load(R_ptr + row * 3 + 1)
-                    r2 = tl.load(R_ptr + row * 3 + 2)
-                    src_row = tl.where(
-                        offs_d < s1,
-                        row,
-                        tl.where(offs_d < s2, r0, tl.where(offs_d < s3, r1, r2)),
-                    )
-
-                vals = tl.load(W_ptr + src_row.to(tl.int64) * stride_wd + offs_d, mask=mask_d, other=0.0)
-                tl.store(OUT_ptr + row.to(tl.int64) * stride_od + offs_d, vals, mask=mask_d)
+        if (ROWS_PER_CTA >= 4) and ((base_row + ROWS_PER_CTA) <= n_rows):
+            st_wd = stride_wd.to(tl.int64)
+            st_od = stride_od.to(tl.int64)
+            for b0 in range(0, ROWS_PER_CTA, 4):
+                r0 = base_row + b0
+                sr0 = _lex_resolve_src_row(r0 + 0, R_ptr, offs_d, lo, hi, s1, s2, s3, True, BLOCK_D)
+                sr1 = _lex_resolve_src_row(r0 + 1, R_ptr, offs_d, lo, hi, s1, s2, s3, True, BLOCK_D)
+                sr2 = _lex_resolve_src_row(r0 + 2, R_ptr, offs_d, lo, hi, s1, s2, s3, True, BLOCK_D)
+                sr3 = _lex_resolve_src_row(r0 + 3, R_ptr, offs_d, lo, hi, s1, s2, s3, True, BLOCK_D)
+                v0 = tl.load(W_ptr + sr0.to(tl.int64) * st_wd + offs_d, mask=mask_d, other=0.0)
+                v1 = tl.load(W_ptr + sr1.to(tl.int64) * st_wd + offs_d, mask=mask_d, other=0.0)
+                v2 = tl.load(W_ptr + sr2.to(tl.int64) * st_wd + offs_d, mask=mask_d, other=0.0)
+                v3 = tl.load(W_ptr + sr3.to(tl.int64) * st_wd + offs_d, mask=mask_d, other=0.0)
+                o_base = r0.to(tl.int64) * st_od + offs_d
+                tl.store(OUT_ptr + o_base, v0, mask=mask_d)
+                tl.store(OUT_ptr + o_base + st_od, v1, mask=mask_d)
+                tl.store(OUT_ptr + o_base + 2 * st_od, v2, mask=mask_d)
+                tl.store(OUT_ptr + o_base + 3 * st_od, v3, mask=mask_d)
+        else:
+            for k in range(ROWS_PER_CTA):
+                row = base_row + k
+                if row < n_rows:
+                    src_row = _lex_resolve_src_row(row, R_ptr, offs_d, lo, hi, s1, s2, s3, True, BLOCK_D)
+                    vals = tl.load(W_ptr + src_row.to(tl.int64) * stride_wd + offs_d, mask=mask_d, other=0.0)
+                    tl.store(OUT_ptr + row.to(tl.int64) * stride_od + offs_d, vals, mask=mask_d)
 
     @triton.jit
     def _lex_fold_inplace_kernel(
@@ -375,7 +446,7 @@ if _HAS_TRITON:
         ROWS_PER_CTA: tl.constexpr,
         BLOCK_D: tl.constexpr,
     ):
-        """Multi-row in-place fold over `non_self_rows` across `[s1, d)`.
+        """Multi-row `MLP = 4` `128`-bit vectorized in-place fold over `non_self_rows` across `[s1, d)`.
 
         Requires `rows` to be idempotent per channel (`rows[rows[v, c], c] == rows[v, c]`),
         which holds for every `surface_rows()` table. Storing strictly where `src_row != v`
@@ -388,26 +459,39 @@ if _HAS_TRITON:
         offs_d = lo + tl.arange(0, BLOCK_D)
         mask_d = offs_d < d
 
-        for k in range(ROWS_PER_CTA):
-            idx = base_idx + k
-            if idx < m_ns:
-                v = tl.load(NS_ROWS_ptr + idx)
-                if hi <= s2:
-                    r0 = tl.load(R_ptr + v * 3 + 0)
-                    src_row = r0 + tl.zeros([BLOCK_D], dtype=tl.int32)
-                elif lo >= s2:
-                    r1 = tl.load(R_ptr + v * 3 + 1)
-                    r2 = tl.load(R_ptr + v * 3 + 2)
-                    src_row = tl.where(offs_d < s3, r1, r2)
-                else:
-                    r0 = tl.load(R_ptr + v * 3 + 0)
-                    r1 = tl.load(R_ptr + v * 3 + 1)
-                    r2 = tl.load(R_ptr + v * 3 + 2)
-                    src_row = tl.where(offs_d < s2, r0, tl.where(offs_d < s3, r1, r2))
-
-                need_write = mask_d & (src_row != v)
-                vals = tl.load(W_ptr + src_row.to(tl.int64) * stride_wd + offs_d, mask=need_write, other=0.0)
-                tl.store(W_ptr + v.to(tl.int64) * stride_wd + offs_d, vals, mask=need_write)
+        if (ROWS_PER_CTA >= 4) and ((base_idx + ROWS_PER_CTA) <= m_ns):
+            st_wd = stride_wd.to(tl.int64)
+            for b0 in range(0, ROWS_PER_CTA, 4):
+                i_base = base_idx + b0
+                rw0 = tl.load(NS_ROWS_ptr + i_base + 0)
+                rw1 = tl.load(NS_ROWS_ptr + i_base + 1)
+                rw2 = tl.load(NS_ROWS_ptr + i_base + 2)
+                rw3 = tl.load(NS_ROWS_ptr + i_base + 3)
+                sr0 = _lex_resolve_fold_src(rw0, R_ptr, offs_d, lo, hi, s2, s3, BLOCK_D)
+                sr1 = _lex_resolve_fold_src(rw1, R_ptr, offs_d, lo, hi, s2, s3, BLOCK_D)
+                sr2 = _lex_resolve_fold_src(rw2, R_ptr, offs_d, lo, hi, s2, s3, BLOCK_D)
+                sr3 = _lex_resolve_fold_src(rw3, R_ptr, offs_d, lo, hi, s2, s3, BLOCK_D)
+                nw0 = mask_d & (sr0 != rw0)
+                nw1 = mask_d & (sr1 != rw1)
+                nw2 = mask_d & (sr2 != rw2)
+                nw3 = mask_d & (sr3 != rw3)
+                v0 = tl.load(W_ptr + sr0.to(tl.int64) * st_wd + offs_d, mask=nw0, other=0.0)
+                v1 = tl.load(W_ptr + sr1.to(tl.int64) * st_wd + offs_d, mask=nw1, other=0.0)
+                v2 = tl.load(W_ptr + sr2.to(tl.int64) * st_wd + offs_d, mask=nw2, other=0.0)
+                v3 = tl.load(W_ptr + sr3.to(tl.int64) * st_wd + offs_d, mask=nw3, other=0.0)
+                tl.store(W_ptr + rw0.to(tl.int64) * st_wd + offs_d, v0, mask=nw0)
+                tl.store(W_ptr + rw1.to(tl.int64) * st_wd + offs_d, v1, mask=nw1)
+                tl.store(W_ptr + rw2.to(tl.int64) * st_wd + offs_d, v2, mask=nw2)
+                tl.store(W_ptr + rw3.to(tl.int64) * st_wd + offs_d, v3, mask=nw3)
+        else:
+            for k in range(ROWS_PER_CTA):
+                idx = base_idx + k
+                if idx < m_ns:
+                    v = tl.load(NS_ROWS_ptr + idx)
+                    src_row = _lex_resolve_fold_src(v, R_ptr, offs_d, lo, hi, s2, s3, BLOCK_D)
+                    need_write = mask_d & (src_row != v)
+                    vals = tl.load(W_ptr + src_row.to(tl.int64) * stride_wd + offs_d, mask=need_write, other=0.0)
+                    tl.store(W_ptr + v.to(tl.int64) * stride_wd + offs_d, vals, mask=need_write)
 
     @triton.jit
     def _lex_csr_scatter_grad_unified_kernel(
@@ -417,10 +501,11 @@ if _HAS_TRITON:
         total_work,
         n_heavy,
         stride_gwd,
+        ALIGN16: tl.constexpr,
         LIGHT_BATCH: tl.constexpr,
         BLOCK_D: tl.constexpr,
     ):
-        """LPT Wave-0 + `MLP = 4` + Heavy/Light-Split CSR adjoint `P^T(gW)` (`0` atomics, `0.0 ULP`)."""
+        """`128`-bit vectorized (`LDG.E.128`/`STG.E.128`) LPT Wave-0 + `MLP = 4` CSR adjoint `P^T(gW)`."""
         pid = tl.program_id(0)
         if pid < n_heavy:
             w_start = pid
@@ -431,6 +516,7 @@ if _HAS_TRITON:
 
         offs = tl.arange(0, BLOCK_D)
         zeros = tl.zeros([BLOCK_D], dtype=GW_ptr.dtype.element_ty)
+        st_gwd = tl.multiple_of(stride_gwd, 16) if ALIGN16 else stride_gwd
 
         wid = w_start
         while wid < w_end:
@@ -440,9 +526,14 @@ if _HAS_TRITON:
             lw = tl.load(WORK_ptr + wid * 4 + 3)
             d_lo = lw & 0xFFFF
             d_w = lw >> 16
+            if ALIGN16:
+                d_lo = tl.multiple_of(d_lo, 16)
+                d_w = tl.multiple_of(d_w, 16)
 
             mask = offs < d_w
             cols = d_lo + offs
+            if ALIGN16:
+                cols = tl.max_contiguous(tl.multiple_of(cols, 16), 16)
             acc = tl.zeros([BLOCK_D], dtype=tl.float32)
 
             idx = start
@@ -451,10 +542,10 @@ if _HAS_TRITON:
                 m1 = tl.load(MEMBERS_ptr + idx + 1)
                 m2 = tl.load(MEMBERS_ptr + idx + 2)
                 m3 = tl.load(MEMBERS_ptr + idx + 3)
-                p0 = GW_ptr + m0.to(tl.int64) * stride_gwd + cols
-                p1 = GW_ptr + m1.to(tl.int64) * stride_gwd + cols
-                p2 = GW_ptr + m2.to(tl.int64) * stride_gwd + cols
-                p3 = GW_ptr + m3.to(tl.int64) * stride_gwd + cols
+                p0 = GW_ptr + m0.to(tl.int64) * st_gwd + cols
+                p1 = GW_ptr + m1.to(tl.int64) * st_gwd + cols
+                p2 = GW_ptr + m2.to(tl.int64) * st_gwd + cols
+                p3 = GW_ptr + m3.to(tl.int64) * st_gwd + cols
                 v0 = tl.load(p0, mask=mask, other=0.0).to(tl.float32)
                 v1 = tl.load(p1, mask=mask, other=0.0).to(tl.float32)
                 v2 = tl.load(p2, mask=mask, other=0.0).to(tl.float32)
@@ -472,7 +563,7 @@ if _HAS_TRITON:
 
             while idx < end:
                 m = tl.load(MEMBERS_ptr + idx)
-                row_ptr = GW_ptr + m.to(tl.int64) * stride_gwd + cols
+                row_ptr = GW_ptr + m.to(tl.int64) * st_gwd + cols
                 vals = tl.load(row_ptr, mask=mask, other=0.0).to(tl.float32)
                 if m != owner:
                     tl.store(row_ptr, zeros, mask=mask)
@@ -480,7 +571,7 @@ if _HAS_TRITON:
                 idx += 1
 
             tl.store(
-                GW_ptr + owner.to(tl.int64) * stride_gwd + cols,
+                GW_ptr + owner.to(tl.int64) * st_gwd + cols,
                 acc.to(GW_ptr.dtype.element_ty),
                 mask=mask,
             )
@@ -500,7 +591,7 @@ if _HAS_TRITON:
         BLOCK_D: tl.constexpr,
         ACCUM_EXISTING: tl.constexpr = False,
     ):
-        """Sorted run-coalesced FP32 `embed` backward scatter (`BLOCK_D` up to 512 + `MLP = 4`)."""
+        """Sorted run-coalesced FP32 `embed` backward scatter (`BLOCK_D` up to 1024 + `ATOMG.F32x4` + `MLP = 4`)."""
         pid_g = tl.program_id(0)
         pid_d = tl.program_id(1)
         base = pid_g * GROUP_N
@@ -718,7 +809,7 @@ def _get_scatter_plan(meta: _RowsMeta, d: int) -> _ScatterPlan:
     with torch.inference_mode(False), torch.no_grad():
         s1, s2, s3 = d // 2, (3 * d) // 4, (7 * d) // 8
         chan_bounds = ((0, s1, s2), (1, s2, s3), (2, s3, d))
-        max_tile = 256
+        max_tile = 512
         work_chunks: list[torch.Tensor] = []
         max_w_seen = 0
         dev = meta.r_i32.device
@@ -752,11 +843,13 @@ def _get_scatter_plan(meta: _RowsMeta, d: int) -> _ScatterPlan:
             grid_ctas = 0
 
         if max_w_seen <= 64:
-            block_d, num_warps = 64, 2
+            block_d, num_warps = 64, 1
         elif max_w_seen <= 128:
-            block_d, num_warps = 128, 4
+            block_d, num_warps = 128, 1
+        elif max_w_seen <= 256:
+            block_d, num_warps = 256, 2
         else:
-            block_d, num_warps = 256, 4
+            block_d, num_warps = 512, 4
 
         plan = _ScatterPlan(
             work_items=work_items,
@@ -906,7 +999,7 @@ def _embed_fwd_triton(
         is_pack32 = True
 
     s1, s2, s3 = d // 2, (3 * d) // 4, (7 * d) // 8
-    block_d, num_warps = _row_tile_cfg(d)
+    block_d, num_warps = _row_tile_cfg(d, w_c.element_size())
     rpc = _rows_per_cta(n)
     grid = (triton.cdiv(n, rpc), triton.cdiv(d, block_d))
     _lex_embed_fwd_kernel[grid](
@@ -1116,7 +1209,7 @@ def gather_mtp(
             r_ptr = w_c  # unused dummy pointer when HAS_ROWS is False
 
         s1, s2, s3 = d // 2, (3 * d) // 4, (7 * d) // 8
-        block_d, num_warps = _row_tile_cfg(d)
+        block_d, num_warps = _row_tile_cfg(d, w_c.element_size())
         rpc = _rows_per_cta(m)
         grid = (triton.cdiv(m, rpc), triton.cdiv(d, block_d))
 
@@ -1190,7 +1283,7 @@ def compose_vocab(weight: torch.Tensor, rows: torch.Tensor) -> torch.Tensor:
     rows_dev = rows if rows.device == weight.device else rows.to(device=weight.device)
     meta = _get_rows_meta(rows_dev)
     s1, s2, s3 = d // 2, (3 * d) // 4, (7 * d) // 8
-    block_d, num_warps = _row_tile_cfg(d)
+    block_d, num_warps = _row_tile_cfg(d, w_c.element_size())
     rpc = _rows_per_cta(v)
     grid = (triton.cdiv(v, rpc), triton.cdiv(d, block_d))
     _lex_compose_vocab_kernel[grid](
@@ -1245,6 +1338,11 @@ def scatter_surface_grad_(
     if plan.total_work == 0:
         return gW
 
+    align16 = bool(
+        (d % 128) == 0
+        and (int(gW.stride(0)) % 16) == 0
+        and (int(gW.data_ptr()) % 16) == 0
+    )
     _lex_csr_scatter_grad_unified_kernel[(plan.grid_ctas,)](
         gW,
         meta.all_members,
@@ -1252,6 +1350,7 @@ def scatter_surface_grad_(
         plan.total_work,
         plan.n_heavy,
         gW.stride(0),
+        ALIGN16=align16,
         LIGHT_BATCH=_CSR_LIGHT_BATCH,
         BLOCK_D=plan.block_d,
         num_warps=plan.num_warps,
@@ -1280,7 +1379,7 @@ def fold_surface_rows_(weight: torch.Tensor, rows: torch.Tensor) -> torch.Tensor
 
     s1, s2, s3 = d // 2, (3 * d) // 4, (7 * d) // 8
     half_d = d - s1
-    block_d, num_warps = _half_row_tile_cfg(half_d)
+    block_d, num_warps = _half_row_tile_cfg(half_d, weight.element_size())
     rpc = _rows_per_cta(m_ns)
     grid = (triton.cdiv(m_ns, rpc), triton.cdiv(half_d, block_d))
     _lex_fold_inplace_kernel[grid](

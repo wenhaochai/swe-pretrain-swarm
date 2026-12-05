@@ -16,7 +16,7 @@ import torch
 import torch.distributed as dist
 import torch.nn.functional as F
 
-import lexical as LEX
+import stock_lexical as LEX
 
 CE_BLOCK_SIZE = 256
 CE_VEC_WIDTH = 8
@@ -444,13 +444,8 @@ class FusedDenseBF16CE(torch.autograd.Function):
             if ws.vocab_pad > V:
                 ws.gW_fp32_pad[V:].zero_()
 
-            if (
-                head_works_list is not None
-                and ws.world > 1
-                and dist.is_initialized()
-                and dist.get_world_size() == ws.world
-            ):
-                if g_head_sh is not None and ws.gW_fp32_pad.is_cuda and dist.get_backend() != "gloo":
+            if head_works_list is not None and dist.is_initialized() and dist.get_world_size() > 1:
+                if g_head_sh is not None and dist.get_backend() != "gloo":
                     head_works_list.append(
                         dist.reduce_scatter_tensor(g_head_sh, ws.gW_fp32_pad, op=dist.ReduceOp.AVG, async_op=True)
                     )
