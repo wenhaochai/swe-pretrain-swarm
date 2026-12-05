@@ -41,10 +41,10 @@ import sr37_attnres_fwd_smear as SR37
 # Official 4 ladder shapes (Rule 12):
 # (name, layers, hidden, inter, heads, kv_heads, head_dim, batch, micro, act_ckpt, qk_l2_clip, warmup_steps, leg_steps)
 OFFICIAL_LADDER = (
-    ("130M", 12,  512,  576,  8, 2,  64, 16, 2, 0, 16.0,      20, 15),
-    ("300M", 12,  768, 2688, 12, 4,  64, 16, 2, 0, 16.0,      20, 15),
-    ("520M", 24, 1024, 3328, 16, 4,  64, 32, 1, 0, 16.0,      20, 10),
-    ("1.2B", 18, 2048, 5696, 16, 4, 128, 32, 1, 1, 22.627417, 20,  8),
+    ("130M", 12,  512,  576,  8, 2,  64, 16, 2, 0, 16.0, 20, 15),
+    ("300M", 12,  768, 2688, 12, 4,  64, 16, 2, 0, 16.0, 20, 15),
+    ("520M", 24, 1024, 3328, 16, 4,  64, 32, 1, 0, 16.0, 20, 10),
+    ("1.2B", 18, 2048, 5696, 16, 4, 128, 32, 1, 1, 16.0, 20,  8),
 )
 
 LADDER_OP_SHAPES = (
@@ -691,8 +691,8 @@ def _bench_single_shape(
     def _restore_exact():
         nonlocal mtp_opt
         torch.cuda.synchronize(device)
-        model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
-        mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
+        model.load_state_dict(init_sd)
+        mtp_mod.load_state_dict(init_mtp_sd)
         mtp_opt = _make_mtp_opt()
         mtp_flat_buf.zero_()
         opt.reset_from_model()
@@ -723,8 +723,11 @@ def _bench_single_shape(
         for p_s in range(1, 4):
             p_ids, p_cats = p_ld.next(device)
             p_loss = run_step_shape(p_ids, p_cats, step_1idx=p_s, zero_lr=False)
-            parity_losses[mode_on].append(float(p_loss.item()))
-            del p_ids, p_cats, p_loss
+            p_loss_avg = p_loss.detach().clone().to(torch.float64)
+            if world > 1:
+                dist.all_reduce(p_loss_avg, op=dist.ReduceOp.AVG)
+            parity_losses[mode_on].append(float(p_loss_avg.item()))
+            del p_ids, p_cats, p_loss, p_loss_avg
         p_ld.stop()
     del init_sd, init_mtp_sd
     torch.cuda.empty_cache()
@@ -770,44 +773,61 @@ def _bench_single_shape(
     del inf_ids_2d, inf_cu, inf_ids_1d
     model.train()
 
-    # 4. 20 warmup steps + interleaved `ABBA` (`STOCK -> SR37 -> SR37 -> STOCK`) full DDP training timing (`max over 8 ranks`)
+    # 4. 20 warmup steps + paired-batch interleaved `ABBA` (`STOCK -> SR37 -> SR37 -> STOCK`) full DDP training timing
+    # Replaying identical pinned CPU batches (`paired_cpu[0..leg_n-1]`) across all 4 ABBA legs eliminates variable-doc
+    # `cu, mx` FA3 varlen variance on 520M/1.2B while keeping 0 GiB extra GPU HBM.
     t_ld = loader_cls(stream, B, rank, world, 42 + ns.seed, start_step=0, pin=True)
     step_counter = 0
-
-    def _timed_step(mode_on: bool) -> float:
-        nonlocal step_counter
-        set_sr37_mode(mode_on)
+    for w_i in range(warm_n):
+        set_sr37_mode(bool(w_i % 2))
         b_ids, b_cats = t_ld.next(device)
         step_counter += 1
         if world > 1:
             dist.barrier()
         torch.cuda.synchronize(device)
-        t0 = time.perf_counter()
         run_step_shape(b_ids, b_cats, step_1idx=step_counter, zero_lr=False)
         torch.cuda.synchronize(device)
-        dt_ms = (time.perf_counter() - t0) * 1000.0
         del b_ids, b_cats
-        dt_t = torch.tensor([dt_ms], dtype=torch.float64, device=device)
-        if world > 1:
-            dist.all_reduce(dt_t, op=dist.ReduceOp.MAX)
-        return float(dt_t.item())
-
-    for w_i in range(warm_n):
-        _timed_step(bool(w_i % 2))
-
-    ms_off: list[float] = []
-    ms_on: list[float] = []
-    for leg_mode in (False, True, True, False):
-        bucket = ms_on if leg_mode else ms_off
-        for _ in range(leg_n):
-            bucket.append(_timed_step(leg_mode))
-
+    paired_cpu = [t_ld.q.get() for _ in range(leg_n)]
     t_ld.stop()
+    if world > 1:
+        dist.barrier()
+    torch.cuda.synchronize(device)
+
+    legs_step_ms: list[list[float]] = []
+    for leg_mode in (False, True, True, False):
+        set_sr37_mode(leg_mode)
+        leg_raw: list[float] = []
+        for k_idx, (ids_cpu, cats_cpu) in enumerate(paired_cpu):
+            b_ids = ids_cpu.to(device, non_blocking=True)
+            b_cats = cats_cpu.to(device, non_blocking=True)
+            if world > 1:
+                dist.barrier()
+            torch.cuda.synchronize(device)
+            t0 = time.perf_counter()
+            run_step_shape(b_ids, b_cats, step_1idx=warm_n + k_idx + 1, zero_lr=False)
+            torch.cuda.synchronize(device)
+            leg_raw.append((time.perf_counter() - t0) * 1000.0)
+            del b_ids, b_cats
+        step_vec = torch.tensor(leg_raw, dtype=torch.float64, device=device)
+        if world > 1:
+            dist.all_reduce(step_vec, op=dist.ReduceOp.MAX)
+        legs_step_ms.append(step_vec.cpu().tolist())
+
+    del paired_cpu
+    ms_off = legs_step_ms[0] + legs_step_ms[3]
+    ms_on = legs_step_ms[1] + legs_step_ms[2]
+    paired_deltas = [
+        0.5 * (legs_step_ms[1][k] + legs_step_ms[2][k]) - 0.5 * (legs_step_ms[0][k] + legs_step_ms[3][k])
+        for k in range(leg_n)
+    ]
+    paired_delta_med = round(statistics.median(paired_deltas), 2)
+    paired_delta_mean = round(statistics.mean(paired_deltas), 2)
     set_sr37_mode(True)
     peak_gb = round(torch.cuda.max_memory_allocated(device) / (2 ** 30), 2)
     pc = model.param_counts()
 
-    run_step_shape = _restore_exact = _make_mtp_opt = _timed_step = None
+    run_step_shape = _restore_exact = _make_mtp_opt = None
     del model, opt, mtp_mod, mtp_opt, mtp_ws, ce_ws, gW_acc, mtp_flat_buf, mtp_flat_views
     gc.collect()
     torch.cuda.empty_cache()
@@ -828,6 +848,8 @@ def _bench_single_shape(
         "stock_off_ms": s_off,
         "sr37_on_ms": s_on,
         "delta_ms": delta_ms,
+        "paired_delta_med_ms": paired_delta_med,
+        "paired_delta_mean_ms": paired_delta_mean,
         "speedup_x": speedup,
         "inf32k_stock_ms": s_inf_off["median"],
         "inf32k_sr37_ms": s_inf_on["median"],

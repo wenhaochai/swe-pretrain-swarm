@@ -27,6 +27,7 @@ os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
 os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
 os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
 # Default `FRAC = 0.1` (~11,994 steps, ~6.29B CopyTikTok tokens, ~1.4 h on 8xH100).
@@ -730,8 +731,8 @@ def main():
             del b_ids, b_cats
             SR37B.set_sr37_mode(True)
             torch.cuda.synchronize()
-            model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
-            mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
+            model.load_state_dict(init_sd)
+            mtp_mod.load_state_dict(init_mtp_sd)
             del init_sd, init_mtp_sd
             mtp_opt = _make_mtp_opt()
             mtp_flat_buf.zero_()
@@ -768,17 +769,19 @@ def main():
                 dt_r = (time.perf_counter() - t_r0) * 1000.0
                 del r_ids, r_cats
                 dt_r_t = torch.tensor([dt_r], dtype=torch.float64, device=device)
+                r_loss_g = r_loss.detach().to(torch.float64).reshape(1)
                 if world > 1:
                     dist.all_reduce(dt_r_t, op=dist.ReduceOp.MAX)
+                    dist.all_reduce(r_loss_g, op=dist.ReduceOp.AVG)
                 ref_max_ms.append(float(dt_r_t.item()))
-                ref_losses_gpu.append(r_loss.detach().float().reshape(1))
-                del r_loss
+                ref_losses_gpu.append(r_loss_g.float())
+                del r_loss, r_loss_g
             ref_loader.stop()
             del ref_loader
 
             torch.cuda.synchronize(device)
-            model.load_state_dict({k: v.to(device) for k, v in ref_init_sd.items()})
-            mtp_mod.load_state_dict({k: v.to(device) for k, v in ref_init_mtp_sd.items()})
+            model.load_state_dict(ref_init_sd)
+            mtp_mod.load_state_dict(ref_init_mtp_sd)
             del ref_init_sd, ref_init_mtp_sd
             mtp_opt = _make_mtp_opt()
             mtp_flat_buf.zero_()
@@ -875,10 +878,13 @@ def main():
             losses.append(loss)
             if device.type == "cuda" and not is_smoke_lane:
                 dt_c_t = torch.tensor([dt_c], dtype=torch.float64, device=device)
+                c_loss_g = loss.detach().to(torch.float64).reshape(1)
                 if world > 1:
                     dist.all_reduce(dt_c_t, op=dist.ReduceOp.MAX)
+                    dist.all_reduce(c_loss_g, op=dist.ReduceOp.AVG)
                 cand_max_ms.append(float(dt_c_t.item()))
-                cand_losses_gpu.append(loss.detach().float().reshape(1))
+                cand_losses_gpu.append(c_loss_g.float())
+                del c_loss_g
             n_log += 1
 
             if step % args.log_every == 0 or step <= 3 or step == step_cap or not go:
