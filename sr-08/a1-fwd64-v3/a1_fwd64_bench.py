@@ -199,7 +199,7 @@ def _bench_shape_group(shape_name: str, n_tok: int, h: int, kv: int, group: str,
     return {"shape": shape_name, "N": n_tok, "H": h, "KV": kv, "GQA": h // kv, "group": group, "results": out_rep}
 
 
-def _run_subproc(mode: str, gpu: int, extra_args=(), env_overrides=None, timeout_s: int = 120) -> dict:
+def _run_subproc(mode: str, gpu: int, extra_args=(), env_overrides=None, timeout_s: int = 180) -> dict:
     env = dict(os.environ)
     if env_overrides:
         env.update(env_overrides)
