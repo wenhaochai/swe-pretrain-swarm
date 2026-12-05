@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "9e9c8af463e7c6819e3ddae176fbd5e3be1684b2930b46091668fe3b182ea0cb",
+  "staged_bench200_sha256": "69a802fc62a185237570a94eef1d193b74b1b7374735f7251a31dfa6226ff025",
+  "prev_smoke_v4_sha256": "6711347dd126682586cd2fbe876babb0deef1523a491660aced5ee9a79c0cd75",
+  "dev_bpb": null,
+  "notes": "[KERNEL][A4] Part C Wave 2 (sr-35, #dbc99fe): fused [wk; wv] single-GEMM static_sconv_kv_proj + 23 fwd / 23 bwd SM90a b32/v2.b32 vectorized KV sconv variants (0 B spills, 0 b16 global ld/st). Active job 6 = Wave-2 H100 smoke + 4-shape op/e2e microbench; staged job 7 = 4-shape ABBA x 200-step DDP benchmark."
+}
