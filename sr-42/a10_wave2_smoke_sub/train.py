@@ -69,6 +69,9 @@ import torch.nn.functional as F
 
 if hasattr(_ind_cfg, "cpp_cache_precompile_headers"):
     _ind_cfg.cpp_cache_precompile_headers = False
+torch._dynamo.config.recompile_limit = max(64, int(torch._dynamo.config.recompile_limit))
+if hasattr(torch._dynamo.config, "accumulated_recompile_limit"):
+    torch._dynamo.config.accumulated_recompile_limit = max(256, int(torch._dynamo.config.accumulated_recompile_limit))
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:

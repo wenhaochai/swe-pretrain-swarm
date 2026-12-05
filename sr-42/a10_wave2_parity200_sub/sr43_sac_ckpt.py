@@ -316,6 +316,15 @@ def _sconv_and_scale(M, x: torch.Tensor, w: torch.Tensor, same1, same2, same3, s
     return fn(sc_out, scale)
 
 
+def _ckpt_sconv_and_scale(M, x: torch.Tensor, w: torch.Tensor, same1, same2, same3, scale: torch.Tensor | None) -> torch.Tensor:
+    if torch.is_grad_enabled():
+        return _torch_ckpt(
+            _sconv_and_scale, M, x, w, same1, same2, same3, scale,
+            use_reentrant=False, preserve_rng_state=False,
+        )
+    return _sconv_and_scale(M, x, w, same1, same2, same3, scale)
+
+
 def _sac_attn_post_and_residual(M, blk, attn_out, q_in, block_residual, normed_blocks, same1, same2, same3, dtype, fused: bool):
     proj = sac_mm_attn_post(attn_out, q_in, blk.o_gate_proj.weight, blk.o_proj.weight)
     sconv_res_fn = _get_g2_sconv_res(M)
@@ -332,10 +341,7 @@ def _sac_attn_post_and_residual(M, blk, attn_out, q_in, block_residual, normed_b
         if g2k and getattr(M, "G2_BOUNDARY", False) and int(getattr(M, "G2_BWD2", 0)) >= 2 and sconv_scale_fn is not None:
             residual = sconv_scale_fn(proj, blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale)
         else:
-            residual = _torch_ckpt(
-                _sconv_and_scale, M, proj, blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale,
-                use_reentrant=False, preserve_rng_state=False,
-            )
+            residual = _ckpt_sconv_and_scale(M, proj, blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale)
         if fused:
             normed_br = M._IAR2.unweighted_rms_norm_bf16(block_residual, blk.eps, dtype)
         else:
@@ -349,10 +355,7 @@ def _sac_attn_post_and_residual(M, blk, attn_out, q_in, block_residual, normed_b
         normed_br = None
         mlp_blocks = normed_blocks
     else:
-        a_f32 = _torch_ckpt(
-            _sconv_and_scale, M, proj, blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale,
-            use_reentrant=False, preserve_rng_state=False,
-        )
+        a_f32 = _ckpt_sconv_and_scale(M, proj, blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale)
         residual = block_residual.float() + a_f32
         normed_br = None
         mlp_blocks = normed_blocks
@@ -391,10 +394,7 @@ def _sac_mlp_sac_mm_exec(M, blk, m_h, residual, same1, same2, same3, dtype: torc
         return sconv_res_fn(
             mlp_out, blk.post_mlp_sconv, same1, same2, same3, blk.post_mlp_scale, residual, (dtype == torch.bfloat16), bwd2
         )
-    m_f32 = _torch_ckpt(
-        _sconv_and_scale, M, mlp_out, blk.post_mlp_sconv, same1, same2, same3, blk.post_mlp_scale,
-        use_reentrant=False, preserve_rng_state=False,
-    )
+    m_f32 = _ckpt_sconv_and_scale(M, mlp_out, blk.post_mlp_sconv, same1, same2, same3, blk.post_mlp_scale)
     return (residual + m_f32).to(dtype)
 
 

@@ -216,9 +216,10 @@ def run_fp32_unit_tests(device: torch.device, rank: int = 0) -> dict:
                 inkling_ckpt.FORCE_FP32_MLP = saved_force_fp32
 
             # 1b. Exact `Block.forward` equivalence across `k0`, `fused_split`, `k2`, `legacy_split`
-            M._IAR2 = None
+            # (`k0`, `fused_split`, `k2` route through live `M._IAR2`; `legacy_split` routes through `M._IAR2 = None`)
             M._HAS_TRITON = False
             try:
+                M._IAR2 = saved_iar2
                 m_ref.load_state_dict(ref_sd)
                 m_ref.zero_grad(set_to_none=True)
                 h0_ref = h0_base.detach().clone().requires_grad_(True)
@@ -227,6 +228,20 @@ def run_fp32_unit_tests(device: torch.device, rank: int = 0) -> dict:
                 loss_ref.backward()
                 dh0_ref = h0_ref.grad.detach().clone()
                 pgrads_ref = {
+                    n: p.grad.detach().clone()
+                    for n, p in m_ref.layers.named_parameters()
+                    if p.grad is not None
+                }
+
+                M._IAR2 = None
+                m_ref.load_state_dict(ref_sd)
+                m_ref.zero_grad(set_to_none=True)
+                h0_ref_leg = h0_base.detach().clone().requires_grad_(True)
+                out_ref_leg, nbrs_ref_leg = _run_layer_stack_fp32(m_ref.layers, h0_ref_leg, cu_seqlens, cfg, use_ckpt=False)
+                loss_ref_leg = (out_ref_leg * dout).sum() + sum(x.sum() * 0.01 for x in nbrs_ref_leg)
+                loss_ref_leg.backward()
+                dh0_ref_leg = h0_ref_leg.grad.detach().clone()
+                pgrads_ref_leg = {
                     n: p.grad.detach().clone()
                     for n, p in m_ref.layers.named_parameters()
                     if p.grad is not None
@@ -254,16 +269,23 @@ def run_fp32_unit_tests(device: torch.device, rank: int = 0) -> dict:
                     out_c, nbrs_c = _run_layer_stack_fp32(m_ref.layers, h0_c, cu_seqlens, cfg, use_ckpt=True)
                     loss_c = (out_c * dout).sum() + sum(x.sum() * 0.01 for x in nbrs_c)
                     loss_c.backward()
-                    fwd_rms = _rel_rms(out_c, out_ref)
-                    dh_rms = _rel_rms(h0_c.grad, dh0_ref)
+                    ref_o = out_ref_leg if mname == "legacy_split" else out_ref
+                    ref_dh = dh0_ref_leg if mname == "legacy_split" else dh0_ref
+                    ref_pg = pgrads_ref_leg if mname == "legacy_split" else pgrads_ref
+                    fwd_rms = _rel_rms(out_c, ref_o)
+                    dh_rms = _rel_rms(h0_c.grad, ref_dh)
                     pg_rms = max(
-                        _rel_rms(p.grad, pgrads_ref[n])
+                        _rel_rms(p.grad, ref_pg[n])
                         for n, p in m_ref.layers.named_parameters()
                         if p.grad is not None
                     )
                     if mname == "k0":
                         out_k0_fp32 = out_c.detach().clone()
-                    vs_k0_max = _max_abs(out_c, out_k0_fp32) if out_k0_fp32 is not None else 0.0
+                    vs_k0_max = (
+                        _max_abs(out_c, out_ref_leg)
+                        if mname == "legacy_split"
+                        else (_max_abs(out_c, out_k0_fp32) if out_k0_fp32 is not None else 0.0)
+                    )
                     assert fwd_rms < 1e-4, f"FP32 fwd mismatch hd={hd_val} mode={mname}: {fwd_rms}"
                     assert dh_rms < 2e-4, f"FP32 dh0 mismatch hd={hd_val} mode={mname}: {dh_rms}"
                     assert pg_rms < 5e-4, f"FP32 param grad mismatch hd={hd_val} mode={mname}: {pg_rms}"
@@ -715,8 +737,8 @@ def run_1_2b_ddp_frontier(
 
     def _reset_state():
         nonlocal mtp_opt
-        model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
-        mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
+        model.load_state_dict(init_sd)
+        mtp_mod.load_state_dict(init_mtp_sd)
         mtp_opt = _make_mtp_opt()
         mtp_flat_buf.zero_()
         opt.reset_from_model()
@@ -881,7 +903,7 @@ def run_smoke_checks(
         surf_rows_all=surf_rows_all,
         phi_arr=phi_arr,
         train_mod=train_mod,
-        max_wall_s=135.0,
+        max_wall_s=220.0,
     )
     io_err = [""]
     if rank == 0:

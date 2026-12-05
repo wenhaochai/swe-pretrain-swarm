@@ -359,9 +359,9 @@ def run_unit_tests(device: torch.device) -> dict:
                 inkling_ckpt.FORCE_FP32_MLP = saved_force_fp32
 
             # 2b. Exact `Block.forward` equivalence across all Part A & Part B modes (`FORCE_FP32_MLP=False`)
-            M._IAR2 = None
             M._HAS_TRITON = False
             try:
+                M._IAR2 = saved_iar2
                 m_ref.load_state_dict(ref_sd)
                 m_ref.zero_grad(set_to_none=True)
                 h0_ref = h0_base.detach().clone().requires_grad_(True)
@@ -369,6 +369,17 @@ def run_unit_tests(device: torch.device) -> dict:
                 ((out_ref * dout_s).sum() + sum(x.sum() * 0.01 for x in nbrs_ref)).backward()
                 dh0_ref = h0_ref.grad.detach().clone()
                 pg_ref = {n: p.grad.detach().clone() for n, p in m_ref.layers.named_parameters() if p.grad is not None}
+
+                M._IAR2 = None
+                m_ref.load_state_dict(ref_sd)
+                m_ref.zero_grad(set_to_none=True)
+                h0_ref_leg = h0_base.detach().clone().requires_grad_(True)
+                out_ref_leg, nbrs_ref_leg = _run_layer_stack_fp32(m_ref.layers, h0_ref_leg, cu_seqlens, cfg, use_ckpt=False)
+                ((out_ref_leg * dout_s).sum() + sum(x.sum() * 0.01 for x in nbrs_ref_leg)).backward()
+                dh0_ref_leg = h0_ref_leg.grad.detach().clone()
+                pg_ref_leg = {
+                    n: p.grad.detach().clone() for n, p in m_ref.layers.named_parameters() if p.grad is not None
+                }
             finally:
                 M._IAR2 = saved_iar2
                 M._HAS_TRITON = saved_triton
@@ -398,16 +409,23 @@ def run_unit_tests(device: torch.device) -> dict:
                     h0_c = h0_base.detach().clone().requires_grad_(True)
                     out_c, nbrs_c = _run_layer_stack_fp32(m_ref.layers, h0_c, cu_seqlens, cfg, use_ckpt=True)
                     ((out_c * dout_s).sum() + sum(x.sum() * 0.01 for x in nbrs_c)).backward()
-                    fwd_rms = _rel_rms(out_c, out_ref)
-                    dh_rms = _rel_rms(h0_c.grad, dh0_ref)
+                    ref_o = out_ref_leg if mn == "legacy_split" else out_ref
+                    ref_dh = dh0_ref_leg if mn == "legacy_split" else dh0_ref
+                    ref_pg = pg_ref_leg if mn == "legacy_split" else pg_ref
+                    fwd_rms = _rel_rms(out_c, ref_o)
+                    dh_rms = _rel_rms(h0_c.grad, ref_dh)
                     pg_rms = max(
-                        _rel_rms(p.grad, pg_ref[n])
+                        _rel_rms(p.grad, ref_pg[n])
                         for n, p in m_ref.layers.named_parameters()
                         if p.grad is not None
                     )
                     if mn == "k0":
                         out_k0 = out_c.detach().clone()
-                    vs_k0_max = _max_abs(out_c, out_k0) if out_k0 is not None else 0.0
+                    vs_k0_max = (
+                        _max_abs(out_c, out_ref_leg)
+                        if mn == "legacy_split"
+                        else (_max_abs(out_c, out_k0) if out_k0 is not None else 0.0)
+                    )
                     assert fwd_rms < 1e-4 and dh_rms < 2e-4 and pg_rms < 5e-4, (
                         f"Block.forward mismatch hd={hd_val} mode={mn}: fwd={fwd_rms} dh={dh_rms} pg={pg_rms}"
                     )
