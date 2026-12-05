@@ -1,5 +1,5 @@
 """Child-process probe of the warp-specialized dq (sr72_attn_dqws) on one GPU: launch each WS_DQ config on a small
-band problem of the caller's head / rel shape and compare it with the a1 dq (DSB). The parent
+band problem of the caller's head / rel shape and sliding mode and compare it with the a1 dq (DSB). The parent
 (inkling_attn_fused._ws_probe) enables a config only if this prints "WS_CFG_OK nst cregs" for it before the timeout,
 so a deadlock costs a killed child, not a hung rank. Stage lines show where a hang or crash happened."""
 import sys
@@ -13,6 +13,7 @@ import inkling_attn_fused as IAF
 def main():
     dev = int(sys.argv[1]) if len(sys.argv) > 1 else 0
     H, KV, DR, REL, W = (int(x) for x in sys.argv[2:7]) if len(sys.argv) >= 7 else (8, 2, 16, 1024, 1024)
+    modes = (bool(int(sys.argv[7])),) if len(sys.argv) >= 8 else (True, False)    # only the caller's mode
     torch.cuda.set_device(dev)
     torch.manual_seed(0)
     N, HD = 5000, 64
@@ -27,7 +28,7 @@ def main():
     doc = torch.bucketize(idx, cuts[1:], right=True)
     doc_start, doc_end = cuts[doc].to(torch.int32).contiguous(), cuts[doc + 1].to(torch.int32).contiguous()
     worst = {tuple(c): 0.0 for c in IAF.InklingAttnFused.WS_DQ or ()}
-    for is_sliding in (True, False):
+    for is_sliding in modes:
         print(f"stage fwd sl={int(is_sliding)}", flush=True)
         sinks = torch.full((N, H), -30.0, device=d)
         out, lse = IAF._band_fwd_v3(q, k, v, r, P, sinks, doc_start, doc_end, is_sliding, W, REL)

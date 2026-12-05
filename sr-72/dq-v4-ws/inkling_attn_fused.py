@@ -495,8 +495,7 @@ def _dq_a2(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window
     N, H, HD = q.shape
     KV, DR = k.shape[1], r.shape[-1]
     BM, BN, NW = A.GL_TILE
-    im, qov, dpa, dqa = cfg
-    n_slots = 64
+    im, qov, dpa, dqa, dpv, n_slots = tuple(cfg) + (0, 64)[len(cfg) - 4:]
     kv_lo, _ = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
     dq, dr = torch.empty_like(q), torch.empty_like(r)
     dps = torch.zeros((n_slots, rel_ext, DR), dtype=torch.float32, device=q.device)
@@ -505,7 +504,7 @@ def _dq_a2(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window
         q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
         N, HD ** -0.5, n_slots,
         GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN, LAGW=2 * BN,
-        NW=NW, IM=im, QOV=qov, DPA=dpa, DQA=dqa, num_warps=NW)
+        NW=NW, IM=im, QOV=qov, DPA=dpa, DQA=dqa, DPV=dpv, num_warps=NW)
     return dq, dr, dps.sum(0)
 
 
@@ -515,7 +514,7 @@ def _dq_a2_cfg(cfg):
     if fn is None:
         def fn(*args):
             return _dq_a2(*args, cfg=cfg)
-        fn.__name__ = "_dq_a2_i%dq%dp%dd%d" % cfg
+        fn.__name__ = "_dq_a2_i%dq%dp%dd%d" % tuple(cfg[:4]) + ("v%ds%d" % tuple(cfg[4:]) if len(cfg) > 4 else "")
         _A1_FNS[("a2",) + tuple(cfg)] = fn
     return fn
 
@@ -524,7 +523,7 @@ _WS_PROBE = {}
 
 
 def _ws_probe(dev, shape):
-    """the WS dq's first launch per GPU and problem shape (H, KV, DR, REL, WINDOW) runs in a child process
+    """the WS dq's first launch per GPU and problem shape (H, KV, DR, REL, WINDOW, IS_SLIDING) runs in a child process
     (sr72_dqws_probe.py) with a timeout: a deadlocked mbarrier ring would hang this rank for good, a hung child is
     only killed. -> (configs that matched the a1 dq, message). The message also goes into the candidate's exception
     text, since the A/B harness clears _GL_REPORT (job 24 lost the probe line that way)"""
@@ -568,7 +567,7 @@ def _dq_ws(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window
         raise RuntimeError(f"ws dq: odd GQA {H // KV}")
     if rel_ext % 64 or (is_sliding and window % 64):
         raise RuntimeError(f"ws dq: REL {rel_ext} / window {window} not a multiple of 64")
-    ok, msg = _ws_probe(q.device.index, (H, KV, DR, rel_ext, window))
+    ok, msg = _ws_probe(q.device.index, (H, KV, DR, rel_ext, window, int(bool(is_sliding))))
     if ok is not None and tuple(cfg) not in ok:
         raise RuntimeError(f"ws dq probe: {msg[-180:]}")
     n_slots = 64
@@ -753,7 +752,8 @@ def _gl_check(op, args):
     if _GL is None or _GL2 is None:
         _gl_say(f"[gl] {op}: import failed {_GL_IMPORT_ERR}")
     a1 = [("a1:%d%d/%d/%d" % c, _dq_a1_cfg(c), _A1, True) for c in (A.A1_DQ or ())] \
-        + [("a2:%d%d%d%d" % c, _dq_a2_cfg(c), _A1, True) for c in (A.A2_DQ or ())] \
+        + [("a2:" + "".join(map(str, c[:5])) + ("/%d" % c[5] if len(c) > 5 else ""), _dq_a2_cfg(c), _A1, True)
+           for c in (A.A2_DQ or ())] \
         + [("ws:%d/%d" % c, _dq_ws_cfg(c), _A1_WS, True) for c in (A.WS_DQ or ())] \
         if op == "dq" and _q_hd(args) == 64 else []
     a1_fwd_ok = (op == "fwd" and A.A1_FWD and _A1_FWD is not None and _A1_FWD.can_run_fwd64(args[0], args[1], args[3]))
@@ -1006,7 +1006,9 @@ class InklingAttnFused(torch.autograd.Function):
     # A1 dq candidates at head_dim 64, each (LIM, ASYNC, n_slots, DSB): _gl_pick checks and times them with the rest
     A1_DQ = ((0, 0, 64, 1),)    # None = off; the job 21/22 pick (DSB); the other configs never won
     # a2 (sr-08's fwd latency hiding in the dq): (IM, QOV, DPA, DQA) configs, all 0 spill offline; None = off
-    A2_DQ = ((1, 0, 0, 0), (1, 1, 0, 0), (1, 1, 0, 1))  # job 24: 1.65-1.66 ms vs a1 1.69; 0100/1010/1011 never won
+    # (IM, QOV, DPA, DQA[, DPV, n_slots]); job 24: 1101 1.65 ms vs a1 1.69. DPV = v4 dP atomics, n_slots spreads them
+    A2_DQ = ((1, 1, 0, 1), (1, 1, 0, 1, 1, 64), (1, 1, 0, 1, 0, 128), (1, 1, 0, 1, 1, 128), (1, 1, 0, 1, 1, 256),
+             (1, 1, 0, 0, 1, 64))
     # warp-specialized dq (NST, consumer regs), 0 spill offline; even GQA only (130M, 520M); None = off
     WS_DQ = ((2, 240), (3, 240))
     WS_PROBE_S = 400    # timeout of the WS dq's probe child (compile + one checked launch)
