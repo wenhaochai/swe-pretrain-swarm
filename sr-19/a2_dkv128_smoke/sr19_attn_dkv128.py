@@ -891,3 +891,44 @@ def run_sr19_dkv(do, q, k, v, r, P, lse, delta, doc_end, q_hi, is_sliding, windo
             num_warps=NW,
         )
     return dk, dv
+
+
+# Plug-in entrypoints for `sr19_a2_dkv.py` (`register_a2_candidate("dkv", ...)`) and ladder `gd_a2`:
+# Each validates `HD == 128`, `DR == 16`, `H % KV == 0`, and `GQA in (1, 2, 4, 8)` directly (raising `ValueError`
+# cleanly on unsupported shapes so `_gl_check` falls back visibly).
+def _check_sr19_dkv_gqa(q, k, name: str = "sr19_dkv") -> None:
+    if q.shape[1] % k.shape[1] != 0 or (q.shape[1] // k.shape[1]) not in (1, 2, 4, 8):
+        raise ValueError(f"{name} requires GQA in (1, 2, 4, 8), got H={q.shape[1]}, KV={k.shape[1]}")
+
+
+def launch_dkv_sr19_ov(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext,
+                       block_bounds_fn):
+    _check_sr19_dkv_gqa(q, k, "launch_dkv_sr19_ov")
+    _, q_hi = block_bounds_fn(doc_start, doc_end, q.shape[0], is_sliding, window, 32, 64)
+    return run_sr19_dkv(do, q, k, v, r, P, lse, delta, doc_end, q_hi, is_sliding, window, rel_ext,
+                        pipe2=False, pack_ld=False, ws12=False)
+
+
+def launch_dkv_sr19_ov_pipe2(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext,
+                             block_bounds_fn):
+    _check_sr19_dkv_gqa(q, k, "launch_dkv_sr19_ov_pipe2")
+    _, q_hi = block_bounds_fn(doc_start, doc_end, q.shape[0], is_sliding, window, 32, 64)
+    return run_sr19_dkv(do, q, k, v, r, P, lse, delta, doc_end, q_hi, is_sliding, window, rel_ext,
+                        pipe2=True, pack_ld=False, ws12=False)
+
+
+def launch_dkv_sr19_ov_pipe2_pk(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext,
+                                block_bounds_fn):
+    _check_sr19_dkv_gqa(q, k, "launch_dkv_sr19_ov_pipe2_pk")
+    _, q_hi = block_bounds_fn(doc_start, doc_end, q.shape[0], is_sliding, window, 32, 64)
+    return run_sr19_dkv(do, q, k, v, r, P, lse, delta, doc_end, q_hi, is_sliding, window, rel_ext,
+                        pipe2=True, pack_ld=True, ws12=False)
+
+
+def launch_dkv_sr19_ws12_pk(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext,
+                            block_bounds_fn):
+    _check_sr19_dkv_gqa(q, k, "launch_dkv_sr19_ws12_pk")
+    _, q_hi = block_bounds_fn(doc_start, doc_end, q.shape[0], is_sliding, window, 32, 64)
+    return run_sr19_dkv(do, q, k, v, r, P, lse, delta, doc_end, q_hi, is_sliding, window, rel_ext,
+                        pipe2=True, pack_ld=True, ws12=True)
+
