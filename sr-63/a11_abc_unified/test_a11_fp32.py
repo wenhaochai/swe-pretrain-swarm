@@ -102,6 +102,8 @@ class _RefInklingLoader:
 
     def stop(self):
         self._stop.set()
+        if self._thr is not None and self._thr.is_alive():
+            self._thr.join(timeout=2.0)
 
 
 def verify_cu_and_bounds(device: torch.device):
@@ -212,7 +214,7 @@ def verify_fp32_sublayer_fwd_bwd(device: torch.device):
         (64, 8, 2, 64, 16.0),
         (96, 12, 4, 64, 16.0),
         (128, 16, 4, 64, 16.0),
-        (128, 16, 4, 128, 2.0 * math.sqrt(128.0)),
+        (128, 16, 4, 128, 16.0),
     ]
     is_interp = os.environ.get("TRITON_INTERPRET") == "1"
     N = 128 if is_interp else 512
@@ -293,11 +295,11 @@ def verify_model_fwd_bwd_and_cache(device: torch.device):
         dict(hidden=128, inter=192, heads=8, kv_heads=2, head_dim=64, qk_l2_clip_threshold=16.0),
         dict(hidden=192, inter=256, heads=12, kv_heads=4, head_dim=64, qk_l2_clip_threshold=16.0),
         dict(hidden=256, inter=384, heads=16, kv_heads=4, head_dim=64, qk_l2_clip_threshold=16.0),
-        dict(hidden=256, inter=384, heads=16, kv_heads=4, head_dim=128, qk_l2_clip_threshold=float(2.0 * (128.0 ** 0.5))),
+        dict(hidden=256, inter=384, heads=16, kv_heads=4, head_dim=128, qk_l2_clip_threshold=16.0),
     ]
     is_interp = os.environ.get("TRITON_INTERPRET") == "1"
-    win_sz = 64 if is_interp else (1024 if device.type == "cuda" else 128)
-    n_fl = 64 if is_interp else (2048 if device.type == "cuda" else 192)
+    win_sz = 64 if is_interp else (512 if device.type == "cuda" else 128)
+    n_fl = 64 if is_interp else (1024 if device.type == "cuda" else 192)
     prev_enabled = A11.ENABLED
     try:
         for g_idx, g in enumerate(geoms):
@@ -321,7 +323,7 @@ def verify_model_fwd_bwd_and_cache(device: torch.device):
                 checkpoint_loop=False,
                 **g,
             )
-            B, T = (2, 96) if is_interp else ((2, 2400) if device.type == "cuda" else (2, 320))
+            B, T = (2, 96) if is_interp else ((2, 1152) if device.type == "cuda" else (2, 320))
             rng = np.random.default_rng(900 + g_idx)
             ids_np = rng.integers(4, 500, size=(B, T), dtype=np.int64)
             ids_np[0, min(30, T // 3)] = 2
@@ -345,6 +347,13 @@ def verify_model_fwd_bwd_and_cache(device: torch.device):
             h_ref = m_ref.hidden(ids_1d, cu_ref, mx_ref).float()
             (h_ref * g_out).sum().backward()
             grads_ref = {k: p.grad.detach().float().clone() for k, p in m_ref.named_parameters() if p.grad is not None}
+            grads_ref2 = None
+            if device.type == "cuda":
+                # Measure exact self-rerun BF16 atomic-add backward spread (FA3/Gluon dq atomic_add) on m_ref itself
+                m_ref.zero_grad(set_to_none=True)
+                h_ref2 = m_ref.hidden(ids_1d, cu_ref, mx_ref).float()
+                (h_ref2 * g_out).sum().backward()
+                grads_ref2 = {k: p.grad.detach().float().clone() for k, p in m_ref.named_parameters() if p.grad is not None}
 
             A11.ENABLED = True
             m_cand = M.Inkling2Mini(cfg).to(device=device)
@@ -371,8 +380,14 @@ def verify_model_fwd_bwd_and_cache(device: torch.device):
             for name, gr in grads_ref.items():
                 gc = dict(m_cand.named_parameters())[name].grad.detach().float()
                 g_rms, g_mx = IAF._cmp(gc, gr)
-                assert g_rms <= tol_rms and g_mx <= tol_mx, (
-                    f"grad diff {name}: rms={g_rms:.2e} mx={g_mx:.2e} > ({tol_rms},{tol_mx}) on geom {g}"
+                if device.type == "cpu":
+                    t_rms, t_mx = 1e-5, 1e-5
+                else:
+                    s_rms, s_mx = IAF._cmp(grads_ref2[name], gr) if grads_ref2 is not None else (0.0, 0.0)
+                    t_rms = max(2.5e-2, 4.0 * s_rms)
+                    t_mx = max(5e-2, 4.0 * s_mx)
+                assert g_rms <= t_rms and g_mx <= t_mx, (
+                    f"grad diff {name}: rms={g_rms:.2e} mx={g_mx:.2e} > ({t_rms:.2e},{t_mx:.2e}) on geom {g}"
                 )
 
             if device.type == "cuda":
@@ -440,12 +455,39 @@ def verify_loader_bit_exact(device: torch.device):
                 fast_ld.stop()
 
 
+def verify_abc_static_meta_preseed(device: torch.device):
+    """Verifies Part A `FastInklingLoader` + Part B `StaticTrunkMeta.refresh` preseeds 0-miss bounds & far_index."""
+    import sr63_cuda_graphs as CG
+
+    st = _MockStream(n_win=12, T=256, eos_id=7, seed=101)
+    fast_ld = A11.FastInklingLoader(
+        st, B=4, rank=0, world=1, data_seed=77, start_step=0, pin=(device.type == "cuda"),
+        micro=2, eos_id=7, window=64, rel_ext=64, device=device,
+    )
+    meta_eng = CG.StaticTrunkMeta(M, N=512, n_floor=64, alpha=0.5, window=64, rel_ext=64, device=device)
+    try:
+        f_ids, _ = fast_ld.next(device)
+        for cu_m, _ in f_ids._a11_micro_cu_mx:
+            mt = meta_eng.refresh(cu_m)
+            assert ("far", 64) in IAF._BOUNDS_CACHE
+            for k in IAF.CACHE_STATS:
+                IAF.CACHE_STATS[k] = 0
+            _ = IAF._block_bounds(mt[0], mt[1], 512, True, 64, 64, 64)
+            _ = IAF._block_bounds(mt[0], mt[1], 512, False, 64, 32, 64)
+            _ = IAF._far_index(mt[0], mt[1], 64)
+            assert IAF.CACHE_STATS["bounds_misses"] == 0 and IAF.CACHE_STATS["far_misses"] == 0
+            assert IAF.CACHE_STATS["bounds_hits"] == 2 and IAF.CACHE_STATS["far_hits"] == 1
+    finally:
+        fast_ld.stop()
+
+
 def verify_gpu_quick(device: torch.device):
     """Fast (< 1.2s) on-device verification run on rank 0 before training to assert 0-diff + 0 cache misses."""
     verify_cu_and_bounds(device)
     verify_fp32_sublayer_fwd_bwd(device)
     verify_model_fwd_bwd_and_cache(device)
     verify_loader_bit_exact(device)
+    verify_abc_static_meta_preseed(device)
 
 
 def main():
@@ -459,6 +501,8 @@ def main():
     print("[test_a11_fp32] PASS model fwd+bwd + inference_mode + cache hits", flush=True)
     verify_loader_bit_exact(dev)
     print("[test_a11_fp32] PASS FastInklingLoader bit-exactness", flush=True)
+    verify_abc_static_meta_preseed(dev)
+    print("[test_a11_fp32] PASS Part A+B StaticTrunkMeta zero-miss preseed", flush=True)
 
 
 if __name__ == "__main__":

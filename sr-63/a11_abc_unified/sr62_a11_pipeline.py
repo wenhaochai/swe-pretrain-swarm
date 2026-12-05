@@ -262,7 +262,12 @@ def build_doc_meta_fast(
     n_tokens = int(n_tokens)
     k_segs = int(cu_seqlens.numel()) - 1
     if n_tokens <= 0 or k_segs <= 0 or k_segs > (1 << 20) or not _use_triton(cu_seqlens):
-        return ref_fn(cu_seqlens, n_tokens, n_floor, alpha)
+        res = ref_fn(cu_seqlens, n_tokens, n_floor, alpha)
+        if out_bufs is not None:
+            for dst, src in zip(out_bufs, res):
+                dst.copy_(src)
+            return out_bufs
+        return res
 
     cu_c = cu_seqlens if cu_seqlens.dtype == torch.int32 and cu_seqlens.is_contiguous() else cu_seqlens.to(torch.int32).contiguous()
     dev = cu_c.device
@@ -757,3 +762,10 @@ class FastInklingLoader:
 
     def stop(self):
         self._stop.set()
+        if self._thr is not None and self._thr.is_alive():
+            self._thr.join(timeout=2.0)
+        if self._h2d_stream is not None:
+            try:
+                self._h2d_stream.synchronize()
+            except Exception:
+                pass
