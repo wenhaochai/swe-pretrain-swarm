@@ -653,6 +653,39 @@ def _try_hook_sr63_cuda_graphs() -> bool:
     if getattr(eng_cls, "_sr27_a9_cg_hooked", False):
         return True
 
+    orig_patch_zg = getattr(eng_cls, "_patch_optimizer_zero_grads", None)
+    if callable(orig_patch_zg):
+        def _a9_patch_optimizer_zero_grads(self_cg, opt):
+            if getattr(opt, "adam_flat_buf", None) is not None:
+                return orig_patch_zg(self_cg, opt)
+            if getattr(opt, "_sr63_patched_zero_grads", False):
+                return
+            muon_buf = self_cg.muon_grad_flat_buf
+            muon_views = self_cg.muon_grad_views
+            muon_params = self_cg.muon_params
+
+            @torch.no_grad()
+            def _zero_grads_graphed_z1():
+                muon_buf.zero_()
+                for gv, p in zip(muon_views, muon_params):
+                    if p.grad is not gv:
+                        p.grad = gv
+                z1 = getattr(opt, "zero1_adam", None)
+                if getattr(opt, "use_zero1_adam", True) and z1 is not None:
+                    z1.zero_grads()
+                elif getattr(opt, "adam_flat_buf", None) is not None:
+                    opt.adam_flat_buf.zero_()
+                    for fv, p in zip(opt._adam_flat_views, opt.adam_params):
+                        if p.grad is not fv:
+                            p.grad = fv
+
+            opt._orig_zero_grads = opt.zero_grads
+            opt.zero_grads = _zero_grads_graphed_z1
+            opt._sr63_patched_zero_grads = True
+            opt.zero_grads()
+
+        eng_cls._patch_optimizer_zero_grads = _a9_patch_optimizer_zero_grads
+
     orig_capture = getattr(eng_cls, "capture", None)
     if callable(orig_capture):
         def _a9_capture(self_cg, *args, **kwargs):
@@ -665,6 +698,19 @@ def _try_hook_sr63_cuda_graphs() -> bool:
             return orig_capture(self_cg, *args, **kwargs)
 
         eng_cls.capture = _a9_capture
+
+    orig_run_hidden = getattr(eng_cls, "run_hidden", None)
+    if callable(orig_run_hidden):
+        def _a9_run_hidden(self_cg, *args, **kwargs):
+            ag_eng = getattr(self_cg.opt, "_ag_engine", None)
+            if ag_eng is not None and (ag_eng.has_trunk_pending() or ag_eng._deferred_a6_refresh is not None):
+                ag_eng.wait_muon_ready()
+            out = orig_run_hidden(self_cg, *args, **kwargs)
+            if ag_eng is not None and ag_eng.has_pending():
+                ag_eng.finish_all()
+            return out
+
+        eng_cls.run_hidden = _a9_run_hidden
 
     orig_run_eager = getattr(eng_cls, "run_eager_segments", None)
     if callable(orig_run_eager):
@@ -1249,6 +1295,9 @@ class SR27AsyncAllGatherEngine:
                 dev_idx = int(wg0.device.index or 0) if wg0.is_cuda else -1
                 pk0 = (int(wg0.data_ptr()), int(wu0.data_ptr()), int(wd0.data_ptr()), dev_idx)
                 ptr_map[pk0] = (cache["w_gu"][0], cache["wd"][0], wg_v, wu_v, wd_v)
+                if callable(getattr(a6_mod, "pack_gate_up_weight", None)):
+                    blk0._a6_w_gu = cache["w_gu"][0]
+                    blk0._a6_wd = cache["wd"][0]
         elif (
             layers
             and len(layers) > 0
@@ -1264,6 +1313,9 @@ class SR27AsyncAllGatherEngine:
             cache.w_gu[0, :inter].copy_(wg0.detach())
             cache.w_gu[0, inter:].copy_(wu0.detach())
             cache.wd[0].copy_(wd0.detach())
+            if callable(getattr(a6_mod, "pack_gate_up_weight", None)):
+                blk0._a6_w_gu = cache.w_gu[0]
+                blk0._a6_wd = cache.wd[0]
 
     def _flush_deferred_a6_refresh(self):
         pending = self._deferred_a6_refresh
