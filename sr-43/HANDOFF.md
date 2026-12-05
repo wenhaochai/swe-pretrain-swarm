@@ -29,7 +29,7 @@
 ## Pre-Packed Next Submission (4-Arm `BAAB` 200-Step `1.2B` Timing, Self-Rerun Parity & Resume Run, `Rules 3, 10, 12 & #8ed854e #13`)
 - **Branch**: `sr-43/kernel-a10-sac-ckpt` (`sr-43/a10_partb_parity200/`)
 - **Tarball**: `/workspace/a10_partb_parity200.tar.gz`
-- **SHA256**: `81857b9992b9e968ed942764de2cf4c072379e255292044f6ab0dd2c8c89d028` (`137,050` bytes, `{"test_time_adaptation": false}`, `9,000 s` default budget)
+- **SHA256**: `3daeb58823bbdb05715d1ebdd3a3b81e98b038ebfd8083295e270284400f94a3` (`137,078` bytes, `{"test_time_adaptation": false}`, `9,000 s` default budget; also includes 3-line Phase-2 `A9 Part B v7` `wg._sr27_pre_mlp_cb` Layer-0 pre-MLP wait bridge in `sac_mm_linear_swiglu`; clean zero-benchmark drop-in `/workspace/a10_partb_prod.tar.gz` SHA256 `e79ca94088bd7234239781c5a155b8b26b803c5456d6bdc27df796ddaa1a6369`)
 - **Harness (`sr43_parity200.py` + `train.py`)**:
   1. **Rule 12(a)**: Rank-0 guarded (`try/except BaseException` + `broadcast_object_list`) FP32/BF16 fwd/bwd + `_IAR2`-matched `Block.forward` unit tests (`hd=64` & `hd=128`).
   2. **Worst-case 8-rank HBM calibration**: Rank-symmetric single-32K-doc (`zero internal eos_id`) + dense `cat=6` (`full TF-MTP-{2,3}`) probe across `legacy_split`, `fused_split`, `k10`, `mlp_only`, `sac_post`, `sac6_post12`, `sac8_post10`, `sac10_post8`, `sac12_post6`, `sac15_post3`, `sac_mm` (`alloc_gb <= 69.5 GiB`, `reserved_gb <= 76.0 GiB`, `wc_step1_dloss <= 1e-4`).
