@@ -551,6 +551,10 @@ def _bench_single_shape(
     torch._dynamo.config.cache_size_limit = 256
     if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
         torch._dynamo.config.accumulated_cache_size_limit = 512
+    if hasattr(M, "inkling_attn_fused"):
+        M.inkling_attn_fused._GL_STATE.clear()
+        M.inkling_attn_fused._BOUNDS_CACHE.clear()
+        M.inkling_attn_fused._BOUNDS_OWNER = (None, None, -1, -1)
     gc.collect()
     torch.cuda.empty_cache()
     torch.cuda.reset_peak_memory_stats(device)
