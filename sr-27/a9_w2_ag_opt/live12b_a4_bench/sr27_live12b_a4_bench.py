@@ -70,6 +70,8 @@ import sr54_comm_rs
 
 RESERVED_CAP_GIB = 72.0
 PINNED_1P2B_DYN_BWD = "scan_r32_u1_w1"
+LIVE_12B_TOTAL_STEPS = 59971
+LIVE_12B_SWITCH_STEP = 41980  # 70% segment start on live w7880 (`#aad67c1 #37`)
 
 
 def summarize_ms(vals: list[float]) -> dict:
@@ -116,7 +118,6 @@ def install_host_stripped_sac_full(model_mod, *, compile_helpers: bool) -> dict:
         "fire_cb": getattr(sr43_sac_ckpt, "_fire_a9_pre_mlp_cb", None),
         "sac_mm_fn": getattr(sr43_sac_ckpt, "sac_mm_linear_swiglu", None),
     }
-    sr43_sac_ckpt._bump_dynamo_limits()
     if compile_helpers and torch.cuda.is_available():
         sr43_sac_ckpt.compile_sac_helpers()
 
@@ -252,10 +253,19 @@ def configure_live_a4_stack(
     inkling_sconv.FWD_IMPL.update(dyn_f_ch)
     inkling_sconv.BWD_IMPL.clear()
     inkling_sconv.BWD_IMPL.update(dyn_b_ch)
-    # Pin `@nanotb-host`'s exact deterministic non-atomic backward kernel on `hd > 64` (`#dbc99fe #25` Note 4)
+    # Pin `@nanotb-host`'s exact deterministic non-atomic backward kernel on `hd > 64` across all 4 lookup keys (`#dbc99fe #25` Note 4 & `#aad67c1 #38`)
     if hd > 64:
-        inkling_sconv.BWD_IMPL[("kv", int(N_micro), int(KV), int(hd))] = PINNED_1P2B_DYN_BWD
-        inkling_sconv.BWD_IMPL[("kv", int(KV), int(hd))] = PINNED_1P2B_DYN_BWD
+        for k_pin in (
+            ("kv", int(N_micro), int(KV), int(hd)),
+            ("kv", int(KV), int(hd)),
+            (int(N_micro), int(KV), int(hd)),
+            (int(KV), int(hd)),
+        ):
+            inkling_sconv.BWD_IMPL[k_pin] = PINNED_1P2B_DYN_BWD
+        assert (
+            inkling_sconv._default_bwd_cfg(int(N_micro), int(KV), int(hd), paired=True)
+            == inkling_sconv.BWD_VARIANTS[PINNED_1P2B_DYN_BWD]
+        ), "Failed to pin deterministic scan_r32_u1_w1 backward on paired dynamic KV sconv!"
 
     if device.type == "cuda":
         torch.cuda.empty_cache()
@@ -917,9 +927,6 @@ def run_1p2b_gda2_sac_a4_abba(
     N_micro = micro * T
 
     torch._dynamo.reset()
-    torch._dynamo.config.cache_size_limit = 256
-    if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
-        torch._dynamo.config.accumulated_cache_size_limit = 512
     gc.collect()
     torch.cuda.empty_cache()
     torch.cuda.reset_peak_memory_stats(device)
@@ -947,7 +954,7 @@ def run_1p2b_gda2_sac_a4_abba(
             M.compile_blocks()
             OZ.compile_optim_helpers()
 
-        total_steps = max(1, stream.n // B)
+        total_steps = LIVE_12B_TOTAL_STEPS
         mcfg = build_model_config_fn(ns, ctok)
         model = M.Inkling2Mini(mcfg).to(device)
         model.init_weights(ns.seed)
@@ -1232,14 +1239,17 @@ def run_1p2b_gda2_sac_a4_abba(
                 opt_tmp.warmup_compiled_helpers()
             b0_i = batches_61[0][0].to(device, non_blocking=True)
             b0_c = batches_61[0][1].to(device, non_blocking=True)
+            # Warm compile both Stage-1 (`mtp_active=True`, `step=1`) and `70%` switch-window (`mtp_active=False`, `step=41,980`)
             _run_1p2b_step(opt_tmp, mtp_o_tmp, b0_i, b0_c, step_1idx=1, zero_lr=True)
+            _run_1p2b_step(opt_tmp, mtp_o_tmp, b0_i, b0_c, step_1idx=LIVE_12B_SWITCH_STEP, zero_lr=True)
             del b0_i, b0_c
             opt_tmp.close()
             del opt_tmp, mtp_o_tmp
             gc.collect()
             torch.cuda.empty_cache()
 
-        # 2. Build realistic 20-step post-warmup `Stock OFF` (`gd_a2 + host_stripped_sac_full + A4`) live checkpoint
+        # 2. Build realistic 20-step `Stock OFF` (`gd_a2 + host_stripped_sac_full + A4`) live checkpoint at `step 41,979`
+        #    (`s_w=1..10` exercises Stage-1 MTP+HomoConj; `s_w=11..20` runs `steps 41,970..41,979` with all 4 SWA/PEMA averages allocated)
         model.init_weights(ns.seed)
         LEX.zero_non_owner_(model.embed.weight.data, surf_rows_all)
         LEX.zero_non_owner_(model.lm_head.weight.data, surf_rows_all)
@@ -1254,13 +1264,14 @@ def run_1p2b_gda2_sac_a4_abba(
         np.random.seed(133700 + ns.seed * 100 + rank)
         torch.cuda.manual_seed(133700 + ns.seed * 100 + rank)
         for s_w in range(1, 21):
+            sched_step_w = s_w if s_w <= 10 else (LIVE_12B_SWITCH_STEP - 21 + s_w)
             bi_w = batches_61[s_w - 1][0].to(device, non_blocking=True)
             bc_w = batches_61[s_w - 1][1].to(device, non_blocking=True)
-            _run_1p2b_step(opt_warm, mtp_opt_warm, bi_w, bc_w, step_1idx=s_w, zero_lr=False)
+            _run_1p2b_step(opt_warm, mtp_opt_warm, bi_w, bc_w, step_1idx=sched_step_w, zero_lr=False)
             del bi_w, bc_w
             if s_w % 5 == 0:
                 opt_warm.update_swa(include_late=(s_w >= 15))
-                opt_warm.update_ema(pema_gamma=1.5)
+                opt_warm.update_ema(pema_gamma=4.0)
         opt_warm.sync_fp32_to_model()
         torch.cuda.synchronize(device)
 
@@ -1341,14 +1352,15 @@ def run_1p2b_gda2_sac_a4_abba(
                 losses_t: list[torch.Tensor] = []
 
                 for k_idx in range(1, n_steps + 1):
-                    global_step_1idx = 20 + k_idx
-                    bi_k = batches_61[global_step_1idx - 1][0].to(device, non_blocking=True)
-                    bc_k = batches_61[global_step_1idx - 1][1].to(device, non_blocking=True)
+                    batch_idx = 20 + k_idx - 1
+                    sched_step_1idx = LIVE_12B_SWITCH_STEP + k_idx - 1  # steps 41,980..42,019 (`70%` switch window)
+                    bi_k = batches_61[batch_idx][0].to(device, non_blocking=True)
+                    bc_k = batches_61[batch_idx][1].to(device, non_blocking=True)
                     t_out = trace_step2 if (capture_trace_step2 and k_idx == 2) else None
                     if n_timed > 0 and k_idx == timed_start_1idx:
                         ev_marks[0].record(main_stream)
                     ls = _run_1p2b_step(
-                        opt_arm, mtp_opt_arm, bi_k, bc_k, step_1idx=global_step_1idx, zero_lr=False, trace_out=t_out
+                        opt_arm, mtp_opt_arm, bi_k, bc_k, step_1idx=sched_step_1idx, zero_lr=False, trace_out=t_out
                     )
                     if n_timed > 0 and k_idx >= timed_start_1idx:
                         ev_marks[k_idx - timed_start_1idx + 1].record(main_stream)
@@ -1409,7 +1421,9 @@ def run_1p2b_gda2_sac_a4_abba(
                     torch.cuda.manual_seed(999111 + rank)
                     bi_61 = batches_61[60][0].to(device, non_blocking=True)
                     bc_61 = batches_61[60][1].to(device, non_blocking=True)
-                    ls_a9_61 = _run_1p2b_step(opt_arm, mtp_opt_arm, bi_61, bc_61, step_1idx=61, zero_lr=False).detach().float()
+                    ls_a9_61 = _run_1p2b_step(
+                        opt_arm, mtp_opt_arm, bi_61, bc_61, step_1idx=LIVE_12B_SWITCH_STEP + 40, zero_lr=False
+                    ).detach().float()
                     if world > 1:
                         dist.all_reduce(ls_a9_61, op=dist.ReduceOp.AVG)
                     del bi_61, bc_61
@@ -1434,7 +1448,9 @@ def run_1p2b_gda2_sac_a4_abba(
                     torch.cuda.manual_seed(999111 + rank)
                     bi_61r = batches_61[60][0].to(device, non_blocking=True)
                     bc_61r = batches_61[60][1].to(device, non_blocking=True)
-                    ls_rev_61 = _run_1p2b_step(opt_rev, mtp_opt_rev, bi_61r, bc_61r, step_1idx=61, zero_lr=False).detach().float()
+                    ls_rev_61 = _run_1p2b_step(
+                        opt_rev, mtp_opt_rev, bi_61r, bc_61r, step_1idx=LIVE_12B_SWITCH_STEP + 40, zero_lr=False
+                    ).detach().float()
                     if world > 1:
                         dist.all_reduce(ls_rev_61, op=dist.ReduceOp.AVG)
                     del bi_61r, bc_61r

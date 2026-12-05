@@ -55,6 +55,7 @@ Targeting `@nanotb-host` `#aad67c1 #37/#38` next `1.2B` switch window (`step 41,
            opt.begin_backward_comm()
        tot_m.backward()
    ```
+   *(Note on `Area A7` `LEX._DIRECT_EMBED_STATE`: Wave-2 `optim_zero1.py:747` checks `if getattr(LEX, "_DIRECT_EMBED_STATE", None) is None:` inside `opt.begin_backward_comm()`, automatically deferring early `embed` RS until `opt.step()` runs right after `LEX.finish_step_embed_grad()` — verified across `A7 Gen-17 + A8 v4 + Wave-2 Unified A9` with `max_dloss=0.000e+00`, `max_dparam=1.788e-06`.)*
 
 4. **Route `mtp_flat_buf` AllReduce through `opt.step(..., aux_ar_buf=...)` (`pg_ctrl`) & call `opt.close()` at teardown**:
    ```python

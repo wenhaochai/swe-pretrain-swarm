@@ -11,9 +11,10 @@ Submission & Live-`1.2B` (`step 35,983` -> `step 41,980` `gd_a2 + host_stripped_
    - Exact live `1.2B` (`18L, D=2048, I=5696, H=16/4, hd=128; B=32, micro=1, T=32,768`) stack at `step 35,983`:
      `gd_a2` + `@nanotb-host` stripped fixed-mode `sac_full` + `A4` (`Part A` `G2` + `Part B` `inkling_sconv`
      with deterministic `"scan_r32_u1_w1"` backward pinned + `Part C` `sr35_static_sconv_kv`).
-   - 40-step Live-Checkpoint `ABBA` (`OFF_0`, `A9_W2_0`, `A9_W2_1`, `OFF_1`) from `snap_step = 20` (`steps 21..60`,
-     median of `steps 11..40`), per-rank `reserved_gb` (`<= 72.0 GiB` on all 8 ranks), bidirectional hot-swap
-     (`step 20` & `step 61`), and 20-step `PART_B_V80_ONLY`, `PART_BC_V80_V31`, and `A9_W2_UNSPLIT_B0` ablations.
+   - 40-step Live-Checkpoint `ABBA` (`OFF_0`, `A9_W2_0`, `A9_W2_1`, `OFF_1`) at the exact `70%` switch window
+     (`steps 41,980..42,019` of `59,971`, `stg12_scale=0.0`, median of `steps 11..40`), per-rank `reserved_gb`
+     (`<= 72.0 GiB` on all 8 ranks), bidirectional hot-swap (`step 41,980` & `step 42,020`), and 20-step
+     `PART_B_V80_ONLY`, `PART_BC_V80_V31`, and `A9_W2_UNSPLIT_B0` (`Wave-1 Part B v7.4`) ablations.
 """
 from __future__ import annotations
 
