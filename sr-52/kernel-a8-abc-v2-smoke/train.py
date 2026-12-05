@@ -573,13 +573,14 @@ def main():
             if hasattr(torch, "_inductor") and hasattr(torch._inductor, "config"):
                 if hasattr(torch._inductor.config, "cpp_cache_precompile_headers"):
                     torch._inductor.config.cpp_cache_precompile_headers = False
-            torch._dynamo.config.cache_size_limit = max(
-                256, int(getattr(torch._dynamo.config, "cache_size_limit", 8))
-            )
-            if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
-                torch._dynamo.config.accumulated_cache_size_limit = max(
-                    1024, int(torch._dynamo.config.accumulated_cache_size_limit)
-                )
+            for _dk, _dv in (
+                ("cache_size_limit", 512),
+                ("recompile_limit", 512),
+                ("accumulated_cache_size_limit", 4096),
+                ("accumulated_recompile_limit", 4096),
+            ):
+                if hasattr(torch._dynamo.config, _dk):
+                    setattr(torch._dynamo.config, _dk, max(_dv, int(getattr(torch._dynamo.config, _dk, _dv))))
             M.compile_blocks()
             OZ.compile_optim_helpers()
 

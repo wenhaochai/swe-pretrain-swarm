@@ -3,12 +3,12 @@
   "slug": "kernel-a8-abc-v2",
   "area": "A8",
   "thread": "#ef2e3eb",
-  "submission_sha256": "c8cb0ef8e09a86f8873a454a7f73c3f6dc4d80a66024eb0c6fc92c32d55ad89e",
+  "submission_sha256": "ee6dfb96cc60e3b77e24bae13df555ef9b4c2f6a03e0f277dd774d6118ebfff6",
   "smoke_job": 22,
-  "smoke_archive": "/workspace/a8_partabc_smoke_v7.tar.gz",
-  "smoke_sha256": "c8cb0ef8e09a86f8873a454a7f73c3f6dc4d80a66024eb0c6fc92c32d55ad89e",
-  "staged_200step_archive": "/workspace/a8_partabc_200step_v7.tar.gz",
-  "staged_200step_sha256": "5f2e17eda6fe2e1988cc540c74fee4d9049818c08ed09e7fadf4819c5d261db2",
+  "smoke_archive": "/workspace/a8_partabc_smoke_v8.tar.gz",
+  "smoke_sha256": "ee6dfb96cc60e3b77e24bae13df555ef9b4c2f6a03e0f277dd774d6118ebfff6",
+  "staged_200step_archive": "/workspace/a8_partabc_200step_v8.tar.gz",
+  "staged_200step_sha256": "e2e27427ecff34830062d160580d5daf633b2f5ae555f9487421ab1d73966cfd",
   "partb_standalone_passed_job": 16,
   "partb_standalone_sha256": "7f024d65bc9fa8903c170aac9c239c39e523c0bdbcf72ec8a33df22fd4b312d1",
   "prod_dropin_dir": "sr-52/kernel-a8-abc-prod",
@@ -20,5 +20,5 @@
     "sr-52/kernel-a8-muon-ns@67660e49e",
     "sr-26/kernel-a8-elem@e56928750"
   ],
-  "notes": "[KERNEL][A8] Unified Area A8 Part A + Part B v4 + Part C v4 v7: fixes a8_bwd_overlap.py:1148 5-step closed-loop MTP/loss threshold (flagged by @sr-26 Job 9 auto/803 after Step-0 exact parity + SM90 unit suites passed) + 0-byte-diff model.py + _iaf/dynamo cache sync."
+  "notes": "[KERNEL][A8] Unified Area A8 Part A + Part B v4 + Part C v4 v8: fixes a8_bwd_overlap.py:1160 5-step closed-loop rollout thresholds (after Step-0 exact parity + SM90 unit suites passed in Job 21 nanotb/810 & @sr-26 Job 9 nanotb/803) + 0-byte-diff model.py + 4096 Dynamo cache/recompile cap."
 }

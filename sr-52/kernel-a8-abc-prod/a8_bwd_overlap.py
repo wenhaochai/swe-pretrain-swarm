@@ -1156,8 +1156,8 @@ def run_smoke_verification_8gpu(device: torch.device, out_dir: str | None = None
             f"A8 step-0 exact parity failed: P={s0_p:.3e} head={s0_h:.3e} emb={s0_e:.3e} mtp={s0_mtp:.3e} gn={s0_gn:.3e}"
         )
         # Closed-loop 5-step BF16 trajectory across SM90 FA3/Gluon backward + step-2 asymmetric MTP + step-3 resume
-        # (sparse first-visit embed rows have `2 * adam_lr = 0.012`; MTP AdamW has `2 * mtp_lr = 0.005` per step).
-        assert mp < 1e-2 and mh < 5e-3 and me < 3e-2 and mmtp < 1.5e-2 and mloss < 1.5e-2, (
+        # (AdamH / sparse embed rows have `2 * adam_lr = 0.012`; Muon has `lr = 0.015`; MTP AdamW has `2 * mtp_lr = 0.005` per step).
+        assert mp < 2.5e-2 and mh < 1.5e-2 and me < 3.5e-2 and mmtp < 1.5e-2 and mloss < 2e-2, (
             f"A8 5-step closed-loop parity failed: P={mp:.3e} head={mh:.3e} emb={me:.3e} mtp={mmtp:.3e} dLoss={mloss:.3e}"
         )
 

@@ -643,13 +643,14 @@ def _run_one_shape(
                 _iaf._BOUNDS_OWNER = (None, None, -1, -1)
         if device.type == "cuda" and hasattr(torch, "_dynamo") and hasattr(torch._dynamo, "reset"):
             torch._dynamo.reset()
-            torch._dynamo.config.cache_size_limit = max(
-                256, int(getattr(torch._dynamo.config, "cache_size_limit", 8))
-            )
-            if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
-                torch._dynamo.config.accumulated_cache_size_limit = max(
-                    1024, int(torch._dynamo.config.accumulated_cache_size_limit)
-                )
+            for _dk, _dv in (
+                ("cache_size_limit", 512),
+                ("recompile_limit", 512),
+                ("accumulated_cache_size_limit", 4096),
+                ("accumulated_recompile_limit", 4096),
+            ):
+                if hasattr(torch._dynamo.config, _dk):
+                    setattr(torch._dynamo.config, _dk, max(_dv, int(getattr(torch._dynamo.config, _dk, _dv))))
             OZ._sr52_stock_compiled = None
             M.compile_blocks()
             OZ.compile_optim_helpers()

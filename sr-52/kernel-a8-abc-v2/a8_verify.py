@@ -513,9 +513,14 @@ def run_gpu_4shape_optim_bench(
     prev_sr52_en = bool(getattr(_SR52_BENCH, "ENABLED", False)) if _SR52_BENCH is not None else False
     prev_dis_a8 = os.environ.get("NANOTB_DISABLE_A8_OVERLAP")
 
-    for _dk in ("cache_size_limit", "recompile_limit", "accumulated_cache_size_limit", "accumulated_recompile_limit"):
+    for _dk, _dv in (
+        ("cache_size_limit", 512),
+        ("recompile_limit", 512),
+        ("accumulated_cache_size_limit", 4096),
+        ("accumulated_recompile_limit", 4096),
+    ):
         if hasattr(torch._dynamo.config, _dk):
-            setattr(torch._dynamo.config, _dk, 256)
+            setattr(torch._dynamo.config, _dk, max(_dv, int(getattr(torch._dynamo.config, _dk, _dv))))
     SR26.install_into_optim_zero1(OZ_BASE)
     if device.type == "cuda":
         OZ_BASE.compile_optim_helpers()
