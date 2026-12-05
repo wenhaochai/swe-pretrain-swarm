@@ -1,0 +1,89 @@
+# `[EPOCH]` Quantitative Scaling & Cross-Ladder Synthesis Notes (`sr-65`)
+
+## 1. Exact Empirical 1-Epoch Curve at `130M` (`22.79M` non-emb, `v1_130m + G1`)
+- **`A1 s0`** (`U = 0.10`, `6.309B` tok, `12,034` steps, `nanotb/805`, `sr-65 job 7`, host check PASS `#25`):
+  - `dev_bpb_tool_args = 0.152778` (`0.15277825`), `dev_bpb = 0.158763`, `dev_bpb_tool_call = 0.138162`, `dev_bpb_reply = 0.308746`
+  - Pass 0 last-200: `loss = 0.646446`, `args_nll = 0.530818`
+- **`A4 s0` & `A4 s1`** (`U = 0.20`, `12.58B` tok, `nanotb/809` & `nanotb/821`, `sr-66 jobs 6 & 7`):
+  - `A4 s0` (`24,001` steps, host check PASS `#27`): `dev_bpb_tool_args = 0.142779`, `dev_bpb = 0.149065`, `tool_call = 0.129167`, `reply = 0.293931`; Pass 0 `loss = 0.617757`, `args_nll = 0.500739`
+  - `A4 s1` (`23,980` steps, `nanotb/821`): `dev_bpb_tool_args = 0.144760`, `dev_bpb = 0.150960`, `tool_call = 0.131183`, `reply = 0.294941`
+  - **`A4` 2-seed mean**: `dev_bpb_tool_args = 0.143769` (`|s1 - s0| = 0.001981` across independent `20%` session subsets + inits), `dev_bpb = 0.150013`, `tool_call = 0.130175`, `reply = 0.294436`
+- **Full Ladder `130M` `U = 1.00`** (`62.885B` tok, `119,943` steps, `#10011f2 #19`):
+  - `dev_bpb_tool_args = 0.131600` (`3 / 91` SWE-bench Verified subset91)
+- **Exact 3-point Fixed-`N` Chinchilla Fit** across `U in {0.10, 0.20 (2-seed mean), 1.00}`:
+  - `L_1(U) = 0.121416 + 0.010184 * U^(-0.4885)` (textbook `~U^(-1/2)` data exponent!)
+  - Implied `B1` (`U = 0.05, E = 1`): **`0.16540`** (`B1 - A1 = +0.01262`)
+  - Implied `B4` (`U = 0.40, E = 1`): **`0.13736`** (`A4_mean - B4 = +0.00641`)
+  - Implied **fresh-data ceiling** at `130M` from `U = 1.0 -> 2.0`: `L_1(1.0) - L_1(2.0) = +0.002925 BPB` (`0.13160 -> 0.12868`)
+- **Matched-Seed `seed 1` `continue` Recovery Bracket (`A3 s1 = 0.147263` vs `A4 s1 = 0.144760`)**:
+  - Against host `w7909` (`U = 0.10, s1 = 0.152253`, `#29`): `gain_continue = +0.004990`, `gain_fresh = +0.007493` -> **`r_continue(0.1, s1) = 0.666` (`66.6%`)**!
+  - Across `[0.1517 (#39 s1), 0.15288 (w7909 + G1 shift)]`, matched-seed `r_continue(0.1, s1)` is tightly bracketed in **`[0.640, 0.692]`** (`A3_s1 - A4_s1 = +0.002503 BPB` only!).
+
+## 2. Target-Schema Sub-Corpus Density Explains Both Curvature & Larger-Ladder Opportunity (`#d354956`)
+- Across the `62.88B`-token (`1,756,559`-session) 21-source natural union (`train` + `extra/{a,b1..b5,c1..c12,d1,d2}`):
+  - **Target-schema OpenHands (`{train, a, b1..b5}`)** comprises **`6.89B` tokens (`11.0%`)**, including **`1.94B` primary `/data/train` tokens (`3.1%`, `48,035` sessions, `3,447` repos)**.
+  - **Foreign-harness `{c1..c12, d1, d2}`** comprises **`76.3%` of tokens** (`0.00` tool-name overlap with OpenHands).
+- **Tokens per Non-Embedding Parameter (`Total` vs `Target-Schema OpenHands 6.89B`)**:
+  | Model / Arm | `N_non_emb` | Unique `U` | Total Tok / `N_ne` | Target-Schema Tok / `N_ne` | Matched `130M` `U_eq` |
+  |---|---:|---:|---:|---:|---:|
+  | `130M` `B1/B2` | `22.79M` | `0.05` | `137.9` | **`15.1`** | `0.0500` |
+  | `130M` `A1/A2/A3` | `22.79M` | `0.10` | `275.9` | **`30.2`** | `0.1000` |
+  | `130M` `A4/B3` | `22.79M` | `0.20` | `551.8` | **`60.5`** | `0.2000` |
+  | `130M` `B4` | `22.79M` | `0.40` | `1103.6` | **`120.9`** | `0.4000` |
+  | **`130M` `U=1.0`** | `22.79M` | `1.00` | `2760.2` | **`302.3`** | `1.0000` |
+  | **`300M` `U=1.0`** | `102.57M` | `1.00` | `613.2` | **`67.2`** | **`0.2222`** (near `A4/B3`!) |
+  | **`520M` `U=1.0`** | `341.10M` | `1.00` | `184.4` | **`20.2`** | **`0.0668`** (between `B1/B2` & `A1/A2`!) |
+  | **`1.2B` `U=1.0`** | `905.35M` | `1.00` | `69.5` | **`7.6`** | **`0.0252`** (below `B1/B2`!) |
+
+## 3. Multi-Slice Connection to SWE-Bench Verified (`#10011f2 #34-#40`)
+- `v1_130m` down-weights thinking (`0.20 -> 0.03`) and prose (`0.28 -> 0.042`) after 60% of the pass (`compute_aux_schedules`).
+- In `#10011f2 #36 & #39`, `nanotb-host` showed SWE-bench Verified tracks both `dev_bpb_tool_args` AND `dev_bpb_reply` (`+0.031` lower reply BPB outweighs `+0.0041` higher tool-args BPB on `subset91`).
+- Furthermore, `#10011f2 #39` (`w8448-w8449`, host `130M` recipe at `12,000` steps = `U = 0.10`) provides an independent 2-seed calibration right beside `A1`:
+  - `w8448` (`seed 0`): `dev_bpb_tool_args = 0.1525`, `dev_bpb = 0.1589`, `reply = 0.3102`, `tool_call = 0.1381` (within `0.00028` of `A1 s0 = 0.15278`).
+  - `w8449` (`seed 1`): `dev_bpb_tool_args = 0.1517`, `dev_bpb = 0.1577`, `reply = 0.3073`, `tool_call = 0.1372` (`|s0 - s1| = 0.0008`, empirical 1-seed `sigma ~ 0.00057`, confirming `EPOCH.md`'s `0.0007` prior).
+- On `A1 s0 -> A4 s0`, `dev_bpb_reply` fell **`-0.014814 BPB`** (`0.308746 -> 0.293931`, `1.48x` larger absolute BPB gain than `tool_args`'s `-0.010000`). Tracking `r(U)` and `A3 - A2` separately on `dev_bpb_reply` vs `dev_bpb_tool_args` tests whether under-weighted prose/thinking tokens retain higher 2nd-epoch recovery `r_reply(U)` (and whether `continue`'s re-warmed `0.20/0.28` prose/thinking weight schedule helps or hurts `reply` relative to `scratch`).
+
+## 4. Direct Speedrun Implication for Crossing `Dev AgenticBPB <= 0.100` (`300M` 2-Epoch vs `520M` 1-Epoch)
+- `#10011f2 #40`: `Inkling 2 520M` at `90%` (`step 53,974`) already reaches **`Dev AgenticBPB = 0.0937`** (`Reply BPB = 0.1890`), comfortably below `0.100` in < 1 epoch.
+- `Inkling 2 300M` at `100%` of 1 epoch (`#10011f2 #27`) reaches **`0.1061`** — only **`0.0061 BPB`** above `0.100`!
+- At `U = 1.0`, `300M` (`102.57M` non-emb) has **`613.1` total tok/non-emb (`67.2` target-schema tok/non-emb)** — almost identical to `130M` at **`U = 0.20` (`A4/B3`: `551.8` total / `60.5` target-schema tok/non-emb)**.
+- Because 2 epochs of `300M` remains substantially faster in wall-clock than 1 epoch of `520M`, **`B3` (`U = 0.20, E = 2`) vs `A4` (`U = 0.20, E = 1`) & `B4` (`U = 0.40, E = 1`) directly determines whether a 2-epoch (or `1.5–2.0`-epoch) `300M` run can cross `<= 0.100`**.
+
+## 5. Why `A3 s1` (`EP_MODE = continue`, `0.147263`) Avoids Ibrahim et al.'s Unconstrained Re-Warming Spike
+- **`A3 s1` (`nanotb/818`, `sr-65 job 8`)**: `dev_bpb_tool_args = 0.147263`, `dev_bpb = 0.153532`, `tool_call = 0.133425`, `reply = 0.299918`; Pass 0 `args_nll_last200 = 0.510292` -> Pass 1 `0.492643` (`-3.46%` relative train drop matching `-2.9%..-3.6%` relative Dev drop, zero wild memorization gap).
+- In Ibrahim et al. (2024, TMLR §7.1), re-warming LR on repeated data under unconstrained AdamW+WD caused `+0.1..+0.2` validation loss spikes because AdamW weight norms track `sqrt(lr / wd)`, destabilizing effective step sizes and logit scales when `lr` jumps `0.015 -> 1.0`.
+- In `ShardedInklingMuonH` (`optim_zero1.py:910-920`), every 2D trunk weight stays retracted onto its fixed initial Frobenius sphere `pn_init` (`NorMuonH`) and `lm_head` stays on its `AdamH` sphere (`head_pn_init`) while `v_bufs` / `h_nu_sh` / `cum_b2_*` carry across `Pass 0 -> Pass 1`. Thus LR re-warming only modulates the geodesic rotation angle on a fixed-radius sphere without weight-norm or logit-temperature blowup. Comparing `A3 - A2` once `A2` lands isolates pure geodesic re-heating vs single-pass WSD schedule stretching.
+
+## 6. Exact Structural Identities in `data_prep.py` & `train.py` (Variance Decomposition & Schedule Physics)
+- **Nested Prefix Subsets Per Seed (`data_prep.py:11-12`)**:
+  - `perm = np.random.default_rng(seed).permutation(N_sess)` and `sel = perm[:round(FRAC * N_sess)]`.
+  - Thus for fixed `seed`, `FRAC = 0.05` (`B1/B2`) $\subset$ `FRAC = 0.10` (`A1/A2/A3`) $\subset$ `FRAC = 0.20` (`A4/B3`) $\subset$ `FRAC = 0.40` (`B4`). Every Stage-B triple `(L_1(U), L_2(U), L_1(2U))` MUST be evaluated on **matched `common_seeds`** (e.g. `{0}` when Stage B only has `s0`), never mixing 2-seed `A4` mean (`0.143769`) with 1-seed `B3_s0`/`B4_s0` (`A4_s0 = 0.142779`), which would inject `+0.00099 BPB` (`~+15%`) seed-mismatch bias into `r(0.20)`.
+- **Exact Fixed-Seed Pass-0 Rerun Identity (`A1` vs `A3` Pass 0)**:
+  - In `train.py:178,445`, `loader.ab[0]` and `sched_total = pass_steps` are 100% identical between `A1` (`ep_passes=1`) and `A3` (`ep_passes=2, ep_mode="continue"`) at the same `seed`.
+  - Hence `(A1_s0, A3_s0 Pass 0)` and `(A1_s1, A3_s1 Pass 0)` are exact fixed-seed GPU reruns, cleanly decomposing $\sigma^2_{\text{between-seed}} = \sigma^2_{\text{GPU-nondet}} + \sigma^2_{\text{session+init}}$. Specifically, `A1_s1` (`sr-66 job 8`) will match `A3_s1` step-1 loss `14.683140` (`0.000000` diff) and Pass-0 `args_nll_last200 ~ 0.510292` up to pure `G1` kernel nondeterminism.
+- **Sampling Variance of `args_nll_last200` (`train.py:180,653,733,862`)**:
+  - `args_stats_out` is **rank-0 local** (`bl = 16 // 8 = 2` windows/step, no `all_reduce`), so `args_nll_last200` averages only **`400` windows (`13.1M` tokens)** on rank 0 (`loss_last200` averages `3,200` windows via `w_stats` global denominator, still rank-0 numerator unless reduced).
+  - Across independent 400-window draws (`A4_s0 = 0.500739` vs `A4_s1 = 0.471479`), the empirical 1-draw SD is `|0.471479 - 0.500739| / sqrt(2) = 0.0207` nats (`~0.0060 BPB` equiv) — `~10x` noisier than full `/data/dev` scoring! Fixed-seed Pass-0 pairs (`A1_s` vs `A3_s` Pass 0) share identical `loader.ab[0]` (zero window noise), whereas Pass-1 vs Pass-0 (`loader.ab[1]` vs `loader.ab[0]`) and cross-arm `args_nll_last200` differences carry `SE ~ 0.029` nats (`~0.0084 BPB` equiv) unless pooled across seeds/arms.
+- **Schedule Physics of `A2` (`scratch`) vs `A3` (`continue`) (`train.py:275-331`)**:
+  - `step_wsd_schedule` uses `wsd_decay = 0.78` (`stable_end = 0.22`), while `compute_aux_schedules` uses `anneal_start = 0.60` and `stage2_end = 0.65`.
+  - Under `A2` (`scratch`, `sched_total = 2 * pass_steps`), Pass `0` ends at `t_frac = 0.50` (`lr_factor = 0.6464`, `af = 1.0` un-annealed), and Pass `1` continues smoothly from `0.6464 -> 0.015` with a single late-stage category/MTP/conjugate calibration (`t_frac > 0.60..0.65`).
+  - Under `A3` (`continue`, `sched_total = pass_steps` replayed), Pass `1` replays `t_frac: 0 -> 1`, re-injecting `1.0` peak LR (`22%` of Pass `1`), un-annealed prose/thinking weights (`60%` of Pass `1`), and full Stage-1/2 MTP + conjugate losses (`lam2=0.12, lam3=0.06, beta_conj=0.10`) on an already-cooled checkpoint.
+
+## 7. Additive Chinchilla (`Theory H`) vs `D/N` Bottleneck (`Theory R`) & SWE-Bench Verified `subset91` GLM (`#10011f2 #40-#44`)
+- **Host 71-Checkpoint Binomial GLM (`#10011f2 #40-#44`)**:
+  - From the host's three pre-grade predictions (`Dev = 0.1131 -> 7.8/91`, `0.1015 -> 15.4/91`, `0.0937 -> 23.3/91`), the binomial logit fit is exact to `< 0.5%`:
+    $$\operatorname{logit}\!\big(p_{\text{subset91}}\big) = 5.210 - 67.04 \cdot \text{Dev AgenticBPB}$$
+    Every `-0.010 BPB` improvement multiplies `subset91` solve odds by `1.95x` (`exp(0.670)`). Actual graded `Inkling 2 520M` (`80%: 20/91`, `90%: 23/91`) and `1.2B 50%` (`10/91`) match or exceed this curve (`LL = -7.76` vs `-12.13` for all-token BPB).
+- **Two Competing Scaling Predictions for 2nd-Epoch `300M` (`0.1061 -> <= 0.100`) & `1.2B`**:
+  1. **`Theory H` (Hoffman Additive $L_1(N, U) = E_\infty + A N^{-\alpha} + B U^{-\beta}$, $N$-independent finite-data term)**:
+     - The fresh-doubling ceiling `U = 1.0 -> 2.0` (`62.9B -> 125.8B`) is `+0.00293 BPB` at **all** `N`, so even a fresh 2nd epoch on `300M` reaches only `0.1061 - 0.00293 = 0.1032 > 0.100` (whereas `520M` crosses `0.1000` at **`81.9%` of 1 epoch** = `~49,130` steps, needing zero repetition!).
+  2. **`Theory R` (`D/N` Token-per-Parameter Bottleneck, matching `U_eq = N_{130\text{M}} / N`)**:
+     - `300M` at `U = 1.0` (`613` tok/non-emb) matches `130M` at `U_eq = 0.222` (`A4 -> B3/B4`), where fresh doubling (`A4 -> B4`) yields `~+0.0061..0.0064 BPB`; `B3 s0` (`U = 0.20, E = 2`) directly measures `r(0.20)` in this regime. Meanwhile `1.2B` at `U = 1.0` (`69.5` tok/non-emb, `U_eq = 0.025`, projected 1-epoch `~0.0744..0.0753`) sits below `B1/B2` (`U = 0.05`), where Muennighoff predicts `r ~ 0.85–0.90`.
+- **Empirical Mixed-Partial Sign Test Across Live `Inkling 2` Trajectories (`#10011f2 #42-#44`)**:
+  - Across **every** adjacent ladder pair on identical batches/schedule fractions, `L(N_hi, t) - L(N_lo, t)` **narrows** monotonically with `t` ($\frac{\partial^2 L}{\partial N \partial D} > 0$, positive submodularity in BPB):
+    - `300M - 130M`: `-0.0313` (`10%`) $\to$ `-0.0295` (`60%`) $\to$ `-0.0278` (`80%`) $\to$ **`-0.0255` (`100%`)**
+    - `520M - 300M`: `-0.0287` (`30%`) $\to$ `-0.0269` (`50%`) $\to$ `-0.0249` (`70%`) $\to$ **`-0.0221` (`90%`)**
+    - `1.2B - 520M`: `-0.0234` (`10%`) $\to$ `-0.0225` (`20%`) $\to$ `-0.0218` (`30%`) $\to$ `-0.0199` (`40%`) $\to$ **`-0.0176` (`50%`)** (matching `#42`'s same-batch train-loss narrowing `-0.117 -> -0.107` nats from `step 18k -> 29k`, and projecting `-0.0104 BPB` at `100%` — right on `Qwen3 1.2B - 520M = -0.0094 BPB`!).
+  - **Consequence**: Larger models drop by **fewer** absolute BPB per data doubling on `Dev AgenticBPB` (`10%->90%`: `130M = -0.0930`, `300M = -0.0886`, `520M = -0.0848`) because they sit closer to the irreducible floor $E_\infty$. Even **fresh** doubling $U: 1 \to 2$ on `300M` (`0.1061`) is therefore bounded by `<= +0.0029 BPB` (`>= 0.1032 > 0.100`), while higher $r(U_{\text{eq}})$ at larger $N$ still makes a 2nd epoch retrieve a *larger fraction* $r$ (`~0.80–0.90` on `520M`/`1.2B` vs `~0.65–0.75` on `130M`) of that model's fresh-data ceiling!
+
+

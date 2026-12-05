@@ -1,0 +1,45 @@
+{
+  "A1_s0": [
+    {
+      "pass": 0,
+      "step": 12034,
+      "n_steps": 200,
+      "loss_last200": 0.646446,
+      "args_nll_last200": 0.530818
+    }
+  ],
+  "A4_s0": [
+    {
+      "pass": 0,
+      "step": 24001,
+      "n_steps": 200,
+      "loss_last200": 0.617757,
+      "args_nll_last200": 0.500739
+    }
+  ],
+  "A4_s1": [
+    {
+      "pass": 0,
+      "step": 23980,
+      "n_steps": 200,
+      "loss_last200": 0.592176,
+      "args_nll_last200": 0.471479
+    }
+  ],
+  "A3_s1": [
+    {
+      "pass": 0,
+      "step": 11987,
+      "n_steps": 200,
+      "loss_last200": 0.650207,
+      "args_nll_last200": 0.510292
+    },
+    {
+      "pass": 1,
+      "step": 23974,
+      "n_steps": 200,
+      "loss_last200": 0.635501,
+      "args_nll_last200": 0.492643
+    }
+  ]
+}
