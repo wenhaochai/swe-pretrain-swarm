@@ -1294,7 +1294,14 @@ def inkling_attn_infer_fwd(
 # Zero-wall-cost scorer `TRITON_CACHE_DIR` pre-warm (runs on idle ranks 1..world-1
 # while rank 0 writes `model.pt` to disk in `save_submission_checkpoint`).
 # ------------------------------------------------------------------------------
-def prewarm_scorer_attn_kernels(mcfg: dict, rank: int, world: int, device: torch.device) -> None:
+def prewarm_scorer_attn_kernels(
+    mcfg: dict,
+    rank: int,
+    world: int,
+    device: torch.device,
+    reserve_tail_ranks: int = 0,
+    include_rank0: bool = False,
+) -> None:
     """Pre-compile aligned (`N%16==0`) and unaligned (`N%16!=0`) SM90 scorer `.cubin`s into `TRITON_CACHE_DIR`."""
     if not ENABLE_A12_PARTB or _fwd_kernel_gl2_infer is None or device.type != "cuda":
         return
@@ -1326,11 +1333,14 @@ def prewarm_scorer_attn_kernels(mcfg: dict, rank: int, world: int, device: torch
             (False, False, rel + 193),  # multi-doc, full (+ far_seqused + multidoc LSE merge), N%16!=0
         ]
         if world > 1:
-            if rank == 0:
+            max_tail = max(0, world - (1 if include_rank0 else 2))
+            tail = min(max(0, int(reserve_tail_ranks)), max_tail)
+            attn_ranks = list(range(1, world - tail)) + ([0] if include_rank0 else [])
+            if rank not in attn_ranks:
                 return
-            workers = world - 1
-            my_idx = rank - 1
-            my_tasks = [t for i, t in enumerate(tasks) if i % workers == my_idx]
+            slot = attn_ranks.index(rank)
+            n_slots = len(attn_ranks)
+            my_tasks = [t for i, t in enumerate(tasks) if i % n_slots == slot]
         else:
             my_tasks = tasks
 

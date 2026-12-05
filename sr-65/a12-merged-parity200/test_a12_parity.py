@@ -295,6 +295,7 @@ def run_kernel_and_block_parity(device: torch.device):
             mdl.init_weights(2026)
         else:
             mdl = M.Inkling2Mini(cfg).to(device).eval()
+            mdl.init_weights(2026)
         _randomize_nontrivial_params(mdl, gen)
 
         for T in seq_lens:

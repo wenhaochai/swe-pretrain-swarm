@@ -382,15 +382,30 @@ def save_submission_checkpoint(
             with open(tmp_cfg, "w", encoding="utf-8") as f:
                 json.dump({"model": cfg_export, "meta": meta_dict}, f, indent=2)
             os.replace(tmp_cfg, os.path.join(out_dir, "config.json"))
-            if world == 1 and device is not None and device.type == "cuda":
+            if device is not None and device.type == "cuda":
                 os.makedirs(pw_rank_dir, mode=0o755, exist_ok=True)
                 prev_tcd = os.environ.get("TRITON_CACHE_DIR", "")
                 os.environ["TRITON_CACHE_DIR"] = pw_rank_dir
                 try:
-                    if _A12_INFER is not None:
-                        _A12_INFER.prewarm_scorer_attn_kernels(cfg_export, rank, world, device)
-                    if _A12T is not None and model is not None:
-                        _A12T.prewarm_a12_infer_trunk(model, device, skip_attn=(_A12_INFER is not None))
+                    if world == 1:
+                        if _A12_INFER is not None:
+                            _A12_INFER.prewarm_scorer_attn_kernels(cfg_export, rank, world, device)
+                        if _A12T is not None and model is not None:
+                            _A12T.prewarm_a12_infer_trunk(model, device, skip_attn=(_A12_INFER is not None))
+                    elif _A12_INFER is not None:
+                        _tail = 2 if (_A12T is not None and model is not None and world >= 4) else 0
+                        _A12_INFER.prewarm_scorer_attn_kernels(
+                            cfg_export, rank, world, device, reserve_tail_ranks=_tail, include_rank0=True
+                        )
+                    if _A12_INFER is not None and os.environ.get("NANOTB_SMOKE") == "1":
+                        for _ov in (
+                            dict(layers=12, hidden=768, inter=2688, heads=12, kv_heads=4, head_dim=64),
+                            dict(layers=24, hidden=1024, inter=3328, heads=16, kv_heads=4, head_dim=64),
+                            dict(layers=18, hidden=2048, inter=5696, heads=16, kv_heads=4, head_dim=128, qk_l2_clip_threshold=16.0),
+                        ):
+                            _A12_INFER.prewarm_scorer_attn_kernels(
+                                dict(cfg_export, **_ov), rank, world, device, reserve_tail_ranks=0, include_rank0=True
+                            )
                 finally:
                     os.environ["TRITON_CACHE_DIR"] = prev_tcd
         except Exception:
@@ -402,7 +417,10 @@ def save_submission_checkpoint(
         os.environ["TRITON_CACHE_DIR"] = pw_rank_dir
         try:
             if _A12_INFER is not None:
-                _A12_INFER.prewarm_scorer_attn_kernels(mcfg, rank, world, device)
+                _tail = 2 if (_A12T is not None and model is not None and world >= 4) else 0
+                _A12_INFER.prewarm_scorer_attn_kernels(
+                    mcfg, rank, world, device, reserve_tail_ranks=_tail, include_rank0=True
+                )
                 if _A12T is not None and model is not None:
                     if world >= 4:
                         if rank == world - 2:
@@ -411,6 +429,15 @@ def save_submission_checkpoint(
                             _A12T.prewarm_a12_infer_trunk(model, device, skip_attn=True, t_warms=(33,))
                     elif rank == 1:
                         _A12T.prewarm_a12_infer_trunk(model, device, skip_attn=True, t_warms=(32, 33))
+                if os.environ.get("NANOTB_SMOKE") == "1":
+                    for _ov in (
+                        dict(layers=12, hidden=768, inter=2688, heads=12, kv_heads=4, head_dim=64),
+                        dict(layers=24, hidden=1024, inter=3328, heads=16, kv_heads=4, head_dim=64),
+                        dict(layers=18, hidden=2048, inter=5696, heads=16, kv_heads=4, head_dim=128, qk_l2_clip_threshold=16.0),
+                    ):
+                        _A12_INFER.prewarm_scorer_attn_kernels(
+                            dict(mcfg, **_ov), rank, world, device, reserve_tail_ranks=0, include_rank0=True
+                        )
             elif rank == world - 1 and _A12T is not None and model is not None:
                 _A12T.prewarm_a12_infer_trunk(model, device)
         except Exception:
