@@ -1,6 +1,0 @@
-{
-  "status": "job 23 (8xH100, sha 4a4f219c, seed 0, judge ok=True): all-3-shape 200-step ABBA (arms g1,a1,a1,g1 per shape) with all three A1 hd64 kernels on in the a1 arms. 130M: 1.0399 times faster (194.61 vs 202.38 ms/step), step-1 |dLoss| 0, max 0.0130, final 0.0057 = PASS. 300M: 1.029 times faster (330.58 vs 340.17), step-1 1.9e-5, max 0.372, final 0.123; the g1-vs-g1 self pair reaches max 0.159 / final 0.066, so the max/final thresholds are under this shape's own run-to-run noise. 520M: 1.0348 times faster (1788.2 vs 1850.4), step-1 0, max 0.254, final 0.0114; g1 self pair max 0.287 / final 0.023. Checkpoint keys unchanged (gate_e keys_match, 290 keys).",
-  "closest": "sr-72/a1-all3-130m (job 22, 130M only, 1.0389x)",
-  "new": "Per-shape picks: fwd _band_fwd_a1 (sr-08) 0.93 vs gl2 1.17 ms; dq _dq_a1_l0a0s64d1 (sr-72 DSB) 1.70 vs 2.21 ms; dkv _dkv64_s3 (sr-45; _dkv64_s3p at 300M). Microbench e2e fwd+bwd vs g1: 1.022-1.042x across 130M/300M/520M, sliding and full.",
-  "notes": "Exact math (no FP8/TF32/approx). Harness: sr-45 all-3-shape ABBA (7d9dc3f78) + exp_a1f dispatch; _set_a1 toggles fwd/dq/dkv. For a real run disable the ABBA harness flags."
-}

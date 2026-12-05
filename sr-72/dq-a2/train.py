@@ -94,6 +94,8 @@ import data_prep as DP
 import inkling_attn_fused as IAF
 
 _A1_DQ_CFGS = IAF.InklingAttnFused.A1_DQ
+_A2_DQ_CFGS = IAF.InklingAttnFused.A2_DQ
+_WS_DQ_CFGS = IAF.InklingAttnFused.WS_DQ
 
 
 def _set_a1(on):
@@ -101,6 +103,8 @@ def _set_a1(on):
     A = IAF.InklingAttnFused
     A.A1_DKV = A.GL_DKV64 = A.A1_FWD = bool(on)
     A.A1_DQ = _A1_DQ_CFGS if on else None
+    A.A2_DQ = _A2_DQ_CFGS if on else None
+    A.WS_DQ = _WS_DQ_CFGS if on else None
     if IAF._A1_FWD is not None:
         IAF._A1_FWD._SR08_PICK.clear()
 import inkling_ckpt

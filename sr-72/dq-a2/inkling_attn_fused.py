@@ -490,6 +490,95 @@ def _dq_a1_cfg(cfg):
     return fn
 
 
+def _dq_a2(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext, cfg=(1, 1, 0, 0)):
+    A = InklingAttnFused
+    N, H, HD = q.shape
+    KV, DR = k.shape[1], r.shape[-1]
+    BM, BN, NW = A.GL_TILE
+    im, qov, dpa, dqa = cfg
+    n_slots = 64
+    kv_lo, _ = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
+    dq, dr = torch.empty_like(q), torch.empty_like(r)
+    dps = torch.zeros((n_slots, rel_ext, DR), dtype=torch.float32, device=q.device)
+    _A1._bwd_dq_kernel_a2[(triton.cdiv(N, BM), H)](
+        q, k, v, r, P.to(torch.bfloat16).contiguous(), do, lse, delta, doc_start, kv_lo, dq, dr, dps,
+        q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
+        N, HD ** -0.5, n_slots,
+        GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN, LAGW=2 * BN,
+        NW=NW, IM=im, QOV=qov, DPA=dpa, DQA=dqa, num_warps=NW)
+    return dq, dr, dps.sum(0)
+
+
+def _dq_a2_cfg(cfg):
+    """the A1 dq a2 kernel at one (IM, QOV, DPA, DQA) config, named after it"""
+    fn = _A1_FNS.get(("a2",) + tuple(cfg))
+    if fn is None:
+        def fn(*args):
+            return _dq_a2(*args, cfg=cfg)
+        fn.__name__ = "_dq_a2_i%dq%dp%dd%d" % cfg
+        _A1_FNS[("a2",) + tuple(cfg)] = fn
+    return fn
+
+
+_WS_PROBE = {}
+
+
+def _ws_probe_ok(dev):
+    """the WS dq's first launch on this GPU runs in a child process (sr72_dqws_probe.py) with a timeout: a deadlocked
+    mbarrier ring would hang this rank for good, a hung child is only killed"""
+    ok = _WS_PROBE.get(dev)
+    if ok is None:
+        import os
+        import subprocess
+        import sys
+        if os.environ.get("SR72_WS_PROBE_CHILD") == "1":
+            ok, msg = True, "child"
+        else:
+            here = os.path.dirname(os.path.abspath(__file__))
+            try:
+                res = subprocess.run([sys.executable, os.path.join(here, "sr72_dqws_probe.py"), str(dev)], cwd=here,
+                                     env=dict(os.environ, SR72_WS_PROBE_CHILD="1"), capture_output=True, text=True,
+                                     timeout=InklingAttnFused.WS_PROBE_S)
+                ok = res.returncode == 0 and "WS_PROBE_OK" in res.stdout
+                msg = " ".join((res.stdout + res.stderr).split())[-400:]
+            except subprocess.TimeoutExpired:
+                ok, msg = False, f"timeout after {InklingAttnFused.WS_PROBE_S} s"
+        _gl_say(f"[gl] dq ws probe cuda:{dev}: {'ok' if ok else 'FAILED'} ({msg})")
+        _WS_PROBE[dev] = ok
+    return ok
+
+
+def _dq_ws(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext, cfg=(2, 240)):
+    A = InklingAttnFused
+    N, H, HD = q.shape
+    KV, DR = k.shape[1], r.shape[-1]
+    BM, BN, _ = A.GL_TILE
+    nst, cregs = cfg
+    if (H // KV) % 2 or rel_ext % 64 or (is_sliding and window % 64) or not _ws_probe_ok(q.device.index):
+        raise RuntimeError("ws dq: odd GQA, REL / window not a multiple of 64, or the probe failed")
+    n_slots = 64
+    kv_lo, _ = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
+    dq, dr = torch.empty_like(q), torch.empty_like(r)
+    dps = torch.zeros((n_slots, rel_ext, DR), dtype=torch.float32, device=q.device)
+    _A1_WS._ws_dq_kernel[(triton.cdiv(N, BM), H // 2)](
+        q, k, v, r, P.to(torch.bfloat16).contiguous(), do, lse, delta, doc_start, kv_lo, dq, dr, dps,
+        q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
+        N, HD ** -0.5, n_slots,
+        GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window if is_sliding else 64, IS_SLIDING=is_sliding,
+        BM=BM, BN=BN, LAGW=2 * BN, NST=nst, CREGS=cregs, num_warps=4)
+    return dq, dr, dps.sum(0)
+
+
+def _dq_ws_cfg(cfg):
+    fn = _A1_FNS.get(("ws",) + tuple(cfg))
+    if fn is None:
+        def fn(*args):
+            return _dq_ws(*args, cfg=cfg)
+        fn.__name__ = "_dq_ws_s%dr%d" % cfg
+        _A1_FNS[("ws",) + tuple(cfg)] = fn
+    return fn
+
+
 def _dkv_v3(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
     A = InklingAttnFused
     N, H, HD = q.shape
@@ -565,6 +654,11 @@ try:        # A1 dq at head_dim 64 (sr72_attn_dq64): gl2's dq with a one-bound m
 except Exception as _e:  # noqa: BLE001
     _A1 = None
     _GL_IMPORT_ERR = (_GL_IMPORT_ERR or "") + " a1: " + repr(_e)[:200]
+try:        # A1 dq at head_dim 64, warp-specialized (sr72_attn_dqws): two heads per CTA share a K / V / PB ring
+    import sr72_attn_dqws as _A1_WS
+except Exception as _e:  # noqa: BLE001
+    _A1_WS = None
+    _GL_IMPORT_ERR = (_GL_IMPORT_ERR or "") + " a1 ws: " + repr(_e)[:200]
 try:        # sr-08 [KERNEL][A1] Part C: HD=64 multi-head KV-sharing + async wgmma forward kernels
     import sr08_attn_fwd64 as _A1_FWD
 except Exception as _e:  # noqa: BLE001
@@ -644,6 +738,8 @@ def _gl_check(op, args):
     if _GL is None or _GL2 is None:
         _gl_say(f"[gl] {op}: import failed {_GL_IMPORT_ERR}")
     a1 = [("a1:%d%d/%d/%d" % c, _dq_a1_cfg(c), _A1, True) for c in (A.A1_DQ or ())] \
+        + [("a2:%d%d%d%d" % c, _dq_a2_cfg(c), _A1, True) for c in (A.A2_DQ or ())] \
+        + [("ws:%d/%d" % c, _dq_ws_cfg(c), _A1_WS, True) for c in (A.WS_DQ or ())] \
         if op == "dq" and _q_hd(args) == 64 else []
     a1_fwd_ok = (op == "fwd" and A.A1_FWD and _A1_FWD is not None and _A1_FWD.can_run_fwd64(args[0], args[1], args[3]))
     cands = [(name, f) for name, f, mod, on in [("gl", impls[1], _GL, True), ("gl2", impls[2], _GL2, A.GL2),
@@ -893,7 +989,12 @@ class InklingAttnFused(torch.autograd.Function):
     GL2 = True
     GL_HP = 1       # gl2p (query heads of one KV group per CTA): off, slower than gl2 on H100 (job 9)
     # A1 dq candidates at head_dim 64, each (LIM, ASYNC, n_slots, DSB): _gl_pick checks and times them with the rest
-    A1_DQ = ((0, 1, 64, 0), (1, 1, 64, 0), (0, 0, 64, 0), (1, 0, 64, 0), (0, 0, 64, 1))  # None = off; DSB fixed (job 19: 1.05x op)
+    A1_DQ = ((0, 0, 64, 1),)    # None = off; the job 21/22 pick (DSB); the other configs never won
+    # a2 (sr-08's fwd latency hiding in the dq): (IM, QOV, DPA, DQA) configs, all 0 spill offline; None = off
+    A2_DQ = ((1, 0, 0, 0), (0, 1, 0, 0), (1, 1, 0, 0), (1, 1, 0, 1), (1, 0, 1, 0), (1, 0, 1, 1))
+    # warp-specialized dq (NST, consumer regs), 0 spill offline; even GQA only (130M, 520M); None = off
+    WS_DQ = ((2, 240), (3, 240))
+    WS_PROBE_S = 300    # timeout of the WS dq's probe child (compile + one checked launch)
     GL_DKV64 = True  # sr-45 [KERNEL][A1] Part B: sr45_attn_dkv64 dkv candidates at head_dim 64
     A1_FWD = True   # sr-08 [KERNEL][A1] Part C: HD=64 multi-head KV-sharing + async wgmma forward kernels
     A1_DKV = True   # sr-45 harness toggle (with GL_DKV64)
