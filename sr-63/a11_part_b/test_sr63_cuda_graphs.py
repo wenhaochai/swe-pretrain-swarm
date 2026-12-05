@@ -1159,6 +1159,170 @@ def test_zero_edit_stock_model_dispatch_cpu() -> None:
     assert getattr(m_cg, "_cuda_graph_engine", None) is None
 
 
+def test_stripped_host_sac_full_compat_cpu() -> None:
+    """Verify `@nanotb-host` stripped fixed-mode `sac_full` port (`w7880`/`w8502`, `#aad67c1 #33` item 5):
+    `_ICKPT` / `sr43_sac_ckpt` omits `_resolve_plan`, `dispatch_block`, `sac_full_attn_pre`, and `sac_full_attn_post`,
+    keeping ONLY `sac_full_block` + `(_sac_attn_post_and_residual, _sac_mlp_norm, _sac_mlp_sac_mm_exec)` (both with
+    and without `save_sc` kwargs, and both in `inkling_ckpt` and `sr43_sac_ckpt`). `GraphedTrunkEngine` must execute
+    zero `_torch_ckpt` replays across sliding and full-attention layers and match eager `sac_full` bit-for-bit, while
+    preserving `"sr43_sac_ckpt"` in `_full_block_pre.__code__.co_consts` and `_full_block_post.__code__.co_consts`.
+    """
+    import sys as _sys
+    import types as _types
+
+    assert "sr43_sac_ckpt" in CG._full_block_pre.__code__.co_consts
+    assert "sr43_sac_ckpt" in CG._full_block_post.__code__.co_consts
+
+    device = torch.device("cpu")
+    cfg = _make_test_cfg(layers=8, hidden=64, inter=96, heads=4, kv_heads=2, head_dim=64, act_ckpt=True, seq_len=128)
+    N_micro = 2 * 128
+
+    for place_in_ickpt in (False, True):
+        for fixed_no_savesc_kw in (False, True):
+            m_ref = M.Inkling2Mini(cfg).to(device=device, dtype=torch.float32)
+            m_ref.init_weights(seed=121)
+            m_cg = M.Inkling2Mini(cfg).to(device=device, dtype=torch.float32)
+            m_cg.init_weights(seed=121)
+            opt_ref = OZ.ShardedInklingMuonH(m_ref, rank=0, world=1, horizon_b2=True, mom_warm_steps=10)
+            opt_cg = OZ.ShardedInklingMuonH(m_cg, rank=0, world=1, horizon_b2=True, mom_warm_steps=10)
+
+            counts = {"sfb": 0, "apar": 0, "mnorm": 0, "smm": 0, "torch_ckpt": 0}
+
+            def _apar_body(M_mod, blk, attn_out, q_in, h, nbs, same1, same2, same3, dtype, _fused):
+                counts["apar"] += 1
+                a_f32 = M_mod._ATTN_POST(
+                    attn_out, q_in, blk.o_gate_proj.weight, blk.o_proj.weight,
+                    blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale,
+                )
+                if blk.is_block_boundary:
+                    nbr = M_mod.unweighted_rms_norm_f32(h, blk.eps).to(dtype)
+                    mlp_blocks = [*nbs, nbr]
+                    res = a_f32
+                else:
+                    nbr = None
+                    mlp_blocks = nbs
+                    res = h.float() + a_f32
+                return res, mlp_blocks, nbr
+
+            if fixed_no_savesc_kw:
+                def _apar(M_mod, blk, attn_out, q_in, h, nbs, same1, same2, same3, dtype, fused):
+                    return _apar_body(M_mod, blk, attn_out, q_in, h, nbs, same1, same2, same3, dtype, fused)
+
+                def _smm(M_mod, blk, m_h, residual, same1, same2, same3, dtype):
+                    counts["smm"] += 1
+                    m_f32 = M_mod._MLP_POST_NORMED(
+                        m_h, blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
+                        blk.post_mlp_sconv, same1, same2, same3, blk.gate_cap, blk.up_cap, blk.post_mlp_scale,
+                    )
+                    return (residual + m_f32).to(dtype)
+            else:
+                def _apar(M_mod, blk, attn_out, q_in, h, nbs, same1, same2, same3, dtype, fused, save_sc=True):
+                    assert save_sc is True
+                    return _apar_body(M_mod, blk, attn_out, q_in, h, nbs, same1, same2, same3, dtype, fused)
+
+                def _smm(M_mod, blk, m_h, residual, same1, same2, same3, dtype, save_sc=True):
+                    assert save_sc is True
+                    counts["smm"] += 1
+                    m_f32 = M_mod._MLP_POST_NORMED(
+                        m_h, blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
+                        blk.post_mlp_sconv, same1, same2, same3, blk.gate_cap, blk.up_cap, blk.post_mlp_scale,
+                    )
+                    return (residual + m_f32).to(dtype)
+
+            def _mnorm(M_mod, blk, mlp_blocks, residual, _msg, dtype, _fused):
+                counts["mnorm"] += 1
+                if blk.mlp_res_query is None:
+                    m_in = residual.to(dtype)
+                else:
+                    m_in = M_mod._BLOCK_AR(mlp_blocks, residual, blk.mlp_res_query, blk.eps)
+                return M_mod.rms_norm_f32(m_in, blk.post_attention_layernorm, blk.eps).to(dtype)
+
+            def _sfb(M_mod, blk, h, nbs, msg, meta):
+                counts["sfb"] += 1
+                _, _, _, same1, same2, same3, _, _, _ = meta
+                dtype = h.dtype
+                fused = M_mod._fused_ar(h)
+                q, k, v, rel, sk, q_in = inkling_ckpt._pre(M_mod, blk, h, nbs, msg, meta)
+                ao = inkling_ckpt._attn(M_mod, blk, q, k, v, rel, sk, meta)
+                res, mlp_blocks, nbr = _apar(M_mod, blk, ao, q_in, h, nbs, same1, same2, same3, dtype, fused)
+                m_h = _mnorm(M_mod, blk, mlp_blocks, res, msg, dtype, fused)
+                out = _smm(M_mod, blk, m_h, res, same1, same2, same3, dtype)
+                return out, nbr
+
+            orig_grad_ckpt = M.grad_ckpt
+            orig_cg_tckpt = CG._torch_ckpt
+            old_sac_mod = _sys.modules.get("sr43_sac_ckpt")
+
+            def _forbid_tckpt(fn, *a, **kw):
+                counts["torch_ckpt"] += 1
+                return orig_cg_tckpt(fn, *a, **kw)
+
+            CG._torch_ckpt = _forbid_tckpt
+            if place_in_ickpt:
+                _sys.modules.pop("sr43_sac_ckpt", None)
+                target_mod = inkling_ckpt
+            else:
+                target_mod = _types.ModuleType("sr43_sac_ckpt")
+                _sys.modules["sr43_sac_ckpt"] = target_mod
+            target_mod.sac_full_block = _sfb
+            target_mod._sac_attn_post_and_residual = _apar
+            target_mod._sac_mlp_norm = _mnorm
+            target_mod._sac_mlp_sac_mm_exec = _smm
+            M.grad_ckpt = (
+                lambda fn, *a, **kw: _sfb(M, fn, *a)
+                if isinstance(fn, M.Block) and not kw
+                else orig_grad_ckpt(fn, *a, **kw)
+            )
+            try:
+                assert not hasattr(inkling_ckpt, "_resolve_plan")
+                assert not hasattr(inkling_ckpt, "dispatch_block")
+                s_ids, s_cu, _ = _sample_varlen_batch(2, 128, cfg["vocab"], cfg["eos_id"], seed=1201, device=device)
+                eng = CG.install_graphed_trunk(
+                    M, m_cg, opt_cg, N_micro=N_micro, eos_id=cfg["eos_id"],
+                    sample_ids_1d=s_ids, sample_cu=s_cu, warmup_iters=1, _dryrun_cpu_capture=True,
+                )
+                assert getattr(M, "_SR63_GRAPHED_ACTIVE", False) is True
+                assert counts["torch_ckpt"] == 0, f"Expected 0 _torch_ckpt calls during capture, got {counts['torch_ckpt']}"
+
+                ids_1, cu_1, mx_1 = _sample_varlen_batch(2, 128, cfg["vocab"], cfg["eos_id"], seed=1202, device=device)
+                g_out = torch.randn(N_micro, cfg["hidden"], dtype=torch.float32, device=device)
+                opt_ref.zero_grads()
+                opt_cg.zero_grads()
+                h_ref = m_ref.hidden(ids_1, cu_1, mx_1)
+                counts["sfb"] = counts["apar"] = counts["mnorm"] = counts["smm"] = 0
+                h_cg = m_cg.hidden(ids_1, cu_1, mx_1)
+                assert counts["torch_ckpt"] == 0, f"Expected 0 _torch_ckpt calls on replay, got {counts['torch_ckpt']}"
+                # 8 layers (`full_every=6`, `L5` & `L7` full -> `K=2` full, `6` sliding)
+                n_full = len(eng.full_indices)
+                n_slide = len(m_cg.layers) - n_full
+                assert counts["sfb"] == n_slide, f"Expected {n_slide} sliding sac_full_block calls, got {counts['sfb']}"
+                assert counts["apar"] == len(m_cg.layers), f"Expected {len(m_cg.layers)} _apar calls, got {counts['apar']}"
+                assert torch.equal(h_ref, h_cg), f"Stripped sac_full h mismatch: {(h_ref - h_cg).abs().max().item()}"
+                (h_ref * g_out).sum().backward()
+                (h_cg * g_out).sum().backward()
+                for p_r, p_c in zip(m_ref.parameters(), m_cg.parameters()):
+                    if p_r.grad is not None:
+                        assert torch.allclose(p_r.grad, p_c.grad, atol=1e-6, rtol=1e-6)
+                CG.uninstall_graphed_trunk(m_cg, opt_cg)
+                assert getattr(M, "_SR63_GRAPHED_ACTIVE", True) is False
+            finally:
+                CG._torch_ckpt = orig_cg_tckpt
+                M.grad_ckpt = orig_grad_ckpt
+                if place_in_ickpt:
+                    for attr in (
+                        "sac_full_block",
+                        "_sac_attn_post_and_residual",
+                        "_sac_mlp_norm",
+                        "_sac_mlp_sac_mm_exec",
+                    ):
+                        if hasattr(inkling_ckpt, attr):
+                            delattr(inkling_ckpt, attr)
+                if old_sac_mod is None:
+                    _sys.modules.pop("sr43_sac_ckpt", None)
+                else:
+                    _sys.modules["sr43_sac_ckpt"] = old_sac_mod
+
+
 if __name__ == "__main__":
     test_static_trunk_meta_bit_exact(torch.device("cpu"))
     print("[PASS] test_static_trunk_meta_bit_exact (CPU, 0.0 ULP)")
@@ -1176,6 +1340,8 @@ if __name__ == "__main__":
     print("[PASS] test_phase2_a3_a5_a10_a11v6_compat_cpu (Area A3 FAR_INPLACE + A5 G8 bridge + A10 SAC full_attn + A11v6 6-tile flat_bounds)")
     test_zero_edit_stock_model_dispatch_cpu()
     print("[PASS] test_zero_edit_stock_model_dispatch_cpu (0-byte-diff stock model.py instance binding + inference_mode + clean uninstall)")
+    test_stripped_host_sac_full_compat_cpu()
+    print("[PASS] test_stripped_host_sac_full_compat_cpu (stripped host w7880/w8502 sac_full zero-replay 0.0-ULP parity)")
     if torch.cuda.is_available():
         res = verify_gpu_quick(torch.device("cuda", 0))
         print("[PASS] verify_gpu_quick:", res)

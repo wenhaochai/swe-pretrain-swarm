@@ -557,6 +557,31 @@ def _use_a5_split(M_mod, blk, hidden_states: torch.Tensor) -> bool:
 _SAC_FULL_MODES = frozenset(("sac_full", "sac_fa", "sac_mm_ns", "sac_mm", "sac_post", "mlp_only"))
 
 
+def _stripped_sac_mod(M_mod):
+    """Return stripped fixed-mode `sac_full` module (`sr43_sac_ckpt` or `inkling_ckpt`) when
+    `_ICKPT` omits `_resolve_plan` / `dispatch_block` (`#aad67c1 #33` item 5), else `None`."""
+    if hasattr(_ICKPT, "_resolve_plan") or hasattr(_ICKPT, "dispatch_block"):
+        return None
+    if getattr(M_mod, "grad_ckpt", None) is torch.utils.checkpoint.checkpoint:
+        return None
+    if getattr(_ICKPT, "CKPT_MODE", "sac_full") not in _SAC_FULL_MODES:
+        return None
+    for mod in (sys.modules.get("sr43_sac_ckpt"), _ICKPT):
+        if mod is not None and hasattr(mod, "sac_full_block"):
+            return mod
+    return None
+
+
+def _set_cg_active_flags(M_mod, active: bool) -> None:
+    M_mod.USE_CUDA_GRAPHS = active
+    M_mod._SR63_GRAPHED_ACTIVE = active
+    if hasattr(_ICKPT, "_PLAN_CACHE") and isinstance(_ICKPT._PLAN_CACHE, dict):
+        _ICKPT._PLAN_CACHE.clear()
+    sac_mod = sys.modules.get("sr43_sac_ckpt")
+    if sac_mod is not None and hasattr(sac_mod, "_SAC_PLAN_CACHE") and isinstance(sac_mod._SAC_PLAN_CACHE, dict):
+        sac_mod._SAC_PLAN_CACHE.clear()
+
+
 def _sliding_block_step(
     M_mod,
     blk,
@@ -565,7 +590,7 @@ def _sliding_block_step(
     meta: tuple,
     use_ckpt: bool,
 ) -> tuple[torch.Tensor, list[torch.Tensor]]:
-    """Run one sliding `Block` identically to `Inkling2Mini.hidden` (`use_ckpt=False`, `A5`, or `A10` `dispatch_block`)."""
+    """Run one sliding `Block` identically to `Inkling2Mini.hidden` (`use_ckpt=False`, `A5`, or `A10` `dispatch_block`/`sac_full`)."""
     eff_ckpt = use_ckpt
     if use_ckpt and hasattr(_ICKPT, "_resolve_plan"):
         plan = _ICKPT._resolve_plan(M_mod, blk, hidden_states, None)
@@ -577,6 +602,12 @@ def _sliding_block_step(
     if eff_ckpt:
         if hasattr(_ICKPT, "dispatch_block"):
             new_h, nbr = _ICKPT.dispatch_block(M_mod, blk, hidden_states, normed_blocks, None, meta)
+        elif (_stripped_sac := _stripped_sac_mod(M_mod)) is not None:
+            if "custom_visits" in _ICKPT.STATS:
+                _ICKPT.STATS["custom_visits"] += 1
+            elif "split_visits" in _ICKPT.STATS:
+                _ICKPT.STATS["split_visits"] += 1
+            new_h, nbr = _stripped_sac.sac_full_block(M_mod, blk, hidden_states, normed_blocks, None, meta)
         elif _use_a5_split(M_mod, blk, hidden_states):
             _ICKPT.STATS["split_visits"] += 1
             iar2 = getattr(M_mod, "_IAR2", None)
@@ -638,11 +669,23 @@ def _full_block_pre(
                     _ICKPT.STATS["direct_visits"] += 1
     if eff_ckpt:
         if layer_mode in _SAC_FULL_MODES:
-            _sac_mod = sys.modules.get("sr43_sac_ckpt")
-            if _sac_mod is not None and hasattr(_sac_mod, "sac_full_attn_pre"):
-                if "custom_visits" in _ICKPT.STATS:
-                    _ICKPT.STATS["custom_visits"] += 1
-                return _sac_mod.sac_full_attn_pre(M_mod, blk, hidden_states, normed_blocks, None, meta, mode=layer_mode)
+            for _sac_mod in (sys.modules.get("sr43_sac_ckpt"), _ICKPT):
+                if _sac_mod is not None and hasattr(_sac_mod, "sac_full_attn_pre"):
+                    if "custom_visits" in _ICKPT.STATS:
+                        _ICKPT.STATS["custom_visits"] += 1
+                    return _sac_mod.sac_full_attn_pre(
+                        M_mod, blk, hidden_states, normed_blocks, None, meta, mode=layer_mode
+                    )
+        if (_stripped_sac := _stripped_sac_mod(M_mod)) is not None:
+            if "custom_visits" in _ICKPT.STATS:
+                _ICKPT.STATS["custom_visits"] += 1
+            elif "split_visits" in _ICKPT.STATS:
+                _ICKPT.STATS["split_visits"] += 1
+            if hasattr(_stripped_sac, "sac_full_attn_pre"):
+                return _stripped_sac.sac_full_attn_pre(
+                    M_mod, blk, hidden_states, normed_blocks, None, meta, mode="sac_full"
+                )
+            return _ICKPT._pre(M_mod, blk, hidden_states, normed_blocks, None, meta)
         _ICKPT.STATS["split_visits"] += 1
         if _use_a5_split(M_mod, blk, hidden_states):
             return _torch_ckpt(
@@ -701,11 +744,40 @@ def _full_block_post(
             if layer_mode == "direct":
                 eff_ckpt = False
     if eff_ckpt:
-        _sac_mod = sys.modules.get("sr43_sac_ckpt") if layer_mode in _SAC_FULL_MODES else None
-        if _sac_mod is not None and hasattr(_sac_mod, "sac_full_attn_post"):
+        _sac_mod = None
+        if layer_mode in _SAC_FULL_MODES:
+            for _cand in (sys.modules.get("sr43_sac_ckpt"), _ICKPT):
+                if _cand is not None and hasattr(_cand, "sac_full_attn_post"):
+                    _sac_mod = _cand
+                    break
+        _stripped_sac = _stripped_sac_mod(M_mod) if _sac_mod is None else None
+        if _sac_mod is not None:
             new_h, nbr = _sac_mod.sac_full_attn_post(
                 M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, None, meta, mode=layer_mode
             )
+        elif _stripped_sac is not None and hasattr(_stripped_sac, "sac_full_attn_post"):
+            new_h, nbr = _stripped_sac.sac_full_attn_post(
+                M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, None, meta, mode="sac_full"
+            )
+        elif (
+            _stripped_sac is not None
+            and hasattr(_stripped_sac, "_sac_attn_post_and_residual")
+            and hasattr(_stripped_sac, "_sac_mlp_norm")
+            and hasattr(_stripped_sac, "_sac_mlp_sac_mm_exec")
+        ):
+            _, _, _, same1, same2, same3, _, _, _ = meta
+            dtype = hidden_states.dtype
+            fused = M_mod._fused_ar(hidden_states)
+            apar = _stripped_sac._sac_attn_post_and_residual
+            mnorm = _stripped_sac._sac_mlp_norm
+            smm = _stripped_sac._sac_mlp_sac_mm_exec
+            apar_kw = {"save_sc": True} if "save_sc" in getattr(getattr(apar, "__code__", None), "co_varnames", ()) else {}
+            smm_kw = {"save_sc": True} if "save_sc" in getattr(getattr(smm, "__code__", None), "co_varnames", ()) else {}
+            residual, mlp_blocks, nbr = apar(
+                M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, same1, same2, same3, dtype, fused, **apar_kw
+            )
+            m_h = mnorm(M_mod, blk, mlp_blocks, residual, None, dtype, fused)
+            new_h = smm(M_mod, blk, m_h, residual, same1, same2, same3, dtype, **smm_kw)
         elif _use_a5_split(M_mod, blk, hidden_states):
             new_h, nbr = _torch_ckpt(
                 blk._a5_split_post, attn_out, q_in, hidden_states, normed_blocks, meta, False,
@@ -1522,7 +1594,7 @@ def install_graphed_trunk(
     """Create, capture, and attach `GraphedTrunkEngine` to `model` (works on unmodified `model.py`)."""
     uninstall_graphed_trunk(model, opt)
     prepare_compile_cache(64)
-    M_mod.USE_CUDA_GRAPHS = True
+    _set_cg_active_flags(M_mod, True)
     try:
         engine = GraphedTrunkEngine(M_mod, model, opt, N_micro=N_micro, eos_id=eos_id)
         engine.capture(
@@ -1566,7 +1638,7 @@ def install_graphed_trunk(
         model.__dict__["hidden"] = _sr63_hidden
         return engine
     except Exception:
-        M_mod.USE_CUDA_GRAPHS = False
+        _set_cg_active_flags(M_mod, False)
         raise
 
 
@@ -1589,7 +1661,7 @@ def uninstall_graphed_trunk(model: nn.Module, opt=None) -> None:
         eff_opt.zero_grads()
     if engine is not None:
         was_cuda = engine.device.type == "cuda"
-        engine.M.USE_CUDA_GRAPHS = False
+        _set_cg_active_flags(engine.M, False)
         ag_eng = getattr(eff_opt, "_ag_engine", None) if eff_opt is not None else None
         if ag_eng is not None and engine._saved_ag_defer_mlp is not None:
             ag_eng._defer_mlp_ag = engine._saved_ag_defer_mlp
