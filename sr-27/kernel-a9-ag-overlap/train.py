@@ -26,6 +26,7 @@ _jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
 os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
 os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
 os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
@@ -606,7 +607,7 @@ def main():
                 micro_inputs.append((ids_1d, cu, mx, tgt_1d, w_m, a_mask_m, conj_m, idx2, w2_sel, idx3, w3_sel))
 
             w_stats = torch.stack([w_tot_sum, w2_tot_sum, w3_tot_sum])
-            w_work = dist.all_reduce(w_stats, op=dist.ReduceOp.AVG, async_op=True) if world > 1 else None
+            w_work = dist.all_reduce(w_stats, op=dist.ReduceOp.AVG, group=opt.pg_ctrl, async_op=True) if world > 1 else None
 
             opt.zero_grads()
             mtp_flat_buf.zero_()
@@ -704,7 +705,7 @@ def main():
                 if getattr(opt, "use_rs_overlap", False):
                     aux_ar_buf = mtp_flat_buf
                 else:
-                    mtp_work = dist.all_reduce(mtp_flat_buf, op=dist.ReduceOp.AVG, async_op=True)
+                    mtp_work = dist.all_reduce(mtp_flat_buf, op=dist.ReduceOp.AVG, group=opt.pg_ctrl, async_op=True)
 
             gW_src_for_gloo = gW_acc if (n_micro > 1) else ce_ws.gW_fp32_pad
             st = opt.step(
@@ -737,8 +738,8 @@ def main():
             warm_loader.stop()
             run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
             torch.cuda.synchronize()
-            model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
-            mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
+            model.load_state_dict(init_sd)
+            mtp_mod.load_state_dict(init_mtp_sd)
             del init_sd, init_mtp_sd
             mtp_opt = _make_mtp_opt()
             mtp_flat_buf.zero_()
