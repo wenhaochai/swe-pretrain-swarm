@@ -77,12 +77,8 @@ import warnings
 
 import numpy as np
 import torch
-import torch._inductor.config as _ind_cfg
 import torch.distributed as dist
 import torch.nn.functional as F
-
-if hasattr(_ind_cfg, "cpp_cache_precompile_headers"):
-    _ind_cfg.cpp_cache_precompile_headers = False
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -480,6 +476,9 @@ def save_submission_checkpoint(
 
 def main():
     _setup_train_jit_env()
+    import torch._inductor.config as _ind_cfg
+    if hasattr(_ind_cfg, "cpp_cache_precompile_headers"):
+        _ind_cfg.cpp_cache_precompile_headers = False
     t_proc0 = time.perf_counter()
     args = parse()
     use_cuda = torch.cuda.is_available()
