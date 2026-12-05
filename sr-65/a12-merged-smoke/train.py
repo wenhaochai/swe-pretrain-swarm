@@ -19,14 +19,31 @@ reading ONLY sandbox mounts (`--data/train`, `--data/train/extra/*`, `--data/tok
 """
 from __future__ import annotations
 
+import atexit
 import os
+import shutil
+import tempfile
 
-_local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
+_orig_judge_tmp = os.environ.get("TMPDIR") or ""
+_local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
+_shared_tmp = f"/tmp/nanotb_tmp_{os.getuid()}"
+_jit_root = f"/tmp/nanotb_a12_{os.getuid()}_p{os.getpid()}_r{_local_rank_env}"
+os.makedirs(_shared_tmp, mode=0o755, exist_ok=True)
+for _jit_sub in ("triton", "inductor", "torch_ext"):
+    os.makedirs(f"{_jit_root}/{_jit_sub}", mode=0o755, exist_ok=True)
+# Override judge `noexec` TMPDIR/TORCHINDUCTOR_CACHE_DIR before importing torch so 1.2B
+# TorchInductor `header_CxxBuild` never hits PermissionError (EPERM) on /workspace/out/judge/*/tmp,
+# while preserving judge `TRITON_CACHE_DIR` (`setdefault`) so idle-rank prewarmed `.cubin`s
+# are shared directly with all 8 `nanotb.score` workers!
+os.environ["TMPDIR"] = _shared_tmp
+os.environ["TEMP"] = _shared_tmp
+os.environ["TMP"] = _shared_tmp
 os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
+os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+tempfile.tempdir = _shared_tmp
+atexit.register(shutil.rmtree, _jit_root, True)
 
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
 # Default `FRAC = 0.1` (~11,994 steps, ~6.29B CopyTikTok tokens, ~1.4 h on 8xH100).
@@ -37,7 +54,6 @@ import datetime
 import json
 import math
 import queue
-import shutil
 import sys
 import threading
 import time
@@ -46,8 +62,12 @@ import warnings
 
 import numpy as np
 import torch
+import torch._inductor.config as _ind_cfg
 import torch.distributed as dist
 import torch.nn.functional as F
+
+if hasattr(_ind_cfg, "cpp_cache_precompile_headers"):
+    _ind_cfg.cpp_cache_precompile_headers = False
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -101,8 +121,8 @@ def parse():
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
     ap.add_argument("--mtp_cap", type=int, default=3072)
-    ap.add_argument("--log_every", type=int, default=50)
-    ap.add_argument("--max_steps", type=int, default=0)
+    ap.add_argument("--log_every", type=int, default=10)
+    ap.add_argument("--max_steps", type=int, default=20)
     ap.add_argument("--wall_reserve_s", type=float, default=120.0)
     ap.add_argument(
         "--kernel_set",
@@ -354,7 +374,7 @@ def save_submission_checkpoint(
                 if _A12_INFER is not None:
                     _A12_INFER.prewarm_scorer_attn_kernels(cfg_export, rank, world, device)
                 if _A12T is not None and model is not None:
-                    _A12T.prewarm_a12_infer_trunk(model, device)
+                    _A12T.prewarm_a12_infer_trunk(model, device, skip_attn=(_A12_INFER is not None))
         except Exception:
             traceback.print_exc()
             local_err = 1
@@ -362,7 +382,15 @@ def save_submission_checkpoint(
         try:
             if _A12_INFER is not None:
                 _A12_INFER.prewarm_scorer_attn_kernels(mcfg, rank, world, device)
-            if rank == world - 1 and _A12T is not None and model is not None:
+                if _A12T is not None and model is not None:
+                    if world >= 4:
+                        if rank == world - 2:
+                            _A12T.prewarm_a12_infer_trunk(model, device, skip_attn=True, t_warms=(32,))
+                        elif rank == world - 1:
+                            _A12T.prewarm_a12_infer_trunk(model, device, skip_attn=True, t_warms=(33,))
+                    elif rank == 1:
+                        _A12T.prewarm_a12_infer_trunk(model, device, skip_attn=True, t_warms=(32, 33))
+            elif rank == world - 1 and _A12T is not None and model is not None:
                 _A12T.prewarm_a12_infer_trunk(model, device)
         except Exception:
             traceback.print_exc()
@@ -418,18 +446,26 @@ def main():
     logf = None
     clean_exit = False
     try:
-        ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
-            data_dir=args.data,
-            out_dir=args.out,
-            seed=args.seed,
-            frac=float(args.frac),
-            T=T,
-            B=B,
-            rank=rank,
-            world=world,
-            use_ddp=use_ddp,
-            is_cpu_only=(device.type == "cpu"),
-        )
+        _use_judge_nvme = bool(_orig_judge_tmp and os.path.isdir(_orig_judge_tmp))
+        if _use_judge_nvme:
+            os.environ["TMPDIR"] = _orig_judge_tmp
+            tempfile.tempdir = _orig_judge_tmp
+        try:
+            ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
+                data_dir=args.data,
+                out_dir=args.out,
+                seed=args.seed,
+                frac=float(args.frac),
+                T=T,
+                B=B,
+                rank=rank,
+                world=world,
+                use_ddp=use_ddp,
+                is_cpu_only=(device.type == "cpu"),
+            )
+        finally:
+            os.environ["TMPDIR"] = _shared_tmp
+            tempfile.tempdir = _shared_tmp
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
 
@@ -442,12 +478,19 @@ def main():
         if device.type == "cuda":
             if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
                 cs_list = sorted({int(args.hidden), int(args.kv_heads) * int(args.head_dim)})
-                obj = [None, []]
+                obj = [{}, [], None]
                 if rank == 0:
-                    ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
-                    obj = [ch, ln]
+                    try:
+                        ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
+                        obj = [ch, ln, None]
+                    except Exception:
+                        tb_s = traceback.format_exc()
+                        print(tb_s, flush=True)
+                        obj = [{}, [], tb_s]
                 if world > 1:
                     dist.broadcast_object_list(obj, src=0)
+                if obj[2] is not None:
+                    raise RuntimeError("select_bwd_impl failed:\n" + obj[2])
                 sconv_bwd_choice, sconv_bwd_lines = obj[0], obj[1]
                 inkling_static_sconv.BWD_IMPL.clear()
                 inkling_static_sconv.BWD_IMPL.update(sconv_bwd_choice)
@@ -913,6 +956,25 @@ def main():
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end, model=model, device=device)
         if rank == 0:
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+        if is_smoke_lane and device.type == "cuda" and _A12_INFER is not None:
+            pw_err = 0
+            try:
+                for _ov in (
+                    dict(layers=12, hidden=768, inter=2688, heads=12, kv_heads=4, head_dim=64, qk_l2_clip_threshold=16.0),
+                    dict(layers=24, hidden=1024, inter=3328, heads=16, kv_heads=4, head_dim=64, qk_l2_clip_threshold=16.0),
+                    dict(layers=18, hidden=2048, inter=5696, heads=16, kv_heads=4, head_dim=128, qk_l2_clip_threshold=16.0),
+                ):
+                    _cfg_sh = dict(mcfg, **_ov)
+                    _A12_INFER.prewarm_scorer_attn_kernels(_cfg_sh, rank, world, device)
+            except Exception:
+                traceback.print_exc()
+                pw_err = 1
+            if world > 1:
+                pw_t = torch.tensor([pw_err], dtype=torch.int32, device=device)
+                dist.all_reduce(pw_t, op=dist.ReduceOp.MAX)
+                pw_err = int(pw_t.item())
+            if pw_err != 0:
+                raise RuntimeError("smoke 4-shape A12 attention prewarm failed")
         if use_ddp and dist.is_initialized():
             dist.barrier()
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):

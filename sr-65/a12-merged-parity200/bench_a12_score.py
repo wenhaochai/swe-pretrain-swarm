@@ -62,7 +62,7 @@ LADDER_SHAPES: tuple[tuple[str, dict], ...] = (
             heads=16,
             kv_heads=4,
             head_dim=128,
-            qk_l2_clip_threshold=2.0 * math.sqrt(128.0),
+            qk_l2_clip_threshold=16.0,
         ),
     ),
 )
@@ -224,7 +224,7 @@ def run_smoke_checks(
     bench_32k = {}
     try:
         for shape_name, shape_ov in LADDER_SHAPES:
-            if t_proc0 is not None and (time.perf_counter() - t_proc0) > 390.0:
+            if t_proc0 is not None and (time.perf_counter() - t_proc0) > 435.0:
                 break
             cfg = _make_ladder_cfg(M_MOD, shape_ov, ctok)
             eos_id = int(cfg["eos_id"])
@@ -232,13 +232,14 @@ def run_smoke_checks(
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats(device)
             with torch.inference_mode(False), torch.no_grad():
-                mdl = M_MOD.Inkling2Mini(cfg).to(device)
+                with torch.device(device):
+                    mdl = M_MOD.Inkling2Mini(cfg)
                 mdl.init_weights(2026)
                 mdl.eval()
 
             # Pre-warm Part B + Part C kernels for this ladder shape once so timing is pure steady-state
             A12B.prewarm_scorer_attn_kernels(cfg, 0, 1, device)
-            A12C.prewarm_a12_infer_trunk(mdl, device)
+            A12C.prewarm_a12_infer_trunk(mdl, device, skip_attn=True)
 
             # 1) Parity across aligned (1152) and unaligned (1153 > rel_ext=1024), single-doc & multi-doc
             max_abs_shape = 0.0

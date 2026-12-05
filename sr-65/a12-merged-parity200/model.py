@@ -1508,16 +1508,21 @@ class _M:
         mdl = ms[m_idx]
         w_base = mdl.lm_head.weight
         hsr = mdl.head_surface_rows
-        hsr_ver = -1 if (hsr is None or hsr.numel() == 0) else int(hsr._version)
-        key = (int(w_base.data_ptr()), int(w_base._version), hsr_ver, dtype, w_base.device)
+        no_hsr = hsr is None or hsr.numel() == 0
+        if no_hsr and w_base.dtype == dtype and w_base.is_contiguous():
+            return w_base
+        hsr_ver = -1 if no_hsr else (0 if hsr.is_inference() else int(hsr._version))
+        w_ver = 0 if w_base.is_inference() else int(w_base._version)
+        key = (int(w_base.data_ptr()), w_ver, hsr_ver, dtype, w_base.device)
         cached = self._head_casts[m_idx]
         if cached is not None and cached[0] == key:
             return cached[1]
-        W = w_base
-        if hsr is not None and hsr.numel() > 0:
-            W = LEX.compose_vocab(W, hsr)
-        W = W.to(dtype).contiguous()
-        self._head_casts[m_idx] = (key, W)
+        with torch.inference_mode(False), torch.no_grad():
+            W = w_base
+            if not no_hsr:
+                W = LEX.compose_vocab(W, hsr)
+            W = W.to(dtype).contiguous()
+            self._head_casts[m_idx] = (key, W)
         return W
 
     def eval(self):

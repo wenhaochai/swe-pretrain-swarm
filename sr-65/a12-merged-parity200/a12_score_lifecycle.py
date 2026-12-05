@@ -143,36 +143,28 @@ def fast_copy_tiktok_decode(ps: list, pb: list, ids) -> str:
 
 
 def make_fast_detokenize(ps: list, pb: list):
-    """Return a 1-frame closure bound to `(ps, pb)` for `M.detokenize` in `nanotb.appl.decode_offsets`."""
-    ps_get = ps.__getitem__
+    """Return a specialized closure bound to `(ps1, ps, pb)` for `M.detokenize` in `nanotb.appl.decode_offsets`."""
+    ps1 = tuple(s if s is not None else b.decode("utf-8", "replace") for s, b in zip(ps, pb))
+    ps_t = tuple(ps)
+    pb_t = tuple(pb)
+    ps_get = ps_t.__getitem__
+    pb_get = pb_t.__getitem__
+    join_s = "".join
+    join_b = b"".join
 
-    def _detok(ids) -> str:
-        if type(ids) is list:
-            n = len(ids)
-            if n == 1:
-                i0 = ids[0]
-                if type(i0) is not int:
-                    i0 = int(i0)
-                s0 = ps[i0]
-                return s0 if s0 is not None else pb[i0].decode("utf-8", errors="replace")
+    def _detok(ids, _len=len, _ps1=ps1, _ps=ps_t, _pb=pb_t, _ps_get=ps_get, _pb_get=pb_get, _js=join_s, _jb=join_b) -> str:
+        try:
+            n = _len(ids)
             if n == 2:
-                i0, i1 = ids[0], ids[1]
-                if type(i0) is not int:
-                    i0 = int(i0)
-                if type(i1) is not int:
-                    i1 = int(i1)
-                s0 = ps[i0]
-                s1 = ps[i1]
-                if s0 is not None and s1 is not None:
-                    return s0 + s1
-                return (pb[i0] + pb[i1]).decode("utf-8", errors="replace")
-            if n == 0:
-                return ""
+                return _ps[ids[0]] + _ps[ids[1]]
+            if n == 1:
+                return _ps1[ids[0]]
+            return _js(map(_ps_get, ids))
+        except TypeError:
             try:
-                return "".join(map(ps_get, ids))
+                return _jb(map(_pb_get, ids)).decode("utf-8", "replace")
             except TypeError:
-                return b"".join(pb[int(i)] for i in ids).decode("utf-8", errors="replace")
-        return fast_copy_tiktok_decode(ps, pb, ids)
+                return _jb(_pb[int(i)] for i in ids).decode("utf-8", "replace")
 
     return _detok
 
