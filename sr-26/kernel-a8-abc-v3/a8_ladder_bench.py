@@ -106,13 +106,14 @@ def _run_one_shape(
         inkling_static_sconv.BWD_IMPL.update(obj[0])
         torch.cuda.empty_cache()
 
-    if getattr(M, "_FA", None) is not None:
-        if hasattr(M._FA, "_GL_STATE"):
-            M._FA._GL_STATE.clear()
-        if hasattr(M._FA, "_BOUNDS_CACHE"):
-            M._FA._BOUNDS_CACHE.clear()
-        if hasattr(M._FA, "_BOUNDS_OWNER"):
-            M._FA._BOUNDS_OWNER = (None, None, -1, -1)
+    _iaf = getattr(M, "inkling_attn_fused", None) or getattr(M, "_FA", None)
+    if _iaf is not None:
+        if hasattr(_iaf, "_GL_STATE"):
+            _iaf._GL_STATE.clear()
+        if hasattr(_iaf, "_BOUNDS_CACHE"):
+            _iaf._BOUNDS_CACHE.clear()
+        if hasattr(_iaf, "_BOUNDS_OWNER"):
+            _iaf._BOUNDS_OWNER = (None, None, -1, -1)
 
     shape_ns = types.SimpleNamespace(
         layers=spec["layers"],
@@ -633,8 +634,22 @@ def _run_one_shape(
         if SR52 is not None and hasattr(SR52, "clear_workspaces"):
             SR52.clear_workspaces()
         del init_sd, init_mtp_sd, gW_acc, ce_ws, mtp_ws, mtp_zero_amask, mtp_mod, model
+        if _iaf is not None:
+            if hasattr(_iaf, "_GL_STATE"):
+                _iaf._GL_STATE.clear()
+            if hasattr(_iaf, "_BOUNDS_CACHE"):
+                _iaf._BOUNDS_CACHE.clear()
+            if hasattr(_iaf, "_BOUNDS_OWNER"):
+                _iaf._BOUNDS_OWNER = (None, None, -1, -1)
         if device.type == "cuda" and hasattr(torch, "_dynamo") and hasattr(torch._dynamo, "reset"):
             torch._dynamo.reset()
+            torch._dynamo.config.cache_size_limit = max(
+                256, int(getattr(torch._dynamo.config, "cache_size_limit", 8))
+            )
+            if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
+                torch._dynamo.config.accumulated_cache_size_limit = max(
+                    1024, int(torch._dynamo.config.accumulated_cache_size_limit)
+                )
             OZ._sr52_stock_compiled = None
             M.compile_blocks()
             OZ.compile_optim_helpers()
