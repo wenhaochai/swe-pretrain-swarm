@@ -460,9 +460,10 @@ def _pick_inplace_bwd_plan(
     n_bkt = _tok_bucket(n_tok)
     mx_bucket = 0 if single_slice else (2 if mx >= 16384 else (1 if mx >= 4096 else 0))
     use_v2 = bool(getattr(_SR46, "USE_V2", False)) if partb_fused else False
+    use_v3 = bool(getattr(_SR46, "USE_V3", False)) if (partb_fused and use_v2) else False
     key = (
         "inplace_bwd", n_bkt, h, kv, hd, int(win_left), bool(single_slice), mx_bucket,
-        bool(partb_fused), use_v2, bool(ENABLE_DUAL_BWD), bool(STATIC_HOPPER_PLAN), bool(AUTOTUNE_HOPPER),
+        bool(partb_fused), use_v2, use_v3, bool(ENABLE_DUAL_BWD), bool(STATIC_HOPPER_PLAN), bool(AUTOTUNE_HOPPER),
     )
     cached = _BWD_PLAN_CACHE.get(key)
     if cached is not None:
@@ -814,9 +815,10 @@ def _pick_inplace_fwd_plan(
     n_bkt = _tok_bucket(n_tok)
     mx_bucket = 0 if single_slice else (2 if mx >= 16384 else (1 if mx >= 4096 else 0))
     use_v2 = bool(getattr(_SR46, "USE_V2", False)) if partb_fused else False
+    use_v3 = bool(getattr(_SR46, "USE_V3", False)) if (partb_fused and use_v2) else False
     key = (
         "inplace_fwd", n_bkt, h, kv, hd, int(win_left), bool(single_slice), pack_gqa, mx_bucket,
-        bool(partb_fused), use_v2, bool(ENABLE_DUAL_FWD), bool(STATIC_HOPPER_PLAN), bool(AUTOTUNE_HOPPER),
+        bool(partb_fused), use_v2, use_v3, bool(ENABLE_DUAL_FWD), bool(STATIC_HOPPER_PLAN), bool(AUTOTUNE_HOPPER),
     )
     cached = _FWD_PLAN_CACHE.get(key)
     if cached is not None:

@@ -18,8 +18,8 @@
   "staged_200step_archive": "/workspace/sr46_a3_v3_200.tar.gz",
   "staged_200step_sha256": "75f3d9f28c4e501510f4e1f49bc985d104386e68fa4b470e00fb526fdd3b67b6",
   "prod_v2_dropin_dir": "sr-46/a3_abc_v2_prod",
-  "prod_v2_sha256": "88c5417f4c8141360647277425aed86c19bfb6a2df776ff0e6702cc16d970532",
+  "prod_v2_sha256": "71ade03977bda659ceeede22a6cde5353cd29b84b8d3e43d5704275708e117fc",
   "prod_v1_dropin_dir": "sr-46/a3_abc_prod",
-  "prod_v1_sha256": "040a00554d0bf8b2e251021a1469471ccbcae76d2a978ab0f7ff427563b80366",
+  "prod_v1_sha256": "d64a104b9c872c6714e3208d3b59d9e108e8d781704122ef960ea8ab32d3e9f8",
   "notes": "[KERNEL][A3] Unified Area A3 Lead (#f008a21): Job 8 (20-trial 4-shape 200-step ABBA, fdb630eb...) COMPLETED ok=True, causal_check=True (0.0), stateless_check=True (0.0), score_seconds=35.62s — part_abc_v2_static beat runtime autotuning across ALL 4 shapes vs ABBA g1_base: 130M 201.80->193.06 ms (1.045x, -8.74 ms, pass=True, band=True), 300M 339.87->327.75 ms (1.037x, -12.12 ms, band=True), 520M 1853.31->1783.01 ms (1.039x, -70.30 ms), 1.2B 3672.82->3588.96 ms (1.023x, -83.86 ms). Upgraded a3_abc_v2_prod (335996da...) to Part B v3 (4096 bf16/CTA: BM=16,BH=4 on 300M 2x fewer CTAs) + Part C v3.1 (ENABLE_BWD_SCRATCH=False -> 0.00 GiB peak mem delta, safe on live 1.2B gd_a2+sac_full at 69.1/72.0 GiB + b1_4d bwd on hd>=128 single_slice -15.50 ms/step). Submitting Job 9 smoke (168bc90c...) with Job 10 200-step + 1.2B warm-40 ABBA pre-packed (75f3d9f2...)."
 }

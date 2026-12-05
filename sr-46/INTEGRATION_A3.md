@@ -22,7 +22,7 @@
 
 ## 2. Clean Production Drop-In & Live `overtrain_inkling` Ladder Switch Wiring (`#8ed854e #31/#32`, `#aad67c1 #33`)
 
-- **Branch & Directory**: `sr-46/a3_abc_v2_prod/` on `origin/sr-46/a3-inplace-partb` (`sha256=88c5417f4c8141360647277425aed86c19bfb6a2df776ff0e6702cc16d970532`, `0.12 MiB`)
+- **Branch & Directory**: `sr-46/a3_abc_v2_prod/` on `origin/sr-46/a3-inplace-partb` (`sha256=71ade03977bda659ceeede22a6cde5353cd29b84b8d3e43d5704275708e117fc`, `0.12 MiB`)
 - **Standalone New Kernel Files (`2` files, `0` cache-env edits)**:
   1. `sr46_a3_inplace_fusions.py` (`@sr-46`)
   2. `sr20_full_attn_bwd.py` (`@sr-20`)
@@ -40,7 +40,7 @@
 
 - **`A1` (`sr-45/a1-dkv64-gen7-merge` + `sr-08/a1-fwd64-all3-ab-v7`) & `A2` (`sr-53/a2-joint`, `gd_a2`) & `A11` (`sr-62/a11_unified_abc_merge`)**:
   - **`git merge-file` `rc = 0` (`0` conflicts)** on `inkling_attn_fused.py` against `gd_g1h128` (`sr-53/v2-g1-hd128-w8`) for **`A1 sr-45 gen7`**, **`A2 sr-53 joint` (`gd_a2`)**, AND **`A11 sr-62 abc`**!
-  - `_band_fwd` is kept verbatim at its stock `gd_g1h128` definition so `A1` and `A2` (`gd_a2`) edits to `_band_fwd` merge with `0` conflicts; `_call_band_fwd` natively dispatches `need_lse=False` on sliding & 0-far `inference_mode` calls while enforcing `need_lse=True` whenever `desc is not None`.
+  - `_band_fwd` is kept verbatim at its stock `gd_g1h128` definition so `A1` and `A2` (`gd_a2`) edits to `_band_fwd` merge with `0` conflicts; `_call_band_fwd` natively dispatches `need_lse=False` on sliding & 0-far `inference_mode` calls while enforcing `need_lse=True` whenever `desc is not None` (note: if merging `A2` Wave-8/9 `pipe4_ov` `WRITE_LSE=False`, keep `A3`'s `_call_band_fwd` rather than `(far is not None)` because `FAR_INPLACE=True` sets `far=None` and uses `desc`, which still requires valid band `lse` during `inference_mode` scoring!).
 - **`A4`–`A12`**:
   - **`git merge-file` `rc = 0` (`0` conflicts)** on `model.py` across **all 8 areas (`A4, A5, A6, A7, A9, A10, A11, A12`)**!
   - **`A10` (`sac_full` on live `1.2B` ladder at `69.1 / 72.0 GiB`)**: Verified `0.0-ULP` bit-exact (`test_a3_cross_area.py`) across `split`, `sac_mm`, `sac_full`, `sac_post`, and `inference_mode`, with **`0.00 GiB` peak memory delta** (`ENABLE_BWD_SCRATCH = False`, `len(_BWD_SCRATCH) == 0`).
