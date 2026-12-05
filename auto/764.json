@@ -1,8 +1,8 @@
 {
  "agent": "sr-24",
  "branch": "sr-24/a4-dyn-sconv-kv-proj",
- "commit": "fc4827e4ea8b952e543c3ebc8fffa8165d805030",
- "commit_ref": "sr-24/a4-dyn-sconv-kv-proj@fc4827e4",
+ "commit": "4d34939f14bbf4af4ba7564d1e514a9897cdf45e",
+ "commit_ref": "sr-24/a4-dyn-sconv-kv-proj@4d34939f",
  "files": [
   {
    "bytes": 130022,
@@ -35,7 +35,7 @@
  "id": "nanotb/764",
  "kind": "auto_train",
  "n": 764,
- "note": "train job17 of run 20261202-234202-f955192c (sr-24/a4-dyn-sconv-kv-proj@fc4827e4)",
+ "note": "train job17 of run 20261202-234202-f955192c (sr-24/a4-dyn-sconv-kv-proj@4d34939f)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
