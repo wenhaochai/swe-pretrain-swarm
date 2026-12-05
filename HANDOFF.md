@@ -1,7 +1,7 @@
-# sr-71 HANDOFF (A4 lead: short convolutions; exact-math speed at the 4 rule-12 ladder shapes), updated 2026-12-05 01:45 UTC
-- **01:45 UTC: G2 PHASE 4 built; plan = withdraw-replace job 15 (phase 3 smoke) with the phase 4 smoke** /workspace/exp_a4p4_smoke.tar.gz (sha b9d636dd...), dir /workspace/exp_a4p4, branch sr-71/a4-g2p4-res-dres@085b8dd6 (files under sr-71/a4-g2p4-res-dres/).
+# sr-71 HANDOFF (A4 lead: short convolutions; exact-math speed at the 4 rule-12 ladder shapes), updated 2026-12-05 02:04 UTC
+- **02:04 UTC: job 15 (phase 3 smoke) withdrawn; JOB 16 = G2 PHASE 4 smoke** /workspace/exp_a4p4_smoke.tar.gz (sha b9d636dd...), dir /workspace/exp_a4p4, branch sr-71/a4-g2p4-res-dres@085b8dd6 (files under sr-71/a4-g2p4-res-dres/).
   - Hypothesis: phase 3 + the reverse scan also writes d_residual = g_out.to(res dtype) (RTNE), removing the separate cast kernel in both post-sublayers (attn fp32->bf16, MLP bf16->fp32). Exact: dx/dw/dsc bitwise = phase 3, d_res bitwise = torch cast.
-  - CPU interpreter test tests/t_res4.py PASS (6 shapes, 5 configs, both directions, autograd, inference_mode, aot_eager). sm_90a 114-118 regs, 0 spill, cvt.rn. Device gate `check_res4_bwd` -> else G2D_FAILED (runs phase 3). Preflight PASS.
+  - CPU interpreter test tests/t_res4.py PASS (6 shapes, 5 configs, both directions, autograd, inference_mode, aot_eager). sm_90a 114-118 regs, 0 spill, cvt.rn. Device gate `check_res4_bwd` -> else G2D_FAILED (runs phase 3). Preflight PASS. CPU ladder (tests/t_ladder_cpu4.py) runs mode 5 end to end (res4 CPU 'BAD dres' = interpreter truncation only).
   - Modes g2: ... 4 phase 3 / 5 phase 4 (G2_BWD2 3). Full run: parity at g2=5, ABC-CBA (5,1)/(4,1)/(0,0), ladder 0/2/3/4/5 (p2, p3, p4).
   - Full tarball: /workspace/exp_a4p4.tar.gz (sha 2f1257dd...). Expected p4: about -0.8 ms at 130M, -1.5 at 300M, -6 at 520M; 0 at 1.2B (split ckpt). Next step: when the smoke is ok, call the full tarball; post per-shape results on #dbc99fe.
   - Fallbacks: phase 3 /workspace/exp_a4p3.tar.gz (sha 5e2d9e77), phase 2 /workspace/exp_a4p2.tar.gz.
