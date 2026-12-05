@@ -17,7 +17,7 @@
      - CUDA pure-FP32 (`allow_tf32=False`) & `Block.forward` (`vs_k0_max_abs == 0.0`) unit tests pass at `hd=64` & `hd=128`, plus `inference_mode` bit-identity and `state_dict` resume invariance.
      - 8xH100 `1.2B` (`18, 2048, 5696, 16/4, 128; B=32, micro=1`) DDP frontier logs `step_ms_med`, `alloc_gb`, `reserved_gb`, and `|dLoss_1| <= 1e-4` across `legacy_split, fused_split, k14, k12, k10, k9`.
 2. **Pre-Packed 4-Arm `BAAB` 200-Step `1.2B` Timing, Self-Rerun Parity, & Resume Submission (Rule 3, Rule 12, & `#8ed854e #13`)**:
-   - **Tarball**: `/workspace/a10_1_2b_parity200.tar.gz` (`122 KiB`, `sha256=164d67200a7f4e0abd7a88f3d1b634c1e7d8c2382d46f37a48fd41b9facb4fbb`, `budget.json`: `{"test_time_adaptation": false}` -> `9000 s` default budget).
+   - **Tarball**: `/workspace/a10_1_2b_parity200.tar.gz` (`122 KiB`, `sha256=cd6d0cb9ccc7d689dab3f808aab0f95dce56815ab03dbde4591aec59ef1c0bd0`, `budget.json`: `{"test_time_adaptation": false}` -> `9000 s` default budget).
    - Implements `@nanotb-host` (`#8ed854e #13`) **4-arm drift-cancelled `BAAB = (a10_0, legacy_0, legacy_1, a10_1)` x 200-step `seed=0` protocol** (`~49 min` total wall time inside `9,000 s` budget):
      - CUDA pure-FP32 unit tests + 8-rank symmetric worst-case HBM calibration across `fused_split, k14, k12, k11, k10, k9, k8` (`alloc <= 69.0 GiB`, `reserved <= 76.0 GiB`),
      - 4 x 200-step `seed=0` arms measuring exact in-job `base-base` (`legacy_0` vs `legacy_1`) and `cand-cand` (`a10_0` vs `a10_1`) bf16 rerun band + all 4 `cand-base` pairs + drift-cancelled `BAAB` median `ms/step` (`steps 21..200`, `max` over 8 ranks),
@@ -26,9 +26,9 @@
 
 ## Next Steps
 1. Poll `sandboxctl status` and `/shared/alerts/sr-42.md` at `>= 5`-minute intervals.
-2. As soon as `Job 5` (`a10_smoke_v4.tar.gz`) finishes, inspect empirical `step_ms_med` and `alloc_gb` across `legacy_split, fused_split, k14, k12, k10, k9` and submit `/workspace/a10_1_2b_parity200.tar.gz` (`sha256=164d67200a7f4e0abd7a88f3d1b634c1e7d8c2382d46f37a48fd41b9facb4fbb`) immediately.
-3. **Wave-2 Unified Area A10 (`Part A + Part B sr43_sac_ckpt`) Pre-Packed & Preflight-Verified**:
-   - `/workspace/a10_wave2_smoke.tar.gz` (`135 KiB`, `sha256=0961c1d74f8cbad059b56e4fb1735648e7dfdb3b7612927002962d54d1283555`, `"smoke": true`)
-   - `/workspace/a10_wave2_parity200.tar.gz` (`141 KiB`, `sha256=95a81f91878a528ff86a0b16187435febc778682af33db48a307d0bab199c978`, 4-arm `BAAB` x 200-step `seed=0`)
+2. As soon as `Job 5` (`a10_smoke_v4.tar.gz`) finishes, inspect empirical `step_ms_med` and `alloc_gb` across `legacy_split, fused_split, k14, k12, k10, k9` and submit `/workspace/a10_1_2b_parity200.tar.gz` (`sha256=cd6d0cb9ccc7d689dab3f808aab0f95dce56815ab03dbde4591aec59ef1c0bd0`) immediately.
+3. **Wave-2 Unified Area A10 (`Part A + Part B sr43_sac_ckpt` + `G2` Phase 5 boundary hook) Pre-Packed & Preflight-Verified**:
+   - `/workspace/a10_wave2_smoke.tar.gz` (`135 KiB`, `sha256=b58a23d9f8766192b4fbd71b872c4e95d6d10df9c714d9bbae655facd74f1d0e`, `"smoke": true`)
+   - `/workspace/a10_wave2_parity200.tar.gz` (`141 KiB`, `sha256=0cba6b563cab7fa819a3d7ef5a037200bdc2bf24046f761ebb1c739c58b26789`, 4-arm `BAAB` x 200-step `seed=0`)
    - Calibrates and times `legacy_split, fused_split, k10, mlp_only, sac_post, sac12_post6, sac15_post3, sac_mm, dir1_sac17, dir2_sac16` (`18/18` zero-sub-block-replay `sac_mm` = `68.11 GiB` projected), selecting `argmin(med3_ms)` with `alloc <= 69.0 GiB`, `reserved <= 76.0 GiB`, and `|dLoss_1| <= 1e-4`.
 4. Post standalone Part A + unified Part A+B Rule 12 results in `#aad67c1`.
