@@ -1,0 +1,6 @@
+{
+  "status": "kernel protocol PASS (job 20, 8xH100, 130M v1 recipe, seed 0): 200-step in-run A/B (arms a1,g1,g1,a1): step-1 |dLoss| 0.0, max |dLoss| 0.0316 (<=0.14; bf16 rerun band a1 0.047 / g1 0.035), final |dLoss| 0.0048 (<=0.01); median ms/step after 20 warm-up a1 200.74/201.10 vs g1 202.27/202.24 = 1.0066 times faster at 130M; judge ok=True, checkpoint keys unchanged (kernel-only change)",
+  "closest": "sr-72 G1 gl2 band attention (v1_130m recipe, frozen)",
+  "new": "A1 hd64 dq: Gluon sm_90 _bwd_dq_kernel_a1 configs (LIM, ASYNC, n_slots, DSB) added as _gl_pick candidates via InklingAttnFused.A1_DQ, each self-checked vs v3 on first call and timed; in-run pick is (0,0,64,1) = DSB (dS staged through a bf16 lag-skewed smem buffer, 4 B-pad-safe stores). Op bench (job 19): dq_sliding 1.05 times faster than gl2 at 130M (H8/2 N64K), 300M (H12/4 N64K) and 520M (H16/4 N32K); fp32-reference parity identical to gl2.",
+  "notes": "Exact math (no FP8/TF32/approx). Job 20 ran sha 488d0f84; this branch = the same kernels plus the 01:48 UTC finally fix (no collectives in finally unless clean exit; traceback before destroy_process_group; injected rank-0 fault tested locally, exits in 16 s). exp_a1t-specific flags: --ab_steps 200 --max_steps 100 (A/B harness); for a real run use ab_steps 0, max_steps 0."
+}
