@@ -254,6 +254,7 @@ def _bwd_dkv_kernel(Q, K, V, R, P, DO, LSE, DELTA, DE, QHI, DK, DV,
 # _version; the strong references held here keep a freed address from ever matching a new tensor.
 _BOUNDS_CACHE = {}
 _BOUNDS_OWNER = (None, None, -1, -1)
+CACHE_STATS = {"bounds_hits": 0, "bounds_misses": 0, "far_hits": 0, "far_misses": 0}
 
 
 def _ensure_bounds_owner(doc_start, doc_end):
@@ -271,13 +272,21 @@ def _ensure_bounds_owner(doc_start, doc_end):
         _BOUNDS_OWNER = (doc_start, doc_end, ver_s, ver_e)
 
 
+def preseed_bounds_cache(doc_start, doc_end, entries: dict):
+    """Pre-populate `_BOUNDS_CACHE` for `(doc_start, doc_end)` (Area A11 zero-sync hook)."""
+    _ensure_bounds_owner(doc_start, doc_end)
+    _BOUNDS_CACHE.update(entries)
+
+
 def _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN):
     """kv_lo[q block] (first kv token, floored to BN) and q_hi[kv block] (one past the last query token)."""
     _ensure_bounds_owner(doc_start, doc_end)
     key = (int(N), bool(is_sliding), int(window), int(BM), int(BN))
     cached = _BOUNDS_CACHE.get(key)
     if cached is not None:
+        CACHE_STATS["bounds_hits"] += 1
         return cached
+    CACHE_STATS["bounds_misses"] += 1
     nb_m, nb_n = triton.cdiv(N, BM), triton.cdiv(N, BN)
     idx = torch.arange(N, device=doc_start.device, dtype=torch.int64)
     lo_tok = doc_start.long()
@@ -785,7 +794,9 @@ def _far_index(doc_start, doc_end, rel_ext):
     _ensure_bounds_owner(doc_start, doc_end)
     key = ("far", int(rel_ext))
     if key in _BOUNDS_CACHE:
+        CACHE_STATS["far_hits"] += 1
         return _BOUNDS_CACHE[key]
+    CACHE_STATS["far_misses"] += 1
     with torch.inference_mode(False), torch.no_grad():
         ds = doc_start.clone() if doc_start.is_inference() else doc_start
         de = doc_end.clone() if doc_end.is_inference() else doc_end
@@ -811,14 +822,20 @@ def _far_desc(doc_start, doc_end, cu_seqlens, N, rel_ext, max_seqlen=None):
     _ensure_bounds_owner(doc_start, doc_end)
     pb = bool(InklingAttnFused.A3_PARTB_FUSED)
     pc = bool(InklingAttnFused.A3_PARTC_BWD and _SR20.ENABLE_SR20_A3)
-    mxs_key = None if max_seqlen is None else int(max_seqlen)
+    pre = getattr(cu_seqlens, "_a11_preseed", None) if max_seqlen is None else None
+    if pre is not None and int(pre.get("rel_ext", -1)) == int(rel_ext):
+        mxs_key = (int(pre["far_mx"]) + int(rel_ext)) if int(pre.get("tot", 0)) > 0 else 0
+    else:
+        mxs_key = None if max_seqlen is None else int(max_seqlen)
     key = ("far_inplace", int(N), int(rel_ext), mxs_key, pb, pc)
     if key in _BOUNDS_CACHE:
+        CACHE_STATS["far_hits"] += 1
         return _BOUNDS_CACHE[key]
+    CACHE_STATS["far_misses"] += 1
     if (pb or pc) and (int(N) <= int(rel_ext) or (mxs_key is not None and mxs_key <= int(rel_ext))):
         _BOUNDS_CACHE[key] = None
         return None
-    mx = max(min(int(max_seqlen or N), int(N)) - int(rel_ext), 1)     # FA3 grid bound: no doc is longer than max_seqlen
+    mx = max(min(int(mxs_key if mxs_key is not None else N), int(N)) - int(rel_ext), 1)     # FA3 grid bound: no doc is longer than max_seqlen
     if pb:
         cu_q, cu_k, used = _PBF.far_desc_cu(cu_seqlens, doc_start.device, int(N), int(rel_ext))
         _BOUNDS_CACHE[key] = res = (cu_q, cu_k, used, mx, None)
