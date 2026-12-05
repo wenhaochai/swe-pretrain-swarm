@@ -302,9 +302,33 @@ def _get_g2_sconv_res(M):
     return getattr(isc, "static_sconv_res", None) if isc is not None else None
 
 
+def _get_g2_sconv_scale(M):
+    fn = getattr(M, "static_sconv_scale", None)
+    if fn is not None:
+        return fn
+    isc = getattr(M, "inkling_static_sconv", None)
+    return getattr(isc, "static_sconv_scale", None) if isc is not None else None
+
+
+def _sconv_and_scale(M, x: torch.Tensor, w: torch.Tensor, same1, same2, same3, scale: torch.Tensor | None) -> torch.Tensor:
+    sc_out = M.static_sconv(x, w, same1, same2, same3)
+    fn = _POST_ATTN_SCALE if _use_compiled_helper(sc_out) else _post_attn_scale_eager
+    return fn(sc_out, scale)
+
+
+def _ckpt_sconv_and_scale(M, x: torch.Tensor, w: torch.Tensor, same1, same2, same3, scale: torch.Tensor | None) -> torch.Tensor:
+    if torch.is_grad_enabled():
+        return _torch_ckpt(
+            _sconv_and_scale, M, x, w, same1, same2, same3, scale,
+            use_reentrant=False, preserve_rng_state=False,
+        )
+    return _sconv_and_scale(M, x, w, same1, same2, same3, scale)
+
+
 def _sac_attn_post_and_residual(M, blk, attn_out, q_in, block_residual, normed_blocks, same1, same2, same3, dtype, fused: bool):
     proj = sac_mm_attn_post(attn_out, q_in, blk.o_gate_proj.weight, blk.o_proj.weight)
     sconv_res_fn = _get_g2_sconv_res(M)
+    sconv_scale_fn = _get_g2_sconv_scale(M)
     g2k = (
         getattr(M, "G2_EPILOGUE", False)
         and getattr(M, "G2_KERNEL", False)
@@ -314,9 +338,17 @@ def _sac_attn_post_and_residual(M, blk, attn_out, q_in, block_residual, normed_b
         and blk.post_attn_scale is not None
     )
     if blk.is_block_boundary:
-        pa_sconv = M.static_sconv(proj, blk.post_attn_sconv, same1, same2, same3)
-        sc_fn = _POST_ATTN_SCALE if _use_compiled_helper(pa_sconv) else _post_attn_scale_eager
-        residual = sc_fn(pa_sconv, blk.post_attn_scale)
+        if g2k and getattr(M, "G2_BOUNDARY", False) and int(getattr(M, "G2_BWD2", 0)) >= 2 and sconv_scale_fn is not None:
+            try:
+                residual = sconv_scale_fn(proj, blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale)
+            except Exception as e:
+                if hasattr(M, "_g2b_disable"):
+                    M._g2b_disable(e)
+                else:
+                    M.G2_BOUNDARY = False
+                residual = _ckpt_sconv_and_scale(M, proj, blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale)
+        else:
+            residual = _ckpt_sconv_and_scale(M, proj, blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale)
         if fused:
             normed_br = M._IAR2.unweighted_rms_norm_bf16(block_residual, blk.eps, dtype)
         else:
@@ -330,9 +362,8 @@ def _sac_attn_post_and_residual(M, blk, attn_out, q_in, block_residual, normed_b
         normed_br = None
         mlp_blocks = normed_blocks
     else:
-        pa_sconv = M.static_sconv(proj, blk.post_attn_sconv, same1, same2, same3)
-        add_fn = _POST_ATTN_SCALE_ADD if _use_compiled_helper(pa_sconv) else _post_attn_scale_add_eager
-        residual = add_fn(pa_sconv, blk.post_attn_scale, block_residual)
+        a_f32 = _ckpt_sconv_and_scale(M, proj, blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale)
+        residual = block_residual.float() + a_f32
         normed_br = None
         mlp_blocks = normed_blocks
     return residual, mlp_blocks, normed_br
@@ -370,9 +401,8 @@ def _sac_mlp_sac_mm_exec(M, blk, m_h, residual, same1, same2, same3, dtype: torc
         return sconv_res_fn(
             mlp_out, blk.post_mlp_sconv, same1, same2, same3, blk.post_mlp_scale, residual, (dtype == torch.bfloat16), bwd2
         )
-    pm_sconv = M.static_sconv(mlp_out, blk.post_mlp_sconv, same1, same2, same3)
-    tail_fn = _POST_MLP_TAIL if _use_compiled_helper(pm_sconv) else _post_mlp_tail_eager
-    return tail_fn(pm_sconv, blk.post_mlp_scale, residual, dtype)
+    m_f32 = _ckpt_sconv_and_scale(M, mlp_out, blk.post_mlp_sconv, same1, same2, same3, blk.post_mlp_scale)
+    return (residual + m_f32).to(dtype)
 
 
 # ------------------------------------------------------------------------------
@@ -534,9 +564,9 @@ def estimate_plan_peak_bytes(
     #   `_full_attn_pre` net over `q_in`:    +956.0 MiB/layer (~10*D + 20*KV*hd)
     bpt_pre_sl = 4 * D + 2 * KV * hd + 128
     bpt_pre_fl = 10 * D + 20 * KV * hd + 128
-    bpt_sac_attn_and_res = 6 * D  # gate_raw_dt (2D) + proj (2D) + residual_f32 (4D) - attn_out overlap (2D)
+    bpt_sac_attn_and_res = 4 * D  # gate_raw_dt (2D) + proj (2D) + residual_f32 (4D) - attn_out/q_in overlap (4D) (pa_sconv checkpointed)
     bpt_mlp_only = 2 * D          # m_h (2D)
-    bpt_sac_mm_mlp = 2 * D + 4 * I + 4 * D  # m_h (2D) + gate_dt (2I) + up_dt (2I) + mlp_out (2D) + sconv_out (2D)
+    bpt_sac_mm_mlp = 2 * D + 4 * I + 2 * D  # m_h (2D) + gate_dt (2I) + up_dt (2I) + mlp_out (2D) (pm_sconv checkpointed)
     bpt_direct_mlp = 6 * D + 14 * I         # 3x FP32 [N, I] (12I) + act (2I) + m_h/out/sconv (6D)
 
     extra = 0
@@ -643,6 +673,11 @@ def _sac_policy_fn(IC):
             _lhs, _rhs = mode[3:].split("_mlp", 1)
             if _lhs.isdigit() and _rhs.isdigit():
                 return build_hybrid_plan(L, is_sl, "sac_mm", "mlp_only", int(_rhs))
+        if mode.startswith("dir") and "_sac" in mode:
+            _lhs, _rhs = mode[3:].split("_sac", 1)
+            if _lhs.isdigit() and _rhs.isdigit():
+                n_dir = max(0, min(L, int(_lhs)))
+                return tuple("direct" if i >= (L - n_dir) else "sac_mm" for i in range(L))
 
         # `mode in ("auto", "sac_auto")`:
         if not hidden_states.is_cuda:
@@ -666,6 +701,15 @@ def register_modes(register_fn, model_mod=None) -> None:
     """Part C (`sr59_ckpt_policy.try_autoload_part_b_modes`) 5-arg `(blk, h, nb, msg, meta)` registration hook."""
     if model_mod is None:
         import model as model_mod  # type: ignore
+    try:
+        import torch._dynamo as _dynamo
+        _dynamo.config.recompile_limit = max(int(getattr(_dynamo.config, "recompile_limit", 8)), 64)
+        if hasattr(_dynamo.config, "accumulated_recompile_limit"):
+            _dynamo.config.accumulated_recompile_limit = max(
+                int(getattr(_dynamo.config, "accumulated_recompile_limit", 64)), 256
+            )
+    except Exception:
+        pass
     if torch.cuda.is_available():
         compile_sac_helpers()
     register_fn("sac_mm", lambda blk, h, nb, msg, meta, _M=model_mod: sac_mm_block(_M, blk, h, nb, msg, meta))
@@ -676,6 +720,15 @@ def register_modes(register_fn, model_mod=None) -> None:
 
 def install(inkling_ckpt_mod, compile_helpers: bool = True) -> None:
     """Register `"sac_mm"`, `"sac_post"`, `"mlp_only"`, and `"sac_ctx"` into `inkling_ckpt` and install SAC policy."""
+    try:
+        import torch._dynamo as _dynamo
+        _dynamo.config.recompile_limit = max(int(getattr(_dynamo.config, "recompile_limit", 8)), 64)
+        if hasattr(_dynamo.config, "accumulated_recompile_limit"):
+            _dynamo.config.accumulated_recompile_limit = max(
+                int(getattr(_dynamo.config, "accumulated_recompile_limit", 64)), 256
+            )
+    except Exception:
+        pass
     if compile_helpers and torch.cuda.is_available():
         compile_sac_helpers()
     inkling_ckpt_mod.register_layer_fn("sac_mm", sac_mm_block)

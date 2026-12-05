@@ -247,10 +247,20 @@ def _post(M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta):
                 and getattr(M, "static_sconv_scale", None) is not None
                 and hasattr(M, "_ATTN_POST_SCALE_K")
             ):
-                residual = M._ATTN_POST_SCALE_K(
-                    attn_out, q_in, blk.o_gate_proj.weight, blk.o_proj.weight,
-                    blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale,
-                )
+                try:
+                    residual = M._ATTN_POST_SCALE_K(
+                        attn_out, q_in, blk.o_gate_proj.weight, blk.o_proj.weight,
+                        blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale,
+                    )
+                except Exception as e:
+                    if hasattr(M, "_g2b_disable"):
+                        M._g2b_disable(e)
+                    else:
+                        M.G2_BOUNDARY = False
+                    residual = M._ATTN_POST(
+                        attn_out, q_in, blk.o_gate_proj.weight, blk.o_proj.weight,
+                        blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale,
+                    )
             else:
                 residual = M._ATTN_POST(
                     attn_out, q_in, blk.o_gate_proj.weight, blk.o_proj.weight,

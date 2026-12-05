@@ -240,10 +240,32 @@ def _post(M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta):
             and blk.post_mlp_scale is not None
         )
         if blk.is_block_boundary:
-            residual = M._ATTN_POST(
-                attn_out, q_in, blk.o_gate_proj.weight, blk.o_proj.weight,
-                blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale,
-            )
+            if (
+                g2k
+                and getattr(M, "G2_BOUNDARY", False)
+                and int(getattr(M, "G2_BWD2", 0)) >= 2
+                and getattr(M, "static_sconv_scale", None) is not None
+                and hasattr(M, "_ATTN_POST_SCALE_K")
+            ):
+                try:
+                    residual = M._ATTN_POST_SCALE_K(
+                        attn_out, q_in, blk.o_gate_proj.weight, blk.o_proj.weight,
+                        blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale,
+                    )
+                except Exception as e:
+                    if hasattr(M, "_g2b_disable"):
+                        M._g2b_disable(e)
+                    else:
+                        M.G2_BOUNDARY = False
+                    residual = M._ATTN_POST(
+                        attn_out, q_in, blk.o_gate_proj.weight, blk.o_proj.weight,
+                        blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale,
+                    )
+            else:
+                residual = M._ATTN_POST(
+                    attn_out, q_in, blk.o_gate_proj.weight, blk.o_proj.weight,
+                    blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale,
+                )
             normed_br = M._IAR2.unweighted_rms_norm_bf16(block_residual, blk.eps, dtype)
             mlp_blocks = [*normed_blocks, normed_br]
         elif g2k:

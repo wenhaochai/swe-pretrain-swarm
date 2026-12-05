@@ -26,6 +26,7 @@ import tempfile
 import traceback
 
 _orig_judge_tmp = os.environ.get("TMPDIR") or ""
+_orig_judge_triton = os.environ.get("TRITON_CACHE_DIR") or ""
 _local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
 _shared_tmp = f"/tmp/nanotb_tmp_{os.getuid()}"
 _jit_root = f"/tmp/nanotb_jit_{os.getuid()}_p{os.getpid()}_r{_local_rank_env}"
@@ -68,6 +69,15 @@ import torch.nn.functional as F
 try:
     import torch._inductor.config as _ind_cfg
     _ind_cfg.cpp_cache_precompile_headers = False
+except Exception:
+    pass
+try:
+    import torch._dynamo as _dynamo
+    _dynamo.config.recompile_limit = max(int(getattr(_dynamo.config, "recompile_limit", 8)), 64)
+    if hasattr(_dynamo.config, "accumulated_recompile_limit"):
+        _dynamo.config.accumulated_recompile_limit = max(
+            int(getattr(_dynamo.config, "accumulated_recompile_limit", 64)), 256
+        )
 except Exception:
     pass
 
@@ -383,6 +393,21 @@ def save_submission_checkpoint(
             with open(tmp_cfg, "w", encoding="utf-8") as f:
                 json.dump({"model": cfg_export, "meta": meta_dict}, f, indent=2)
             os.replace(tmp_cfg, os.path.join(out_dir, "config.json"))
+            if (
+                _orig_judge_triton
+                and os.path.abspath(_orig_judge_triton) != os.path.abspath(f"{_jit_root}/triton")
+                and os.path.isdir(f"{_jit_root}/triton")
+            ):
+                try:
+                    os.makedirs(_orig_judge_triton, mode=0o755, exist_ok=True)
+                    shutil.copytree(
+                        f"{_jit_root}/triton",
+                        _orig_judge_triton,
+                        dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("*.so", "*.lock", ".*"),
+                    )
+                except Exception:
+                    pass
         except BaseException as exc:
             traceback.print_exc()
             save_err[0] = f"{type(exc).__name__}: {exc}"
@@ -1019,6 +1044,12 @@ def main():
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
         if use_ddp and dist.is_initialized():
             dist.barrier()
+            dist.destroy_process_group()
+    except BaseException:
+        traceback.print_exc()
+        sys.stderr.flush()
+        sys.stdout.flush()
+        raise
     finally:
         if loader is not None:
             loader.stop()
@@ -1028,8 +1059,6 @@ def main():
             stream.toks.clear()
             stream.cats.clear()
             stream = None
-        if use_ddp and dist.is_initialized():
-            dist.destroy_process_group()
 
 
 if __name__ == "__main__":

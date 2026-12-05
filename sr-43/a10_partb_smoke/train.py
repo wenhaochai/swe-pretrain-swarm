@@ -27,6 +27,7 @@ import tempfile
 import traceback
 
 _orig_judge_tmp = os.environ.get("TMPDIR") or ""
+_orig_judge_triton = os.environ.get("TRITON_CACHE_DIR") or ""
 _local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
 _shared_tmp = f"/tmp/nanotb_tmp_{os.getuid()}"
 _jit_root = f"/tmp/nanotb_jit_{os.getuid()}_p{os.getpid()}_r{_local_rank_env}"
@@ -46,7 +47,7 @@ atexit.register(shutil.rmtree, _jit_root, True)
 
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
 # Default `FRAC = 0.1` (~11,994 steps, ~6.29B CopyTikTok tokens, ~1.4 h on 8xH100).
-_default_frac = "0.01" if os.environ.get("NANOTB_SMOKE") == "1" else "0.1"
+_default_frac = "0.005" if os.environ.get("NANOTB_SMOKE") == "1" else "0.1"
 FRAC = float(os.environ.get("V2_FRAC", _default_frac))
 
 import argparse
@@ -68,6 +69,15 @@ import torch.nn.functional as F
 try:
     import torch._inductor.config as _ind_cfg
     _ind_cfg.cpp_cache_precompile_headers = False
+except Exception:
+    pass
+try:
+    import torch._dynamo as _dynamo
+    _dynamo.config.recompile_limit = max(int(getattr(_dynamo.config, "recompile_limit", 8)), 64)
+    if hasattr(_dynamo.config, "accumulated_recompile_limit"):
+        _dynamo.config.accumulated_recompile_limit = max(
+            int(getattr(_dynamo.config, "accumulated_recompile_limit", 64)), 256
+        )
 except Exception:
     pass
 
@@ -365,20 +375,44 @@ def save_submission_checkpoint(
 ):
     """Exports Spec 8.2 checkpoint (`model.pt` with folded DualSurface + `config.json`) into `out_dir`."""
     folded_sd = opt.export_folded_eval_state_dict(use_ema_slow=False)
+    save_err = [""]
     if rank == 0:
-        assert folded_sd is not None
-        os.makedirs(out_dir, exist_ok=True)
-        tmp_pt = os.path.join(out_dir, "model.pt.tmp")
-        torch.save(folded_sd, tmp_pt)
-        os.replace(tmp_pt, os.path.join(out_dir, "model.pt"))
+        try:
+            assert folded_sd is not None
+            os.makedirs(out_dir, exist_ok=True)
+            tmp_pt = os.path.join(out_dir, "model.pt.tmp")
+            torch.save(folded_sd, tmp_pt)
+            os.replace(tmp_pt, os.path.join(out_dir, "model.pt"))
 
-        cfg_export = dict(mcfg)
-        cfg_export["checkpoint_loop"] = False
-        cfg_export["seq_len"] = max(32768, int(mcfg["seq_len"]))
-        tmp_cfg = os.path.join(out_dir, "config.json.tmp")
-        with open(tmp_cfg, "w", encoding="utf-8") as f:
-            json.dump({"model": cfg_export, "meta": meta_dict}, f, indent=2)
-        os.replace(tmp_cfg, os.path.join(out_dir, "config.json"))
+            cfg_export = dict(mcfg)
+            cfg_export["checkpoint_loop"] = False
+            cfg_export["seq_len"] = max(32768, int(mcfg["seq_len"]))
+            tmp_cfg = os.path.join(out_dir, "config.json.tmp")
+            with open(tmp_cfg, "w", encoding="utf-8") as f:
+                json.dump({"model": cfg_export, "meta": meta_dict}, f, indent=2)
+            os.replace(tmp_cfg, os.path.join(out_dir, "config.json"))
+            if (
+                _orig_judge_triton
+                and os.path.abspath(_orig_judge_triton) != os.path.abspath(f"{_jit_root}/triton")
+                and os.path.isdir(f"{_jit_root}/triton")
+            ):
+                try:
+                    os.makedirs(_orig_judge_triton, mode=0o755, exist_ok=True)
+                    shutil.copytree(
+                        f"{_jit_root}/triton",
+                        _orig_judge_triton,
+                        dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("*.so", "*.lock", ".*"),
+                    )
+                except Exception:
+                    pass
+        except BaseException as exc:
+            traceback.print_exc()
+            save_err[0] = f"{type(exc).__name__}: {exc}"
+    if world > 1:
+        dist.broadcast_object_list(save_err, src=0)
+    if save_err[0]:
+        raise RuntimeError(f"save_submission_checkpoint failed on rank 0: {save_err[0]}")
     if world > 1:
         dist.barrier()
 
@@ -827,13 +861,14 @@ def main():
         declared_budget = os.environ.get("NANOTB_BUDGET_DECLARED") == "1"
         is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
         if is_smoke_lane:
-            hard_wall_s = 460.0
+            hard_wall_s = 540.0
         elif declared_budget:
             hard_wall_s = raw_budget_s
         else:
             job_s = float(os.environ.get("NANOTB_JOB_SECONDS") or (10800.0 if raw_budget_s <= 9000.0 else 23400.0))
             hard_wall_s = max(raw_budget_s, job_s - 600.0)
-        wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
+        eff_reserve_s = 30.0 if is_smoke_lane else float(args.wall_reserve_s)
+        wall_stop_s = max(30.0, hard_wall_s - eff_reserve_s)
 
         pc = model.param_counts()
         tok_step = B * T
@@ -967,6 +1002,12 @@ def main():
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
         if use_ddp and dist.is_initialized():
             dist.barrier()
+            dist.destroy_process_group()
+    except BaseException:
+        traceback.print_exc()
+        sys.stderr.flush()
+        sys.stdout.flush()
+        raise
     finally:
         if loader is not None:
             loader.stop()
@@ -976,8 +1017,6 @@ def main():
             stream.toks.clear()
             stream.cats.clear()
             stream = None
-        if use_ddp and dist.is_initialized():
-            dist.destroy_process_group()
 
 
 if __name__ == "__main__":

@@ -339,7 +339,14 @@ def _sac_attn_post_and_residual(M, blk, attn_out, q_in, block_residual, normed_b
     )
     if blk.is_block_boundary:
         if g2k and getattr(M, "G2_BOUNDARY", False) and int(getattr(M, "G2_BWD2", 0)) >= 2 and sconv_scale_fn is not None:
-            residual = sconv_scale_fn(proj, blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale)
+            try:
+                residual = sconv_scale_fn(proj, blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale)
+            except Exception as e:
+                if hasattr(M, "_g2b_disable"):
+                    M._g2b_disable(e)
+                else:
+                    M.G2_BOUNDARY = False
+                residual = _ckpt_sconv_and_scale(M, proj, blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale)
         else:
             residual = _ckpt_sconv_and_scale(M, proj, blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale)
         if fused:
@@ -694,6 +701,15 @@ def register_modes(register_fn, model_mod=None) -> None:
     """Part C (`sr59_ckpt_policy.try_autoload_part_b_modes`) 5-arg `(blk, h, nb, msg, meta)` registration hook."""
     if model_mod is None:
         import model as model_mod  # type: ignore
+    try:
+        import torch._dynamo as _dynamo
+        _dynamo.config.recompile_limit = max(int(getattr(_dynamo.config, "recompile_limit", 8)), 64)
+        if hasattr(_dynamo.config, "accumulated_recompile_limit"):
+            _dynamo.config.accumulated_recompile_limit = max(
+                int(getattr(_dynamo.config, "accumulated_recompile_limit", 64)), 256
+            )
+    except Exception:
+        pass
     if torch.cuda.is_available():
         compile_sac_helpers()
     register_fn("sac_mm", lambda blk, h, nb, msg, meta, _M=model_mod: sac_mm_block(_M, blk, h, nb, msg, meta))
@@ -704,6 +720,15 @@ def register_modes(register_fn, model_mod=None) -> None:
 
 def install(inkling_ckpt_mod, compile_helpers: bool = True) -> None:
     """Register `"sac_mm"`, `"sac_post"`, `"mlp_only"`, and `"sac_ctx"` into `inkling_ckpt` and install SAC policy."""
+    try:
+        import torch._dynamo as _dynamo
+        _dynamo.config.recompile_limit = max(int(getattr(_dynamo.config, "recompile_limit", 8)), 64)
+        if hasattr(_dynamo.config, "accumulated_recompile_limit"):
+            _dynamo.config.accumulated_recompile_limit = max(
+                int(getattr(_dynamo.config, "accumulated_recompile_limit", 64)), 256
+            )
+    except Exception:
+        pass
     if compile_helpers and torch.cuda.is_available():
         compile_sac_helpers()
     inkling_ckpt_mod.register_layer_fn("sac_mm", sac_mm_block)
