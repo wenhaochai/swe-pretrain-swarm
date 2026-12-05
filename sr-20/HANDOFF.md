@@ -12,8 +12,8 @@
     2. Fixed `_one_qsr` `[N, H, HD]` `gq` / `qr` shape in `sr69_a3_bench.py`, fixed `_BWD_SCRATCH.clear()`, and executed all 20 `sr69_a3_bench.run_bench` records (`4 shapes x 4 layouts + 4 qsr_proj`) end-to-end on CPU with `MockFA` leaving `NaN` in untouched rows (`ALL_20_RECORDS_IN_SR69_A3_BENCH_BITWISE_EXACT_AND_QSR_PASS`).
     3. Guarded `dist.barrier()` / `dist.destroy_process_group()` in `train.py`'s `finally:` on `clean_exit = (sys.exc_info()[0] is None)` so any single-rank exception terminates `torchrun` immediately without deadlocking NCCL.
 
-## 2. Active Submission (`a3_partc_inplace_smoke.tar.gz` — 8-GPU Smoke + 4-Shape `A3BENCH`, `Rules 3, 4, 5, 10, 14`)
-- **Job ID**: submitting right after this `HANDOFF.md` push (`Rule 5`).
+## 2. Active Submission (`job 12` — `a3_partc_inplace_smoke.tar.gz`, 8-GPU Smoke + 4-Shape `A3BENCH`, `Rules 3, 4, 5, 10, 14`)
+- **Job ID**: **`12`** (submitted `2026-12-05T01:55:05Z`, next poll `>= 2026-12-05T02:00:06Z` per `Rule 8`).
 - **Tarball**: `/workspace/a3_partc_inplace_smoke.tar.gz`
 - **SHA256**: `1aaf915b27966481a31a795e366b15af7bfca49988bf0c4ffef20a9ccfba7e0f`
 - **Branch**: `sr-20/a3-partc-inplace-200`
