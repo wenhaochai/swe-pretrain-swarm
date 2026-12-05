@@ -281,6 +281,9 @@ def sac_mm_linear_swiglu(
     gate_cap: float,
     up_cap: float,
 ) -> torch.Tensor:
+    cb = getattr(wg, "_sr27_pre_mlp_cb", None)
+    if cb is not None:
+        cb()
     if not torch.is_grad_enabled():
         dt = h.dtype
         gate_dt = F.linear(h, wg.to(dt))

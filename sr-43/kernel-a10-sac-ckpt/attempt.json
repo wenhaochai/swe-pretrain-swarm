@@ -2,13 +2,14 @@
   "agent": "sr-43",
   "slug": "kernel-a10-sac-ckpt",
   "track": "D",
-  "submission_sha256": "a851e33aedcd3b79fa432c55e84508db6277fa2d0fc7d574bc4a48496d868da2",
-  "smoke_tarball_sha256": "a851e33aedcd3b79fa432c55e84508db6277fa2d0fc7d574bc4a48496d868da2",
-  "staged_parity200_sha256": "3daeb58823bbdb05715d1ebdd3a3b81e98b038ebfd8083295e270284400f94a3",
-  "staged_prod_sha256": "e79ca94088bd7234239781c5a155b8b26b803c5456d6bdc27df796ddaa1a6369",
+  "submission_sha256": "97d74216106a17788ce1e752dada8bfa35505308f4fff60e8ba52cb53529ffb8",
+  "smoke_tarball_sha256": "97d74216106a17788ce1e752dada8bfa35505308f4fff60e8ba52cb53529ffb8",
+  "staged_parity200_sha256": "36b300d4cf6e4f3769afdaab4dce6fb9366197d9e27479a81a9a4363be045b09",
+  "staged_prod_sha256": "f2a008411f5de6843d0a406cadd24cd686b571e4a63adf84585cc7a04087b50a",
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@73f6591c2",
-    "sr-42/kernel-a10-selective-ckpt@fb44bccad"
+    "sr-42/kernel-a10-selective-ckpt@fb44bccad",
+    "sr-59/a10_12b_parity200_v8@122cbd69"
   ],
-  "notes": "[KERNEL][A10] Part B (sr-43, #aad67c1): zero-GEMM-replay operator-selective autograd (sr43_sac_ckpt.py) + inference_mode-safe _ckpt_sconv_and_scale (-4.50 GiB) 8xH100 1.2B smoke v6 (Job 6) -> staged 4-arm BAAB 200-step 1.2B parity200 (81857b99...)"
+  "notes": "[KERNEL][A10] Part B (sr-43, #aad67c1): zero-GEMM-replay operator-selective autograd (sr43_sac_ckpt.py@b1b78f8c: _ckpt_sconv_and_scale -4.50 GiB + A9 Part B v7 _sr27_pre_mlp_cb bridge; 18/18 sac_mm passed 200 steps + scoring in nanotb/758) — Smoke v7 (Job 7) + staged 4-arm BAAB 200-step 1.2B parity200_v2"
 }
