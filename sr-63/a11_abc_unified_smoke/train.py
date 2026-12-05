@@ -976,7 +976,7 @@ def main():
                 "compile_s": compile_s,
                 "compile_stats": compile_stats,
                 "a11_pipeline": int(bool(A11.ENABLED)),
-                "cuda_graphs": int(bool(args.cuda_graphs and device.type == "cuda")),
+                "cuda_graphs": int(use_cg_here),
                 "cg_capture_s": cg_capture_s,
                 "cg_segments": cg_segments,
                 "params": {
@@ -1119,7 +1119,7 @@ def main():
             "stop_reason": stop_reason,
             "kernel_set": kernel_set,
             "a11_pipeline": int(bool(A11.ENABLED)),
-            "cuda_graphs": int(bool(args.cuda_graphs and device.type == "cuda")),
+            "cuda_graphs": int(use_cg_here),
             "prep_s": prep_info.get("prep_total_s"),
             "compile_s": compile_s,
             "cg_capture_s": cg_capture_s,

@@ -1,4 +1,4 @@
-# Area A11 (`#e7825e3`) — Surgical Host Integration Guide (`Unified A+B+C v7`: `Part A v6 + Part B v2.2 + Part C v7`)
+# Area A11 (`#e7825e3`) — Surgical Host Integration Guide (`Unified A+B+C v8`: `Part A v6 + Part B v2.2 + Part C v8`)
 
 ## 1. Owned Kernel Modules (`Rule 13`, `origin/sr-63/kernel-a11-cudagraphs`)
 
@@ -6,10 +6,10 @@
 |---|---|---|---|
 | **Part A v6** | `sr62_a11_pipeline.py` | `@sr-62` (Lead) | Zero-sync `FastInklingLoader` (2-slot CUDA H2D prefetch + GPU `doc_boundaries` + preseeded 6-tile-pair 9-slice `_sl_bounds_flat` & `_FAR_CACHE`), `0.0-ULP` IEEE-754 SM90 PTX `_build_doc_meta_kernel`, and zero-`.item()` async device `args_nll`. |
 | **Part B v2.2** | `sr63_cuda_graphs.py` | `@sr-63` | `K + 1` Super-Segment `CUDAGraph` (`fwd` + `bwd`) trunk engine split strictly at the `K` varlen full-attention layers (`L3, L9` at `12L`; `L3, L9, L15` at `18L`; `L3, L9, L15, L21` at `24L`) + graphed `meta_prep_graph` + permanent flat FP32 `muon_grad_flat_buf` + zero-copy inter-segment `static_inputs[1:]` sharing (`-10.6 GiB` peak HBM & `-12.5 GiB/step` memcpy at `520M`, keeping `520M` at `~66 GiB <= 72 GiB`; `-12.3 GiB` HBM & `-15.0 GiB/step` memcpy at `1.2B`). Binds `model.__dict__["hidden"]` directly on `install_graphed_trunk` (works on **0-byte-diff unmodified `model.py`**) with automatic eager fallback under `torch.inference_mode()`, `not model.training`, `torch.is_grad_enabled() == False`, `ids.numel() != captured_N`, or re-entrant replay. |
-| **Part C v7** | `sr64_startup_compile.py` | `@sr-64` | Node-local `/dev/shm` `TORCHINDUCTOR_CACHE_DIR` / `TRITON_CACHE_DIR` (`0` import-time env mutation; explicit `setup_jit_env()` + `configure_inductor_post_import()` in `train.py`), `dynamic=False` `compile_blocks` (`4x` fewer Inductor compiles), Rank-0 `sconv` + Gluon/TMA + `A3` `FAR_INPLACE` autotune broadcast, `LR=0` `GpuStateSnapshot` compile warmup, and `__grp__*.json`-rewriting `seed_back_to_harness_cache` (`_target_allows_exec`-safe) for `100%` warm `nanotb.score` Triton cache. |
+| **Part C v8** | `sr64_startup_compile.py` | `@sr-64` | Node-local `/dev/shm` `TORCHINDUCTOR_CACHE_DIR` / `TRITON_CACHE_DIR` (`0` import-time env mutation; explicit `setup_jit_env()` + `configure_inductor_post_import()` in `train.py`), `dynamic=False` `compile_blocks` (`4x` fewer Inductor compiles), Rank-0 `sconv` + Gluon/TMA + `A3` `FAR_INPLACE` autotune broadcast, `LR=0` `GpuStateSnapshot` compile warmup, and `__grp__*.json`-rewriting `seed_back_to_harness_cache` (`_target_allows_exec`-safe) for `100%` warm `nanotb.score` Triton cache. |
 
 - **Clean Production Drop-In Directories (`0` bench/test files, `0` import-time env mutations, `0` guarded paths, `7/7` `preflight.py --static` PASS)**:
-  - **Unified `Part A v6 + Part B v2.2 + Part C v7`**: `sr-63/a11_abc_unified_prod/` (`19` `.py` files, `0.15 MiB`)
+  - **Unified `Part A v6 + Part B v2.2 + Part C v8`**: `sr-63/a11_abc_unified_prod/` (`19` `.py` files, `0.15 MiB`)
   - **Standalone `Part B v2.2` Only (`0`-byte diff across all 15 non-`train.py` baseline `.py` files vs `gd_g1h128`)**: `sr-63/a11_part_b_prod/` (`17` `.py` files, `0.12 MiB`)
 
 ---

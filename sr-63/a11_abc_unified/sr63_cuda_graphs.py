@@ -554,7 +554,7 @@ def _use_a5_split(M_mod, blk, hidden_states: torch.Tensor) -> bool:
     )
 
 
-_SAC_FULL_MODES = frozenset(("sac_full", "sac_mm_ns", "sac_mm", "sac_post", "mlp_only"))
+_SAC_FULL_MODES = frozenset(("sac_full", "sac_fa", "sac_mm_ns", "sac_mm", "sac_post", "mlp_only"))
 
 
 def _sliding_block_step(
@@ -640,6 +640,8 @@ def _full_block_pre(
         if layer_mode in _SAC_FULL_MODES:
             _sac_mod = sys.modules.get("sr43_sac_ckpt")
             if _sac_mod is not None and hasattr(_sac_mod, "sac_full_attn_pre"):
+                if "custom_visits" in _ICKPT.STATS:
+                    _ICKPT.STATS["custom_visits"] += 1
                 return _sac_mod.sac_full_attn_pre(M_mod, blk, hidden_states, normed_blocks, None, meta, mode=layer_mode)
         _ICKPT.STATS["split_visits"] += 1
         if _use_a5_split(M_mod, blk, hidden_states):
@@ -1066,15 +1068,18 @@ class GraphedTrunkEngine:
         self.in_flight = False
 
     def _sync_a5_g8_flag(self) -> None:
+        if hasattr(self.M, "install_a10_g8_bridge") and callable(self.M.install_a10_g8_bridge):
+            self.M.install_a10_g8_bridge()
+        if self.use_ckpt and hasattr(_ICKPT, "install_a10_g8_bridge") and callable(_ICKPT.install_a10_g8_bridge):
+            _ICKPT.install_a10_g8_bridge()
         if hasattr(self.M, "_G8_LIVE"):
             self.M._G8_LIVE = bool(
                 getattr(self.M, "G8_ACCUM", False)
+                and torch.is_grad_enabled()
                 and (not self.use_ckpt)
                 and getattr(self.M, "_IAR2", None) is not None
                 and getattr(self.M, "_SLIDE_PRE", None) is not getattr(self.M, "_sliding_attn_pre", None)
             )
-        if self.use_ckpt and hasattr(_ICKPT, "install_a10_g8_bridge"):
-            _ICKPT.install_a10_g8_bridge()
 
     def run_eager_segments(
         self,
@@ -1142,15 +1147,20 @@ class GraphedTrunkEngine:
                 torch.cuda.empty_cache()
             capture_stream = torch.cuda.Stream(device=self.device) if is_cuda else None
 
+            sample_mx = 0
             if sample_cu is None:
-                sample_cu, _ = self.M.doc_boundaries(sample_ids_1d.view(1, self.captured_N), self.eos_id)
+                sample_cu, sample_mx_raw = self.M.doc_boundaries(sample_ids_1d.view(1, self.captured_N), self.eos_id)
+                sample_mx = int(sample_mx_raw)
             elif isinstance(sample_cu, tuple):
+                sample_mx = int(sample_cu[1])
                 sample_cu = sample_cu[0]
+            elif _is_a3_far_inplace() and getattr(sample_cu, "_a11_preseed", None) is None:
+                sample_mx = int((sample_cu[1:] - sample_cu[:-1]).max().item()) if int(sample_cu.numel()) > 1 else self.captured_N
 
             # 1. Capture `meta_prep_graph` and seed static bounds cache for segment capture
             if is_cuda:
                 self.meta_engine.capture(capture_stream, self.mempool)
-            _ = self.meta_engine.refresh(sample_cu)
+            _ = self.meta_engine.refresh(sample_cu, max_seqlen=sample_mx)
             self.meta_engine.seed_bounds_cache_for_capture()
 
             # 2. Warmup Super-Segments (`0 .. K`) on `capture_stream` and discover active parameter sets,
@@ -1165,6 +1175,16 @@ class GraphedTrunkEngine:
             static_ids = sample_ids_1d.detach().clone()
             K = len(self.full_indices)
             self.segments = []
+            has_sample_pre = (
+                _A11_PIPE is not None
+                and getattr(_A11_PIPE, "ENABLED", False)
+                and getattr(sample_cu, "_a11_preseed", None) is not None
+            )
+            probe_far_or_fl = (
+                int(sample_mx)
+                if (_is_a3_far_inplace() and not has_sample_pre and sample_mx > 0)
+                else None
+            )
             meta_full_probe = (
                 self.meta_engine.doc_start.view(self.captured_N),
                 self.meta_engine.doc_end.view(self.captured_N),
@@ -1174,7 +1194,7 @@ class GraphedTrunkEngine:
                 self.meta_engine.same3,
                 sample_cu,
                 None,
-                None,
+                probe_far_or_fl,
             )
 
             active_params_per_seg: list[tuple[nn.Parameter, ...]] = []

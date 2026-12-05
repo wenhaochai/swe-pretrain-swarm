@@ -991,7 +991,7 @@ def main():
                 "frac": float(args.frac),
                 "prep": {k: v for k, v in prep_info.items() if k != "tmp_dir"},
                 "compile_s": compile_s,
-                "cuda_graphs": int(bool(args.cuda_graphs and device.type == "cuda")),
+                "cuda_graphs": int(use_cg_here),
                 "cg_capture_s": cg_capture_s,
                 "cg_segments": cg_segments,
                 "params": {
@@ -1127,7 +1127,7 @@ def main():
             "wall_seconds": round(time.perf_counter() - t_proc0, 3),
             "stop_reason": stop_reason,
             "kernel_set": kernel_set,
-            "cuda_graphs": int(bool(args.cuda_graphs and device.type == "cuda")),
+            "cuda_graphs": int(use_cg_here),
             "cg_capture_s": cg_capture_s,
             "cg_segments": cg_segments,
             "median_ms_after_20_max_ranks": median_ms_after_20,
