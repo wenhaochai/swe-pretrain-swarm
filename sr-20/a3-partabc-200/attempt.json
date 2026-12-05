@@ -3,15 +3,19 @@
   "slug": "a3-partabc-200",
   "area": "A3",
   "thread": "#f008a21",
-  "submission_sha256": "5c039b76e016649031e7c4d81b28ab50cdd7e53ef471a3ddbc6fd094fbbec92a",
-  "job": 17,
-  "smoke_job": 16,
-  "smoke_ok": true,
-  "smoke_causal_check": true,
-  "smoke_archive": "/workspace/a3_partabc_v2_smoke.tar.gz",
-  "smoke_sha256": "f5e15044fe980145d23e84d466d5049c46573ede978b0400c2ee96474aaedaed",
-  "staged_200step_archive": "/workspace/a3_partabc_v2_200.tar.gz",
-  "staged_200step_sha256": "5c039b76e016649031e7c4d81b28ab50cdd7e53ef471a3ddbc6fd094fbbec92a",
+  "submission_sha256": "b82522729aba685e695d80b72fb5c342a4e75c3f1f10e66eaa3dc52c17a787c4",
+  "job": 18,
+  "prev_200step_job": 17,
+  "prev_200step_ok": true,
+  "prev_200step_causal_check": true,
+  "prev_200step_dev_bpb": 0.8136072176254934,
+  "prev_200step_sha256": "5c039b76e016649031e7c4d81b28ab50cdd7e53ef471a3ddbc6fd094fbbec92a",
+  "smoke_archive": "/workspace/a3_partabc_v3_smoke.tar.gz",
+  "smoke_sha256": "b82522729aba685e695d80b72fb5c342a4e75c3f1f10e66eaa3dc52c17a787c4",
+  "staged_200step_archive": "/workspace/a3_partabc_v3_200.tar.gz",
+  "staged_200step_sha256": "6fb253ed0ad2404739d4c98383bb944ab0e1e296b3590d424ee191d553f765e5",
+  "prod_v3_dropin_dir": "sr-20/a3_v3_prod",
+  "prod_v3_sha256": "a3a54666be28c6e0b8c2c19e7871a2b3057011a021effd7e4d68da302a23f558",
   "prod_v2_dropin_dir": "sr-20/a3_v2_prod",
   "prod_v2_sha256": "36b628ae1799197028b5a9f81044f8a8c54bcb30b4531ddcb9a01113c9121c6c",
   "prod_v1_dropin_dir": "sr-20/a3_prod",
@@ -19,7 +23,7 @@
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@73f6591c2",
     "sr-69/a3-full-attn",
-    "sr-46/a3-inplace-partb@ef05aa445"
+    "sr-46/a3-inplace-partb@a14cde459"
   ],
-  "notes": "[KERNEL][A3] Unified Area A3 v2 (#f008a21): Part A FAR_INPLACE + tight max_seqlen (sr-69) + Part B v2 coalesced BH={4,8} far_merge_inplace / bwd_prep / 1D far_grad_add3 (sr-46) + Part C 0-FA3 skip, single_slice b1_4d/varlen_b1, static _BWD_SCRATCH, dual-stream band||far sm_margin, 4-part causal_check invariance fix, & A11 preseed hooks (sr-20). Job 16 8xH100 v2 smoke passed (ok=True, causal_check=True, roundtrip_check=True); Job 17 200-step 4-shape ABBA (5c039b76...) queued with 0s gap; sr-20/a3_v2_prod (36b628ae...) verified 10/10 preflight.py PASS standalone & merged with A2+A5+A10+A12."
+  "notes": "[KERNEL][A3] Unified Area A3 v2/v3 (#f008a21): Job 17 (a3_partabc_v2_200) completed ok=True, causal_check=True, dev_bpb=0.813607 (130M: 201.70->193.13 ms -8.57ms; 300M: 339.83->327.57/327.98 ms -12.26/-11.85ms; 520M: 1849.16->1781.77 ms -67.39ms, -3.48ms vs part_ab; 1.2B: 3654.12->3579.36/3581.99 ms -74.75/-72.12ms). Job 18 (a3_partabc_v3_smoke, b8252272...) queued immediately with 0s gap; sr-20/a3_v3_prod (a3a54666...) verified 10/10 preflight.py PASS & git merge-file rc=0 across A1+A2+A11 and 27/27 model.py branches."
 }
