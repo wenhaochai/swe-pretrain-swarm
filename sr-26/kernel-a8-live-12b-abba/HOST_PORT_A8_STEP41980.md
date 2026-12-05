@@ -21,10 +21,10 @@
 ### Option 1 — `Part C_v4` Only (`c_v4`, `0` Atomics, `0-Line Diff` to `optim_zero1.py` / `model.py` / `sac_full`)
 - Add `sr26_optim_elem.py`.
 - **`0` lines changed** in `optim_zero1.py`, `model.py`, `sac_full`, `data_prep.py`, `lexical.py`, `cuda_kernels.py`.
-- In `train.py` (`main()`, before constructing `OZ.ShardedInklingMuonH`):
+- In `train.py` (`main()`, before `OZ.compile_optim_helpers()` / constructing `OZ.ShardedInklingMuonH`):
 ```python
 import sr26_optim_elem as SR26
-SR26.patch_sharded_inkling_muon_h(OZ)
+SR26.install_into_optim_zero1(OZ)
 ```
 - Optional MTP AdamW fusion (`1` launch instead of PyTorch `AdamW` + `norm()`):
 ```python
@@ -39,9 +39,10 @@ if getattr(opt, "_sr26_active", False):
 ```python
 import sr52_muon_ns as SR52
 import sr26_optim_elem as SR26
-SR52.patch_optim_zero1(OZ)       # sets SR52.ENABLED = True; uses static _pick_ns_impl (no select_ns_impl needed)
-SR26.patch_sharded_inkling_muon_h(OZ)
+SR52.install_into_optim_zero1(OZ, enabled=True)  # uses static _pick_ns_impl (0 select_ns_impl calls needed)
+SR26.install_into_optim_zero1(OZ)
 ```
+- Also compatible out-of-the-box (`0` extra edits) with Area `A9` Wave-1 (`6ad47190b`) and Wave-2 (`8e5ceaa69` `Part A v5 w2_fused_scatter + Part B v8.0 split_b0_ag + Part C v3.1`).
 
 ### Option 3 — Unified `Part A + Part B_v4 + Part C_v4` (`abc_v4`, Backward-to-Optimizer Overlap, `-0.45 GiB` Persistent Grad Buffers)
 - Add `a8_bwd_overlap.py`, `sr52_muon_ns.py`, and `sr26_optim_elem.py`.
@@ -103,7 +104,7 @@ SR26.patch_sharded_inkling_muon_h(OZ)
          stats = {}
 ```
 - In `train.py`:
-  1. Patch `SR52.patch_optim_zero1(OZ)` and `SR26.patch_sharded_inkling_muon_h(OZ)` before `OZ.ShardedInklingMuonH(...)`.
+  1. Call `SR52.install_into_optim_zero1(OZ, enabled=True)`, `SR26.install_into_optim_zero1(OZ)`, and `SR26.install_into_a8_overlap(A8O)` before `OZ.compile_optim_helpers()` / `OZ.ShardedInklingMuonH(...)`.
   2. Bind MTP flat grad buffer once: `if getattr(opt, "_a8_overlap", None) is not None and opt._a8_overlap.enabled: opt._a8_overlap.bind_mtp_module(mtp_params, mtp_flat_views, mtp_flat_buf)`.
   3. On `if is_last:` right before `tot_m.backward()`, call `a8_overlapped = opt.begin_backward_overlap(...)` and skip manual post-backward MTP `all_reduce` / `mtp_opt.step()` when `a8_overlapped` is `True`.
   4. Before `dist.destroy_process_group()` (outside any `finally:` block per Rule 5), call `opt._a8_overlap.destroy_comm_groups()`.
