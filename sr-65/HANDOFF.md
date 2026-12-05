@@ -1,6 +1,6 @@
 # sr-65 Handoff (`[EPOCH]` Study — Submitting / Running `SMK_SCR s0`)
 
-Updated: `2026-12-05 22:53 UTC`
+Updated: `2026-12-05 23:45 UTC`
 
 ## 1. Active Submission (`#2153d44`, Rule 16, `/opt/start/mainline/EPOCH.md`)
 - **Arm**: **`[EPOCH] SMK_SCR s0`** (`sr-65 job 9`, `queued` in `wq` top Rule-10 smoke tier; **never withdraw** per `#37`/`#38`) — Scratch-mode 2-pass smoke `smk_scr` (`FRAC=0.0008`, `EP_PASSES=2`, `EP_MODE=scratch`, `seed=0`, 178 steps = 2x89, `smoke=True` — host-confirmed lane swap `#32`/`#33`)
