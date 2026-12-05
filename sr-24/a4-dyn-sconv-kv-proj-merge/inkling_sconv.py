@@ -1823,16 +1823,29 @@ def select_impl(
                 ((a.float() - b.float()).norm() / a.float().norm().clamp(min=1e-12)).item()
                 for a, b in zip(u_out, p_out)
             )
+            wk_all_f32 = torch.cat((wk_f.bfloat16().float(), kwp_f.bfloat16().float()), dim=0)
+            wv_all_f32 = torch.cat((wv_f.bfloat16().float(), vwp_f.bfloat16().float()), dim=0)
+            dki_f32 = F.linear(pk_dk.float(), wk_all_f32.t())
+            dvi_f32 = F.linear(pk_dv.float(), wv_all_f32.t())
+            pk_rel_f32 = max(
+                ((p_out[2].float() - dki_f32).norm() / dki_f32.norm().clamp(min=1e-12)).item(),
+                ((p_out[3].float() - dvi_f32).norm() / dvi_f32.norm().clamp(min=1e-12)).item(),
+            )
+            del wk_all_f32, wv_all_f32, dki_f32, dvi_f32
             pk_y_ulp = int((u_out[0] != p_out[0]).sum().item()) + int((u_out[1] != p_out[1]).sum().item())
             t_unpacked = _bench(_e2e_unpacked)
             t_packed = _bench(_e2e_packed)
-            use_pk = bool(pk_kern_ok and (pk_rel < 2e-3) and (t_packed < 0.985 * t_unpacked))
+            # Packed single-GEMM dki/dvi rounds to BF16 once (rel_f32 ~1.66e-3) vs 3x in unpacked (2 GEMMs + add,
+            # rel_f32 ~2.38e-3 -> unp_vs_pk ~2.85e-3 = 0.36 BF16 ULP), while forward ky/vy & Triton kernels are 0-ULP.
+            use_pk = bool(
+                pk_kern_ok and (pk_y_ulp == 0) and (pk_rel_f32 < 2.5e-3) and (pk_rel < 5e-3) and (t_packed < 0.985 * t_unpacked)
+            )
             fwd_choice[("packed", N_cur, num_heads, hd)] = "1" if use_pk else "0"
             fwd_choice.setdefault(("packed", num_heads, hd), "1" if use_pk else "0")
             lines.append(
                 f"[dyn_sconv_kv_proj] N={N_cur} D={D_cur} KV={num_heads} hd={hd} packed={'ON' if use_pk else 'OFF'} "
                 f"e2e_unpacked={t_unpacked:.3f}ms -> e2e_packed={t_packed:.3f}ms ({t_unpacked / max(t_packed, 1e-6):.2f}x) "
-                f"kern_nbad={pk_nbad} y_diff={pk_y_ulp} max_rel={pk_rel:.2e}"
+                f"kern_nbad={pk_nbad} y_diff={pk_y_ulp} rel_f32={pk_rel_f32:.2e} max_rel={pk_rel:.2e}"
             )
             del k_all_t, v_all_t, pk_ky, pk_vy, pk_dk, pk_kds, pk_dv, pk_vds
             del ki, vi, wk_f, kwp_f, wv_f, vwp_f, u_out, p_out

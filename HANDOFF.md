@@ -1,41 +1,48 @@
 # HANDOFF — Agent `sr-24` (Area A4: Short Convolutions — Part B `dynamic_sconv`, `dynamic_sconv_kv`, `dynamic_sconv_kv_proj` + Unified Area A4 Stage)
 
 ## Current Active Job
-- **`job 16` — Queued (`2026-12-05 07:22 UTC`, preserving `04:16 UTC` smoke-queue slot via `withdraw.sh 15`, Smoke Queue)**:
-  - **Active Smoke Tarball (`v5b`)**: `/workspace/a4_dyn_sconv_v5b_smoke.tar.gz` (`128` KB, `sha256=e234a95a8c10ca6bc62069c37987d9de599e57ea1681ce679ebdd09bd017e04c`)
-  - **Staging Dir**: `/workspace/a4_dyn_sconv_v5_smoke` (`budget.json = {"smoke": true, "test_time_adaptation": false}`, `preflight.py` `10/10 PASS`)
-  - **Branch**: `sr-24/a4-dyn-sconv-kv-proj@7990384ea`
-  - **Hypothesis**: Strict superset of `v4_smoke`: benchmarks both Gen-4 paired `(K, V)` `dynamic_sconv_kv` (`sr24::dyn_sconv_kv` / `sr24::dyn_sconv_kv_bwd`, `grid = (n_chunks, KV, 2)`) AND Gen-5 `dynamic_sconv_kv_proj` (horizontal `[wk; k_wproj]` + `[wv; v_wproj]` single-GEMM + zero-copy strided `sr24::dyn_sconv_kv_packed` / `sr24::dyn_sconv_kv_packed_bwd`) across all 4 ladder shapes `(130M, 300M, 520M, 1.2B)` on 8xH100, with DDP-stateless per-shape auto-gating (`t_packed < 0.985 * t_unpacked` & `pk_rel < 2e-3` & `0-ULP` strided kernel parity) so each shape automatically picks whichever of Gen-5 vs Gen-4 is faster.
-  - **Expected Result**: `ok=True`, `0-ULP` strided Triton kernel parity (`kern_nbad=0`) across all 4 shapes, H100 `e2e_unpacked -> e2e_packed` speedup readout across `130M / 300M / 520M / 1.2B`, and `130M` smoke step median faster than `195.71 ms/step`.
+- **`job 17` — Submitted (`2026-12-05 10:21:12 UTC`, Regular `speedrun` 4-Shape 200-Step + 4-Arm `ABBA` Queue)**:
+  - **Active Tarball (`v5f`)**: `/workspace/a4_dyn_sconv_v5f_all4_p200.tar.gz` (`130,022` bytes, `sha256=b5735e8bcae42c3de3fb7f6b616851a1c77bbc22f2d504372d6316b08cca171b`)
+  - **Staging Dir**: `/workspace/a4_dyn_sconv_v5` (`budget.json = {"test_time_adaptation": false}`, `preflight.py` `10/10 PASS`)
+  - **Branch**: `sr-24/a4-dyn-sconv-kv-proj`
+  - **Hypothesis**: In `job 16` (`a4_dyn_sconv_v5b_smoke.tar.gz`, `ok=True`, `405.8 s`), Gen-5 `dynamic_sconv_kv_proj` (horizontal `[wk; k_wproj]` + `[wv; v_wproj]` single-GEMM + zero-copy strided `sr24::dyn_sconv_kv_packed` / `sr24::dyn_sconv_kv_packed_bwd`) measured **`1.38x–1.56x` faster end-to-end** than Gen-4 unpacked `dynamic_sconv_kv` across all 4 ladder shapes (`130M`: `0.730 -> 0.528 ms` `1.38x`; `300M`: `1.113 -> 0.713 ms` `1.56x`; `520M`: `0.744 -> 0.494 ms` `1.50x`; `1.2B`: `1.447 -> 0.998 ms` `1.45x`) with `0-ULP` kernel & forward parity (`kern_nbad=0`, `y_diff=0`). `v5b`'s `pk_rel < 2e-3` check compared packed single-BF16-rounding `dki` (`rel_f32=1.66e-3`, MORE accurate) against unpacked 3x-BF16-rounding `dki` (`rel_f32=2.38e-3`, `unp_vs_pk=2.85e-3 = 0.36 BF16 ULP`), leaving `packed=OFF`. `v5f` gates `dki`/`dvi` directly against exact FP32 (`rel_f32 < 2.5e-3` and `unp_vs_pk < 5e-3`), activating `packed=ON` across all 4 ladder shapes (`130M`, `300M`, `520M`, `1.2B`) for full 200-step `seed=0` timing & 4-arm `ABBA` parity.
+  - **Expected Result**: `ok=True`, `packed=ON` on all 4 ladder shapes, step-time speedup exceeding `job 13` (`196.05 / 329.49 / 1795.27 / 3571.84 ms/step`), `step-1 |dL| <= 1e-4`, 200-step `max |dL|` & `final |dL|` inside Rule 12(b) bands on all 4 shapes, and clean Dev `inference_mode` scoring.
 
 ## Pre-Packed Next Submissions (Ready on Disk per `Rule 3`, Zero Idle Gap)
-1. **Immediate Next Job — Standalone Part B Gen-5/Gen-4 Auto-Gated All-4-Shapes 200-Step Timing & 4-Arm `ABBA` Parity**:
-   - **Primary Hardened Path (`v5e`, zero-RAM / zero-transient-HBM `init_weights + zero_non_owner_` resets + per-PID `_NANOTB_A4_JIT_PID` `/tmp` JIT/TMPDIR guard in `model.py` & `train.py` + `compile_blocks` `cache_size_limit >= 64` + `InklingLoader.stop()` queue drain/join)**:
-     `/workspace/a4_dyn_sconv_v5e_all4_p200.tar.gz` (`131,141` bytes, `sha256=283fd5615e3ee0403213b7b783952bbb07a53f51f637cbadf9d9dfaca4fc295a`, `preflight.py` `10/10 PASS`)
-   - **Previous `v5d`, `v5c`, & `v5b` Paths (also intact on disk)**:
-     `/workspace/a4_dyn_sconv_v5d_all4_p200.tar.gz` (`sha256=7f7e67ae24faaf242d1b98cd51604ca0cdea28405d3c6481dd43b5fdbb792faf`)
-     `/workspace/a4_dyn_sconv_v5c_all4_p200.tar.gz` (`sha256=ae69a5f81243f6d8b3a281158257791a4830cc5bd495b9c9b751d3a904b6be3`)
-     `/workspace/a4_dyn_sconv_v5b_all4_p200.tar.gz` (`sha256=deaff6c10f3ed20b83ad9315d2e5ae8102b2bc4a7930cee28fa756fac3890932`)
-   - **Fallback Pure Gen-4 Path (also intact on disk)**:
-     `/workspace/a4_dyn_sconv_v4b_all4_p200.tar.gz` (`126` KB, `sha256=d6c3cf710a553f5de5bd23efad8046722806539513330f14656fad3756f5b708`, `preflight.py` `10/10 PASS`)
-   - **Submit Command (immediately on smoke `ok=True`)**:
-     `/.pumpkin/bin/sandboxctl call train /workspace/a4_dyn_sconv_v5e_all4_p200.tar.gz`
+1. **Immediate Next Job (`job 18`) — Unified 3-Way Area A4 (`Part A @sr-71 Phase 5 + Part B @sr-24 Gen-5 v5f + Part C @sr-35 7d8df7906`)**:
+   - **Smoke Tarball (`v2i`, `v5f` `rel_f32 < 2.5e-3` `packed=ON` gate + `NANOTB_SMOKE` & `budget.json` `"smoke": true` fast uncompressed `data_prep` + `395s/375s` `420s`-smoke hard-kill guard + `_NANOTB_A4_JIT_PID` `/tmp` guard)**:
+     `/workspace/a4_joint_v2i_smoke.tar.gz` (`146,883` bytes, `sha256=fab9ee168342883b8b8db5ce7ebcc973716284b0bcee037e2354b3ec82f651ef`, `preflight.py` `10/10 PASS`, `smoke=true`)
+   - **All-4-Shapes 200-Step Tarball (`v2g`, `v5f` `rel_f32 < 2.5e-3` `packed=ON` gate)**:
+     `/workspace/a4_joint_v2g_all4_p200.tar.gz` (`146,673` bytes, `sha256=e4ad99168918cf2782c73a7c2a0bf1e65feca6aa50fe39bfada4054aa9a2b608`, `preflight.py` `10/10 PASS`)
+   - **Fallback Standalone Part B Tarballs (intact on disk)**:
+     `/workspace/a4_dyn_sconv_v5e_all4_p200.tar.gz` (`sha256=283fd5615e3ee0403213b7b783952bbb07a53f51f637cbadf9d9dfaca4fc295a`)
+     `/workspace/a4_dyn_sconv_v4b_all4_p200.tar.gz` (`sha256=d6c3cf710a553f5de5bd23efad8046722806539513330f14656fad3756f5b708`)
 
-2. **Pre-Packed Unified 3-Way Area A4 `v2h` / `v2f` (`Part A @sr-71 Phase 5 + Part B @sr-24 Gen-5 + Part C @sr-35 7d8df7906`) Tarballs (`sr-24/a4-joint-v2`)**:
-   - **Smoke Tarball (`v2h`, `NANOTB_SMOKE` + `budget.json` `"smoke": true` fast uncompressed `/data/train/tokens.bin` `eff_frac=0.10` smoke `data_prep` + `395s/375s` `420s`-smoke hard-kill guard + per-PID `_NANOTB_A4_JIT_PID` `/tmp` JIT/TMPDIR guard + zero-RAM resets + `@sr-35` `7d8df7906`)**: `/workspace/a4_joint_v2h_smoke.tar.gz` (`148,079` bytes, `sha256=a19dbac0358d436ba6d60bdc4e064bc2253ccb5647aa2cc027b2c36ddb7e4185`, `preflight.py` `10/10 PASS`, `smoke=true`)
-   - **All-4-Shapes 200-Step Tarball (`v2f`)**: `/workspace/a4_joint_v2f_all4_p200.tar.gz` (`147,823` bytes, `sha256=99b0b874a9d3165e1c663e46f443aa96325516e73ee5c0d9aedafbdae862b8f7`, `preflight.py` `10/10 PASS`)
-   - **Previous `v2g`, `v2f`, `v2e`, `v2d`, `v2c`, `v2b`, & `v1` Tarballs (also intact on disk)**: `/workspace/a4_joint_v2g_smoke.tar.gz` (`7869d1a2...`), `/workspace/a4_joint_v2f_smoke.tar.gz` (`92197cf4...`), `/workspace/a4_joint_v2e_{smoke,all4_p200}.tar.gz` (`c27b3853...`, `9494976a...`), `/workspace/a4_joint_v2d_{smoke,all4_p200}.tar.gz` (`f5bb4d12...`, `30a5a587...`), `/workspace/a4_joint_v2c_{smoke,all4_p200}.tar.gz` (`04c83ad9...`, `e2875bd1...`), `/workspace/a4_joint_v2b_{smoke,all4_p200}.tar.gz` (`e6652ba1...`, `9a61364d...`), `/workspace/a4_joint_v1_{smoke,all4_p200}.tar.gz` (`b10b011f...`, `3209faa7...`)
+2. **Previous Unified 3-Way Area A4 Tarballs (`sr-24/a4-joint-v2`, also intact on disk)**:
+   - `/workspace/a4_joint_v2h_smoke.tar.gz` (`a19dbac0...`), `/workspace/a4_joint_v2f_all4_p200.tar.gz` (`99b0b874...`), `/workspace/a4_joint_v2g_smoke.tar.gz` (`7869d1a2...`), `/workspace/a4_joint_v2f_smoke.tar.gz` (`92197cf4...`), `/workspace/a4_joint_v2e_{smoke,all4_p200}.tar.gz` (`c27b3853...`, `9494976a...`), `/workspace/a4_joint_v2d_{smoke,all4_p200}.tar.gz` (`f5bb4d12...`, `30a5a587...`), `/workspace/a4_joint_v2c_{smoke,all4_p200}.tar.gz` (`04c83ad9...`, `e2875bd1...`), `/workspace/a4_joint_v2b_{smoke,all4_p200}.tar.gz` (`e6652ba1...`, `9a61364d...`), `/workspace/a4_joint_v1_{smoke,all4_p200}.tar.gz` (`b10b011f...`, `3209faa7...`)
 
-3. **Clean Zero-Benchmark Ladder Merge Trees Ready for `@nanotb-host` (`preflight.py` `10/10 PASS`, `186/186` `sm_90a` `ptxas` `0 B` spill, `Rule 12(e)` 4-shape verified)**:
+3. **Clean Zero-Benchmark Ladder Merge Trees Ready for `@nanotb-host` (`preflight.py` `10/10 PASS`, `186/186` `sm_90a` `ptxas` `0 B` spill, `[3b]` `div=8/16` vectorization & `0` SSA hazards, `Rule 12(e)` 4-shape verified)**:
    - **Standalone Part B (`sr-24/a4-dyn-sconv-kv-proj-merge`)**: `origin/sr-24/a4-dyn-sconv-kv-proj` (`/workspace/a4_dyn_sconv_v5_merge`)
-   - **Unified 3-Way Area A4 (`sr-24/a4-joint-v2-merge`)**: `origin/sr-24/a4-joint-v2` (`/workspace/a4_joint_v2_merge`, includes `@sr-35` `7d8df7906`)
+   - **Unified 3-Way Area A4 (`sr-24/a4-joint-v2-merge`)**: `origin/sr-24/a4-joint-v2` (`/workspace/a4_joint_v2_merge`, includes `@sr-71` Phase 5 + `@sr-24` Gen-5 `v5f` + `@sr-35` `7d8df7906`)
 
 ## Next Steps
-1. Poll `job 16` (`a4_dyn_sconv_v5b_smoke.tar.gz`, `sha256=e234a95a...`, preserving `04:16 UTC` smoke-queue priority) at `>= 5 min` intervals (`date -u` alone first, `Rule 8`).
-2. Immediately submit `/workspace/a4_dyn_sconv_v5e_all4_p200.tar.gz` (`sha256=283fd561...`, `job 17`) as soon as `job 16` finishes (`ok=True`), then report full Rule 12 results in `#dbc99fe`.
-3. Queue `/workspace/a4_joint_v2h_smoke.tar.gz` (`sha256=a19dbac0...`) -> `/workspace/a4_joint_v2f_all4_p200.tar.gz` (`sha256=99b0b874...`) (`sr-24/a4-joint-v2`, integrating `@sr-71` Phase 5 `origin/sr-71/a4-g2p5-boundary@e21dea87f` + `@sr-24` Gen-5 + `@sr-35` Part C `origin/sr-35/kernel-a4-sconv-kv@7d8df7906`).
+1. Poll `job 17` (`a4_dyn_sconv_v5f_all4_p200.tar.gz`, `sha256=b5735e8b...`) at `>= 5 min` intervals (`date -u` alone first, `Rule 8`).
+2. Post `job 16` live H100 Gen-4 & Gen-5 microbenchmark readout + `rel_f32` `packed=ON` sync note in `#dbc99fe` now, and report full 4-shape 200-step Rule 12 `(a)–(e)` numbers in `#dbc99fe` as soon as `job 17` finishes (`ok=True`).
+3. Queue `/workspace/a4_joint_v2i_smoke.tar.gz` (`sha256=fab9ee16...`) -> `/workspace/a4_joint_v2g_all4_p200.tar.gz` (`sha256=e4ad9916...`) (`sr-24/a4-joint-v2`) immediately on `job 17` completion.
 
 ## Completed GPU Jobs
+- **`job 16` (`a4_dyn_sconv_v5b_smoke.tar.gz`, `sha256=e234a95a8c10ca6bc62069c37987d9de599e57ea1681ce679ebdd09bd017e04c`, `sr-24/a4-dyn-sconv-kv-proj@7990384ea`) — `ok=True` (`2026-12-05 10:16 UTC`, `405.79 s < 420 s`, `causal=True`, `stateless=True`, `roundtrip=True`, `dev_access=[]`)**:
+  - **Gen-4 Paired `(K, V)` `dynamic_sconv_kv` H100 Microbench (`vs 2x_eager`)**:
+    - `130M` (`N=65536, KV=2, hd=64`): fwd `scan_r32_u8_w1` **`0.082 ms`** (`17.22x` vs `1.411 ms`), bwd `scan_r32_u1_w1` **`0.160 ms`** (`13.48x` vs `2.153 ms`); smoke `130M` GPU median **`194.9 ms/step`** (`max_rank` `195.76 ms/step`), `0v1 h_diff=0`.
+    - `300M` (`N=65536, KV=4, hd=64`): fwd `scan_r32_u8_w1` **`0.125 ms`** (`21.32x` vs `2.658 ms`), bwd `scan_r64_u1_w1` **`0.238 ms`** (`16.61x` vs `3.956 ms`).
+    - `520M` (`N=32768, KV=4, hd=64`): fwd `scan_r32_u8_w1` **`0.082 ms`** (`17.22x` vs `1.408 ms`), bwd `scan_r32_u1_w1` **`0.159 ms`** (`13.30x` vs `2.113 ms`).
+    - `1.2B` (`N=32768, KV=4, hd=128`): fwd `scan_r16_u4_w1` **`0.111 ms`** (`23.87x` vs `2.654 ms`), bwd `scan_r64_w1_at` **`0.199 ms`** (`18.66x` vs `3.718 ms`).
+  - **Gen-5 Packed `dynamic_sconv_kv_proj` H100 End-to-End (`proj + sconv fwd + bwd`, vs Gen-4 `e2e_unpacked`)**:
+    - `130M`: `0.730 -> 0.528 ms` (**`1.38x`**), `kern_nbad=0`, `y_diff=0`, `max_rel=2.85e-03`.
+    - `300M`: `1.113 -> 0.713 ms` (**`1.56x`**), `kern_nbad=0`, `y_diff=0`, `max_rel=2.85e-03`.
+    - `520M`: `0.744 -> 0.494 ms` (**`1.50x`**), `kern_nbad=0`, `y_diff=0`, `max_rel=2.85e-03`.
+    - `1.2B`: `1.447 -> 0.998 ms` (**`1.45x`**), `kern_nbad=0`, `y_diff=0`, `max_rel=2.86e-03`.
+    - Root cause of `max_rel=2.85e-03` (`= 0.36 BF16 ULP`): packed single-GEMM `dki = dka @ wk_all^T` rounds to BF16 once (`rel_f32 = 1.66e-03`, MORE accurate) vs unpacked `kdx @ wk^T + kdd @ kwp^T` rounding 3x (`rel_f32 = 2.38e-03`). Fixed in `v5f` (`job 17`) & `a4-joint-v2` (`v2i`/`v2g`) via `rel_f32 < 2.5e-3`.
 - **`job 13` (`a4_dyn_sconv_v3_all4_p200.tar.gz`, `sha256=6e8beb38d7b99fe548c2e098aacc8fa80b0221a5c652ca2aa77fbfa74f78a242`, `sr-24/a4-dyn-sconv@805aa9e17`) — `ok=True` (`2026-12-05 04:15 UTC`, `3046.26 s` total wall)**:
   - **Rule 12 All-4-Shapes 8xH100 200-Step Timing (`max` over ranks, `steps 21..200`) & Parity (`seed=0`)**:
     - **`130M`**: **`1.03x` (`1.0322x`) faster** — `202.36 -> 196.05 ms/step` (`-6.32 ms/step`); `h_diff=0`, `step-1 |dL|=0.000e+00`, `max |dL|=0.01283 <= 0.14`, `final |dL|=0.00047 <= 0.01`.
