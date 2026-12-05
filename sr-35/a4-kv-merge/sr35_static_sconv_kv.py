@@ -17,39 +17,10 @@ Exact same math and precision as two calls to `inkling_static_sconv.static_sconv
 """
 from __future__ import annotations
 
-import atexit as _atexit
 import math
 import os
-import shutil as _shutil
-import tempfile as _tempfile
-
-if not os.environ.get("TRITON_CACHE_DIR", "").startswith("/tmp/"):
-    _shared_kv = f"/tmp/nanotb_tmp_{os.getuid()}"
-    _jit_kv = f"/tmp/nanotb_a4kv_{os.getuid()}_p{os.getpid()}"
-    os.makedirs(_shared_kv, mode=0o755, exist_ok=True)
-    for _sub_kv in ("triton", "inductor", "torch_ext"):
-        os.makedirs(f"{_jit_kv}/{_sub_kv}", mode=0o755, exist_ok=True)
-    os.environ["TRITON_CACHE_DIR"] = f"{_jit_kv}/triton"
-    os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_kv}/inductor"
-    os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_kv}/torch_ext"
-    if not os.environ.get("TMPDIR", "").startswith("/tmp/"):
-        os.environ["TMPDIR"] = _shared_kv
-        os.environ["TEMP"] = _shared_kv
-        os.environ["TMP"] = _shared_kv
-        _tempfile.tempdir = _shared_kv
-    _atexit.register(_shutil.rmtree, _jit_kv, True)
 
 import torch
-import torch._dynamo as _dynamo_cfg
-import torch._inductor.config as _inductor_cfg
-
-if hasattr(_inductor_cfg, "cpp_cache_precompile_headers"):
-    _inductor_cfg.cpp_cache_precompile_headers = False
-_dynamo_cfg.config.cache_size_limit = max(int(getattr(_dynamo_cfg.config, "cache_size_limit", 8)), 64)
-if hasattr(_dynamo_cfg.config, "accumulated_cache_size_limit"):
-    _dynamo_cfg.config.accumulated_cache_size_limit = max(
-        int(getattr(_dynamo_cfg.config, "accumulated_cache_size_limit", 64)), 256
-    )
 
 try:
     import triton
