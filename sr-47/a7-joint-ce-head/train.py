@@ -88,7 +88,7 @@ def parse():
     ap.add_argument("--micro", type=int, default=2)
     ap.add_argument("--act_ckpt", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
-    ap.add_argument("--ce_chunk", type=int, default=32768)
+    ap.add_argument("--ce_chunk", type=int, default=65536)
     ap.add_argument("--mtp_cap", type=int, default=3072)
     ap.add_argument("--log_every", type=int, default=50)
     ap.add_argument("--wall_reserve_s", type=float, default=90.0)
@@ -615,7 +615,7 @@ def main():
                     (head_works if is_last else None),
                     None,
                     conj_m, beta_conj_cur, True, 0.0,
-                    (m_i > 0), is_last, True, 0, True,
+                    (m_i > 0), is_last, True, 0,
                 )
 
                 tot_m = loss_m
@@ -636,7 +636,7 @@ def main():
 
                         loss_mtp = CK.FusedBatchedMTPDenseBF16CE.apply(
                             z2, z3, W_det, tgt2, tgt3, w2_sel, w3_sel, w_stats,
-                            lam2_cur, lam3_cur, 8.0, mtp_ws, True, True,
+                            lam2_cur, lam3_cur, 8.0, mtp_ws, True,
                         )
                         tot_m = tot_m + loss_mtp
                     else:
@@ -888,7 +888,20 @@ def main():
                 print("PARITY200_SUMMARY", json.dumps(p_summary), flush=True)
                 print("PARITY200_CURVE", json.dumps(p_vals), flush=True)
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+        if use_ddp and dist.is_initialized():
+            dist.barrier()
+        if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
+            shutil.rmtree(tmp_store_dir, ignore_errors=True)
+        if use_ddp and dist.is_initialized():
+            dist.barrier()
+            dist.destroy_process_group()
     finally:
+        if sys.exc_info()[0] is not None:
+            import traceback
+            print(f"[rank {rank}] UNCAUGHT EXCEPTION in train.py:", file=sys.stderr, flush=True)
+            traceback.print_exc()
+            sys.stdout.flush()
+            sys.stderr.flush()
         if loader is not None:
             loader.stop()
         if logf is not None:
@@ -897,13 +910,6 @@ def main():
             stream.toks.clear()
             stream.cats.clear()
             stream = None
-        if use_ddp and dist.is_initialized():
-            dist.barrier()
-        if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
-            shutil.rmtree(tmp_store_dir, ignore_errors=True)
-        if use_ddp and dist.is_initialized():
-            dist.barrier()
-            dist.destroy_process_group()
 
 
 if __name__ == "__main__":

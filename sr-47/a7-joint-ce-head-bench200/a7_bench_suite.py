@@ -127,7 +127,7 @@ def run_bucket6_microbench(
         head_per_rank = (vocab + world - 1) // world
 
         # Trigger CE kernel compile/auto-pick before timing
-        CK.get_ce_kernel_pair(vocab, device)
+        CK.get_dense_bf16_ce_kernel(vocab)
         CK_STOCK.get_dense_bf16_ce_kernel(vocab)
 
         gen = torch.Generator(device="cpu").manual_seed(9000 + D + rank)
@@ -868,6 +868,8 @@ def _run_single_mode_200(
             dist.all_reduce(lv_live, op=dist.ReduceOp.AVG)
 
         model.load_state_dict({k: v.to(device) for k, v in sd_snap.items()})
+        if hasattr(model, "mark_weights_dirty"):
+            model.mark_weights_dirty()
         mtp_mod.load_state_dict({k: v.to(device) for k, v in mtp_snap.items()})
         mtp_opt.load_state_dict(mtp_opt_snap)
         opt.load_rank_state_dict(rsd_snap, shared_snap)

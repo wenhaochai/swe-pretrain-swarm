@@ -442,6 +442,13 @@ def main():
                 )
                 if rank == 0:
                     print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+                if use_ddp and dist.is_initialized():
+                    dist.barrier()
+                if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
+                    shutil.rmtree(tmp_store_dir, ignore_errors=True)
+                if use_ddp and dist.is_initialized():
+                    dist.barrier()
+                    dist.destroy_process_group()
                 return
 
         kernel_set = M.configure_kernel_set(args.kernel_set, size="130m")
@@ -945,7 +952,20 @@ def main():
                 print("PARITY200_SUMMARY", json.dumps(p_summary), flush=True)
                 print("PARITY200_CURVE", json.dumps(p_vals), flush=True)
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+        if use_ddp and dist.is_initialized():
+            dist.barrier()
+        if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
+            shutil.rmtree(tmp_store_dir, ignore_errors=True)
+        if use_ddp and dist.is_initialized():
+            dist.barrier()
+            dist.destroy_process_group()
     finally:
+        if sys.exc_info()[0] is not None:
+            import traceback
+            print(f"[rank {rank}] UNCAUGHT EXCEPTION in train.py:", file=sys.stderr, flush=True)
+            traceback.print_exc()
+            sys.stdout.flush()
+            sys.stderr.flush()
         if loader is not None:
             loader.stop()
         if logf is not None:
@@ -954,13 +974,6 @@ def main():
             stream.toks.clear()
             stream.cats.clear()
             stream = None
-        if use_ddp and dist.is_initialized():
-            dist.barrier()
-        if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
-            shutil.rmtree(tmp_store_dir, ignore_errors=True)
-        if use_ddp and dist.is_initialized():
-            dist.barrier()
-            dist.destroy_process_group()
 
 
 if __name__ == "__main__":
