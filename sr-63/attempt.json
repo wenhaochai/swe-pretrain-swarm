@@ -1,0 +1,12 @@
+{
+  "submission_sha256": "d54fec2cee851c0d11f5db2c0519035f3c6ad5d2382641696af41cb8adc3ac54",
+  "staged_200step_sha256": "ade69116ec478f0969d8e7c3b211e7c654b86e2260a14fd91b000ec980d26a19",
+  "staged_unified_abc_smoke_sha256": "a9f55cb137be021ce51b38306855ecb8d4ffc40dd64451651de94675001f9a4b",
+  "staged_unified_abc_200step_sha256": "3b3a83dc4b6a201cb20e624c9086388cc2b2abc193f7c9d68792b8ed6d6f9585",
+  "builds_on": [
+    "sr-53/v2-g1-hd128-w8@5e97c0e4",
+    "sr-62/kernel-a11-pipeline@bb9cabf52",
+    "sr-64/kernel-a11-startup-compile@390fcfb52"
+  ],
+  "notes": "[KERNEL][A11] Part B Super-Segment CUDA Graphs + StaticTrunkMeta + Unified A+B+C (sr-63, #e7825e3): Job 4 smoke v3 (d54fec2c), Job 5 4-shape ABBA bench200 (ade69116), Unified A+B+C bench200 (3b3a83dc), plus A8/A9 post_accumulate_grad_hook & A10 dispatch_block native composability and zero-benchmark prod drop-ins"
+}

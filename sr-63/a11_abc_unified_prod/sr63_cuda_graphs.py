@@ -420,16 +420,19 @@ def _sliding_block_step(
 ) -> tuple[torch.Tensor, list[torch.Tensor]]:
     """Run one sliding `Block` identically to `Inkling2Mini.hidden` (`use_ckpt=False` or `split_block` `preserve_rng_state=False`)."""
     if use_ckpt:
-        _ICKPT.STATS["split_visits"] += 1
-        q, k, v, rel_states, sinks, q_in = _torch_ckpt(
-            _ICKPT._pre, M_mod, blk, hidden_states, normed_blocks, None, meta,
-            use_reentrant=False, preserve_rng_state=False,
-        )
-        attn_out = _ICKPT._attn(M_mod, blk, q, k, v, rel_states, sinks, meta)
-        new_h, nbr = _torch_ckpt(
-            _ICKPT._post, M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, None, meta,
-            use_reentrant=False, preserve_rng_state=False,
-        )
+        if hasattr(_ICKPT, "dispatch_block"):
+            new_h, nbr = _ICKPT.dispatch_block(M_mod, blk, hidden_states, normed_blocks, None, meta)
+        else:
+            _ICKPT.STATS["split_visits"] += 1
+            q, k, v, rel_states, sinks, q_in = _torch_ckpt(
+                _ICKPT._pre, M_mod, blk, hidden_states, normed_blocks, None, meta,
+                use_reentrant=False, preserve_rng_state=False,
+            )
+            attn_out = _ICKPT._attn(M_mod, blk, q, k, v, rel_states, sinks, meta)
+            new_h, nbr = _torch_ckpt(
+                _ICKPT._post, M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, None, meta,
+                use_reentrant=False, preserve_rng_state=False,
+            )
     else:
         new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
     if nbr is not None:
@@ -446,7 +449,15 @@ def _full_block_pre(
     use_ckpt: bool,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Exact pre-attention half of a full-attention `Block` (`model.py:1094-1120` or `inkling_ckpt._pre`)."""
-    if use_ckpt:
+    eff_ckpt = use_ckpt
+    if use_ckpt and hasattr(_ICKPT, "_resolve_plan"):
+        plan = _ICKPT._resolve_plan(M_mod, blk, hidden_states, None)
+        idx = int(getattr(blk, "layer_idx", -1))
+        if 0 <= idx < len(plan) and plan[idx] == "direct":
+            eff_ckpt = False
+            if "direct_visits" in _ICKPT.STATS:
+                _ICKPT.STATS["direct_visits"] += 1
+    if eff_ckpt:
         _ICKPT.STATS["split_visits"] += 1
         return _torch_ckpt(
             _ICKPT._pre, M_mod, blk, hidden_states, normed_blocks, None, meta,
@@ -490,7 +501,13 @@ def _full_block_post(
     use_ckpt: bool,
 ) -> tuple[torch.Tensor, list[torch.Tensor]]:
     """Exact post-attention half of a full-attention `Block` (`model.py:1124-1159` or `inkling_ckpt._post`)."""
-    if use_ckpt:
+    eff_ckpt = use_ckpt
+    if use_ckpt and hasattr(_ICKPT, "_resolve_plan"):
+        plan = _ICKPT._resolve_plan(M_mod, blk, hidden_states, None)
+        idx = int(getattr(blk, "layer_idx", -1))
+        if 0 <= idx < len(plan) and plan[idx] == "direct":
+            eff_ckpt = False
+    if eff_ckpt:
         new_h, nbr = _torch_ckpt(
             _ICKPT._post, M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, None, meta,
             use_reentrant=False, preserve_rng_state=False,
@@ -646,6 +663,7 @@ class _CapturedSegment:
         self.static_grad_inputs: tuple[Optional[torch.Tensor], ...] = ()
         self.active_params: tuple[nn.Parameter, ...] = ()
         self.active_grad_views: list[torch.Tensor] = []
+        self.final_params: tuple[nn.Parameter, ...] = ()
         self.wrapped_fn: Optional[Callable] = None
 
 
@@ -657,6 +675,7 @@ def _wrap_captured_segment(seg: _CapturedSegment, clear_in_flight_cb: Optional[C
     static_outputs = seg.static_outputs
     static_grad_outputs = seg.static_grad_outputs
     static_grad_inputs = seg.static_grad_inputs
+    final_params = seg.final_params
     float_in_idx = tuple(i for i in range(n_in) if static_inputs[i].is_floating_point() and static_inputs[i].numel() > 0)
     int_in_idx = tuple(i for i in range(n_in) if not static_inputs[i].is_floating_point())
 
@@ -693,6 +712,11 @@ def _wrap_captured_segment(seg: _CapturedSegment, clear_in_flight_cb: Optional[C
                 elif dsts:
                     torch._foreach_copy_(dsts, srcs)
                 bwd_graph.replay()
+                for p in final_params:
+                    hooks = getattr(p, "_post_accumulate_grad_hooks", None)
+                    if hooks:
+                        for hook_fn in tuple(hooks.values()):
+                            hook_fn(p)
                 return tuple(gi.detach() if gi is not None else None for gi in static_grad_inputs)
             finally:
                 if clear_in_flight_cb is not None:
@@ -1064,7 +1088,19 @@ class GraphedTrunkEngine:
 
             if is_cuda:
                 torch.cuda.synchronize(self.device)
+            min_seg_for_pid: dict[int, int] = {}
             for idx_seg, seg in enumerate(self.segments):
+                for p in seg.active_params:
+                    pid = id(p)
+                    if pid not in min_seg_for_pid:
+                        min_seg_for_pid[pid] = idx_seg
+            per_seg_final: list[list[nn.Parameter]] = [[] for _ in self.segments]
+            for p in reversed(candidate_params):
+                j_fin = min_seg_for_pid.get(id(p))
+                if j_fin is not None:
+                    per_seg_final[j_fin].append(p)
+            for idx_seg, seg in enumerate(self.segments):
+                seg.final_params = tuple(per_seg_final[idx_seg])
                 cb = self._clear_in_flight if idx_seg == 0 else None
                 seg.wrapped_fn = _wrap_captured_segment(seg, clear_in_flight_cb=cb)
 

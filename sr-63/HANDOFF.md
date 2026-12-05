@@ -7,12 +7,12 @@
   - **Expected result (`Smoke v3`)**: `ok=True`, `[sr63_verify] PASS` (`6l_hd64`, `6l_hd128_ckpt`, `6l_hd64_aot_donated`), `cg_capture_s ~ 2-5 s`, `median_ms_after_20_max_ranks < 199 ms`, total wall `~195 s`, clean `torch.inference_mode()` scorer check.
 - **Pre-packed & Staged Immediately Next (Rule 3, Rule 12 & `#8ed854e #13`)**:
   1. **Standalone `Part B` 4-Shape 4-Arm ABBA 200-Step Benchmark (`Job 5`)**:
-     - `/workspace/sr63_a11_cudagraphs_bench200.tar.gz` (`sha256=301b13e64a2e14baad9baaa035574841806bccf19a580e07409289e35653b410`, `sr-63/a11_part_b/`).
+     - `/workspace/sr63_a11_cudagraphs_bench200.tar.gz` (`sha256=ade69116ec478f0969d8e7c3b211e7c654b86e2260a14fd91b000ec980d26a19`, `sr-63/a11_part_b/`).
      - Runs 4-arm ABBA `(stock_1, cand_1, cand_2, stock_2)` x 200 steps (`seed 0`) across `130m, 300m, 520m, 1_2b` + live 8-GPU DDP step-20 checkpoint save/resume mode-switch check (`preflight.py` `7/7 PASS`, `judge.check_submission == None`).
   2. **Unified 3-Way `Area A11 (Part A v4 + Part B + Part C v4)` Stack (`@sr-62@bb9cabf52 + @sr-63 + @sr-64@390fcfb52`)**:
-     - Smoke: `/workspace/sr63_a11_abc_unified_smoke.tar.gz` (`sha256=c5b2b213ba6d53bc8e665b271e78e6d64dad8d2a5339e3eede6da7a2b0c7d7cb`, `sr-63/a11_abc_unified_smoke/`).
-     - 4-Shape ABBA Bench200: `/workspace/sr63_a11_abc_unified_bench200.tar.gz` (`sha256=faecdfc6789f05e296582395bdab6fb1682d44ea589402ba90cab1fda4bc5709`, `sr-63/a11_abc_unified/`).
+     - Smoke: `/workspace/sr63_a11_abc_unified_smoke.tar.gz` (`sha256=a9f55cb137be021ce51b38306855ecb8d4ffc40dd64451651de94675001f9a4b`, `sr-63/a11_abc_unified_smoke/`).
+     - 4-Shape ABBA Bench200: `/workspace/sr63_a11_abc_unified_bench200.tar.gz` (`sha256=3b3a83dc4b6a201cb20e624c9086388cc2b2abc193f7c9d68792b8ed6d6f9585`, `sr-63/a11_abc_unified/`).
      - Zero-benchmark production ladder drop-ins (`NANOTB_MAX_STEPS=0`, `NANOTB_A11_BENCH_SHAPES=""`, `NANOTB_A11_VERIFY=0`): `sr-63/a11_part_b_prod/` and `sr-63/a11_abc_unified_prod/`.
-     - Folded `@sr-62@bb9cabf52`'s zero-launch 5-slice `(32, 64)` `StaticTrunkMeta._sl_bounds_flat` (`2*nb64 + 3*nb32`) + `@sr-64@390fcfb52`'s `saved_gl` restore & collective-safe `save_submission_checkpoint` + 1-ULP `tl.log` vs `torch.log` check in `test_static_trunk_meta_bit_exact`; all 3 unit suites + `preflight.py` `7/7 PASS` across all 6 dirs.
+     - Includes 5-slice `(32, 64)` zero-launch `StaticTrunkMeta._sl_bounds_flat`, `saved_gl` restore + collective-safe `save_submission_checkpoint`, AND native cross-area composability hooks (`seg.final_params` `register_post_accumulate_grad_hook` firing in reverse layer order for `Area A8`/`A9` + `inkling_ckpt.dispatch_block`/`_resolve_plan` delegation for `Area A10`); all 4 CPU unit suites + `preflight.py` `7/7 PASS` across all 6 dirs.
 - **Prior Context (closed per Rule 1)**:
   - Completed 1h Speedrun DATA v2 Confirm (`nanotb/611`): `ok=True`, `dev_bpb_tool_args = 0.1369074`.
