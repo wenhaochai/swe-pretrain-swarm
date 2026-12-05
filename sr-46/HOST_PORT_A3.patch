@@ -1,0 +1,497 @@
+diff --git a/model.py b/model.py
+index b8d70a8..9f9ba38 100644
+--- a/model.py
++++ b/model.py
+@@ -41,7 +41,7 @@ except ImportError:
+ # - "gd_joint_opt" (default): sr-72 v3 register-tiled band bias (`BIAS_MODE="tile"`, `nanotb/566`) +
+ #   sr-71 2-pass Triton `static_sconv` backward (`select_bwd_impl`, `nanotb/518`) + sr-53 tail-only zero (`nanotb/560`).
+ # - "v2_base" (selectable fallback): `data_ref_v2` (`nanotb/463` `BIAS_MODE="hyb"` + `sr-54` 1-pass `static_sconv` bwd).
+-KERNEL_SETS = ("gd_joint_opt", "v2_base")
++KERNEL_SETS = ("gd_joint_opt", "v2_base", "gd_g1", "gd_g1h128", "gd_a2", "gd_a2_a4", "gd_a3", "gd_a2_a3", "gd_a2_a4_a3")
+ DEFAULT_KERNEL_SET = "gd_joint_opt"
+ SIZE_KERNEL_SET = {
+     "130m": "gd_joint_opt",
+@@ -764,7 +764,7 @@ def resolve_kernel_set(kernel_set: str = "auto", size: str | None = None) -> str
+ 
+ 
+ # Pre-A4 kernel sets preserve stock short-conv paths unchanged if `model.py` is taken whole into the ladder repo.
+-PRE_A4_KERNEL_SETS = ("v2_base", "gd_g1", "gd_g1h128", "gd_a2")
++PRE_A4_KERNEL_SETS = ("v2_base", "gd_g1", "gd_g1h128", "gd_a2", "gd_a3", "gd_a2_a3")
+ USE_KV_SCONV = sr35_static_sconv_kv is not None
+ G2_EPILOGUE = True
+ G2_KERNEL = True
+@@ -878,7 +878,7 @@ def _attn_call(blk, q, k, v, rel_states, sinks, meta):
+     if _HAS_TRITON and q.is_cuda:
+         return inkling_attn_fused.inkling_attn_fused(
+             q, k, v, rel_states, blk.rel_proj.weight, sinks,
+-            doc_start, doc_end, blk.is_sliding, blk.window, blk.rel_ext,
++            doc_start, doc_end, blk.is_sliding, blk.window, blk.rel_ext, cu_seqlens, meta[8],
+         )
+     return inkling_attn_ref(
+         q, k, v, rel_states, blk.rel_proj.weight, sinks,
+@@ -1730,7 +1730,9 @@ class Inkling2Mini(nn.Module):
+             cu_seqlens, ids.numel(), self.c["log_scaling_n_floor"], self.c["log_scaling_alpha"]
+         )
+         act_dt = torch.bfloat16 if ids.is_cuda else torch.float32
+-        bounds_sl, far_or_fl = None, None   # block bounds and the far-field index are cached inside inkling_attn_fused
++        # block bounds and the far-field index are cached inside inkling_attn_fused; slot 8 carries the host max doc
++        # length (FA3 grid bound of the in-place far field, sr-69 A3), None when the caller does not know it
++        bounds_sl, far_or_fl = None, (int(max_seqlen) if max_seqlen else None)
+         meta = (doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_sl, far_or_fl)
+ 
+         if self.surface_rows is not None and self.surface_rows.numel() > 0:
+diff --git a/inkling_attn_fused.py b/inkling_attn_fused.py
+index 9d8f5f3..2636b79 100644
+--- a/inkling_attn_fused.py
++++ b/inkling_attn_fused.py
+@@ -21,6 +21,8 @@ Changes against data_ref_v2, all exact up to fp32 summation order:
+     sr72_attn_gl2h variants (score mask from one per-row bound; a dkv with one CTA for dK and one for dV per key tile),
+     as the gl2 kernels sit at 255 registers and spill at HD 128.
+ """
++import contextlib
++
+ import torch
+ import triton
+ import triton.language as tl
+@@ -1054,10 +1056,92 @@ def _far_index(doc_start, doc_end, rel_ext):
+         return None
+     pos = torch.arange(tot, device=doc_start.device) - torch.repeat_interleave(cu_f[:-1].long(), lens, output_size=tot)
+     idx_k = pos + torch.repeat_interleave(s, lens, output_size=tot)
+-    _BOUNDS_CACHE[key] = res = (idx_k + rel_ext, idx_k, cu_f, int(mx))
++    idx_q = idx_k + rel_ext
++    if idx_k.is_inference():
++        with torch.inference_mode(False):
++            idx_q, idx_k, cu_f = idx_q.clone(), idx_k.clone(), cu_f.clone()
++    _BOUNDS_CACHE[key] = res = (idx_q, idx_k, cu_f, int(mx))
++    return res
++
++
++import sr46_a3_inplace_fusions as _PBF
++import sr20_full_attn_bwd as _SR20
++
++
++def _far_desc(doc_start, doc_end, cu_seqlens, N, rel_ext, max_seqlen=None, need_bwd: bool = True):
++    """In-place far field (FAR_INPLACE, sr-69 A3): FA3 varlen over the unpacked q/k/v. Doc i's far queries start at
++    cu[i] + REL and attend causally to its keys from cu[i], seqused = len - REL (0 when len <= REL), so the far
++    problem needs no index, gather or index_add, and no host sync (the doc count is cu_seqlens' shape). far_rows
++    marks the rows whose output the far field changes. Exact: the same per-doc FA3 problem as _far_index's."""
++    _ensure_bounds_owner(doc_start, doc_end)
++    pb = bool(InklingAttnFused.A3_PARTB_FUSED)
++    pc = bool(InklingAttnFused.A3_PARTC_BWD and _SR20.ENABLE_SR20_A3)
++    # When not need_bwd (inference / causal_check), keep FA3's grid bound `mx` strictly a function of total length `N`
++    # so future EOS tokens in `cu_seqlens` beyond query position `p` can never change `mx` or skip eligibility.
++    pre = getattr(cu_seqlens, "_a11_preseed", None) if need_bwd else None
++    pre_hit = bool(
++        pre is not None
++        and int(pre.get("rel_ext", -1)) == int(rel_ext)
++        and int(pre.get("N", int(N))) == int(N)
++        and (max_seqlen is None or int(pre.get("mx", int(max_seqlen))) == int(max_seqlen))
++    )
++    if pre_hit:
++        mxs_key = (int(pre["far_mx"]) + int(rel_ext)) if int(pre.get("tot", 0)) > 0 else 0
++    else:
++        mxs_key = None if (max_seqlen is None or not need_bwd) else int(max_seqlen)
++    key = ("far_inplace", int(N), int(rel_ext), mxs_key, pb, pc, bool(need_bwd))
++    st = globals().get("CACHE_STATS")
++    if key in _BOUNDS_CACHE:
++        if st is not None:
++            st["far_hits"] += 1
++        return _BOUNDS_CACHE[key]
++    if st is not None:
++        st["far_hits" if pre_hit else "far_misses"] += 1
++    if (pb or pc) and (int(N) <= int(rel_ext) or (mxs_key is not None and mxs_key <= int(rel_ext))):
++        _BOUNDS_CACHE[key] = None
++        return None
++    mx = max(min(int(mxs_key if mxs_key is not None else N), int(N)) - int(rel_ext), 1)     # FA3 grid bound: no doc is longer than mxs_key
++    if pb:
++        cu_q, cu_k, used = _PBF.far_desc_cu(cu_seqlens, doc_start.device, int(N), int(rel_ext))
++        _BOUNDS_CACHE[key] = res = (cu_q, cu_k, used, mx, None)
++        return res
++    with torch.inference_mode(False), torch.no_grad():
++        src_cu = cu_seqlens.clone() if cu_seqlens.is_inference() else cu_seqlens
++        src_ds = doc_start.clone() if doc_start.is_inference() else doc_start
++        cu = src_cu.to(device=doc_start.device, dtype=torch.int32)
++        cu_k = cu.clamp(max=N).contiguous()
++        cu_q = (cu_k + rel_ext).clamp(max=N).contiguous()
++        used = (cu_k[1:] - cu_k[:-1] - rel_ext).clamp(min=0).contiguous()
++        idx = torch.arange(N, device=doc_start.device, dtype=torch.int32)
++        far_rows = (idx - src_ds.to(torch.int32)) >= rel_ext
++    _BOUNDS_CACHE[key] = res = (cu_q, cu_k, used, mx, far_rows)
+     return res
+ 
+ 
++def _far_fwd_inplace(q, k, v, cu_q, cu_k, used, mx, win_left, fa, need_bwd: bool = True):
++    """out [N, H, HD] and lse [H, N]; rows outside the far field hold whatever FA3 left there (masked by far_rows)."""
++    pack_gqa = False if (InklingAttnFused.FAR_PACK_GQA is None and not need_bwd) else InklingAttnFused.FAR_PACK_GQA
++    o, lse = fa._flash_attn_forward(
++        q, k, v, None, None, None, None, cu_q, cu_k, None, used, used, mx, mx,
++        None, None, None, None, None, None, None, None, None, q.shape[-1] ** -0.5,
++        causal=True, window_size_left=win_left, window_size_right=0, attention_chunk=0, softcap=0.0,
++        num_splits=1, pack_gqa=pack_gqa, sm_margin=0)[:2]
++    return o, lse[:, :q.shape[0]]
++
++
++def _far_bwd_inplace(do, q, k, v, out, lse_t, cu_q, cu_k, used, mx, win_left, fa, empty_alloc=False):
++    """Far-field grads at full size: rows outside the far field are either 0 (`zeros_like`) or masked out by
++    `far_inplace_grad_add_3` (`empty_alloc=True`, avoiding 3 full-tensor HBM zero-fills)."""
++    if empty_alloc:
++        dq, dk, dv = torch.empty_like(q), torch.empty_like(k), torch.empty_like(v)
++    else:
++        dq, dk, dv = torch.zeros_like(q), torch.zeros_like(k), torch.zeros_like(v)
++    fa._flash_attn_backward(do, q, k, v, out, lse_t, cu_q, cu_k, used, used, mx, mx,
++                            dq, dk, dv, q.shape[-1] ** -0.5, True, win_left, 0, 0.0,
++                            bool(_SR20.FA3_DETERMINISTIC), 0)
++    return dq, dk, dv
++
++
+ def _far_fwd_torch(qf, kf, vf, cu_f, mx, win_left):
+     """Exact reference of the far part (fp32, dense per doc): out [T, H, HD], lse [H, T]."""
+     T, H, HD = qf.shape
+@@ -1132,7 +1216,29 @@ def _far_bwd(do_f, qf, kf, vf, out_f, lse_f, cu_f, mx, win_left):
+     return dq, dk, dv
+ 
+ 
+-def _attn_fwd(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext):
++_STOCK_BAND_FWD = _band_fwd
++
++
++def _call_band_fwd(q, k, v, r, P, sinks_f, doc_start, doc_end, b_sliding, b_window, rel_ext, need_lse: bool = True):
++    args = (q, k, v, r, P, sinks_f, doc_start, doc_end, b_sliding, b_window, rel_ext)
++    if not need_lse:
++        if _band_fwd is not _STOCK_BAND_FWD:
++            if (getattr(_band_fwd, "_accepts_need_lse", False)
++                    or getattr(_band_fwd, "_supports_skip_lse", False)
++                    or getattr(getattr(_band_fwd, "__code__", None), "co_argcount", 0) >= 12):
++                return _band_fwd(*args, need_lse=False)
++            return _band_fwd(*args)
++        _pick = globals().get("_gl_pick")
++        if _pick is not None:
++            fn = _pick("fwd", args)
++            if getattr(fn, "_accepts_need_lse", False) or getattr(fn, "_supports_skip_lse", False):
++                return fn(*args, need_lse=False)
++            return fn(*args)
++    return _band_fwd(*args)
++
++
++def _attn_fwd(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext,
++              cu_seqlens=None, max_seqlen=None, need_bwd=True):
+     """Forward of the band (+ far field). Returns out, lse, the tensors backward needs, and the band config."""
+     q, k, v = q.contiguous(), k.contiguous(), v.contiguous()
+     r = rel_states.to(q.dtype).contiguous()
+@@ -1140,27 +1246,76 @@ def _attn_fwd(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sli
+     sinks_f = sinks.float().contiguous()
+     A = InklingAttnFused
+     far = None
++    fa = None
+     b_sliding, b_window = is_sliding, window
+     if A.SPLIT_FAR and (not is_sliding or window > rel_ext):
+-        far = _far_index(doc_start, doc_end, rel_ext)
++        if A.FAR_INPLACE and cu_seqlens is not None:
++            fa = _far_backend(q)
++        if fa is None:
++            far = _far_index(doc_start, doc_end, rel_ext)
+         b_sliding, b_window = True, rel_ext                 # band = lags < rel_ext (exact: bias is 0 beyond)
+     if A.BIAS_MODE not in ("tile", "hyb"):
+         raise ValueError(f"BIAS_MODE {A.BIAS_MODE!r}: this module has 'tile' and 'hyb' only")
+-    out, lse = _band_fwd(q, k, v, r, P, sinks_f, doc_start, doc_end, b_sliding, b_window, rel_ext)
+     saved_far, far_cfg = (), None
+-    if far is not None:
+-        idx_q, idx_k, cu_f, mx = far
+-        win_left = -1 if not is_sliding else window - rel_ext - 1
+-        o_f, lse_f = _far_fwd(q[idx_q], k[idx_k], v[idx_k], cu_f, mx, win_left)
+-        lse_b = lse[idx_q]
+-        lse_t = torch.logaddexp(lse_b, lse_f.t())
+-        o_m = out[idx_q].float() * torch.exp(lse_b - lse_t)[..., None] + \
+-            o_f.float() * torch.exp(lse_f.t() - lse_t)[..., None]
+-        out[idx_q] = o_m.to(q.dtype)
+-        lse[idx_q] = lse_t
+-        saved_far = (idx_q, idx_k, cu_f)
+-        far_cfg = (mx, win_left)
+-    return out, lse, (q, k, v, r, P, sinks_f, saved_far), far_cfg, b_sliding, b_window
++    if fa is not None:
++        desc = _far_desc(doc_start, doc_end, cu_seqlens, q.shape[0], rel_ext, max_seqlen, need_bwd=need_bwd)
++        if desc is None:
++            out, lse = _call_band_fwd(
++                q, k, v, r, P, sinks_f, doc_start, doc_end, b_sliding, b_window, rel_ext, need_lse=bool(need_bwd),
++            )
++        elif A.A3_PARTC_BWD and _SR20.ENABLE_SR20_A3:
++            cu_q, cu_k, used, mx, far_rows = desc
++            win_left = -1 if not is_sliding else window - rel_ext - 1
++            out, lse, lse_hn, s1_used = _SR20.run_inplace_band_and_far_fwd(
++                fa, _band_fwd, (q, k, v, r, P, sinks_f, doc_start, doc_end, b_sliding, b_window, rel_ext),
++                q, k, v, cu_q, cu_k, used, far_rows, mx, win_left, rel_ext, A.FAR_PACK_GQA,
++                part_b=bool(A.A3_PARTB_FUSED), doc_start=doc_start, need_bwd=bool(need_bwd),
++            )
++            if need_bwd:
++                if A.A3_PARTB_FUSED and lse_hn is not None:
++                    saved_far = (cu_q, cu_k, used, lse_hn)
++                    far_cfg = (mx, win_left, bool(s1_used), "inplace_pbc")
++                else:
++                    saved_far = (cu_q, cu_k, used)
++                    far_cfg = (mx, win_left, bool(s1_used), "inplace_pc")
++        else:
++            out, lse = _band_fwd(q, k, v, r, P, sinks_f, doc_start, doc_end, b_sliding, b_window, rel_ext)
++            cu_q, cu_k, used, mx, far_rows = desc
++            win_left = -1 if not is_sliding else window - rel_ext - 1
++            o_f, lse_f = _far_fwd_inplace(q, k, v, cu_q, cu_k, used, mx, win_left, fa, need_bwd=need_bwd)
++            if A.A3_PARTB_FUSED:
++                out, lse, lse_hn = _PBF.far_merge_inplace(
++                    out, lse, o_f, lse_f, doc_start, rel_ext, save_lse_t=bool(need_bwd),
++                )
++                saved_far = (cu_q, cu_k, used, lse_hn) if need_bwd else ()
++                far_cfg = (mx, win_left, "inplace_pb")
++            else:
++                lse_ft = lse_f.t()
++                lse_t = torch.logaddexp(lse, lse_ft)
++                o_m = out.float() * torch.exp(lse - lse_t)[..., None] + o_f.float() * torch.exp(lse_ft - lse_t)[..., None]
++                out = torch.where(far_rows[:, None, None], o_m.to(q.dtype), out)
++                lse = torch.where(far_rows[:, None], lse_t, lse)
++                saved_far = (cu_q, cu_k, used)
++                far_cfg = (mx, win_left, "inplace")
++    else:
++        out, lse = _call_band_fwd(
++            q, k, v, r, P, sinks_f, doc_start, doc_end, b_sliding, b_window, rel_ext,
++            need_lse=bool(need_bwd or (far is not None)),
++        )
++        if far is not None:
++            idx_q, idx_k, cu_f, mx = far
++            win_left = -1 if not is_sliding else window - rel_ext - 1
++            o_f, lse_f = _far_fwd(q[idx_q], k[idx_k], v[idx_k], cu_f, mx, win_left)
++            lse_b = lse[idx_q]
++            lse_t = torch.logaddexp(lse_b, lse_f.t())
++            o_m = out[idx_q].float() * torch.exp(lse_b - lse_t)[..., None] + \
++                o_f.float() * torch.exp(lse_f.t() - lse_t)[..., None]
++            out[idx_q] = o_m.to(q.dtype)
++            lse[idx_q] = lse_t
++            saved_far = (idx_q, idx_k, cu_f)
++            far_cfg = (mx, win_left)
++    saved = (q, k, v, r, P, sinks_f, saved_far) if need_bwd else None
++    return out, lse, saved, far_cfg, b_sliding, b_window
+ 
+ 
+ class InklingAttnFused(torch.autograd.Function):
+@@ -1182,6 +1337,11 @@ class InklingAttnFused(torch.autograd.Function):
+     SPLIT_FAR = True
+     FAR_BACKEND = "auto"
+     FAR_ADD_FP32 = False          # True: data_ref_v2's fp32 round trip for adding the far-field grads
++    FAR_INPLACE = False           # Off at import; enabled via set_a3_enabled(True) / set_kernel_set('gd_a2_a3' | 'gd_a3')
++    FAR_PACK_GQA = None           # FA3 forward pack_gqa for the in-place far field (None = FA3's heuristic)
++    A3_PARTB_FUSED = False        # sr-46 A3 Part B v3: 0-atomic 4096-bf16/CTA far_merge + bwd_prep + far_grad_add3
++    A3_BWD_EMPTY = False          # sr-46 A3 Part B: empty_like unzeroed buffers (masked by far_grad_add3)
++    A3_PARTC_BWD = False          # sr-20 A3 Part C v3.1: 0-scratch Hopper single_slice b1_4d + short-doc skip
+     # band bias, always computed in the tile; its gradient: "tile" = d rel_states in registers and d rel_proj through
+     # slot-striped fp32 atomics, "hyb" = d rel_logits stored densely ([N, H, REL] in r's dtype), dr / dP by two matmuls
+     BIAS_MODE = "tile"
+@@ -1206,10 +1366,12 @@ class InklingAttnFused(torch.autograd.Function):
+ 
+     @staticmethod
+     def forward(ctx, q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding: bool, window: int,
+-                rel_ext: int):
++                rel_ext: int, cu_seqlens=None, max_seqlen=None):
++        need_bwd = (not torch.is_inference_mode_enabled()) and any(ctx.needs_input_grad[:6])
+         out, lse, saved, far_cfg, b_sliding, b_window = _attn_fwd(
+-            q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext)
+-        if torch.is_grad_enabled() or not torch.is_inference_mode_enabled():
++            q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext, cu_seqlens,
++            max_seqlen, need_bwd=need_bwd)
++        if need_bwd:
+             q, k, v, r, P, sinks_f, saved_far = saved
+             ctx.far = far_cfg
+             ctx.save_for_backward(q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end, *saved_far)
+@@ -1219,26 +1381,83 @@ class InklingAttnFused(torch.autograd.Function):
+     @staticmethod
+     def backward(ctx, dout):
+         q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end, *saved_far = ctx.saved_tensors
+-        is_sliding, window, rel_ext, r_dtype, p_dtype, s_dtype = ctx.cfg
+-        do = dout.to(q.dtype).contiguous()
+-        delta = (do.float() * out.float()).sum(-1).contiguous()
+-        dsinks = -torch.exp(sinks_f - lse) * delta
+-        dq, dk, dv, dr, dP = _band_bwd(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window,
+-                                       rel_ext)
+-        if ctx.far is not None:
+-            idx_q, idx_k, cu_f = saved_far
+-            mx, win_left = ctx.far
+-            dq_f, dk_f, dv_f = _far_bwd(do[idx_q], q[idx_q], k[idx_k], v[idx_k], out[idx_q],
+-                                        lse[idx_q].t().contiguous(), cu_f, mx, win_left)
+-            if InklingAttnFused.FAR_ADD_FP32 or dq_f.dtype != dq.dtype:
+-                dq = dq.float().index_add_(0, idx_q, dq_f.float()).to(q.dtype)
+-                dk = dk.float().index_add_(0, idx_k, dk_f.float()).to(k.dtype)
+-                dv = dv.float().index_add_(0, idx_k, dv_f.float()).to(v.dtype)
+-            else:   # idx_q / idx_k rows are unique, so each sum is rounded once either way
+-                dq.index_add_(0, idx_q, dq_f.to(dq.dtype))
+-                dk.index_add_(0, idx_k, dk_f.to(dk.dtype))
+-                dv.index_add_(0, idx_k, dv_f.to(dv.dtype))
+-        return dq, dk, dv, dr.to(r_dtype), dP.to(p_dtype), dsinks.to(s_dtype), None, None, None, None, None
++        dev_ctx = torch.cuda.device(q.device) if q.is_cuda else contextlib.nullcontext()
++        with dev_ctx:
++            is_sliding, window, rel_ext, r_dtype, p_dtype, s_dtype = ctx.cfg
++            A = InklingAttnFused
++            if A.A3_PARTB_FUSED:
++                do, delta, dsinks = _PBF.bwd_prep_do_delta_dsinks(dout, out, sinks_f, lse, q.dtype, s_dtype)
++            else:
++                do = dout.to(q.dtype).contiguous()
++                delta = (do.float() * out.float()).sum(-1).contiguous()
++                dsinks = (-torch.exp(sinks_f - lse) * delta).to(s_dtype)
++            if ctx.far is not None and ctx.far[-1] in ("inplace_pbc", "inplace_pc"):
++                mx, win_left, s1_used, tag = ctx.far
++                if tag == "inplace_pbc":
++                    cu_q, cu_k, used, lse_hn = saved_far
++                else:
++                    cu_q, cu_k, used = saved_far
++                    lse_hn = None
++                dq, dk, dv, dr, dP = _SR20.run_inplace_band_and_far_bwd(
++                    _far_backend(q), _band_bwd,
++                    (do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext),
++                    do, q, k, v, out, lse, cu_q, cu_k, used, mx, win_left, rel_ext,
++                    part_b=bool(A.A3_PARTB_FUSED),
++                    empty_alloc=bool(A.A3_BWD_EMPTY) and (not A.FAR_ADD_FP32),
++                    far_add_fp32=bool(A.FAR_ADD_FP32),
++                    lse_hn=lse_hn,
++                    single_slice_fwd=s1_used,
++                    doc_start=doc_start,
++                    doc_end=doc_end,
++                )
++                return dq, dk, dv, dr.to(r_dtype), dP.to(p_dtype), dsinks, None, None, None, None, None, None, None
++            dq, dk, dv, dr, dP = _band_bwd(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window,
++                                           rel_ext)
++            if ctx.far is not None and ctx.far[-1] == "inplace_pb":
++                cu_q, cu_k, used, lse_hn = saved_far
++                mx, win_left, _ = ctx.far
++                use_empty = bool(A.A3_BWD_EMPTY) and (not A.FAR_ADD_FP32)
++                dq_f, dk_f, dv_f = _far_bwd_inplace(do, q, k, v, out, lse_hn, cu_q, cu_k, used, mx,
++                                                    win_left, _far_backend(q), empty_alloc=use_empty)
++                if A.FAR_ADD_FP32 or dq_f.dtype != dq.dtype:
++                    N = q.shape[0]
++                    idx = torch.arange(N, device=doc_start.device, dtype=torch.int32)
++                    q_m = (idx - doc_start.to(torch.int32)) >= int(rel_ext)
++                    kv_m = (doc_end.to(torch.int32).clamp(max=N) - idx) > int(rel_ext)
++                    if bool(q_m.any()):
++                        dq[q_m] = (dq[q_m].float() + dq_f[q_m].float()).to(q.dtype)
++                    if bool(kv_m.any()):
++                        dk[kv_m] = (dk[kv_m].float() + dk_f[kv_m].float()).to(k.dtype)
++                        dv[kv_m] = (dv[kv_m].float() + dv_f[kv_m].float()).to(v.dtype)
++                else:
++                    dq, dk, dv = _PBF.far_inplace_grad_add_3(dq, dk, dv, dq_f, dk_f, dv_f, doc_start, doc_end, rel_ext)
++            elif ctx.far is not None and ctx.far[-1] == "inplace":
++                cu_q, cu_k, used = saved_far
++                mx, win_left, _ = ctx.far
++                dq_f, dk_f, dv_f = _far_bwd_inplace(do, q, k, v, out, lse.t().contiguous(), cu_q, cu_k, used, mx,
++                                                    win_left, _far_backend(q))
++                if A.FAR_ADD_FP32 or dq_f.dtype != dq.dtype:
++                    dq = (dq.float() + dq_f.float()).to(q.dtype)
++                    dk = (dk.float() + dk_f.float()).to(k.dtype)
++                    dv = (dv.float() + dv_f.float()).to(v.dtype)
++                else:
++                    dq.add_(dq_f)
++                    dk.add_(dk_f)
++                    dv.add_(dv_f)
++            elif ctx.far is not None:
++                idx_q, idx_k, cu_f = saved_far
++                mx, win_left = ctx.far
++                dq_f, dk_f, dv_f = _far_bwd(do[idx_q], q[idx_q], k[idx_k], v[idx_k], out[idx_q],
++                                            lse[idx_q].t().contiguous(), cu_f, mx, win_left)
++                if A.FAR_ADD_FP32 or dq_f.dtype != dq.dtype:
++                    dq = dq.float().index_add_(0, idx_q, dq_f.float()).to(q.dtype)
++                    dk = dk.float().index_add_(0, idx_k, dk_f.float()).to(k.dtype)
++                    dv = dv.float().index_add_(0, idx_k, dv_f.float()).to(v.dtype)
++                else:   # idx_q / idx_k rows are unique, so each sum is rounded once either way
++                    dq.index_add_(0, idx_q, dq_f.to(dq.dtype))
++                    dk.index_add_(0, idx_k, dk_f.to(dk.dtype))
++                    dv.index_add_(0, idx_k, dv_f.to(dv.dtype))
++            return dq, dk, dv, dr.to(r_dtype), dP.to(p_dtype), dsinks, None, None, None, None, None, None, None
+ 
+ # ------------------------------------------------------------------ selectable legacy v2_base (nanotb/463) attention
+ 
+@@ -1575,28 +1794,73 @@ class InklingAttnFusedV2Base(torch.autograd.Function):
+ 
+ KERNEL_SET = "gd_joint_opt"
+ ACTIVE_ATTN_CLS = InklingAttnFused
++A3_KERNEL_SETS = ("gd_a3", "gd_a2_a3", "gd_a2_a4_a3")
++PRE_A3_KERNEL_SETS = ("gd_joint_opt", "gd_joint_opt_base", "gd_g1", "gd_g1h128", "gd_a2", "gd_a2_a4")
++
++
++def set_a3_enabled(enabled: bool) -> None:
++    """Toggle Area A3 (`Part A` unpacked FA3 + `Part B v3` 0-atomic Triton + `Part C v3.1` Hopper dispatch)."""
++    global _BOUNDS_OWNER
++    on = bool(enabled)
++    InklingAttnFused.FAR_INPLACE = on
++    InklingAttnFused.A3_PARTB_FUSED = on
++    InklingAttnFused.A3_BWD_EMPTY = on
++    InklingAttnFused.A3_PARTC_BWD = on
++    _SR20.ENABLE_SR20_A3 = on
++    _PBF.USE_V2 = True
++    _PBF.USE_V3 = True
++    _SR20.ENABLE_BWD_SCRATCH = False
++    _SR20.ENABLE_DUAL_FWD = False
++    _SR20.AUTOTUNE_HOPPER = False
++    _BOUNDS_CACHE.clear()
++    _BOUNDS_OWNER = (None, None, -1, -1)
++    _SR20._BWD_PLAN_CACHE.clear()
++    _SR20._FWD_PLAN_CACHE.clear()
++    _SR20._BWD_SCRATCH.clear()
+ 
+ 
+ def set_kernel_set(kernel_set: str) -> str:
+-    """Switch between `'gd_joint_opt'` (default, sr-72 v3 BIAS_MODE='tile') and `'v2_base'` (`nanotb/463`, 'hyb')."""
++    """Switch kernel sets while keeping all pre-A3 sets untouched until an A3 set (`gd_a3`, `gd_a2_a3`, `gd_a2_a4_a3`) is selected."""
+     global KERNEL_SET, ACTIVE_ATTN_CLS
+-    if kernel_set == "gd_joint_opt":
++    _set_a2 = globals().get("set_a2_attn_mode")
++    if kernel_set in A3_KERNEL_SETS:
++        InklingAttnFused.SPLIT_FAR = True
++        InklingAttnFused.BIAS_MODE = "tile"
++        InklingAttnFused.FAR_ADD_FP32 = False
++        set_a3_enabled(True)
++        if _set_a2 is not None:
++            _set_a2("a2" if kernel_set in ("gd_a2_a3", "gd_a2_a4_a3") else "gd_g1h128")
++        KERNEL_SET = kernel_set
++        ACTIVE_ATTN_CLS = InklingAttnFused
++    elif kernel_set in PRE_A3_KERNEL_SETS:
+         InklingAttnFused.SPLIT_FAR = True
+         InklingAttnFused.BIAS_MODE = "tile"
+         InklingAttnFused.FAR_ADD_FP32 = False
+-        KERNEL_SET = "gd_joint_opt"
++        set_a3_enabled(False)
++        if _set_a2 is not None:
++            if kernel_set in ("gd_a2", "gd_a2_a4"):
++                _set_a2("a2")
++            elif kernel_set in ("gd_g1", "gd_g1h128", "gd_joint_opt"):
++                _set_a2("gd_g1h128")
++            else:
++                _set_a2("gd_joint_opt")
++        KERNEL_SET = kernel_set
+         ACTIVE_ATTN_CLS = InklingAttnFused
+     elif kernel_set == "v2_base":
++        set_a3_enabled(False)
+         InklingAttnFusedV2Base.SPLIT_FAR = True
+         InklingAttnFusedV2Base.BIAS_MODE = "hyb"
+         KERNEL_SET = "v2_base"
+         ACTIVE_ATTN_CLS = InklingAttnFusedV2Base
+     else:
+-        raise ValueError(f"Unknown kernel_set {kernel_set!r}; expected 'gd_joint_opt' or 'v2_base'")
++        raise ValueError(
++            f"Unknown kernel_set {kernel_set!r}; expected one of {A3_KERNEL_SETS + PRE_A3_KERNEL_SETS + ('v2_base',)}"
++        )
+     return KERNEL_SET
+ 
+ 
+-def inkling_attn_fused(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext):
++def inkling_attn_fused(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext,
++                       cu_seqlens=None, max_seqlen=None):
+     if KERNEL_SET == "v2_base":
+         if torch.is_inference_mode_enabled() or not torch.is_grad_enabled():
+             return _v2_attn_fwd(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext)[0]
+@@ -1605,9 +1869,11 @@ def inkling_attn_fused(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_en
+         )
+     if torch.is_inference_mode_enabled() or not torch.is_grad_enabled():
+         # scoring / eval: no autograd node, nothing saved for backward (safe under torch.inference_mode)
+-        return _attn_fwd(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext)[0]
++        return _attn_fwd(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext,
++                         cu_seqlens, max_seqlen, need_bwd=False)[0]
+     return InklingAttnFused.apply(
+-        q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext
++        q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext, cu_seqlens,
++        max_seqlen
+     )
+ 
+ 
