@@ -1480,9 +1480,10 @@ ACTIVE_ATTN_CLS = InklingAttnFused
 
 
 def set_kernel_set(kernel_set: str) -> str:
-    """Switch between `'gd_joint_opt'`/`'gd_a3'` (A3 Part A+B+C), legacy pre-A3 sets (`'gd_g1'`, `'gd_g1h128'`,
-    `'gd_joint_opt_base'`), and `'v2_base'` (`nanotb/463`, `'hyb'`)."""
+    """Switch between `'gd_joint_opt'`/`'gd_a3'`/`'gd_a2_a3'` (A3 Part A+B+C), legacy pre-A3 sets
+    (`'gd_g1'`, `'gd_g1h128'`, `'gd_a2'`, `'gd_joint_opt_base'`), and `'v2_base'` (`nanotb/463`, `'hyb'`)."""
     global KERNEL_SET, ACTIVE_ATTN_CLS
+    _set_a2 = globals().get("set_a2_attn_mode")
     if kernel_set in ("gd_joint_opt", "gd_a3", "gd_a2_a3"):
         InklingAttnFused.SPLIT_FAR = True
         InklingAttnFused.BIAS_MODE = "tile"
@@ -1492,9 +1493,14 @@ def set_kernel_set(kernel_set: str) -> str:
         InklingAttnFused.A3_BWD_EMPTY = True
         InklingAttnFused.A3_PARTC_BWD = True
         _SR20.ENABLE_SR20_A3 = True
+        if _set_a2 is not None:
+            if kernel_set == "gd_a2_a3":
+                _set_a2("a2")
+            elif kernel_set == "gd_a3":
+                _set_a2("gd_g1h128")
         KERNEL_SET = kernel_set
         ACTIVE_ATTN_CLS = InklingAttnFused
-    elif kernel_set in ("gd_g1", "gd_g1h128", "gd_joint_opt_base"):
+    elif kernel_set in ("gd_g1", "gd_g1h128", "gd_a2", "gd_joint_opt_base"):
         InklingAttnFused.SPLIT_FAR = True
         InklingAttnFused.BIAS_MODE = "tile"
         InklingAttnFused.FAR_ADD_FP32 = False
@@ -1502,6 +1508,13 @@ def set_kernel_set(kernel_set: str) -> str:
         InklingAttnFused.A3_PARTB_FUSED = False
         InklingAttnFused.A3_BWD_EMPTY = False
         InklingAttnFused.A3_PARTC_BWD = False
+        if _set_a2 is not None:
+            if kernel_set == "gd_a2":
+                _set_a2("a2")
+            elif kernel_set in ("gd_g1", "gd_g1h128"):
+                _set_a2("gd_g1h128")
+            else:
+                _set_a2("gd_joint_opt")
         KERNEL_SET = kernel_set
         ACTIVE_ATTN_CLS = InklingAttnFused
     elif kernel_set == "v2_base":
@@ -1511,7 +1524,8 @@ def set_kernel_set(kernel_set: str) -> str:
         ACTIVE_ATTN_CLS = InklingAttnFusedV2Base
     else:
         raise ValueError(
-            f"Unknown kernel_set {kernel_set!r}; expected 'gd_joint_opt', 'gd_a3', 'gd_g1', 'gd_g1h128', or 'v2_base'"
+            f"Unknown kernel_set {kernel_set!r}; expected 'gd_joint_opt', 'gd_a3', 'gd_a2_a3', "
+            "'gd_a2', 'gd_g1', 'gd_g1h128', or 'v2_base'"
         )
     return KERNEL_SET
 

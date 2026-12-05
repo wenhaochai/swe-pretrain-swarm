@@ -19,7 +19,7 @@
   "staged_200step_archive": "/workspace/a3_partabc_v3_200.tar.gz",
   "staged_200step_sha256": "735ffd2bb4c5b59dde0cdebcc7a96e1600065169653fe10c37ddb227472f9e78",
   "prod_v3_dropin_dir": "sr-20/a3_v3_prod",
-  "prod_v3_sha256": "4f8baacfed9c0764b4d751d0de60f4b8bd53bb731061766939a75108880f0aa2",
+  "prod_v3_sha256": "e37762f58527c25847f0215148c8b9e24848c1b7c0b4f78e5ae2f28f447af8b1",
   "prod_v2_dropin_dir": "sr-20/a3_v2_prod",
   "prod_v2_sha256": "61adde6fe7d68caa83d862bd06f98d55c9036abf224925d24b51a2461c9e0820",
   "prod_v1_dropin_dir": "sr-20/a3_prod",

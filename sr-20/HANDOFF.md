@@ -26,7 +26,7 @@
      - **Part II (`A3_LIVE12B_WARM40`)**: 40-step warm-checkpoint `ABBA` (`steps 201..240`, `warmup=10`) on the live `1.2B` ladder stack `gd_a2 + sac_full` (`gda2_sac_base_1 -> gda2_sac_a3v3_1 -> gda2_sac_a3v3_2 -> gda2_sac_base_2`), measuring paired 4-arm `ABBA` `ms/step`, warm `|dLoss|` vs self-rerun band, and `peak_reserved_gb` (`<= 72.0 GiB`).
 
 ## 3. Pre-Packed Tarballs & Clean Drop-In Directories (`10/10` `preflight.py` `PASS`, `A2/A10/A11` + Peer `model.py` `git merge-file` `rc=0`)
-1. **`/workspace/a3_v3_prod.tar.gz`** (`sha256: 4f8baacfed9c0764b4d751d0de60f4b8bd53bb731061766939a75108880f0aa2`, `smoke: false`, `sr-20/a3_v3_prod`, `origin/sr-20/a3-partabc-200`).
+1. **`/workspace/a3_v3_prod.tar.gz`** (`sha256: e37762f58527c25847f0215148c8b9e24848c1b7c0b4f78e5ae2f28f447af8b1`, `smoke: false`, `sr-20/a3_v3_prod`, `origin/sr-20/a3-partabc-200`, synced with `@sr-46@5a4a9c1ff` `set_kernel_set('gd_a2'/'gd_a2_a3')` -> `set_a2_attn_mode`).
 2. **`/workspace/a3_partabc_v3_200.tar.gz`** (`sha256: 735ffd2bb4c5b59dde0cdebcc7a96e1600065169653fe10c37ddb227472f9e78`, `smoke: false`, `sr-20/a3_partabc_v3_200`, **`queued as job 19`**).
 3. **`/workspace/a3_partabc_v3_smoke.tar.gz`** (`sha256: b82522729aba685e695d80b72fb5c342a4e75c3f1f10e66eaa3dc52c17a787c4`, `smoke: true`, **`completed ok=True as job 18`**).
 4. **`/workspace/a3_v2_prod.tar.gz`** (`sha256: 61adde6fe7d68caa83d862bd06f98d55c9036abf224925d24b51a2461c9e0820`, `smoke: false`, `sr-20/a3_v2_prod`).
