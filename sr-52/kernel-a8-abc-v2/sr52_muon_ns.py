@@ -1128,6 +1128,50 @@ def select_ns_impl(
     return choices, lines
 
 
+@torch.no_grad()
+def ensure_ns_tuned(
+    device: torch.device,
+    shapes: list[tuple[int, int, int]],
+    rank: int = 0,
+    world: int = 1,
+    iters: int = 20,
+) -> None:
+    """DDP-hang-safe rank-0 PolarExpress backend autotuner + broadcast into `NS_IMPL`."""
+    if device.type != "cuda" or not _HAS_TRITON or not shapes:
+        return
+    import traceback
+    import torch.distributed as dist
+
+    allow_tf32 = _allow_tf32()
+    missing = sorted(
+        {
+            (int(b), int(min(r, c)), int(max(r, c)))
+            for (b, r, c) in shapes
+            if int(b) > 0 and (int(b), int(min(r, c)), int(max(r, c)), allow_tf32) not in NS_IMPL
+        }
+    )
+    if not missing:
+        return
+    obj: list = [{}, [], None]
+    if int(rank) == 0:
+        try:
+            ch, lines = select_ns_impl(device, missing, iters=iters)
+            obj = [ch, lines, None]
+        except BaseException as exc:
+            tb_str = traceback.format_exc()
+            traceback.print_exc()
+            obj = [{}, [], f"{exc!r}\n{tb_str}"]
+    if int(world) > 1 and dist.is_initialized():
+        dist.broadcast_object_list(obj, src=0)
+    if obj[2] is not None:
+        raise RuntimeError(f"rank 0 sr52_muon_ns.select_ns_impl failed: {obj[2]}")
+    NS_IMPL.update(obj[0])
+    if int(rank) == 0:
+        for ln in obj[1]:
+            print(ln, flush=True)
+    torch.cuda.empty_cache()
+
+
 def polar_express_fp32(G: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
     if (not ENABLED) or (not _HAS_TRITON) or (not G.is_cuda) or G.ndim < 2 or G.numel() == 0:
         return ref_polar_express_fp32(G, eps=eps)
@@ -1434,6 +1478,9 @@ def set_sr52_enabled(oz_module, enabled: bool) -> None:
 def install_into_optim_zero1(oz_module, enabled: bool = True) -> None:
     """Wires `sr52_muon_ns` into `optim_zero1` cleanly without altering checkpoint keys or AdamH helpers."""
     def _compile_optim_helpers_sr52(**kw):
+        if not kw and getattr(oz_module, "_sr52_stock_compiled", None) is not None:
+            set_sr52_enabled(oz_module, ENABLED)
+            return
         # Compile stock `ref_muon_shard_step_*` once so `set_sr52_enabled(oz, False)` runs genuine stock `torch.compile`.
         oz_module._sr52_stock_compiled = (
             torch.compile(ref_muon_shard_step_row, **kw),

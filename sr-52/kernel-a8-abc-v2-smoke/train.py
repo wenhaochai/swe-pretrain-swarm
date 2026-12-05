@@ -60,6 +60,8 @@ try:
 except Exception:
     _budget_smoke = False
 _is_smoke_env = (os.environ.get("NANOTB_SMOKE") == "1") or _budget_smoke
+if _is_smoke_env and _is_root_proc:
+    os.environ["NANOTB_SMOKE"] = "1"
 MAX_STEPS = int(os.environ.get("NANOTB_MAX_STEPS", "15" if _is_smoke_env else "200"))
 A8_AB_STEPS = int(os.environ.get("NANOTB_A8_AB_STEPS", "0" if _is_smoke_env else "200"))
 A8_BENCH_LADDER = int(os.environ.get("NANOTB_A8_BENCH_LADDER", "0" if _is_smoke_env else "1"))
@@ -472,8 +474,9 @@ def main():
                         ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
                         obj = [ch, ln, None]
                     except BaseException as exc:
+                        tb_s = traceback.format_exc()
                         traceback.print_exc()
-                        obj = [{}, [], repr(exc)]
+                        obj = [{}, [], f"{exc!r}\n{tb_s}"]
                 if world > 1:
                     dist.broadcast_object_list(obj, src=0)
                 if obj[2] is not None:
@@ -515,8 +518,9 @@ def main():
                         ch_ns, ln_ns = SR52.select_ns_impl(device, _ns_shapes, iters=_ns_iters)
                         obj_ns = [ch_ns, ln_ns, None]
                     except BaseException as exc:
+                        tb_ns = traceback.format_exc()
                         traceback.print_exc()
-                        obj_ns = [{}, [], repr(exc)]
+                        obj_ns = [{}, [], f"{exc!r}\n{tb_ns}"]
                 if world > 1:
                     dist.broadcast_object_list(obj_ns, src=0)
                 if obj_ns[2] is not None:

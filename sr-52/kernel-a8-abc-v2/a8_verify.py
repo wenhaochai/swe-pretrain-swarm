@@ -125,7 +125,7 @@ class SyntheticLadderShell(nn.Module):
             cnt_eff = (3 if cnt < 24 else 5) if scale_down > 1 else cnt
             for k in range(cnt_eff):
                 dt_p = torch.bfloat16 if (k % 2 == 0) else torch.float32
-                if k % 2 == 1 and ci > ro:
+                if k % 2 == 1 and ci > ro and (scale_down > 1 or ro % 8 == 0):
                     # Stored tall (`r > c`) so `is_transposed=True`!
                     t = (torch.randn((ci, ro), generator=g, dtype=torch.float32) * 0.02).to(dt_p)
                 else:
@@ -506,117 +506,173 @@ def run_gpu_4shape_optim_bench(
     shapes: tuple[str, ...] = ("130M", "300M", "520M", "1.2B"),
 ) -> dict[str, dict]:
     """Benchmarks full-size 4-ladder `ShardedInklingMuonH.step() + mtp_opt` (`stock` vs `sr26_optim_elem`) in ABBA order on 8xH100."""
+    try:
+        import sr52_muon_ns as _SR52_BENCH
+    except ImportError:
+        _SR52_BENCH = None  # type: ignore[assignment]
+    prev_sr52_en = bool(getattr(_SR52_BENCH, "ENABLED", False)) if _SR52_BENCH is not None else False
+    prev_dis_a8 = os.environ.get("NANOTB_DISABLE_A8_OVERLAP")
+
     for _dk in ("cache_size_limit", "recompile_limit", "accumulated_cache_size_limit", "accumulated_recompile_limit"):
         if hasattr(torch._dynamo.config, _dk):
             setattr(torch._dynamo.config, _dk, 256)
     SR26.install_into_optim_zero1(OZ_BASE)
-    OZ_BASE.compile_optim_helpers()
+    if device.type == "cuda":
+        OZ_BASE.compile_optim_helpers()
     results: dict[str, dict] = {}
 
-    for shape_name in shapes:
-        spec = LADDER_OPTIM_SPECS[shape_name]
-        gc.collect()
-        torch.cuda.empty_cache()
-        D = spec["hidden"]
-        shell = SyntheticLadderShell(spec, scale_down=1, seed=42).to(device)
-        shell.surface_rows = shell.surface_rows.to(device)
-        shell.head_surface_rows = shell.head_surface_rows.to(device)
-        opt = OZ_BASE.ShardedInklingMuonH(
-            shell, rank=rank, world=world, horizon_b2=True, emb_wd=0.04, muon_wd=0.0, head_wd=0.0, head_row_eq=0.15
-        )
-        opt.warmup_compiled_helpers()
-        # Also warm up stock Inductor AdamH helpers so stock baseline is 100% compiled & warm!
-        h_tmp = opt.head_sh.clone()
-        gh_tmp = torch.zeros_like(opt.g_head_sh)
-        hm_tmp = torch.zeros_like(opt.h_mu_sh)
-        hn_tmp = torch.zeros_like(opt.h_nu_sh)
-        one = torch.ones((), dtype=torch.float32, device=device)
-        zero = torch.zeros((), dtype=torch.float32, device=device)
-        omb2 = torch.tensor(1.0 - opt.b2, dtype=torch.float32, device=device)
-        u_t, sc_t = OZ_BASE._adamh_sh1_c(
-            h_tmp, gh_tmp, hm_tmp, hn_tmp, one, opt.b1, omb2, one, one, opt.eps,
-            opt.head_row_eq_scale, opt.head_r0_priv, opt.head_priv_dim, opt.head_valid_mask,
-        )
-        OZ_BASE._adamh_sh2_c(h_tmp, u_t, sc_t, zero, opt.act_dtype)
-        del h_tmp, gh_tmp, hm_tmp, hn_tmp, u_t, sc_t
-
-        # Exact 10-parameter `ToolCallMTPAdapter` layout (`6*D*mid + 4*D` FP32 params, `mid = max(256, D // 2)`)
-        mid = max(256, D // 2)
-        mtp_shapes = [(D,), (mid, 2 * D), (mid, 2 * D), (D, mid), (D,), (D,), (mid, 3 * D), (mid, 3 * D), (D, mid), (D,)]
-        mtp_params = [nn.Parameter(torch.randn(sh, device=device, dtype=torch.float32) * 0.02) for sh in mtp_shapes]
-        mtp_flat_buf = torch.zeros(sum(p.numel() for p in mtp_params), dtype=torch.float32, device=device)
-        off_m = 0
-        for p in mtp_params:
-            nm = p.numel()
-            p.grad = mtp_flat_buf[off_m : off_m + nm].view_as(p)
-            off_m += nm
-        mtp_opt = torch.optim.AdamW(mtp_params, lr=0.002, betas=(0.9, 0.98), eps=1e-8, weight_decay=0.01, fused=True)
-        mtp_eng = SR26.make_mtp_adam_engine(mtp_opt, mtp_params, mtp_flat_buf, max_grad_norm=1.0)
-
-        for p in opt.muon_params:
-            p.grad = (torch.randn_like(p) * 0.01)
-        hg_pad = torch.randn((opt.head_vocab_pad, D), dtype=torch.float32, device=device) * 0.01
-
-        def _run_one_opt_step(use_sr26: bool) -> float:
-            opt._sr26_active = use_sr26
-            opt.adam_flat_buf.fill_(0.01)
-            mtp_flat_buf.fill_(0.01)
-            hw = []
-            if world > 1:
-                dist.barrier()
-            torch.cuda.synchronize(device)
-            t0 = time.perf_counter()
-            mtp_w = dist.all_reduce(mtp_flat_buf, op=dist.ReduceOp.AVG, async_op=True) if world > 1 else None
-            if world > 1:
-                hw.append(dist.reduce_scatter_tensor(opt.g_head_sh, hg_pad, op=dist.ReduceOp.AVG, async_op=True))
-            else:
-                opt.g_head_sh.copy_(hg_pad[: opt.g_head_sh.shape[0]])
-            opt.step(0.015, 0.006, hg_pad, hw, batch_mult=spec["batch_mult"])
-            if mtp_w is not None:
-                mtp_w.wait()
-            if use_sr26 and mtp_eng is not None:
-                mtp_eng.step_and_clip(
-                    lr_0=0.002, wd_0=0.01, lr_1=0.002, wd_1=0.01, b1=0.9, b2=0.98, eps=1e-8, adam_opt=mtp_opt
+    try:
+        for shape_name in shapes:
+            spec = LADDER_OPTIM_SPECS[shape_name]
+            gc.collect()
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
+            D = spec["hidden"]
+            shell = SyntheticLadderShell(spec, scale_down=1, seed=42).to(device)
+            shell.surface_rows = shell.surface_rows.to(device)
+            shell.head_surface_rows = shell.head_surface_rows.to(device)
+            os.environ["NANOTB_DISABLE_A8_OVERLAP"] = "1"
+            try:
+                opt = OZ_BASE.ShardedInklingMuonH(
+                    shell, rank=rank, world=world, horizon_b2=True, emb_wd=0.04, muon_wd=0.0, head_wd=0.0, head_row_eq=0.15
                 )
-            else:
-                if mtp_eng is not None:
-                    mtp_eng.mark_external_step()
-                mtp_n = mtp_flat_buf.norm()
-                mtp_flat_buf.mul_(torch.clamp(1.0 / mtp_n.clamp(min=1e-12), max=1.0))
-                for grp in mtp_opt.param_groups:
-                    grp["lr"] = 0.002
-                mtp_opt.step()
-            torch.cuda.synchronize(device)
-            dt_ms = (time.perf_counter() - t0) * 1000.0
-            if world > 1:
-                dt_t = torch.tensor([dt_ms], dtype=torch.float64, device=device)
-                dist.all_reduce(dt_t, op=dist.ReduceOp.MAX)
-                dt_ms = float(dt_t.item())
-            return dt_ms
+            finally:
+                if prev_dis_a8 is None:
+                    os.environ.pop("NANOTB_DISABLE_A8_OVERLAP", None)
+                else:
+                    os.environ["NANOTB_DISABLE_A8_OVERLAP"] = prev_dis_a8
+            if _SR52_BENCH is not None and hasattr(_SR52_BENCH, "set_sr52_enabled"):
+                _SR52_BENCH.set_sr52_enabled(OZ_BASE, False)
+            opt.warmup_compiled_helpers()
+            if _SR52_BENCH is not None and hasattr(_SR52_BENCH, "set_sr52_enabled"):
+                _SR52_BENCH.set_sr52_enabled(OZ_BASE, True)
+                if hasattr(_SR52_BENCH, "ensure_ns_tuned") and device.type == "cuda":
+                    _SR52_BENCH.ensure_ns_tuned(
+                        device,
+                        [tuple(int(x) for x in v.shape) for v in opt.P_sh.values()],
+                        rank=rank,
+                        world=world,
+                        iters=5,
+                    )
+                opt.warmup_compiled_helpers()
+                _SR52_BENCH.set_sr52_enabled(OZ_BASE, False)
+            # Also warm up stock Inductor AdamH helpers so stock baseline is 100% compiled & warm!
+            h_tmp = opt.head_sh.clone()
+            gh_tmp = torch.zeros_like(opt.g_head_sh)
+            hm_tmp = torch.zeros_like(opt.h_mu_sh)
+            hn_tmp = torch.zeros_like(opt.h_nu_sh)
+            one = torch.ones((), dtype=torch.float32, device=device)
+            zero = torch.zeros((), dtype=torch.float32, device=device)
+            omb2 = torch.tensor(1.0 - opt.b2, dtype=torch.float32, device=device)
+            u_t, sc_t = OZ_BASE._adamh_sh1_c(
+                h_tmp, gh_tmp, hm_tmp, hn_tmp, one, opt.b1, omb2, one, one, opt.eps,
+                opt.head_row_eq_scale, opt.head_r0_priv, opt.head_priv_dim, opt.head_valid_mask,
+            )
+            OZ_BASE._adamh_sh2_c(h_tmp, u_t, sc_t, zero, opt.act_dtype)
+            del h_tmp, gh_tmp, hm_tmp, hn_tmp, u_t, sc_t
 
-        for flag in (False, True):
-            for _ in range(n_warmup):
-                _run_one_opt_step(flag)
+            # Exact 10-parameter `ToolCallMTPAdapter` layout (`6*D*mid + 4*D` FP32 params, `mid = max(256, D // 2)`)
+            mid = max(256, D // 2)
+            mtp_shapes = [(D,), (mid, 2 * D), (mid, 2 * D), (D, mid), (D,), (D,), (mid, 3 * D), (mid, 3 * D), (D, mid), (D,)]
+            mtp_params = [nn.Parameter(torch.randn(sh, device=device, dtype=torch.float32) * 0.02) for sh in mtp_shapes]
+            mtp_flat_buf = torch.zeros(sum(p.numel() for p in mtp_params), dtype=torch.float32, device=device)
+            off_m = 0
+            for p in mtp_params:
+                nm = p.numel()
+                p.grad = mtp_flat_buf[off_m : off_m + nm].view_as(p)
+                off_m += nm
+            mtp_opt = torch.optim.AdamW(
+                mtp_params, lr=0.002, betas=(0.9, 0.98), eps=1e-8, weight_decay=0.01, fused=(device.type == "cuda")
+            )
+            mtp_eng = SR26.make_mtp_adam_engine(mtp_opt, mtp_params, mtp_flat_buf, max_grad_norm=1.0)
 
-        dts_map: dict[bool, list[float]] = {False: [], True: []}
-        for _ in range(n_rounds):
-            for flag in (False, True, True, False):
-                for _ in range(iters_per_slot):
-                    dts_map[flag].append(_run_one_opt_step(flag))
+            for p in opt.muon_params:
+                p.grad = (torch.randn_like(p) * 0.01)
+            hg_pad = torch.randn((opt.head_vocab_pad, D), dtype=torch.float32, device=device) * 0.01
 
-        stock_ms = round(statistics.median(dts_map[False]), 3)
-        elem_ms = round(statistics.median(dts_map[True]), 3)
-        sp = round(stock_ms / max(1e-6, elem_ms), 3)
-        saved_ms = round(stock_ms - elem_ms, 3)
-        results[shape_name] = {
-            "stock_opt_ms": stock_ms,
-            "sr26_elem_opt_ms": elem_ms,
-            "saved_ms": saved_ms,
-            "opt_speedup_x": sp,
-        }
-        del hg_pad, mtp_eng, mtp_opt, mtp_flat_buf, mtp_params, opt, shell
-        gc.collect()
-        torch.cuda.empty_cache()
+            has_sr52 = _SR52_BENCH is not None and hasattr(_SR52_BENCH, "set_sr52_enabled")
+
+            def _run_one_opt_step(use_sr52: bool, use_sr26: bool) -> float:
+                if has_sr52:
+                    _SR52_BENCH.set_sr52_enabled(OZ_BASE, use_sr52)
+                opt._sr26_active = use_sr26
+                opt.adam_flat_buf.fill_(0.01)
+                mtp_flat_buf.fill_(0.01)
+                hw = []
+                if world > 1:
+                    dist.barrier()
+                if device.type == "cuda":
+                    torch.cuda.synchronize(device)
+                t0 = time.perf_counter()
+                is_nccl = world > 1 and dist.get_backend() != "gloo"
+                mtp_w = dist.all_reduce(mtp_flat_buf, op=dist.ReduceOp.AVG, async_op=is_nccl) if world > 1 else None
+                if is_nccl:
+                    hw.append(dist.reduce_scatter_tensor(opt.g_head_sh, hg_pad, op=dist.ReduceOp.AVG, async_op=True))
+                else:
+                    opt.g_head_sh.copy_(hg_pad[opt.head_r0 : opt.head_r0 + opt.g_head_sh.shape[0]])
+                opt.step(0.015, 0.006, hg_pad, hw, batch_mult=spec["batch_mult"])
+                if mtp_w is not None:
+                    mtp_w.wait()
+                if use_sr26 and mtp_eng is not None:
+                    mtp_eng.step_and_clip(
+                        lr_0=0.002, wd_0=0.01, lr_1=0.002, wd_1=0.01, b1=0.9, b2=0.98, eps=1e-8, adam_opt=mtp_opt
+                    )
+                else:
+                    if mtp_eng is not None:
+                        mtp_eng.mark_external_step()
+                    mtp_n = mtp_flat_buf.norm()
+                    mtp_flat_buf.mul_(torch.clamp(1.0 / mtp_n.clamp(min=1e-12), max=1.0))
+                    for grp in mtp_opt.param_groups:
+                        grp["lr"] = 0.002
+                    mtp_opt.step()
+                if device.type == "cuda":
+                    torch.cuda.synchronize(device)
+                dt_ms = (time.perf_counter() - t0) * 1000.0
+                if world > 1:
+                    dt_t = torch.tensor([dt_ms], dtype=torch.float64, device=device)
+                    dist.all_reduce(dt_t, op=dist.ReduceOp.MAX)
+                    dt_ms = float(dt_t.item())
+                return dt_ms
+
+            modes = [(False, False), (False, True), (True, True)] if has_sr52 else [(False, False), (False, True)]
+            sym_modes = modes + list(reversed(modes))
+            for m_pair in modes:
+                for _ in range(n_warmup):
+                    _run_one_opt_step(*m_pair)
+
+            dts_map: dict[tuple[bool, bool], list[float]] = {m_pair: [] for m_pair in modes}
+            for _ in range(n_rounds):
+                for m_pair in sym_modes:
+                    for _ in range(iters_per_slot):
+                        dts_map[m_pair].append(_run_one_opt_step(*m_pair))
+
+            stock_ms = round(statistics.median(dts_map[(False, False)]), 3)
+            elem_ms = round(statistics.median(dts_map[(False, True)]), 3)
+            sp = round(stock_ms / max(1e-6, elem_ms), 3)
+            saved_ms = round(stock_ms - elem_ms, 3)
+            row_res: dict[str, float] = {
+                "stock_opt_ms": stock_ms,
+                "sr26_elem_opt_ms": elem_ms,
+                "saved_ms": saved_ms,
+                "opt_speedup_x": sp,
+            }
+            if has_sr52:
+                bc_ms = round(statistics.median(dts_map[(True, True)]), 3)
+                row_res["sr52_sr26_opt_ms"] = bc_ms
+                row_res["sr52_sr26_saved_ms"] = round(stock_ms - bc_ms, 3)
+                row_res["sr52_sr26_speedup_x"] = round(stock_ms / max(1e-6, bc_ms), 3)
+            results[shape_name] = row_res
+            if getattr(opt, "_a8_overlap", None) is not None:
+                opt._a8_overlap.destroy_comm_groups()
+            if _SR52_BENCH is not None and hasattr(_SR52_BENCH, "clear_workspaces"):
+                _SR52_BENCH.clear_workspaces()
+            del hg_pad, mtp_eng, mtp_opt, mtp_flat_buf, mtp_params, opt, shell
+            gc.collect()
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
+    finally:
+        if _SR52_BENCH is not None and hasattr(_SR52_BENCH, "set_sr52_enabled"):
+            _SR52_BENCH.set_sr52_enabled(OZ_BASE, prev_sr52_en)
 
     return results
 

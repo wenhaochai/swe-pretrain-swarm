@@ -77,11 +77,86 @@ if _HAS_TRITON:
 
     @triton.jit
     def _sr26_pack_grads_kernel(
-        GRAD_META_ptr,   # *int64 [n_slots, 4]: (grad_ptr, s0, s1, flags: bit0=is_bf16, bit1=is_trans)
-        SLOT_META_ptr,   # *int64 [n_slots, 4]: (dst_ptr, d_out, d_in, n_n)
+        GRAD_META_ptr,   # *int64 [n_slots, 4]: (grad_ptr:16, row_s:8, 1, flags: bit0=is_bf16, bit1=need_trans)
+        SLOT_META_ptr,   # *int64 [n_slots, 4]: (dst_ptr:16, d_out, d_in:8, n_n)
         TILE_OFFS_ptr,   # *int32 [n_slots + 1]: cumulative tile offsets
         slot_base,       # int32: starting slot index (0 for full, bucket_lo for Part A bucket)
         n_slots,         # int32: number of slots in this launch (<= 1024)
+        BLOCK_M: tl.constexpr,
+        BLOCK_N: tl.constexpr,
+    ):
+        pid = tl.program_id(0)
+        base_tile = tl.load(TILE_OFFS_ptr + slot_base)
+        abs_tile = base_tile + pid
+
+        lo = slot_base
+        hi = slot_base + n_slots
+        for _ in tl.static_range(10):
+            mid = (lo + hi) >> 1
+            v = tl.load(TILE_OFFS_ptr + mid)
+            cond = v <= abs_tile
+            lo = tl.where(cond, mid, lo)
+            hi = tl.where(cond, hi, mid)
+
+        slot = lo
+        tile_id = abs_tile - tl.load(TILE_OFFS_ptr + slot)
+
+        sm_base = SLOT_META_ptr + slot * 4
+        dst_ptr_i64 = tl.multiple_of(tl.load(sm_base + 0), 16)
+        d_out = tl.load(sm_base + 1).to(tl.int32)
+        d_in = tl.multiple_of(tl.load(sm_base + 2).to(tl.int32), 8)
+        n_n = tl.load(sm_base + 3).to(tl.int32)
+
+        pid_m = tile_id // n_n
+        pid_n = tile_id - pid_m * n_n
+
+        rm = pid_m * BLOCK_M + tl.max_contiguous(tl.multiple_of(tl.arange(0, BLOCK_M), BLOCK_M), BLOCK_M)
+        rn = pid_n * BLOCK_N + tl.max_contiguous(tl.multiple_of(tl.arange(0, BLOCK_N), BLOCK_N), BLOCK_N)
+        dst_mask = (rm[:, None] < d_out) & (rn[None, :] < d_in)
+        dst_offs = rm[:, None].to(tl.int64) * d_in.to(tl.int64) + rn[None, :].to(tl.int64)
+        dst_ptr = tl.multiple_of(dst_ptr_i64.to(tl.pointer_type(tl.float32)), 16)
+
+        gm_base = GRAD_META_ptr + slot * 4
+        g_ptr_i64 = tl.multiple_of(tl.load(gm_base + 0), 16)
+        if g_ptr_i64 == 0:
+            tl.store(dst_ptr + dst_offs, tl.zeros([BLOCK_M, BLOCK_N], dtype=tl.float32), mask=dst_mask)
+            return
+
+        row_s = tl.multiple_of(tl.load(gm_base + 1), 8)
+        flags = tl.load(gm_base + 3).to(tl.int32)
+        is_bf16 = (flags & 1) != 0
+        need_trans = (flags & 2) != 0
+
+        if need_trans:
+            d_out_al = tl.multiple_of(d_out, 8)
+            tr_r = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
+            tr_c = pid_m * BLOCK_M + tl.max_contiguous(tl.multiple_of(tl.arange(0, BLOCK_M), BLOCK_M), BLOCK_M)
+            src_mask = (tr_r[:, None] < d_in) & (tr_c[None, :] < d_out_al)
+            src_offs = tr_r[:, None].to(tl.int64) * row_s + tr_c[None, :].to(tl.int64)
+            if is_bf16:
+                p_bf = tl.multiple_of(g_ptr_i64.to(tl.pointer_type(tl.bfloat16)), 16)
+                raw = tl.load(p_bf + src_offs, mask=src_mask, other=0.0).to(tl.float32)
+            else:
+                p_fp = tl.multiple_of(g_ptr_i64.to(tl.pointer_type(tl.float32)), 16)
+                raw = tl.load(p_fp + src_offs, mask=src_mask, other=0.0)
+            tl.store(dst_ptr + dst_offs, tl.trans(raw), mask=dst_mask)
+        else:
+            src_offs = rm[:, None].to(tl.int64) * row_s + rn[None, :].to(tl.int64)
+            if is_bf16:
+                p_bf = tl.multiple_of(g_ptr_i64.to(tl.pointer_type(tl.bfloat16)), 16)
+                tile = tl.load(p_bf + src_offs, mask=dst_mask, other=0.0).to(tl.float32)
+            else:
+                p_fp = tl.multiple_of(g_ptr_i64.to(tl.pointer_type(tl.float32)), 16)
+                tile = tl.load(p_fp + src_offs, mask=dst_mask, other=0.0)
+            tl.store(dst_ptr + dst_offs, tile, mask=dst_mask)
+
+    @triton.jit
+    def _sr26_pack_grads_generic_kernel(
+        GRAD_META_ptr,
+        SLOT_META_ptr,
+        TILE_OFFS_ptr,
+        slot_base,
+        n_slots,
         BLOCK_M: tl.constexpr,
         BLOCK_N: tl.constexpr,
     ):
@@ -129,7 +204,6 @@ if _HAS_TRITON:
         is_trans = (flags & 2) != 0
 
         if is_trans:
-            # Stored param has shape [d_in, d_out] (`r > c`) with strides (s0, s1); load [rn, rm] then transpose
             src_mask = (rn[:, None] < d_in) & (rm[None, :] < d_out)
             src_offs = rn[:, None].to(tl.int64) * s0 + rm[None, :].to(tl.int64) * s1
             if is_bf16:
@@ -152,10 +226,85 @@ if _HAS_TRITON:
 
     @triton.jit
     def _sr26_unpack_params_kernel(
-        UNPACK_META_ptr,  # *int64 [n_params, 8]: (dst_ptr, ds0, ds1, src_ptr, d_out, d_in, n_n, flags)
+        UNPACK_META_ptr,  # *int64 [n_params, 8]: (dst_ptr:16, row_s:8, 1, src_ptr:16, d_out, d_in:8, n_n, flags)
         TILE_OFFS_ptr,    # *int32 [n_params + 1]
         param_base,       # int32
         n_params,         # int32 (<= 1024)
+        SRC_IS_BF16: tl.constexpr,
+        BLOCK_M: tl.constexpr,
+        BLOCK_N: tl.constexpr,
+    ):
+        pid = tl.program_id(0)
+        base_tile = tl.load(TILE_OFFS_ptr + param_base)
+        abs_tile = base_tile + pid
+
+        lo = param_base
+        hi = param_base + n_params
+        for _ in tl.static_range(10):
+            mid = (lo + hi) >> 1
+            v = tl.load(TILE_OFFS_ptr + mid)
+            cond = v <= abs_tile
+            lo = tl.where(cond, mid, lo)
+            hi = tl.where(cond, hi, mid)
+
+        pi = lo
+        tile_id = abs_tile - tl.load(TILE_OFFS_ptr + pi)
+
+        um_base = UNPACK_META_ptr + pi * 8
+        dst_ptr_i64 = tl.multiple_of(tl.load(um_base + 0), 16)
+        row_s = tl.multiple_of(tl.load(um_base + 1), 8)
+        src_ptr_i64 = tl.multiple_of(tl.load(um_base + 3), 16)
+        d_out = tl.load(um_base + 4).to(tl.int32)
+        d_in = tl.multiple_of(tl.load(um_base + 5).to(tl.int32), 8)
+        n_n = tl.load(um_base + 6).to(tl.int32)
+        flags = tl.load(um_base + 7).to(tl.int32)
+
+        pid_m = tile_id // n_n
+        pid_n = tile_id - pid_m * n_n
+
+        rm = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)
+        rn = pid_n * BLOCK_N + tl.max_contiguous(tl.multiple_of(tl.arange(0, BLOCK_N), BLOCK_N), BLOCK_N)
+        src_mask = (rm[:, None] < d_out) & (rn[None, :] < d_in)
+        src_offs = rm[:, None].to(tl.int64) * d_in.to(tl.int64) + rn[None, :].to(tl.int64)
+
+        if SRC_IS_BF16:
+            p_src = tl.multiple_of(src_ptr_i64.to(tl.pointer_type(tl.bfloat16)), 16)
+            tile = tl.load(p_src + src_offs, mask=src_mask, other=0.0).to(tl.float32)
+        else:
+            p_src = tl.multiple_of(src_ptr_i64.to(tl.pointer_type(tl.float32)), 16)
+            tile = tl.load(p_src + src_offs, mask=src_mask, other=0.0)
+
+        dst_is_bf16 = (flags & 1) != 0
+        need_trans = (flags & 2) != 0
+
+        if need_trans:
+            d_out_al = tl.multiple_of(d_out, 8)
+            tile_t = tl.trans(tile)
+            tr_r = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
+            tr_c = pid_m * BLOCK_M + tl.max_contiguous(tl.multiple_of(tl.arange(0, BLOCK_M), BLOCK_M), BLOCK_M)
+            dst_mask = (tr_r[:, None] < d_in) & (tr_c[None, :] < d_out_al)
+            dst_offs = tr_r[:, None].to(tl.int64) * row_s + tr_c[None, :].to(tl.int64)
+            if dst_is_bf16:
+                p_dst_bf = tl.multiple_of(dst_ptr_i64.to(tl.pointer_type(tl.bfloat16)), 16)
+                tl.store(p_dst_bf + dst_offs, tile_t.to(tl.bfloat16), mask=dst_mask)
+            else:
+                p_dst_fp = tl.multiple_of(dst_ptr_i64.to(tl.pointer_type(tl.float32)), 16)
+                tl.store(p_dst_fp + dst_offs, tile_t, mask=dst_mask)
+        else:
+            dst_offs = rm[:, None].to(tl.int64) * row_s + rn[None, :].to(tl.int64)
+            if dst_is_bf16:
+                p_dst_bf2 = tl.multiple_of(dst_ptr_i64.to(tl.pointer_type(tl.bfloat16)), 16)
+                tl.store(p_dst_bf2 + dst_offs, tile.to(tl.bfloat16), mask=src_mask)
+            else:
+                p_dst_fp2 = tl.multiple_of(dst_ptr_i64.to(tl.pointer_type(tl.float32)), 16)
+                tl.store(p_dst_fp2 + dst_offs, tile, mask=src_mask)
+
+    @triton.jit
+    def _sr26_unpack_params_generic_kernel(
+        UNPACK_META_ptr,
+        TILE_OFFS_ptr,
+        param_base,
+        n_params,
         SRC_IS_BF16: tl.constexpr,
         BLOCK_M: tl.constexpr,
         BLOCK_N: tl.constexpr,
@@ -238,6 +387,7 @@ if _HAS_TRITON:
         shard_base,      # int32
         n_shards,        # int32 (<= 32)
         IS_BF16: tl.constexpr,
+        PTR_ALIGN16: tl.constexpr,
         BLOCK: tl.constexpr,
     ):
         pid = tl.program_id(0)
@@ -258,14 +408,34 @@ if _HAS_TRITON:
         ptr_i64 = tl.load(SHARD_META_ptr + sh * 2 + 0)
         valid_len = tl.load(SHARD_META_ptr + sh * 2 + 1)
 
-        offs = local_blk.to(tl.int64) * BLOCK + tl.arange(0, BLOCK).to(tl.int64)
-        mask = offs < valid_len
-        if IS_BF16:
-            p = ptr_i64.to(tl.pointer_type(tl.bfloat16))
-            x = tl.load(p + offs, mask=mask, other=0.0).to(tl.float32)
+        if PTR_ALIGN16:
+            r = tl.max_contiguous(tl.multiple_of(tl.arange(0, BLOCK), BLOCK), BLOCK)
+            offs = local_blk.to(tl.int64) * BLOCK + r.to(tl.int64)
+            p_al = tl.multiple_of(ptr_i64, 16)
+            if (local_blk.to(tl.int64) + 1) * BLOCK <= valid_len:
+                if IS_BF16:
+                    p = tl.multiple_of(p_al.to(tl.pointer_type(tl.bfloat16)), 16)
+                    x = tl.load(p + offs).to(tl.float32)
+                else:
+                    p = tl.multiple_of(p_al.to(tl.pointer_type(tl.float32)), 16)
+                    x = tl.load(p + offs)
+            else:
+                mask = offs < valid_len
+                if IS_BF16:
+                    p = tl.multiple_of(p_al.to(tl.pointer_type(tl.bfloat16)), 16)
+                    x = tl.load(p + offs, mask=mask, other=0.0).to(tl.float32)
+                else:
+                    p = tl.multiple_of(p_al.to(tl.pointer_type(tl.float32)), 16)
+                    x = tl.load(p + offs, mask=mask, other=0.0)
         else:
-            p = ptr_i64.to(tl.pointer_type(tl.float32))
-            x = tl.load(p + offs, mask=mask, other=0.0)
+            offs = local_blk.to(tl.int64) * BLOCK + tl.arange(0, BLOCK).to(tl.int64)
+            mask = offs < valid_len
+            if IS_BF16:
+                p = ptr_i64.to(tl.pointer_type(tl.bfloat16))
+                x = tl.load(p + offs, mask=mask, other=0.0).to(tl.float32)
+            else:
+                p = ptr_i64.to(tl.pointer_type(tl.float32))
+                x = tl.load(p + offs, mask=mask, other=0.0)
         sq = tl.sum(x * x, axis=0)
         tl.store(PARTIALS_ptr + pid, sq)
 
@@ -621,23 +791,9 @@ if _HAS_TRITON:
         numel = tl.load(pm_base + 2)
         flags = tl.load(pm_base + 3).to(tl.int32)
 
-        local_offs = local_blk.to(tl.int64) * BLOCK + tl.arange(0, BLOCK).to(tl.int64)
-        mask = local_offs < numel
-        slab_offs = flat_off + local_offs
-
         is_grp1 = (flags & 2) != 0
+        is_vec = (flags & 4) != 0
         clip = tl.load(CLIPS_ptr + (1 if is_grp1 else 0))
-        lr = lr_1 if is_grp1 else lr_0
-        wd = wd_1 if is_grp1 else wd_0
-
-        g = tl.load(GRAD_SLAB_ptr + slab_offs, mask=mask, other=0.0) * clip
-        m = tl.load(EXP_AVG_ptr + slab_offs, mask=mask, other=0.0)
-        v = tl.load(EXP_AVG_SQ_ptr + slab_offs, mask=mask, other=0.0)
-
-        m_new = b1 * m + (1.0 - b1) * g
-        v_new = b2 * v + (1.0 - b2) * (g * g)
-        tl.store(EXP_AVG_ptr + slab_offs, m_new, mask=mask)
-        tl.store(EXP_AVG_SQ_ptr + slab_offs, v_new, mask=mask)
 
         zero_f = tl.full([], 0.0, dtype=tl.float32)
         one_f = tl.full([], 1.0, dtype=tl.float32)
@@ -647,25 +803,114 @@ if _HAS_TRITON:
         bc2_f = zero_f + bc2
         step_size = tl.div_rn(lr_f, bc1_f)
         inv_bc2_sqrt = tl.div_rn(one_f, tl.sqrt_rn(bc2_f))
-        denom = tl.sqrt_rn(v_new) * inv_bc2_sqrt + eps
         decay_factor = one_f - lr_f * wd_f
-
         is_bf16 = (flags & 1) != 0
-        if is_bf16:
-            p_bf = p_ptr_i64.to(tl.pointer_type(tl.bfloat16))
-            p_val = tl.load(p_bf + local_offs, mask=mask, other=0.0).to(tl.float32)
-            p_new = p_val * decay_factor - step_size * tl.div_rn(m_new, denom)
-            tl.store(p_bf + local_offs, p_new.to(tl.bfloat16), mask=mask)
+
+        if is_vec:
+            r = tl.max_contiguous(tl.multiple_of(tl.arange(0, BLOCK), BLOCK), BLOCK)
+            local_offs = local_blk.to(tl.int64) * BLOCK + r.to(tl.int64)
+            numel_al = tl.multiple_of(numel, 8)
+            mask = local_offs < numel_al
+            flat_al = tl.multiple_of(flat_off, 4)
+            slab_offs = flat_al + local_offs
+
+            g = tl.load(tl.multiple_of(GRAD_SLAB_ptr, 16) + slab_offs, mask=mask, other=0.0) * clip
+            m = tl.load(tl.multiple_of(EXP_AVG_ptr, 16) + slab_offs, mask=mask, other=0.0)
+            v = tl.load(tl.multiple_of(EXP_AVG_SQ_ptr, 16) + slab_offs, mask=mask, other=0.0)
+            m_new = b1 * m + (1.0 - b1) * g
+            v_new = b2 * v + (1.0 - b2) * (g * g)
+            tl.store(tl.multiple_of(EXP_AVG_ptr, 16) + slab_offs, m_new, mask=mask)
+            tl.store(tl.multiple_of(EXP_AVG_SQ_ptr, 16) + slab_offs, v_new, mask=mask)
+
+            denom = tl.sqrt_rn(v_new) * inv_bc2_sqrt + eps
+            p_al = tl.multiple_of(p_ptr_i64, 16)
+            if is_bf16:
+                p_bf = tl.multiple_of(p_al.to(tl.pointer_type(tl.bfloat16)), 16)
+                p_val = tl.load(p_bf + local_offs, mask=mask, other=0.0).to(tl.float32)
+                p_new = p_val * decay_factor - step_size * tl.div_rn(m_new, denom)
+                tl.store(p_bf + local_offs, p_new.to(tl.bfloat16), mask=mask)
+            else:
+                p_fp = tl.multiple_of(p_al.to(tl.pointer_type(tl.float32)), 16)
+                p_val = tl.load(p_fp + local_offs, mask=mask, other=0.0)
+                p_new = p_val * decay_factor - step_size * tl.div_rn(m_new, denom)
+                tl.store(p_fp + local_offs, p_new, mask=mask)
         else:
-            p_fp = p_ptr_i64.to(tl.pointer_type(tl.float32))
-            p_val = tl.load(p_fp + local_offs, mask=mask, other=0.0)
-            p_new = p_val * decay_factor - step_size * tl.div_rn(m_new, denom)
-            tl.store(p_fp + local_offs, p_new, mask=mask)
+            local_offs = local_blk.to(tl.int64) * BLOCK + tl.arange(0, BLOCK).to(tl.int64)
+            mask = local_offs < numel
+            slab_offs = flat_off + local_offs
+
+            g = tl.load(GRAD_SLAB_ptr + slab_offs, mask=mask, other=0.0) * clip
+            m = tl.load(EXP_AVG_ptr + slab_offs, mask=mask, other=0.0)
+            v = tl.load(EXP_AVG_SQ_ptr + slab_offs, mask=mask, other=0.0)
+            m_new = b1 * m + (1.0 - b1) * g
+            v_new = b2 * v + (1.0 - b2) * (g * g)
+            tl.store(EXP_AVG_ptr + slab_offs, m_new, mask=mask)
+            tl.store(EXP_AVG_SQ_ptr + slab_offs, v_new, mask=mask)
+
+            denom = tl.sqrt_rn(v_new) * inv_bc2_sqrt + eps
+            if is_bf16:
+                p_bf = p_ptr_i64.to(tl.pointer_type(tl.bfloat16))
+                p_val = tl.load(p_bf + local_offs, mask=mask, other=0.0).to(tl.float32)
+                p_new = p_val * decay_factor - step_size * tl.div_rn(m_new, denom)
+                tl.store(p_bf + local_offs, p_new.to(tl.bfloat16), mask=mask)
+            else:
+                p_fp = p_ptr_i64.to(tl.pointer_type(tl.float32))
+                p_val = tl.load(p_fp + local_offs, mask=mask, other=0.0)
+                p_new = p_val * decay_factor - step_size * tl.div_rn(m_new, denom)
+                tl.store(p_fp + local_offs, p_new, mask=mask)
 
 
 # ==============================================================================
 # Python Plans / Engines / Drop-in Helpers
 # ==============================================================================
+
+
+def _build_fast_runs(
+    fast_flags: Sequence[bool],
+    tile_offs: Sequence[int],
+    lo: int,
+    hi: int,
+) -> tuple[tuple[int, int, int, bool], ...]:
+    """Splits `[lo, hi)` into maximal `(sub_lo, sub_hi, n_tiles, is_fast)` runs."""
+    if lo >= hi:
+        return ()
+    runs: list[tuple[int, int, int, bool]] = []
+    cur_lo = lo
+    cur_fast = bool(fast_flags[lo])
+    for idx in range(lo + 1, hi):
+        f = bool(fast_flags[idx])
+        if f != cur_fast:
+            nt = int(tile_offs[idx] - tile_offs[cur_lo])
+            if nt > 0:
+                runs.append((cur_lo, idx, nt, cur_fast))
+            cur_lo = idx
+            cur_fast = f
+    nt_last = int(tile_offs[hi] - tile_offs[cur_lo])
+    if nt_last > 0:
+        runs.append((cur_lo, hi, nt_last, cur_fast))
+    return tuple(runs)
+
+
+def _canon_2d_meta(
+    ptr: int, s0: int, s1: int, is_bf16: bool, is_tr: bool, d_out: int, d_in: int
+) -> tuple[int, int, int, int, bool]:
+    """Canonicalizes 2D row-major (`s1==1`) or col-major (`s0==1`) metadata for SM90 `v4` pack/unpack."""
+    if ptr == 0:
+        return 0, 0, 0, 0, (d_in % 8 == 0)
+    bf_bit = 1 if is_bf16 else 0
+    if s1 == 1:
+        need_tr = bool(is_tr)
+        row_s = int(s0)
+        inner = d_out if need_tr else d_in
+        ok = (ptr % 16 == 0) and (d_in % 8 == 0) and (row_s % 8 == 0) and (inner % 8 == 0)
+        return ptr, row_s, 1, bf_bit | (2 if need_tr else 0), ok
+    if s0 == 1:
+        need_tr = not bool(is_tr)
+        row_s = int(s1)
+        inner = d_out if need_tr else d_in
+        ok = (ptr % 16 == 0) and (d_in % 8 == 0) and (row_s % 8 == 0) and (inner % 8 == 0)
+        return ptr, row_s, 1, bf_bit | (2 if need_tr else 0), ok
+    return ptr, int(s0), int(s1), bf_bit | (2 if is_tr else 0), False
 
 
 class MuonPackUnpackPlan:
@@ -699,6 +944,8 @@ class MuonPackUnpackPlan:
         bm, bn = self.BLOCK_M, self.BLOCK_N
         slot_params: list[torch.nn.Parameter | None] = []
         slot_trans: list[bool] = []
+        slot_shapes: list[tuple[int, int]] = []
+        slot_dst_fast: list[bool] = []
         slot_meta_rows: list[list[int]] = []
         pack_tile_offs: list[int] = [0]
         param_loc: list[tuple[tuple[int, int], int] | None] = [None] * len(muon_params)
@@ -714,6 +961,8 @@ class MuonPackUnpackPlan:
             for pos, idx in enumerate(p_idxs):
                 dst_ptr = int(buf_k[pos].data_ptr())
                 slot_meta_rows.append([dst_ptr, d_out, d_in, n_n])
+                slot_shapes.append((d_out, d_in))
+                slot_dst_fast.append((dst_ptr % 16 == 0) and (d_in % 8 == 0))
                 pack_tile_offs.append(pack_tile_offs[-1] + n_tiles)
                 # Positions `pos >= cnt` are ZeRO-1 tail padding (`g_tot_buf[key][cnt:].zero_()`)
                 if pos >= cnt or idx < 0:
@@ -730,6 +979,10 @@ class MuonPackUnpackPlan:
 
         self._slot_params = slot_params
         self._slot_trans = slot_trans
+        self._slot_shapes = slot_shapes
+        self._slot_dst_fast = slot_dst_fast
+        self._slot_fast_ok = list(slot_dst_fast)
+        self._all_pack_fast = all(slot_dst_fast)
         self._param_loc = param_loc
         self._bucket_ranges = bucket_ranges or [(0, self.n_slots)]
 
@@ -755,17 +1008,20 @@ class MuonPackUnpackPlan:
             self._unpack_tile_offs_gpu = torch.tensor(self._unpack_tile_offs_cpu, dtype=torch.int32, device=device)
             self._unpack_meta_gpu: torch.Tensor | None = None
             self._last_unpack_sig: tuple | None = None
+            self._unpack_fast_ok: list[bool] = [True] * len(muon_params)
+            self._all_unpack_fast: bool = True
             self._refresh_unpack_meta()
 
     def _refresh_unpack_meta(self) -> None:
         sig = (
-            tuple(int(p.data_ptr()) for p in self.muon_params),
+            tuple((int(p.data_ptr()), int(p.stride(0)), int(p.stride(1))) for p in self.muon_params),
             tuple(int(self.w_act_tot[k].data_ptr()) for k in self.groups),
         )
         if sig == self._last_unpack_sig and self._unpack_meta_gpu is not None:
             return
         bn = self.BLOCK_N
         rows: list[list[int]] = []
+        fast_flags: list[bool] = []
         for pi, p in enumerate(self.muon_params):
             loc = self._param_loc[pi]
             assert loc is not None
@@ -773,17 +1029,20 @@ class MuonPackUnpackPlan:
             d_out, d_in = key
             n_n = (d_in + bn - 1) // bn
             src_t = self.w_act_tot[key][pos]
-            flags = (1 if p.dtype == torch.bfloat16 else 0) | (2 if self.is_transposed[pi] else 0)
-            rows.append([
+            src_ptr = int(src_t.data_ptr())
+            c_ptr, ms0, ms1, flags, ok = _canon_2d_meta(
                 int(p.data_ptr()),
                 int(p.stride(0)),
                 int(p.stride(1)),
-                int(src_t.data_ptr()),
+                p.dtype == torch.bfloat16,
+                bool(self.is_transposed[pi]),
                 d_out,
                 d_in,
-                n_n,
-                flags,
-            ])
+            )
+            fast_flags.append(ok and (src_ptr % 16 == 0))
+            rows.append([c_ptr, ms0, ms1, src_ptr, d_out, d_in, n_n, flags])
+        self._unpack_fast_ok = fast_flags
+        self._all_unpack_fast = all(fast_flags)
         t_cpu = torch.tensor(rows, dtype=torch.int64)
         if self._unpack_meta_gpu is None:
             self._unpack_meta_gpu = t_cpu.to(device=self.device)
@@ -804,6 +1063,9 @@ class MuonPackUnpackPlan:
         bf16_dt = torch.bfloat16
         slot_params = self._slot_params
         slot_trans = self._slot_trans
+        slot_shapes = self._slot_shapes
+        slot_dst_fast = self._slot_dst_fast
+        slot_fast_ok = list(slot_dst_fast)
         for s in range(self.n_slots):
             p = slot_params[s]
             if p is None:
@@ -811,11 +1073,24 @@ class MuonPackUnpackPlan:
             pg = p.grad
             if pg is None:
                 continue
+            d_out, d_in = slot_shapes[s]
+            c_ptr, ms0, ms1, flags, ok = _canon_2d_meta(
+                int(pg.data_ptr()),
+                int(pg.stride(0)),
+                int(pg.stride(1)),
+                pg.dtype == bf16_dt,
+                slot_trans[s],
+                d_out,
+                d_in,
+            )
+            slot_fast_ok[s] = slot_dst_fast[s] and ok
             b = s * 4
-            flat[b] = int(pg.data_ptr())
-            flat[b + 1] = int(pg.stride(0))
-            flat[b + 2] = int(pg.stride(1))
-            flat[b + 3] = (1 if pg.dtype == bf16_dt else 0) | (2 if slot_trans[s] else 0)
+            flat[b] = c_ptr
+            flat[b + 1] = ms0
+            flat[b + 2] = ms1
+            flat[b + 3] = flags
+        self._slot_fast_ok = slot_fast_ok
+        self._all_pack_fast = all(slot_fast_ok)
         mv = memoryview(self._grad_meta_cpu.numpy()).cast("b")
         mv[:] = memoryview(flat).cast("b")
         self._grad_meta_gpu.copy_(self._grad_meta_cpu, non_blocking=(self.device.type == "cuda"))
@@ -835,16 +1110,30 @@ class MuonPackUnpackPlan:
         n_tiles = self._pack_tile_offs_cpu[s_hi] - self._pack_tile_offs_cpu[s_lo]
         if n_sl <= 0 or n_tiles <= 0:
             return
-        _sr26_pack_grads_kernel[(n_tiles,)](
-            self._grad_meta_gpu,
-            self._slot_meta_gpu,
-            self._pack_tile_offs_gpu,
-            s_lo,
-            n_sl,
-            BLOCK_M=self.BLOCK_M,
-            BLOCK_N=self.BLOCK_N,
-            num_warps=8,
-        )
+        if self._all_pack_fast:
+            _sr26_pack_grads_kernel[(n_tiles,)](
+                self._grad_meta_gpu,
+                self._slot_meta_gpu,
+                self._pack_tile_offs_gpu,
+                s_lo,
+                n_sl,
+                BLOCK_M=self.BLOCK_M,
+                BLOCK_N=self.BLOCK_N,
+                num_warps=8,
+            )
+            return
+        for r_lo, r_hi, r_tiles, r_fast in _build_fast_runs(self._slot_fast_ok, self._pack_tile_offs_cpu, s_lo, s_hi):
+            kern = _sr26_pack_grads_kernel if r_fast else _sr26_pack_grads_generic_kernel
+            kern[(r_tiles,)](
+                self._grad_meta_gpu,
+                self._slot_meta_gpu,
+                self._pack_tile_offs_gpu,
+                r_lo,
+                r_hi - r_lo,
+                BLOCK_M=self.BLOCK_M,
+                BLOCK_N=self.BLOCK_N,
+                num_warps=8,
+            )
 
     def unpack_params(self, param_range: tuple[int, int] | None = None) -> None:
         n_all = len(self.muon_params)
@@ -859,16 +1148,30 @@ class MuonPackUnpackPlan:
         if n_p <= 0 or n_tiles <= 0:
             return
         src_is_bf16 = (next(iter(self.w_act_tot.values())).dtype == torch.bfloat16) if self.w_act_tot else (self.act_dtype == torch.bfloat16)
-        _sr26_unpack_params_kernel[(n_tiles,)](
-            self._unpack_meta_gpu,
-            self._unpack_tile_offs_gpu,
-            p_lo,
-            n_p,
-            SRC_IS_BF16=src_is_bf16,
-            BLOCK_M=self.BLOCK_M,
-            BLOCK_N=self.BLOCK_N,
-            num_warps=8,
-        )
+        if self._all_unpack_fast:
+            _sr26_unpack_params_kernel[(n_tiles,)](
+                self._unpack_meta_gpu,
+                self._unpack_tile_offs_gpu,
+                p_lo,
+                n_p,
+                SRC_IS_BF16=src_is_bf16,
+                BLOCK_M=self.BLOCK_M,
+                BLOCK_N=self.BLOCK_N,
+                num_warps=8,
+            )
+            return
+        for r_lo, r_hi, r_tiles, r_fast in _build_fast_runs(self._unpack_fast_ok, self._unpack_tile_offs_cpu, p_lo, p_hi):
+            kern = _sr26_unpack_params_kernel if r_fast else _sr26_unpack_params_generic_kernel
+            kern[(r_tiles,)](
+                self._unpack_meta_gpu,
+                self._unpack_tile_offs_gpu,
+                r_lo,
+                r_hi - r_lo,
+                SRC_IS_BF16=src_is_bf16,
+                BLOCK_M=self.BLOCK_M,
+                BLOCK_N=self.BLOCK_N,
+                num_warps=8,
+            )
 
     def warmup(self) -> None:
         if not self.use_triton or self.n_slots == 0:
@@ -923,6 +1226,7 @@ class MultiShardSqSumPlan:
             self._gnorm_buf = torch.zeros((), dtype=torch.float32, device=self.device)
             self._clip_buf = torch.ones((), dtype=torch.float32, device=self.device)
             self._last_ptrs = tuple(int(s.data_ptr()) for s in self.shards)
+            self._ptr_align16 = all(p % 16 == 0 for p in self._last_ptrs)
 
     def _refresh_ptrs_if_needed(self) -> None:
         cur = tuple(int(s.data_ptr()) for s in self.shards)
@@ -930,6 +1234,7 @@ class MultiShardSqSumPlan:
             rows = [[p, v] for p, v in zip(cur, self.valid_lens)]
             self._meta_gpu.copy_(torch.tensor(rows, dtype=torch.int64, device=self.device))
             self._last_ptrs = cur
+            self._ptr_align16 = all(p % 16 == 0 for p in cur)
 
     def compute_sq(
         self,
@@ -986,6 +1291,7 @@ class MultiShardSqSumPlan:
             s_lo,
             n_sh,
             IS_BF16=self.is_bf16,
+            PTR_ALIGN16=self._ptr_align16,
             BLOCK=self.BLOCK,
             num_warps=8,
         )
@@ -1291,8 +1597,14 @@ class FusedFlatAdamEngine:
             return
         rows = []
         for i, p in enumerate(self.params):
-            flags = (1 if p.dtype == torch.bfloat16 else 0) | (2 if self.param_group_ids[i] > 0 else 0)
-            rows.append([ptrs[i], self._param_offs[i], p.numel(), flags])
+            n_el = p.numel()
+            is_vec = (ptrs[i] % 16 == 0) and (self._param_offs[i] % 4 == 0) and (n_el % 8 == 0)
+            flags = (
+                (1 if p.dtype == torch.bfloat16 else 0)
+                | (2 if self.param_group_ids[i] > 0 else 0)
+                | (4 if is_vec else 0)
+            )
+            rows.append([ptrs[i], self._param_offs[i], n_el, flags])
         t_cpu = torch.tensor(rows, dtype=torch.int64)
         if self._param_meta_gpu is None:
             self._param_meta_gpu = t_cpu.to(device=self.device)
@@ -1449,6 +1761,13 @@ def make_mtp_adam_engine(
 # ==============================================================================
 
 
+def _fn_accepts_out_bf16(fn) -> bool:
+    return (
+        getattr(fn, "__module__", "") == "sr52_muon_ns"
+        and getattr(fn, "__name__", "").startswith("muon_shard_step_")
+    )
+
+
 def install_into_optim_zero1(oz_module) -> None:
     """Wires `sr26_optim_elem` kernels into `oz_module.ShardedInklingMuonH` without schema changes."""
     cls = oz_module.ShardedInklingMuonH
@@ -1564,7 +1883,7 @@ def install_into_optim_zero1(oz_module) -> None:
             out_tmp_bf16 = torch.empty_like(self.P_sh[key], dtype=self.act_dtype)
             if self.muon_wd > 0.0:
                 fn = oz_module._muon_shard_c_col_wd if d_out < d_in else oz_module._muon_shard_c_row_wd
-                if getattr(fn, "__module__", "") == "sr52_muon_ns":
+                if _fn_accepts_out_bf16(fn):
                     _ = fn(
                         p_tmp, self.pn_init[key], g_tmp, b_tmp, v_tmp,
                         one, mom, zero, self.muon_wd, va, one, one, self.act_dtype,
@@ -1577,7 +1896,7 @@ def install_into_optim_zero1(oz_module) -> None:
                     )
             else:
                 fn = oz_module._muon_shard_c_col if d_out < d_in else oz_module._muon_shard_c_row
-                if getattr(fn, "__module__", "") == "sr52_muon_ns":
+                if _fn_accepts_out_bf16(fn):
                     _ = fn(
                         p_tmp, self.pn_init[key], g_tmp, b_tmp, v_tmp,
                         one, mom, zero, va, one, one, self.act_dtype,
@@ -1800,7 +2119,7 @@ def install_into_optim_zero1(oz_module) -> None:
             out_sh_buf = self._sr26_newP_bf16_sh_bufs[key]
             if self.muon_wd > 0.0:
                 fn = oz_module._muon_shard_c_col_wd if d_out < d_in else oz_module._muon_shard_c_row_wd
-                if getattr(fn, "__module__", "") == "sr52_muon_ns":
+                if _fn_accepts_out_bf16(fn):
                     newP_bf16_sh = fn(
                         self.P_sh[key], self.pn_init[key], self.g_sh_buf[key], self.buf_sh[key], self.v_bufs[key],
                         clip_muon, mom_t, lr_t, self.muon_wd, v_alpha_muon, bc2_muon, fball_scale_t, self.act_dtype,
@@ -1813,7 +2132,7 @@ def install_into_optim_zero1(oz_module) -> None:
                     ).contiguous()
             else:
                 fn = oz_module._muon_shard_c_col if d_out < d_in else oz_module._muon_shard_c_row
-                if getattr(fn, "__module__", "") == "sr52_muon_ns":
+                if _fn_accepts_out_bf16(fn):
                     newP_bf16_sh = fn(
                         self.P_sh[key], self.pn_init[key], self.g_sh_buf[key], self.buf_sh[key], self.v_bufs[key],
                         clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, fball_scale_t, self.act_dtype,
@@ -1906,20 +2225,39 @@ class A8OverlapMuonPlan:
         slot_rows: list[list[int]] = []
         pack_tile_offs: list[int] = [0]
         self.layer_bounds: list[tuple[int, int, int]] = []
+        self._layer_shapes: list[list[tuple[int, int]]] = []
+        self._layer_dst_fast: list[bool] = []
         cur_slot = 0
         for li in range(eng.num_layers):
             lo = cur_slot
+            sh_l: list[tuple[int, int]] = []
+            dst_ok_l = True
             for dst_v in eng.layer_dsts[li]:
                 assert dst_v.is_contiguous() and dst_v.dtype == torch.float32
                 d_out, d_in = int(dst_v.shape[0]), int(dst_v.shape[1])
+                dst_ptr = int(dst_v.data_ptr())
                 n_m = (d_out + self.BLOCK_M - 1) // self.BLOCK_M
                 n_n = (d_in + self.BLOCK_N - 1) // self.BLOCK_N
-                slot_rows.append([int(dst_v.data_ptr()), d_out, d_in, n_n])
+                slot_rows.append([dst_ptr, d_out, d_in, n_n])
+                sh_l.append((d_out, d_in))
+                if (dst_ptr % 16 != 0) or (d_in % 8 != 0):
+                    dst_ok_l = False
                 pack_tile_offs.append(pack_tile_offs[-1] + n_m * n_n)
                 cur_slot += 1
             hi = cur_slot
             self.layer_bounds.append((lo, hi, pack_tile_offs[hi] - pack_tile_offs[lo]))
+            self._layer_shapes.append(sh_l)
+            self._layer_dst_fast.append(dst_ok_l)
 
+        self._pack_tile_offs_cpu = pack_tile_offs
+        self._slot_dst_fast_flat: list[bool] = [
+            (r[0] % 16 == 0) and (r[2] % 8 == 0) for r in slot_rows
+        ]
+        self._layer_runs: list[tuple[tuple[int, int, int, bool], ...]] = [
+            _build_fast_runs(self._slot_dst_fast_flat, pack_tile_offs, lo, hi)
+            for (lo, hi, _) in self.layer_bounds
+        ]
+        self._layer_fast_ok: list[bool] = list(self._layer_dst_fast)
         self.slot_meta_gpu = torch.tensor(slot_rows, dtype=torch.int64, device=self.dev)
         self.pack_tile_offs_gpu = torch.tensor(pack_tile_offs, dtype=torch.int32, device=self.dev)
         self.grad_meta_gpu = torch.zeros((total_slots, 4), dtype=torch.int64, device=self.dev)
@@ -1956,20 +2294,31 @@ class A8OverlapMuonPlan:
             hi = cur_p
             self.bucket_bounds[key] = (lo, hi, unpack_tile_offs[hi] - unpack_tile_offs[lo])
 
+        self._unpack_tile_offs_cpu = unpack_tile_offs
         self.unpack_tile_offs_gpu = torch.tensor(unpack_tile_offs, dtype=torch.int32, device=self.dev)
         self.unpack_meta_gpu: torch.Tensor | None = None
-        self._last_unpack_ptrs: tuple[int, ...] | None = None
+        self._last_unpack_ptrs: tuple | None = None
+        self._bucket_fast_ok: dict[tuple[int, int], bool] = {k: True for k in eng.sorted_keys_desc}
+        self._bucket_runs: dict[tuple[int, int], tuple[tuple[int, int, int, bool], ...]] = {}
         self._refresh_unpack_meta()
 
     def _refresh_unpack_meta(self) -> None:
-        ptrs = tuple(int(item[0].data_ptr()) for item in self._unpack_order)
+        ptrs = tuple((int(item[0].data_ptr()), int(item[0].stride(0)), int(item[0].stride(1))) for item in self._unpack_order)
         if ptrs == self._last_unpack_ptrs and self.unpack_meta_gpu is not None:
             return
         rows: list[list[int]] = []
+        fast_per_p: list[bool] = []
         bf16_dt = torch.bfloat16
-        for (p, src_v, d_out, d_in, n_n, is_tr), p_ptr in zip(self._unpack_order, ptrs):
-            flags = (1 if p.dtype == bf16_dt else 0) | (2 if is_tr else 0)
-            rows.append([p_ptr, int(p.stride(0)), int(p.stride(1)), int(src_v.data_ptr()), d_out, d_in, n_n, flags])
+        for (p, src_v, d_out, d_in, n_n, is_tr), (p_ptr, ps0, ps1) in zip(self._unpack_order, ptrs):
+            src_ptr = int(src_v.data_ptr())
+            c_ptr, ms0, ms1, flags, ok = _canon_2d_meta(
+                p_ptr, ps0, ps1, p.dtype == bf16_dt, is_tr, d_out, d_in
+            )
+            fast_per_p.append(ok and (src_ptr % 16 == 0))
+            rows.append([c_ptr, ms0, ms1, src_ptr, d_out, d_in, n_n, flags])
+        for key, (lo, hi, _) in self.bucket_bounds.items():
+            self._bucket_fast_ok[key] = all(fast_per_p[lo:hi])
+            self._bucket_runs[key] = _build_fast_runs(fast_per_p, self._unpack_tile_offs_cpu, lo, hi)
         t_cpu = torch.tensor(rows, dtype=torch.int64)
         if self.unpack_meta_gpu is None:
             self.unpack_meta_gpu = t_cpu.to(device=self.dev)
@@ -1989,6 +2338,11 @@ class A8OverlapMuonPlan:
         if not self.use_triton:
             return
         self._last_layer_sig = [None] * self.eng.num_layers
+        self._layer_fast_ok = list(self._layer_dst_fast)
+        self._layer_runs = [
+            _build_fast_runs(self._slot_dst_fast_flat, self._pack_tile_offs_cpu, lo, hi)
+            for (lo, hi, _) in self.layer_bounds
+        ]
         self.grad_meta_gpu.zero_()
 
     def pack_layer(
@@ -2005,23 +2359,37 @@ class A8OverlapMuonPlan:
 
         bf16_dt = torch.bfloat16
         grads_to_free: list[tuple[torch.nn.Parameter, torch.Tensor]] = []
-        sig_rows: list[tuple[int, int, int, int]] = []
+        raw_sig: list[tuple[int, int, int, int]] = []
         for p, is_tr in zip(params_l, tr_l):
             pg = p.grad
             if pg is None:
-                sig_rows.append((0, 0, 0, 0))
+                raw_sig.append((0, 0, 0, 0))
             else:
-                flags = (1 if pg.dtype == bf16_dt else 0) | (2 if is_tr else 0)
-                sig_rows.append((int(pg.data_ptr()), int(pg.stride(0)), int(pg.stride(1)), flags))
+                raw_sig.append((int(pg.data_ptr()), int(pg.stride(0)), int(pg.stride(1)), 1 if pg.dtype == bf16_dt else 0))
                 grads_to_free.append((p, pg))
 
-        sig_t = tuple(sig_rows)
+        sig_t = tuple(raw_sig)
         if sig_t != self._last_layer_sig[li]:
             p_idx = parity & 1
             cpu_slice = self.grad_meta_cpu[p_idx][lo:hi]
             flat = array.array("q")
-            for r0, r1, r2, r3 in sig_rows:
-                flat.extend((r0, r1, r2, r3))
+            slot_flags_l: list[bool] = []
+            for s_off, ((g_ptr, gs0, gs1, is_bf), is_tr, (d_out, d_in)) in enumerate(
+                zip(raw_sig, tr_l, self._layer_shapes[li])
+            ):
+                c_ptr, ms0, ms1, flags, ok = _canon_2d_meta(
+                    g_ptr, gs0, gs1, bool(is_bf), bool(is_tr), d_out, d_in
+                )
+                slot_flags_l.append(self._slot_dst_fast_flat[lo + s_off] and ok)
+                flat.extend((c_ptr, ms0, ms1, flags))
+            layer_ok = all(slot_flags_l)
+            self._layer_fast_ok[li] = layer_ok
+            if layer_ok:
+                self._layer_runs[li] = ((lo, hi, n_tiles_l, True),)
+            else:
+                full_flags = list(self._slot_dst_fast_flat)
+                full_flags[lo:hi] = slot_flags_l
+                self._layer_runs[li] = _build_fast_runs(full_flags, self._pack_tile_offs_cpu, lo, hi)
             mv = memoryview(cpu_slice.numpy()).cast("b")
             mv[:] = memoryview(flat).cast("b")
             self.grad_meta_gpu[lo:hi].copy_(cpu_slice, non_blocking=(self.dev.type == "cuda"))
@@ -2030,16 +2398,31 @@ class A8OverlapMuonPlan:
                 self._ev_h2d_done[p_idx].record(self.eng.pack_stream)
                 self._ev_h2d_rec[p_idx] = True
 
-        _sr26_pack_grads_kernel[(n_tiles_l,)](
-            self.grad_meta_gpu,
-            self.slot_meta_gpu,
-            self.pack_tile_offs_gpu,
-            lo,
-            n_sl,
-            BLOCK_M=self.BLOCK_M,
-            BLOCK_N=self.BLOCK_N,
-            num_warps=8,
-        )
+        if self._layer_fast_ok[li]:
+            _sr26_pack_grads_kernel[(n_tiles_l,)](
+                self.grad_meta_gpu,
+                self.slot_meta_gpu,
+                self.pack_tile_offs_gpu,
+                lo,
+                n_sl,
+                BLOCK_M=self.BLOCK_M,
+                BLOCK_N=self.BLOCK_N,
+                num_warps=8,
+            )
+            return grads_to_free
+
+        for r_lo, r_hi, r_tiles, r_fast in self._layer_runs[li]:
+            kern = _sr26_pack_grads_kernel if r_fast else _sr26_pack_grads_generic_kernel
+            kern[(r_tiles,)](
+                self.grad_meta_gpu,
+                self.slot_meta_gpu,
+                self.pack_tile_offs_gpu,
+                r_lo,
+                r_hi - r_lo,
+                BLOCK_M=self.BLOCK_M,
+                BLOCK_N=self.BLOCK_N,
+                num_warps=8,
+            )
         return grads_to_free
 
     def unpack_bucket(self, key: tuple[int, int]) -> None:
@@ -2048,23 +2431,39 @@ class A8OverlapMuonPlan:
         n_p = hi - lo
         if n_p <= 0 or n_tiles_k <= 0:
             return
-        _sr26_unpack_params_kernel[(n_tiles_k,)](
-            self.unpack_meta_gpu,
-            self.unpack_tile_offs_gpu,
-            lo,
-            n_p,
-            SRC_IS_BF16=(self.opt.w_act_tot[key].dtype == torch.bfloat16),
-            BLOCK_M=self.BLOCK_M,
-            BLOCK_N=self.BLOCK_N,
-            num_warps=8,
-        )
+        src_bf16 = self.opt.w_act_tot[key].dtype == torch.bfloat16
+        if self._bucket_fast_ok.get(key, False):
+            _sr26_unpack_params_kernel[(n_tiles_k,)](
+                self.unpack_meta_gpu,
+                self.unpack_tile_offs_gpu,
+                lo,
+                n_p,
+                SRC_IS_BF16=src_bf16,
+                BLOCK_M=self.BLOCK_M,
+                BLOCK_N=self.BLOCK_N,
+                num_warps=8,
+            )
+            return
+        for r_lo, r_hi, r_tiles, r_fast in self._bucket_runs.get(key, ((lo, hi, n_tiles_k, False),)):
+            kern = _sr26_unpack_params_kernel if r_fast else _sr26_unpack_params_generic_kernel
+            kern[(r_tiles,)](
+                self.unpack_meta_gpu,
+                self.unpack_tile_offs_gpu,
+                r_lo,
+                r_hi - r_lo,
+                SRC_IS_BF16=src_bf16,
+                BLOCK_M=self.BLOCK_M,
+                BLOCK_N=self.BLOCK_N,
+                num_warps=8,
+            )
 
     def warmup(self) -> None:
         if not self.use_triton or self.total_slots == 0:
             return
         lo0, hi0, n_tiles0 = self.layer_bounds[0]
         if hi0 > lo0 and n_tiles0 > 0:
-            _sr26_pack_grads_kernel[(n_tiles0,)](
+            kern = _sr26_pack_grads_kernel if self._layer_fast_ok[0] else _sr26_pack_grads_generic_kernel
+            kern[(n_tiles0,)](
                 self.grad_meta_gpu,
                 self.slot_meta_gpu,
                 self.pack_tile_offs_gpu,
@@ -2310,6 +2709,8 @@ def install_into_a8_overlap(a8_module) -> None:
             or not getattr(self, "_sr26_overlap_active", False)
             or not getattr(self.opt, "_sr26_active", False)
         ):
+            if mtp_eng is not None and self._mtp_lr > 0.0 and mtp_opt is not None:
+                mtp_eng.mark_external_step()
             return orig_launch_mtp(self)
 
         buf = self._mtp_flat_buf
@@ -2405,6 +2806,8 @@ def install_into_a8_overlap(a8_module) -> None:
             or not getattr(self, "_sr26_overlap_active", False)
             or not getattr(opt, "_sr26_active", False)
         ):
+            if adam_eng is not None:
+                adam_eng.mark_external_step()
             return orig_run_adam(self)
 
         lr_0 = self._cur_adam_lr * float(opt.adam.param_groups[0].get("lr_scale", 1.0))
@@ -2431,6 +2834,9 @@ def install_into_a8_overlap(a8_module) -> None:
         if not self._armed:
             return
         if not getattr(self, "_sr26_overlap_active", False) or not getattr(self.opt, "_sr26_active", False):
+            adam_eng = getattr(self.opt, "_sr26_adam_engine", None)
+            if adam_eng is not None:
+                adam_eng.mark_external_step()
             return orig_on_emb(self, param, flat_v)
 
         if param.grad is not flat_v:
@@ -2495,7 +2901,7 @@ def install_into_a8_overlap(a8_module) -> None:
             out_sh_buf = opt._sr26_newP_bf16_sh_bufs[key]
             if opt.muon_wd > 0.0:
                 fn = OZ._muon_shard_c_col_wd if d_out < d_in else OZ._muon_shard_c_row_wd
-                if getattr(fn, "__module__", "") == "sr52_muon_ns":
+                if _fn_accepts_out_bf16(fn):
                     newP_bf16_sh = fn(
                         opt.P_sh[key], opt.pn_init[key], opt.g_sh_buf[key], opt.buf_sh[key], opt.v_bufs[key],
                         clip_muon, mom_t, lr_t, opt.muon_wd, v_alpha_muon, bc2_muon, fball_scale_t, opt.act_dtype,
@@ -2510,7 +2916,7 @@ def install_into_a8_overlap(a8_module) -> None:
                     self._live_tensors.append(newP_bf16_sh)
             else:
                 fn = OZ._muon_shard_c_col if d_out < d_in else OZ._muon_shard_c_row
-                if getattr(fn, "__module__", "") == "sr52_muon_ns":
+                if _fn_accepts_out_bf16(fn):
                     newP_bf16_sh = fn(
                         opt.P_sh[key], opt.pn_init[key], opt.g_sh_buf[key], opt.buf_sh[key], opt.v_bufs[key],
                         clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, fball_scale_t, opt.act_dtype,

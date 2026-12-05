@@ -808,11 +808,19 @@ def run_smoke_verification_8gpu(device: torch.device, out_dir: str | None = None
                 sr26_metrics = A8V.verify_triton_unit_kernels(device) if A8V is not None else {}
                 unit_payload = [sr26_metrics, sr52_lines, None]
             except BaseException as exc:
+                tb_str = traceback.format_exc()
                 traceback.print_exc()
-                unit_payload = [{}, [], repr(exc)]
+                unit_payload = [{}, [], f"{exc!r}\n{tb_str}"]
         dist.broadcast_object_list(unit_payload, src=0)
         if unit_payload[2] is not None:
             raise RuntimeError(f"rank 0 SM90 unit verification failed: {unit_payload[2]}")
+        if rank == 0:
+            for ln in unit_payload[1]:
+                print(ln, flush=True)
+            if unit_payload[0]:
+                print("A8_SM90_UNIT_METRICS", json.dumps(unit_payload[0]), flush=True)
+        if SR52 is not None and hasattr(SR52, "clear_workspaces"):
+            SR52.clear_workspaces()
         torch.cuda.synchronize(device)
         torch.cuda.empty_cache()
 

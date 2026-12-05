@@ -95,8 +95,9 @@ def _run_one_shape(
                 ch, _ = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
                 obj = [ch, None]
             except BaseException as exc:
+                tb_s = traceback.format_exc()
                 traceback.print_exc()
-                obj = [{}, repr(exc)]
+                obj = [{}, f"{exc!r}\n{tb_s}"]
         if world > 1:
             dist.broadcast_object_list(obj, src=0)
         if obj[1] is not None:
@@ -211,8 +212,9 @@ def _run_one_shape(
                 ch_ns, ln_ns = SR52.select_ns_impl(device, _ns_shapes, iters=20)
                 obj_ns = [ch_ns, ln_ns, None]
             except BaseException as exc:
+                tb_ns = traceback.format_exc()
                 traceback.print_exc()
-                obj_ns = [{}, [], repr(exc)]
+                obj_ns = [{}, [], f"{exc!r}\n{tb_ns}"]
         if world > 1:
             dist.broadcast_object_list(obj_ns, src=0)
         if obj_ns[2] is not None:
@@ -264,6 +266,15 @@ def _run_one_shape(
                 os.environ.pop("NANOTB_DISABLE_SR26", None)
             else:
                 os.environ["NANOTB_DISABLE_SR26"] = prev_sr26
+
+        if not disable_a8 and SR52 is not None and hasattr(SR52, "ensure_ns_tuned") and device.type == "cuda":
+            SR52.ensure_ns_tuned(
+                device,
+                [tuple(int(x) for x in v.shape) for v in opt.P_sh.values()],
+                rank=rank,
+                world=world,
+                iters=20,
+            )
 
         if getattr(opt, "_a8_overlap", None) is not None and opt._a8_overlap.enabled:
             opt._a8_overlap.bind_mtp_module(mtp_params, mtp_flat_views, mtp_flat_buf)
@@ -557,6 +568,8 @@ def _run_one_shape(
         }
         if getattr(opt, "_a8_overlap", None) is not None:
             opt._a8_overlap.destroy_comm_groups()
+        if SR52 is not None and hasattr(SR52, "clear_workspaces"):
+            SR52.clear_workspaces()
         del mtp_opt, opt
         gc.collect()
         _empty_dev()
@@ -577,6 +590,11 @@ def _run_one_shape(
         if SR52 is not None and hasattr(SR52, "clear_workspaces"):
             SR52.clear_workspaces()
         del init_sd, init_mtp_sd, gW_acc, ce_ws, mtp_ws, mtp_zero_amask, mtp_mod, model
+        if device.type == "cuda" and hasattr(torch, "_dynamo") and hasattr(torch._dynamo, "reset"):
+            torch._dynamo.reset()
+            OZ._sr52_stock_compiled = None
+            M.compile_blocks()
+            OZ.compile_optim_helpers()
         gc.collect()
         _empty_dev()
 
