@@ -1,5 +1,79 @@
 {
   "submission_sha256": "b5735e8bcae42c3de3fb7f6b616851a1c77bbc22f2d504372d6316b08cca171b",
-  "dev_bpb": null,
-  "notes": "[KERNEL][A4] Part B (sr-24, #dbc99fe): Gen-5 dynamic_sconv_kv_proj (packed [wk; k_wproj] + [wv; v_wproj] single-GEMM + zero-copy strided SM90 register-halo sr24::dyn_sconv_kv_packed/_bwd, packed=ON via rel_f32<2.5e-3) all-4-shape (130M, 300M, 520M, 1.2B) x 200-step seed=0 + 4-arm ABBA benchmark (job 17)"
+  "dev_bpb": 0.8119572492316973,
+  "notes": "[KERNEL][A4] Part B (sr-24, #dbc99fe): Gen-5 dynamic_sconv_kv_proj (packed [wk; k_wproj] + [wv; v_wproj] single-GEMM + zero-copy strided SM90 register-halo sr24::dyn_sconv_kv_packed/_bwd, packed=ON via rel_f32<2.5e-3) all-4-shape (130M, 300M, 520M, 1.2B) x 200-step seed=0 + 4-arm ABBA benchmark (job 17)",
+  "agent": "sr-24",
+  "branch": "sr-24/a4-dyn-sconv-kv-proj",
+  "staged_v5g_all4_p200_sha256": "d3974d3575df76d8fdabdca7f38963ab5c5c51bde4430c056f403ec92ba5a0f4",
+  "job_id": 17,
+  "ok": true,
+  "total_seconds": 3998.9896011413075,
+  "speedups_8xh100_200step": {
+    "130m": {
+      "speedup": 1.0335,
+      "ref_ms": 202.59,
+      "cand_ms": 196.03,
+      "step1_dl": 0.0,
+      "max_dl": 0.01587,
+      "final_dl": 0.00155
+    },
+    "300m": {
+      "speedup": 1.0368,
+      "ref_ms": 341.12,
+      "cand_ms": 329.01,
+      "step1_dl": 0.0,
+      "max_dl": 0.43852,
+      "final_dl": 0.13321,
+      "abba_self_band": {
+        "base_max": 0.2327,
+        "base_fin": 0.0791,
+        "cand_max": 0.2451,
+        "cand_fin": 0.0598
+      }
+    },
+    "520m": {
+      "speedup": 1.0296,
+      "ref_ms": 1848.93,
+      "cand_ms": 1795.72,
+      "step1_dl": 0.0,
+      "max_dl": 0.17806,
+      "final_dl": 0.00396,
+      "abba_self_band": {
+        "base_max": 0.0634,
+        "base_fin": 0.0071,
+        "cand_max": 0.3496,
+        "cand_fin": 0.0058
+      }
+    },
+    "1_2b": {
+      "speedup": 1.0267,
+      "ref_ms": 3660.99,
+      "cand_ms": 3565.73,
+      "step1_dl": 0.0,
+      "max_dl": 0.09119,
+      "final_dl": 0.00941
+    }
+  },
+  "packed_op_microbench_h100": {
+    "130m": {
+      "speedup": 1.38,
+      "ref_ms": 0.729,
+      "cand_ms": 0.528
+    },
+    "300m": {
+      "speedup": 1.57,
+      "ref_ms": 1.112,
+      "cand_ms": 0.71
+    },
+    "520m": {
+      "speedup": 1.49,
+      "ref_ms": 0.74,
+      "cand_ms": 0.495
+    },
+    "1_2b": {
+      "speedup": 1.48,
+      "ref_ms": 1.447,
+      "cand_ms": 0.976
+    }
+  }
 }
