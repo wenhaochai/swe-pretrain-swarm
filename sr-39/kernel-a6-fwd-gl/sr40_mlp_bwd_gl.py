@@ -79,7 +79,7 @@ LADDER_MLP_SHAPES = (
     ("1_2b", 18, 2048, 5696, 32768, 4, True),
 )
 
-# Maps (D, I, packed_gu) -> chosen candidate name
+# Maps (D, I, packed_in) -> chosen candidate name (output is always packed d_gu [N, 2*I])
 BWD_IMPL: dict[tuple[int, int, bool], str] = {}
 
 # Cached NVMMASharedLayout host objects keyed by (rows, cols)
@@ -132,7 +132,8 @@ if _HAS_GLUON:
         GROUP_M: gl.constexpr,
         MASK_M: gl.constexpr,
         MASK_N: gl.constexpr,
-        PACKED_GU: gl.constexpr,
+        PACKED_IN: gl.constexpr,
+        PACKED_OUT: gl.constexpr,
     ):
         mma: gl.constexpr = gl.NVMMADistributedLayout(
             version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, BN, 16]
@@ -207,40 +208,42 @@ if _HAS_GLUON:
         SUB_M: gl.constexpr = BM // SUB
         em_base = gl.arange(0, SUB_M, layout=gl.SliceLayout(1, ep_ld)).to(gl.int64)
         en = (n0 + gl.arange(0, BN, layout=gl.SliceLayout(0, ep_ld))).to(gl.int64)
-        STRIDE_ROW: gl.constexpr = (2 * I) if PACKED_GU else I
+        STRIDE_IN: gl.constexpr = (2 * I) if PACKED_IN else I
+        STRIDE_OUT: gl.constexpr = (2 * I) if PACKED_OUT else I
 
         for s in gl.static_range(SUB):
             da_sub = c_full.slice(s * SUB_M, SUB_M, dim=0).load(ep_ld).to(gl.float32)
             em = m0 + s * SUB_M + em_base
-            row_off = em[:, None] * STRIDE_ROW + en[None, :]
+            in_off = em[:, None] * STRIDE_IN + en[None, :]
+            out_off = em[:, None] * STRIDE_OUT + en[None, :]
 
             if MASK_M and MASK_N:
                 mask = (em < N)[:, None] & (en < I)[None, :]
-                g = gl.load(G_PTR + row_off, mask=mask, other=0.0).to(gl.float32)
-                if PACKED_GU:
-                    u = gl.load(G_PTR + row_off + I, mask=mask, other=0.0).to(gl.float32)
+                g = gl.load(G_PTR + in_off, mask=mask, other=0.0).to(gl.float32)
+                if PACKED_IN:
+                    u = gl.load(G_PTR + in_off + I, mask=mask, other=0.0).to(gl.float32)
                 else:
-                    u = gl.load(U_PTR + row_off, mask=mask, other=0.0).to(gl.float32)
+                    u = gl.load(U_PTR + in_off, mask=mask, other=0.0).to(gl.float32)
             elif MASK_M:
                 mask = (em < N)[:, None]
-                g = gl.load(G_PTR + row_off, mask=mask, other=0.0).to(gl.float32)
-                if PACKED_GU:
-                    u = gl.load(G_PTR + row_off + I, mask=mask, other=0.0).to(gl.float32)
+                g = gl.load(G_PTR + in_off, mask=mask, other=0.0).to(gl.float32)
+                if PACKED_IN:
+                    u = gl.load(G_PTR + in_off + I, mask=mask, other=0.0).to(gl.float32)
                 else:
-                    u = gl.load(U_PTR + row_off, mask=mask, other=0.0).to(gl.float32)
+                    u = gl.load(U_PTR + in_off, mask=mask, other=0.0).to(gl.float32)
             elif MASK_N:
                 mask = (en < I)[None, :]
-                g = gl.load(G_PTR + row_off, mask=mask, other=0.0).to(gl.float32)
-                if PACKED_GU:
-                    u = gl.load(G_PTR + row_off + I, mask=mask, other=0.0).to(gl.float32)
+                g = gl.load(G_PTR + in_off, mask=mask, other=0.0).to(gl.float32)
+                if PACKED_IN:
+                    u = gl.load(G_PTR + in_off + I, mask=mask, other=0.0).to(gl.float32)
                 else:
-                    u = gl.load(U_PTR + row_off, mask=mask, other=0.0).to(gl.float32)
+                    u = gl.load(U_PTR + in_off, mask=mask, other=0.0).to(gl.float32)
             else:
-                g = gl.load(G_PTR + row_off).to(gl.float32)
-                if PACKED_GU:
-                    u = gl.load(G_PTR + row_off + I).to(gl.float32)
+                g = gl.load(G_PTR + in_off).to(gl.float32)
+                if PACKED_IN:
+                    u = gl.load(G_PTR + in_off + I).to(gl.float32)
                 else:
-                    u = gl.load(U_PTR + row_off).to(gl.float32)
+                    u = gl.load(U_PTR + in_off).to(gl.float32)
 
             tg = libdevice.tanh(g * inv_gate_cap)
             sg = 1.0 / (1.0 + gl.exp(-g))
@@ -253,31 +256,31 @@ if _HAS_GLUON:
 
             if MASK_M and MASK_N:
                 mask = (em < N)[:, None] & (en < I)[None, :]
-                gl.store(DG_PTR + row_off, dg, mask=mask)
-                if PACKED_GU:
-                    gl.store(DG_PTR + row_off + I, du, mask=mask)
+                gl.store(DG_PTR + out_off, dg, mask=mask)
+                if PACKED_OUT:
+                    gl.store(DG_PTR + out_off + I, du, mask=mask)
                 else:
-                    gl.store(DU_PTR + row_off, du, mask=mask)
+                    gl.store(DU_PTR + out_off, du, mask=mask)
             elif MASK_M:
                 mask = (em < N)[:, None]
-                gl.store(DG_PTR + row_off, dg, mask=mask)
-                if PACKED_GU:
-                    gl.store(DG_PTR + row_off + I, du, mask=mask)
+                gl.store(DG_PTR + out_off, dg, mask=mask)
+                if PACKED_OUT:
+                    gl.store(DG_PTR + out_off + I, du, mask=mask)
                 else:
-                    gl.store(DU_PTR + row_off, du, mask=mask)
+                    gl.store(DU_PTR + out_off, du, mask=mask)
             elif MASK_N:
                 mask = (en < I)[None, :]
-                gl.store(DG_PTR + row_off, dg, mask=mask)
-                if PACKED_GU:
-                    gl.store(DG_PTR + row_off + I, du, mask=mask)
+                gl.store(DG_PTR + out_off, dg, mask=mask)
+                if PACKED_OUT:
+                    gl.store(DG_PTR + out_off + I, du, mask=mask)
                 else:
-                    gl.store(DU_PTR + row_off, du, mask=mask)
+                    gl.store(DU_PTR + out_off, du, mask=mask)
             else:
-                gl.store(DG_PTR + row_off, dg)
-                if PACKED_GU:
-                    gl.store(DG_PTR + row_off + I, du)
+                gl.store(DG_PTR + out_off, dg)
+                if PACKED_OUT:
+                    gl.store(DG_PTR + out_off + I, du)
                 else:
-                    gl.store(DU_PTR + row_off, du)
+                    gl.store(DU_PTR + out_off, du)
 
     @gluon.jit
     def _bwd_cpasync_gl(
@@ -303,7 +306,8 @@ if _HAS_GLUON:
         GROUP_M: gl.constexpr,
         MASK_M: gl.constexpr,
         MASK_N: gl.constexpr,
-        PACKED_GU: gl.constexpr,
+        PACKED_IN: gl.constexpr,
+        PACKED_OUT: gl.constexpr,
     ):
         mma: gl.constexpr = gl.NVMMADistributedLayout(
             version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, BN, 16]
@@ -392,40 +396,42 @@ if _HAS_GLUON:
         SUB_M: gl.constexpr = BM // SUB
         em_base = gl.arange(0, SUB_M, layout=gl.SliceLayout(1, ep_ld)).to(gl.int64)
         en = (n0 + gl.arange(0, BN, layout=gl.SliceLayout(0, ep_ld))).to(gl.int64)
-        STRIDE_ROW: gl.constexpr = (2 * I) if PACKED_GU else I
+        STRIDE_IN: gl.constexpr = (2 * I) if PACKED_IN else I
+        STRIDE_OUT: gl.constexpr = (2 * I) if PACKED_OUT else I
 
         for s in gl.static_range(SUB):
             da_sub = c_full.slice(s * SUB_M, SUB_M, dim=0).load(ep_ld).to(gl.float32)
             em = m0 + s * SUB_M + em_base
-            row_off = em[:, None] * STRIDE_ROW + en[None, :]
+            in_off = em[:, None] * STRIDE_IN + en[None, :]
+            out_off = em[:, None] * STRIDE_OUT + en[None, :]
 
             if MASK_M and MASK_N:
                 mask = (em < N)[:, None] & (en < I)[None, :]
-                g = gl.load(G_PTR + row_off, mask=mask, other=0.0).to(gl.float32)
-                if PACKED_GU:
-                    u = gl.load(G_PTR + row_off + I, mask=mask, other=0.0).to(gl.float32)
+                g = gl.load(G_PTR + in_off, mask=mask, other=0.0).to(gl.float32)
+                if PACKED_IN:
+                    u = gl.load(G_PTR + in_off + I, mask=mask, other=0.0).to(gl.float32)
                 else:
-                    u = gl.load(U_PTR + row_off, mask=mask, other=0.0).to(gl.float32)
+                    u = gl.load(U_PTR + in_off, mask=mask, other=0.0).to(gl.float32)
             elif MASK_M:
                 mask = (em < N)[:, None]
-                g = gl.load(G_PTR + row_off, mask=mask, other=0.0).to(gl.float32)
-                if PACKED_GU:
-                    u = gl.load(G_PTR + row_off + I, mask=mask, other=0.0).to(gl.float32)
+                g = gl.load(G_PTR + in_off, mask=mask, other=0.0).to(gl.float32)
+                if PACKED_IN:
+                    u = gl.load(G_PTR + in_off + I, mask=mask, other=0.0).to(gl.float32)
                 else:
-                    u = gl.load(U_PTR + row_off, mask=mask, other=0.0).to(gl.float32)
+                    u = gl.load(U_PTR + in_off, mask=mask, other=0.0).to(gl.float32)
             elif MASK_N:
                 mask = (en < I)[None, :]
-                g = gl.load(G_PTR + row_off, mask=mask, other=0.0).to(gl.float32)
-                if PACKED_GU:
-                    u = gl.load(G_PTR + row_off + I, mask=mask, other=0.0).to(gl.float32)
+                g = gl.load(G_PTR + in_off, mask=mask, other=0.0).to(gl.float32)
+                if PACKED_IN:
+                    u = gl.load(G_PTR + in_off + I, mask=mask, other=0.0).to(gl.float32)
                 else:
-                    u = gl.load(U_PTR + row_off, mask=mask, other=0.0).to(gl.float32)
+                    u = gl.load(U_PTR + in_off, mask=mask, other=0.0).to(gl.float32)
             else:
-                g = gl.load(G_PTR + row_off).to(gl.float32)
-                if PACKED_GU:
-                    u = gl.load(G_PTR + row_off + I).to(gl.float32)
+                g = gl.load(G_PTR + in_off).to(gl.float32)
+                if PACKED_IN:
+                    u = gl.load(G_PTR + in_off + I).to(gl.float32)
                 else:
-                    u = gl.load(U_PTR + row_off).to(gl.float32)
+                    u = gl.load(U_PTR + in_off).to(gl.float32)
 
             tg = libdevice.tanh(g * inv_gate_cap)
             sg = 1.0 / (1.0 + gl.exp(-g))
@@ -438,37 +444,40 @@ if _HAS_GLUON:
 
             if MASK_M and MASK_N:
                 mask = (em < N)[:, None] & (en < I)[None, :]
-                gl.store(DG_PTR + row_off, dg, mask=mask)
-                if PACKED_GU:
-                    gl.store(DG_PTR + row_off + I, du, mask=mask)
+                gl.store(DG_PTR + out_off, dg, mask=mask)
+                if PACKED_OUT:
+                    gl.store(DG_PTR + out_off + I, du, mask=mask)
                 else:
-                    gl.store(DU_PTR + row_off, du, mask=mask)
+                    gl.store(DU_PTR + out_off, du, mask=mask)
             elif MASK_M:
                 mask = (em < N)[:, None]
-                gl.store(DG_PTR + row_off, dg, mask=mask)
-                if PACKED_GU:
-                    gl.store(DG_PTR + row_off + I, du, mask=mask)
+                gl.store(DG_PTR + out_off, dg, mask=mask)
+                if PACKED_OUT:
+                    gl.store(DG_PTR + out_off + I, du, mask=mask)
                 else:
-                    gl.store(DU_PTR + row_off, du, mask=mask)
+                    gl.store(DU_PTR + out_off, du, mask=mask)
             elif MASK_N:
                 mask = (en < I)[None, :]
-                gl.store(DG_PTR + row_off, dg, mask=mask)
-                if PACKED_GU:
-                    gl.store(DG_PTR + row_off + I, du, mask=mask)
+                gl.store(DG_PTR + out_off, dg, mask=mask)
+                if PACKED_OUT:
+                    gl.store(DG_PTR + out_off + I, du, mask=mask)
                 else:
-                    gl.store(DU_PTR + row_off, du, mask=mask)
+                    gl.store(DU_PTR + out_off, du, mask=mask)
             else:
-                gl.store(DG_PTR + row_off, dg)
-                if PACKED_GU:
-                    gl.store(DG_PTR + row_off + I, du)
+                gl.store(DG_PTR + out_off, dg)
+                if PACKED_OUT:
+                    gl.store(DG_PTR + out_off + I, du)
                 else:
-                    gl.store(DU_PTR + row_off, du)
+                    gl.store(DU_PTR + out_off, du)
 
 
 # Candidate table: name -> (family, BM, BN, BK, STAGES, SUB, NW, GROUP_M)
 _CANDIDATES: dict[str, tuple[str, int, int, int, int, int, int, int]] = {
     "tma_128x64_s3": ("tma", 128, 64, 64, 3, 2, 8, 8),
+    "tma_128x64_s4": ("tma", 128, 64, 64, 4, 2, 8, 8),
     "tma_128x128_s3": ("tma", 128, 128, 64, 3, 4, 8, 8),
+    "tma_128x128_s4": ("tma", 128, 128, 64, 4, 4, 8, 8),
+    "tma_64x128_s4": ("tma", 64, 128, 64, 4, 2, 4, 8),
     "tma_64x64_s3": ("tma", 64, 64, 64, 3, 2, 4, 8),
     "cp_128x64_s3": ("cp", 128, 64, 64, 3, 2, 8, 8),
     "cp_128x128_s3": ("cp", 128, 128, 64, 3, 4, 8, 8),
@@ -496,6 +505,13 @@ def _ref_swiglu_bwd_split(
     return dg, du
 
 
+def _ref_swiglu_bwd_split_to_packed(
+    dact: torch.Tensor, gate_b: torch.Tensor, up_b: torch.Tensor, gate_cap: float, up_cap: float
+) -> torch.Tensor:
+    dg, du = _ref_swiglu_bwd_split(dact, gate_b, up_b, gate_cap, up_cap)
+    return torch.cat([dg, du], dim=-1)
+
+
 def _ref_swiglu_bwd_packed(
     dact: torch.Tensor, gu: torch.Tensor, gate_cap: float, up_cap: float
 ) -> torch.Tensor:
@@ -504,15 +520,15 @@ def _ref_swiglu_bwd_packed(
     return torch.cat([dg, du], dim=-1)
 
 
-_COMPILED_SWIGLU_SPLIT = None
+_COMPILED_SWIGLU_SPLIT_TO_PACKED = None
 _COMPILED_SWIGLU_PACKED = None
 
 
-def _get_compiled_swiglu_split():
-    global _COMPILED_SWIGLU_SPLIT
-    if _COMPILED_SWIGLU_SPLIT is None:
-        _COMPILED_SWIGLU_SPLIT = torch.compile(_ref_swiglu_bwd_split)
-    return _COMPILED_SWIGLU_SPLIT
+def _get_compiled_swiglu_split_to_packed():
+    global _COMPILED_SWIGLU_SPLIT_TO_PACKED
+    if _COMPILED_SWIGLU_SPLIT_TO_PACKED is None:
+        _COMPILED_SWIGLU_SPLIT_TO_PACKED = torch.compile(_ref_swiglu_bwd_split_to_packed)
+    return _COMPILED_SWIGLU_SPLIT_TO_PACKED
 
 
 def _get_compiled_swiglu_packed():
@@ -529,7 +545,7 @@ def _can_run_gluon(dout_2d: torch.Tensor, wd_dt: torch.Tensor) -> bool:
         return False
     N, D = dout_2d.shape
     D_w, I = wd_dt.shape
-    if N <= 0 or D != D_w or D < 192 or (D % 64) != 0 or (I % 8) != 0:
+    if N <= 0 or D != D_w or D < 256 or (D % 64) != 0 or (I % 8) != 0:
         return False
     return True
 
@@ -544,7 +560,8 @@ def _launch_gluon_candidate(
     du_ptr_t: torch.Tensor,
     gate_cap: float,
     up_cap: float,
-    packed_gu: bool,
+    packed_in: bool,
+    packed_out: bool = True,
 ) -> None:
     family, BM, BN, BK, STAGES, SUB, NW, GROUP_M = _CANDIDATES[cand_name]
     N, D = dout_2d.shape
@@ -589,7 +606,8 @@ def _launch_gluon_candidate(
             GROUP_M=GROUP_M,
             MASK_M=mask_m,
             MASK_N=mask_n,
-            PACKED_GU=packed_gu,
+            PACKED_IN=packed_in,
+            PACKED_OUT=packed_out,
             num_warps=NW,
         )
     else:
@@ -616,15 +634,16 @@ def _launch_gluon_candidate(
             GROUP_M=GROUP_M,
             MASK_M=mask_m,
             MASK_N=mask_n,
-            PACKED_GU=packed_gu,
+            PACKED_IN=packed_in,
+            PACKED_OUT=packed_out,
             num_warps=NW,
         )
 
 
 def _default_cand(D: int, I: int) -> str:
-    if I >= 2048:
+    if I >= 2048 and (I % 128) == 0:
         return "tma_128x128_s3"
-    return "tma_128x64_s3"
+    return "tma_128x64_s4"
 
 
 def select_bwd_impl(
@@ -633,7 +652,7 @@ def select_bwd_impl(
     packed_modes: tuple[bool, ...] = (False,),
     iters: int = 25,
 ) -> tuple[dict[tuple[int, int, bool], str], list[str]]:
-    """Benchmark SM90 Hopper Gluon candidates vs cuBLAS+Inductor per (D, I, packed_gu),
+    """Benchmark SM90 Hopper Gluon candidates vs cuBLAS+Inductor per (D, I, packed_in),
     verifying numerical parity before locking in the fastest implementation."""
     chosen: dict[tuple[int, int, bool], str] = {}
     lines: list[str] = []
@@ -642,14 +661,14 @@ def select_bwd_impl(
 
     warmup = 6
     for N, D, I in shapes:
-        if D < 192 or (D % 64) != 0 or (I % 8) != 0 or N <= 0:
+        if D < 256 or (D % 64) != 0 or (I % 8) != 0 or N <= 0:
             continue
         dout = torch.randn((N, D), device=device, dtype=torch.bfloat16)
         wd_b = (torch.randn((D, I), device=device, dtype=torch.bfloat16) * (I ** -0.5)).contiguous()
 
-        for packed_gu in packed_modes:
-            key = (D, I, bool(packed_gu))
-            if packed_gu:
+        for packed_in in packed_modes:
+            key = (D, I, bool(packed_in))
+            if packed_in:
                 gu = torch.randn((N, 2 * I), device=device, dtype=torch.bfloat16)
                 dact_ref = torch.mm(dout, wd_b)
                 ref_out = _ref_swiglu_bwd_packed(dact_ref, gu, 4.0, 25.0)
@@ -662,8 +681,8 @@ def select_bwd_impl(
                 gate_b = torch.randn((N, I), device=device, dtype=torch.bfloat16)
                 up_b = torch.randn((N, I), device=device, dtype=torch.bfloat16)
                 dact_ref = torch.mm(dout, wd_b)
-                ref_dg, ref_du = _ref_swiglu_bwd_split(dact_ref, gate_b, up_b, 4.0, 25.0)
-                comp_fn = _get_compiled_swiglu_split()
+                ref_out = _ref_swiglu_bwd_split_to_packed(dact_ref, gate_b, up_b, 4.0, 25.0)
+                comp_fn = _get_compiled_swiglu_split_to_packed()
 
                 def _run_base():
                     return comp_fn(torch.mm(dout, wd_b), gate_b, up_b, 4.0, 25.0)
@@ -683,56 +702,32 @@ def select_bwd_impl(
             timings: dict[str, float] = {"cublas_inductor": round(base_ms, 4)}
             best_name = "cublas_inductor"
             best_ms = base_ms
+            denom = max(1e-4, float(ref_out.float().abs().max().item()))
 
             for cname in _CANDIDATES:
                 try:
-                    if packed_gu:
-                        out_dgu = torch.empty((N, 2 * I), device=device, dtype=torch.bfloat16)
-                        _launch_gluon_candidate(
-                            cname, dout, wd_b, gu, gu, out_dgu, out_dgu, 4.0, 25.0, True
-                        )
-                        torch.cuda.synchronize(device)
-                        max_err = float((out_dgu.float() - ref_out.float()).abs().max().item())
-                        denom = max(1e-4, float(ref_out.float().abs().max().item()))
-                    else:
-                        out_dg = torch.empty((N, I), device=device, dtype=torch.bfloat16)
-                        out_du = torch.empty((N, I), device=device, dtype=torch.bfloat16)
-                        _launch_gluon_candidate(
-                            cname, dout, wd_b, gate_b, up_b, out_dg, out_du, 4.0, 25.0, False
-                        )
-                        torch.cuda.synchronize(device)
-                        err_g = float((out_dg.float() - ref_dg.float()).abs().max().item())
-                        err_u = float((out_du.float() - ref_du.float()).abs().max().item())
-                        max_err = max(err_g, err_u)
-                        denom = max(
-                            1e-4,
-                            float(ref_dg.float().abs().max().item()),
-                            float(ref_du.float().abs().max().item()),
-                        )
+                    out_dgu = torch.empty((N, 2 * I), device=device, dtype=torch.bfloat16)
+                    g_in = gu if packed_in else gate_b
+                    u_in = gu if packed_in else up_b
+                    _launch_gluon_candidate(
+                        cname, dout, wd_b, g_in, u_in, out_dgu, out_dgu, 4.0, 25.0, packed_in, True
+                    )
+                    torch.cuda.synchronize(device)
+                    max_err = float((out_dgu.float() - ref_out.float()).abs().max().item())
                     if max_err / denom > 2e-2:
                         timings[cname] = -1.0
                         continue
 
                     for _ in range(warmup):
-                        if packed_gu:
-                            _launch_gluon_candidate(
-                                cname, dout, wd_b, gu, gu, out_dgu, out_dgu, 4.0, 25.0, True
-                            )
-                        else:
-                            _launch_gluon_candidate(
-                                cname, dout, wd_b, gate_b, up_b, out_dg, out_du, 4.0, 25.0, False
-                            )
+                        _launch_gluon_candidate(
+                            cname, dout, wd_b, g_in, u_in, out_dgu, out_dgu, 4.0, 25.0, packed_in, True
+                        )
                     torch.cuda.synchronize(device)
                     for it in range(iters):
                         ev0[it].record()
-                        if packed_gu:
-                            _launch_gluon_candidate(
-                                cname, dout, wd_b, gu, gu, out_dgu, out_dgu, 4.0, 25.0, True
-                            )
-                        else:
-                            _launch_gluon_candidate(
-                                cname, dout, wd_b, gate_b, up_b, out_dg, out_du, 4.0, 25.0, False
-                            )
+                        _launch_gluon_candidate(
+                            cname, dout, wd_b, g_in, u_in, out_dgu, out_dgu, 4.0, 25.0, packed_in, True
+                        )
                         ev1[it].record()
                     torch.cuda.synchronize(device)
                     c_ms = statistics.median([ev0[i].elapsed_time(ev1[i]) for i in range(iters)])
@@ -742,7 +737,7 @@ def select_bwd_impl(
                         best_name = cname
                 except Exception as exc:
                     timings[cname] = -1.0
-                    lines.append(f"[sr40_mlp_bwd] skip {cname} ({D}x{I}, packed={packed_gu}): {exc}")
+                    lines.append(f"[sr40_mlp_bwd] skip {cname} ({D}x{I}, packed_in={packed_in}): {exc}")
 
             chosen[key] = best_name
             sp = base_ms / max(1e-6, best_ms)
@@ -753,7 +748,7 @@ def select_bwd_impl(
                         "N": N,
                         "D": D,
                         "I": I,
-                        "packed_gu": packed_gu,
+                        "packed_in": packed_in,
                         "picked": best_name,
                         "best_ms": round(best_ms, 4),
                         "cublas_inductor_ms": round(base_ms, 4),
@@ -762,7 +757,7 @@ def select_bwd_impl(
                     }
                 )
             )
-            if packed_gu:
+            if packed_in:
                 del gu
             else:
                 del gate_b, up_b
@@ -776,13 +771,14 @@ def select_bwd_impl(
 # ==============================================================================
 @torch.library.custom_op("sr40::mm_fp32", mutates_args=())
 def _mm_fp32_op(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
-    dev_ctx = torch.cuda.device(a.device) if a.is_cuda else contextlib.nullcontext()
-    with dev_ctx:
-        if a.shape[1] == 0 or a.shape[0] == 0 or b.shape[1] == 0:
-            return torch.zeros((a.shape[0], b.shape[1]), dtype=torch.float32, device=a.device)
-        if a.is_cuda and a.dtype == torch.bfloat16 and b.dtype == torch.bfloat16:
-            return torch.ops.aten.mm.dtype(a, b, torch.float32)
-        return torch.mm(a.float(), b.float())
+    if a.shape[1] == 0 or a.shape[0] == 0 or b.shape[1] == 0:
+        return torch.zeros((a.shape[0], b.shape[1]), dtype=torch.float32, device=a.device)
+    if a.is_cuda:
+        with torch.cuda.device(a.device):
+            if a.dtype == torch.bfloat16 and b.dtype == torch.bfloat16:
+                return torch.ops.aten.mm.dtype(a, b, torch.float32)
+            return torch.mm(a.float(), b.float())
+    return torch.mm(a.float(), b.float())
 
 
 @_mm_fp32_op.register_fake
@@ -798,33 +794,35 @@ def _dact_swiglu_bwd_packed_op(
     gate_cap: float,
     up_cap: float,
 ) -> torch.Tensor:
-    dev_ctx = torch.cuda.device(dout_2d.device) if dout_2d.is_cuda else contextlib.nullcontext()
-    with dev_ctx:
-        N = dout_2d.shape[0]
-        I = wd_dt.shape[1]
-        if N == 0 or I == 0:
-            return torch.empty((N, 2 * I), dtype=dout_2d.dtype, device=dout_2d.device)
-        dout_c = dout_2d.contiguous()
-        wd_c = wd_dt.contiguous()
-        gu_c = gu.contiguous()
-        if _can_run_gluon(dout_c, wd_c):
-            D = dout_c.shape[1]
-            impl = BWD_IMPL.get((D, I, True))
-            if impl is None:
-                impl = _default_cand(D, I)
-            if impl != "cublas_inductor":
-                out_dgu = torch.empty((N, 2 * I), dtype=torch.bfloat16, device=dout_c.device)
-                _launch_gluon_candidate(
-                    impl, dout_c, wd_c, gu_c, gu_c, out_dgu, out_dgu, gate_cap, up_cap, True
-                )
-                return out_dgu
-        if dout_c.dtype == torch.float32:
+    N = dout_2d.shape[0]
+    I = wd_dt.shape[1]
+    if N == 0 or I == 0:
+        return torch.empty((N, 2 * I), dtype=dout_2d.dtype, device=dout_2d.device)
+    if dout_2d.is_cuda:
+        with torch.cuda.device(dout_2d.device):
+            dout_c = dout_2d.contiguous()
+            wd_c = wd_dt.contiguous()
+            gu_c = gu.contiguous()
+            if _can_run_gluon(dout_c, wd_c):
+                D = dout_c.shape[1]
+                impl = BWD_IMPL.get((D, I, True))
+                if impl is None:
+                    impl = _default_cand(D, I)
+                if impl != "cublas_inductor":
+                    out_dgu = torch.empty((N, 2 * I), dtype=torch.bfloat16, device=dout_c.device)
+                    _launch_gluon_candidate(
+                        impl, dout_c, wd_c, gu_c, gu_c, out_dgu, out_dgu, gate_cap, up_cap, True, True
+                    )
+                    return out_dgu
             dact = torch.mm(dout_c, wd_c)
-            return _ref_swiglu_bwd_packed(dact, gu_c, gate_cap, up_cap)
-        dact = torch.mm(dout_c, wd_c)
-        if dout_c.is_cuda:
+            if dout_c.dtype == torch.float32:
+                return _ref_swiglu_bwd_packed(dact, gu_c, gate_cap, up_cap)
             return _get_compiled_swiglu_packed()(dact, gu_c, gate_cap, up_cap)
-        return _ref_swiglu_bwd_packed(dact, gu_c, gate_cap, up_cap)
+    dout_c = dout_2d.contiguous()
+    wd_c = wd_dt.contiguous()
+    gu_c = gu.contiguous()
+    dact = torch.mm(dout_c, wd_c)
+    return _ref_swiglu_bwd_packed(dact, gu_c, gate_cap, up_cap)
 
 
 @_dact_swiglu_bwd_packed_op.register_fake
@@ -832,6 +830,60 @@ def _(
     dout_2d: torch.Tensor,
     wd_dt: torch.Tensor,
     gu: torch.Tensor,
+    gate_cap: float,
+    up_cap: float,
+) -> torch.Tensor:
+    return dout_2d.new_empty((dout_2d.shape[0], 2 * wd_dt.shape[1]))
+
+
+@torch.library.custom_op("sr40::dact_swiglu_bwd_split_in", mutates_args=())
+def _dact_swiglu_bwd_split_in_op(
+    dout_2d: torch.Tensor,
+    wd_dt: torch.Tensor,
+    gate_2d: torch.Tensor,
+    up_2d: torch.Tensor,
+    gate_cap: float,
+    up_cap: float,
+) -> torch.Tensor:
+    N = dout_2d.shape[0]
+    I = wd_dt.shape[1]
+    if N == 0 or I == 0:
+        return torch.empty((N, 2 * I), dtype=dout_2d.dtype, device=dout_2d.device)
+    if dout_2d.is_cuda:
+        with torch.cuda.device(dout_2d.device):
+            dout_c = dout_2d.contiguous()
+            wd_c = wd_dt.contiguous()
+            g_c = gate_2d.contiguous()
+            u_c = up_2d.contiguous()
+            if _can_run_gluon(dout_c, wd_c):
+                D = dout_c.shape[1]
+                impl = BWD_IMPL.get((D, I, False))
+                if impl is None:
+                    impl = _default_cand(D, I)
+                if impl != "cublas_inductor":
+                    out_dgu = torch.empty((N, 2 * I), dtype=torch.bfloat16, device=dout_c.device)
+                    _launch_gluon_candidate(
+                        impl, dout_c, wd_c, g_c, u_c, out_dgu, out_dgu, gate_cap, up_cap, False, True
+                    )
+                    return out_dgu
+            dact = torch.mm(dout_c, wd_c)
+            if dout_c.dtype == torch.bfloat16:
+                return _get_compiled_swiglu_split_to_packed()(dact, g_c, u_c, gate_cap, up_cap)
+            return _ref_swiglu_bwd_split_to_packed(dact, g_c, u_c, gate_cap, up_cap)
+    dout_c = dout_2d.contiguous()
+    wd_c = wd_dt.contiguous()
+    g_c = gate_2d.contiguous()
+    u_c = up_2d.contiguous()
+    dact = torch.mm(dout_c, wd_c)
+    return _ref_swiglu_bwd_split_to_packed(dact, g_c, u_c, gate_cap, up_cap)
+
+
+@_dact_swiglu_bwd_split_in_op.register_fake
+def _(
+    dout_2d: torch.Tensor,
+    wd_dt: torch.Tensor,
+    gate_2d: torch.Tensor,
+    up_2d: torch.Tensor,
     gate_cap: float,
     up_cap: float,
 ) -> torch.Tensor:
@@ -860,24 +912,26 @@ def fused_mlp_wgrad_fp32(
 ) -> tuple[Optional[torch.Tensor], Optional[torch.Tensor], Optional[torch.Tensor]]:
     """Part B plug-in backend for ``sr41_mlp_packed.register_wgrad_backend``:
     computes ``(dwg, dwu, dwd)`` directly in FP32 via cuBLASLt ``aten::mm.dtype``."""
-    dwg = dwu = None
-    if d_gu is not None and h_2d is not None:
-        I = d_gu.shape[1] // 2
-        if wg_dtype == torch.float32:
-            dw_gu = _mm_fp32_op(d_gu.t(), h_2d)
-        else:
-            dw_gu = torch.mm(d_gu.t(), h_2d).to(wg_dtype)
-        dwg = dw_gu[:I]
-        dwu = dw_gu[I:]
+    ctx_mgr = torch.cuda.device(dout_2d.device) if dout_2d.is_cuda else contextlib.nullcontext()
+    with ctx_mgr:
+        dwg = dwu = None
+        if d_gu is not None and h_2d is not None:
+            I = d_gu.shape[1] // 2
+            if wg_dtype == torch.float32:
+                dw_gu = _mm_fp32_op(d_gu.t(), h_2d)
+            else:
+                dw_gu = torch.mm(d_gu.t(), h_2d).to(wg_dtype)
+            dwg = dw_gu[:I]
+            dwu = dw_gu[I:]
 
-    dwd = None
-    if act is not None:
-        if wd_dtype == torch.float32:
-            dwd = _mm_fp32_op(dout_2d.t(), act)
-        else:
-            dwd = torch.mm(dout_2d.t(), act).to(wd_dtype)
+        dwd = None
+        if act is not None:
+            if wd_dtype == torch.float32:
+                dwd = _mm_fp32_op(dout_2d.t(), act)
+            else:
+                dwd = torch.mm(dout_2d.t(), act).to(wd_dtype)
 
-    return dwg, dwu, dwd
+        return dwg, dwu, dwd
 
 
 def register_into(packed_mlp_mod) -> None:
@@ -889,181 +943,135 @@ def register_into(packed_mlp_mod) -> None:
 # ==============================================================================
 # 4. Standalone Zero-Forward-Kernel Part B Patch (100% Rule-13 Disjoint)
 # ==============================================================================
-@torch.library.custom_op("sr40::mlp_down_fwd", mutates_args=())
-def _mlp_down_fwd_op(
-    act_det: torch.Tensor,
-    wd_det_dt: torch.Tensor,
-    h: torch.Tensor,
-    wg: torch.Tensor,
-    wu: torch.Tensor,
-    wd: torch.Tensor,
-    gate_det: torch.Tensor,
-    up_det: torch.Tensor,
-    gate_cap: float,
-    up_cap: float,
-) -> torch.Tensor:
-    return F.linear(act_det, wd_det_dt)
+class _MlpCorePartBFn(torch.autograd.Function):
+    """Traceable AOTAutograd-friendly Part B autograd function:
+    - Saves BF16 `(h, wg_dt, wu_dt, wd_dt, gate_b, up_b, act)` from forward (`6 B/elem` activation
+      footprint vs Stock's `14 B/elem` FP32 `tanh`/`sigmoid` saves, zero backward weight re-casts).
+    - Emits packed `d_gu [N, 2*I]` directly from SM90 Hopper Gluon (`PACKED_IN=False, PACKED_OUT=True`),
+      so `(dwg, dwu)` fuse into ONE `sr40::mm_fp32` GEMM (`d_gu.t() @ h_2d`, reading `h_2d` once)
+      and `dh` fuses into `mm + addmm` (`beta=1.0`), reducing MLP backward from 11 GPU kernels to 5.
+    """
 
+    @staticmethod
+    def forward(
+        ctx,
+        h: torch.Tensor,
+        wg: torch.Tensor,
+        wu: torch.Tensor,
+        wd: torch.Tensor,
+        wg_dt: torch.Tensor,
+        wu_dt: torch.Tensor,
+        wd_dt: torch.Tensor,
+        gate_cap: float,
+        up_cap: float,
+    ) -> torch.Tensor:
+        gate_b = F.linear(h, wg_dt)
+        up_b = F.linear(h, wu_dt)
+        gate = gate_b.float()
+        up = up_b.float()
+        act = (
+            (torch.tanh(gate / gate_cap) * gate_cap)
+            * torch.sigmoid(gate)
+            * (torch.tanh(up / up_cap) * up_cap)
+        ).to(h.dtype)
+        out = F.linear(act, wd_dt)
+        ctx.save_for_backward(h, wg_dt, wu_dt, wd_dt, gate_b, up_b, act)
+        ctx.gate_cap = float(gate_cap)
+        ctx.up_cap = float(up_cap)
+        ctx.wg_dtype = wg.dtype
+        ctx.wu_dtype = wu.dtype
+        ctx.wd_dtype = wd.dtype
+        return out
 
-@_mlp_down_fwd_op.register_fake
-def _(act_det, wd_det_dt, h, wg, wu, wd, gate_det, up_det, gate_cap, up_cap):
-    return act_det.new_empty((*act_det.shape[:-1], wd_det_dt.shape[0]))
+    @staticmethod
+    def backward(ctx, dout: torch.Tensor):
+        ctx_mgr = torch.cuda.device(dout.device) if dout.is_cuda else contextlib.nullcontext()
+        with ctx_mgr:
+            h, wg_dt, wu_dt, wd_dt, gate_b, up_b, act = ctx.saved_tensors
+            need_dh = bool(ctx.needs_input_grad[0])
+            need_dwg = bool(ctx.needs_input_grad[1])
+            need_dwu = bool(ctx.needs_input_grad[2])
+            need_dwd = bool(ctx.needs_input_grad[3])
 
+            orig_shape = h.shape
+            D = orig_shape[-1]
+            I = wg_dt.shape[0]
+            N = h.numel() // D
 
-@torch.library.custom_op("sr40::mlp_bwd_split", mutates_args=())
-def _mlp_bwd_split_op(
-    dout: torch.Tensor,
-    h: torch.Tensor,
-    wg: torch.Tensor,
-    wu: torch.Tensor,
-    wd: torch.Tensor,
-    gate_b: torch.Tensor,
-    up_b: torch.Tensor,
-    act: torch.Tensor,
-    gate_cap: float,
-    up_cap: float,
-    need_dh: bool,
-    need_dwg: bool,
-    need_dwu: bool,
-    need_dwd: bool,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    dt = h.dtype
-    orig_shape = h.shape
-    D = orig_shape[-1]
-    I = wg.shape[0]
-    N = h.numel() // D
-
-    if N == 0:
-        return (
-            torch.zeros_like(h),
-            torch.zeros_like(wg),
-            torch.zeros_like(wu),
-            torch.zeros_like(wd),
-        )
-
-    dout_2d = dout.contiguous().view(N, D)
-    h_2d = h.contiguous().view(N, D)
-    gate_2d = gate_b.contiguous().view(N, I)
-    up_2d = up_b.contiguous().view(N, I)
-    act_2d = act.contiguous().view(N, I)
-
-    need_gu = need_dh or need_dwg or need_dwu
-    if need_gu:
-        wd_dt = wd.detach().to(dt).contiguous()
-        if _can_run_gluon(dout_2d, wd_dt):
-            impl = BWD_IMPL.get((D, I, False))
-            if impl is None:
-                impl = _default_cand(D, I)
-            if impl != "cublas_inductor":
-                dg = torch.empty((N, I), dtype=torch.bfloat16, device=dout_2d.device)
-                du = torch.empty((N, I), dtype=torch.bfloat16, device=dout_2d.device)
-                _launch_gluon_candidate(
-                    impl, dout_2d, wd_dt, gate_2d, up_2d, dg, du, gate_cap, up_cap, False
+            if N == 0:
+                return (
+                    torch.zeros_like(h) if need_dh else None,
+                    torch.zeros_like(wg_dt, dtype=ctx.wg_dtype) if need_dwg else None,
+                    torch.zeros_like(wu_dt, dtype=ctx.wu_dtype) if need_dwu else None,
+                    torch.zeros_like(wd_dt, dtype=ctx.wd_dtype) if need_dwd else None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
                 )
+
+            dout_2d = dout.contiguous().view(N, D)
+            h_2d = h.contiguous().view(N, D)
+            gate_2d = gate_b.contiguous().view(N, I)
+            up_2d = up_b.contiguous().view(N, I)
+            act_2d = act.contiguous().view(N, I)
+
+            need_gu = need_dh or need_dwg or need_dwu
+            if need_gu:
+                d_gu = _dact_swiglu_bwd_split_in_op(
+                    dout_2d, wd_dt, gate_2d, up_2d, ctx.gate_cap, ctx.up_cap
+                )
+                dg = d_gu[:, :I]
+                du = d_gu[:, I:]
+                if dg.is_cuda and (I % 8) != 0:
+                    dg = dg.contiguous()
+                    du = du.contiguous()
             else:
-                dact = torch.mm(dout_2d, wd_dt)
-                dg, du = _get_compiled_swiglu_split()(dact, gate_2d, up_2d, gate_cap, up_cap)
-        else:
-            dact = torch.mm(dout_2d, wd_dt)
-            if dout_2d.is_cuda and dt == torch.bfloat16:
-                dg, du = _get_compiled_swiglu_split()(dact, gate_2d, up_2d, gate_cap, up_cap)
+                d_gu = dg = du = None
+
+            if need_dh:
+                dh_2d = torch.addmm(torch.mm(dg, wg_dt), du, wu_dt)
+                dh = dh_2d.view(orig_shape)
             else:
-                dg, du = _ref_swiglu_bwd_split(dact, gate_2d, up_2d, gate_cap, up_cap)
-    else:
-        dg = du = None
+                dh = None
 
-    if need_dh:
-        wg_dt = wg.detach().to(dt).contiguous()
-        wu_dt = wu.detach().to(dt).contiguous()
-        dh_2d = torch.mm(dg, wg_dt)
-        dh_2d = torch.addmm(dh_2d, du, wu_dt)
-        dh = dh_2d.view(orig_shape)
-    else:
-        dh = torch.empty_like(h)
+            if need_dwg and need_dwu and ctx.wg_dtype == ctx.wu_dtype:
+                if ctx.wg_dtype == torch.float32:
+                    dw_gu = _mm_fp32_op(d_gu.t(), h_2d)
+                else:
+                    dw_gu = torch.mm(d_gu.t(), h_2d).to(ctx.wg_dtype)
+                dwg = dw_gu[:I]
+                dwu = dw_gu[I:]
+            else:
+                if need_dwg:
+                    dg_c = dg.contiguous()
+                    dwg = (
+                        _mm_fp32_op(dg_c.t(), h_2d)
+                        if ctx.wg_dtype == torch.float32
+                        else torch.mm(dg_c.t(), h_2d).to(ctx.wg_dtype)
+                    )
+                else:
+                    dwg = None
+                if need_dwu:
+                    du_c = du.contiguous()
+                    dwu = (
+                        _mm_fp32_op(du_c.t(), h_2d)
+                        if ctx.wu_dtype == torch.float32
+                        else torch.mm(du_c.t(), h_2d).to(ctx.wu_dtype)
+                    )
+                else:
+                    dwu = None
 
-    if need_dwg:
-        if wg.dtype == torch.float32:
-            dwg = _mm_fp32_op(dg.t(), h_2d)
-        else:
-            dwg = torch.mm(dg.t(), h_2d).to(wg.dtype)
-    else:
-        dwg = torch.empty_like(wg)
+            if need_dwd:
+                if ctx.wd_dtype == torch.float32:
+                    dwd = _mm_fp32_op(dout_2d.t(), act_2d)
+                else:
+                    dwd = torch.mm(dout_2d.t(), act_2d).to(ctx.wd_dtype)
+            else:
+                dwd = None
 
-    if need_dwu:
-        if wu.dtype == torch.float32:
-            dwu = _mm_fp32_op(du.t(), h_2d)
-        else:
-            dwu = torch.mm(du.t(), h_2d).to(wu.dtype)
-    else:
-        dwu = torch.empty_like(wu)
-
-    if need_dwd:
-        if wd.dtype == torch.float32:
-            dwd = _mm_fp32_op(dout_2d.t(), act_2d)
-        else:
-            dwd = torch.mm(dout_2d.t(), act_2d).to(wd.dtype)
-    else:
-        dwd = torch.empty_like(wd)
-
-    return dh, dwg, dwu, dwd
-
-
-@_mlp_bwd_split_op.register_fake
-def _(
-    dout, h, wg, wu, wd, gate_b, up_b, act, gate_cap, up_cap, need_dh, need_dwg, need_dwu, need_dwd
-):
-    return (
-        torch.empty_like(h),
-        torch.empty_like(wg),
-        torch.empty_like(wu),
-        torch.empty_like(wd),
-    )
-
-
-def _mlp_down_setup(ctx, inputs, output):
-    _act_det, _wd_det_dt, h, wg, wu, wd, gate_det, up_det, gate_cap, up_cap = inputs
-    ctx.save_for_backward(h, wg, wu, wd, gate_det, up_det, _act_det)
-    ctx.gate_cap = float(gate_cap)
-    ctx.up_cap = float(up_cap)
-
-
-def _mlp_down_bwd(ctx, dout):
-    h, wg, wu, wd, gate_det, up_det, act_det = ctx.saved_tensors
-    need_dh = bool(ctx.needs_input_grad[2])
-    need_dwg = bool(ctx.needs_input_grad[3])
-    need_dwu = bool(ctx.needs_input_grad[4])
-    need_dwd = bool(ctx.needs_input_grad[5])
-    dh, dwg, dwu, dwd = _mlp_bwd_split_op(
-        dout,
-        h,
-        wg,
-        wu,
-        wd,
-        gate_det,
-        up_det,
-        act_det,
-        ctx.gate_cap,
-        ctx.up_cap,
-        need_dh,
-        need_dwg,
-        need_dwu,
-        need_dwd,
-    )
-    return (
-        None,
-        None,
-        dh if need_dh else None,
-        dwg if need_dwg else None,
-        dwu if need_dwu else None,
-        dwd if need_dwd else None,
-        None,
-        None,
-        None,
-        None,
-    )
-
-
-_mlp_down_fwd_op.register_autograd(_mlp_down_bwd, setup_context=_mlp_down_setup)
+            return dh, dwg, dwu, dwd, None, None, None, None, None
 
 
 def mlp_core_partb(
@@ -1074,7 +1082,7 @@ def mlp_core_partb(
     gate_cap: float = 4.0,
     up_cap: float = 25.0,
 ) -> torch.Tensor:
-    """Exact gated-softcap MLP forward with SM90 Hopper Gluon Part B backward + direct-FP32 wgrad."""
+    """Exact gated-softcap MLP forward with SM90 Hopper Gluon Part B backward + fused FP32 wgrad."""
     dt = h.dtype
     need_grad = torch.is_grad_enabled() and (
         h.requires_grad or wg.requires_grad or wu.requires_grad or wd.requires_grad
@@ -1089,21 +1097,11 @@ def mlp_core_partb(
         ).to(dt)
         return F.linear(act, wd.to(dt))
 
-    h_det = h.detach()
     wg_dt = wg.detach().to(dt)
     wu_dt = wu.detach().to(dt)
     wd_dt = wd.detach().to(dt)
-    gate_b = F.linear(h_det, wg_dt)
-    up_b = F.linear(h_det, wu_dt)
-    gate = gate_b.float()
-    up = up_b.float()
-    act = (
-        (torch.tanh(gate / gate_cap) * gate_cap)
-        * torch.sigmoid(gate)
-        * (torch.tanh(up / up_cap) * up_cap)
-    ).to(dt)
-    return _mlp_down_fwd_op(
-        act.detach(), wd_dt.detach(), h, wg, wu, wd, gate_b.detach(), up_b.detach(), float(gate_cap), float(up_cap)
+    return _MlpCorePartBFn.apply(
+        h, wg, wu, wd, wg_dt, wu_dt, wd_dt, float(gate_cap), float(up_cap)
     )
 
 
@@ -1211,20 +1209,23 @@ def verify_offline_sm90a_zero_spill() -> list[dict]:
     records = []
 
     configs = [
-        # (family, D, I, BM, BN, BK, STAGES, SUB, NW, MASK_M, MASK_N, PACKED_GU)
-        ("tma", 512, 576, 128, 64, 64, 3, 2, 8, False, False, False),
-        ("tma", 512, 576, 64, 64, 64, 3, 2, 4, False, False, True),
-        ("tma", 768, 2688, 128, 128, 64, 3, 4, 8, False, False, False),
-        ("tma", 1024, 3328, 128, 128, 64, 3, 4, 8, False, False, True),
-        ("tma", 2048, 5696, 128, 128, 64, 3, 4, 8, False, True, False),
-        ("tma", 2048, 5696, 128, 128, 64, 3, 4, 8, True, True, True),
-        ("cp", 512, 576, 128, 64, 64, 3, 2, 8, False, False, False),
-        ("cp", 768, 2688, 128, 128, 64, 3, 4, 8, False, False, True),
-        ("cp", 1024, 3328, 128, 128, 64, 3, 4, 8, False, False, False),
-        ("cp", 2048, 5696, 128, 128, 64, 3, 4, 8, False, True, True),
+        # (family, D, I, BM, BN, BK, STAGES, SUB, NW, MASK_M, MASK_N, PACKED_IN, PACKED_OUT)
+        ("tma", 512, 576, 128, 64, 64, 3, 2, 8, False, False, False, True),
+        ("tma", 512, 576, 64, 64, 64, 3, 2, 4, False, False, True, True),
+        ("tma", 768, 2688, 128, 128, 64, 3, 4, 8, False, False, False, True),
+        ("tma", 768, 2688, 64, 128, 64, 4, 2, 4, False, False, True, True),
+        ("tma", 1024, 3328, 128, 128, 64, 3, 4, 8, False, False, False, True),
+        ("tma", 1024, 3328, 128, 128, 64, 3, 4, 8, False, False, True, True),
+        ("tma", 2048, 5696, 128, 64, 64, 4, 2, 8, False, False, False, True),
+        ("tma", 2048, 5696, 128, 128, 64, 4, 4, 8, False, True, False, True),
+        ("tma", 2048, 5696, 128, 128, 64, 3, 4, 8, True, True, True, True),
+        ("cp", 512, 576, 128, 64, 64, 3, 2, 8, False, False, False, True),
+        ("cp", 768, 2688, 128, 128, 64, 3, 4, 8, False, False, True, True),
+        ("cp", 1024, 3328, 128, 128, 64, 3, 4, 8, False, False, False, True),
+        ("cp", 2048, 5696, 128, 128, 64, 3, 4, 8, False, True, True, True),
     ]
 
-    for fam, D, I, BM, BN, BK, STAGES, SUB, NW, MASK_M, MASK_N, PACKED_GU in configs:
+    for fam, D, I, BM, BN, BK, STAGES, SUB, NW, MASK_M, MASK_N, PACKED_IN, PACKED_OUT in configs:
         constexprs = {
             "D": D,
             "I": I,
@@ -1237,7 +1238,8 @@ def verify_offline_sm90a_zero_spill() -> list[dict]:
             "GROUP_M": 8,
             "MASK_M": MASK_M,
             "MASK_N": MASK_N,
-            "PACKED_GU": PACKED_GU,
+            "PACKED_IN": PACKED_IN,
+            "PACKED_OUT": PACKED_OUT,
         }
         if fam == "tma":
             a_sl = _get_nvmma_bf16_layout(BM, BK)
@@ -1300,9 +1302,10 @@ def verify_offline_sm90a_zero_spill() -> list[dict]:
                 "family": fam,
                 "D": D,
                 "I": I,
-                "tile": f"{BM}x{BN}x{BK}",
+                "tile": f"{BM}x{BN}x{BK}_s{STAGES}",
                 "nw": NW,
-                "packed_gu": PACKED_GU,
+                "packed_in": PACKED_IN,
+                "packed_out": PACKED_OUT,
                 "mask_m": MASK_M,
                 "mask_n": MASK_N,
                 "smem_bytes": int(cc.metadata.shared),

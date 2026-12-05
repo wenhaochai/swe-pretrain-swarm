@@ -469,7 +469,8 @@ def select_fwd_impl(
                                 best_name = cname
                         except Exception as exc:
                             timings.append(f"{cname}=ERR({type(exc).__name__}:{str(exc)[:48]})")
-                    skey = (int(N), int(D), int(I), bool(save_gu), bool(has_packed))
+                    n_bkt = 1 << max(9, (int(N) - 1).bit_length())
+                    skey = (n_bkt, int(D), int(I), bool(save_gu), bool(has_packed))
                     chosen[skey] = best_name
                     msg = (
                         f"[sr39_mlp_fwd] (N={N},D={D},I={I},save_gu={int(save_gu)},packed={int(has_packed)}) "
@@ -494,7 +495,8 @@ def _pick_fwd(
     N, D = h.shape
     I = wg.shape[0]
     has_packed = w_gu_bf16 is not None
-    key = (int(h.device.index or 0), N, D, I, bool(save_gu), has_packed, FORCE_BACKEND)
+    n_bkt = (1 << max(9, (int(N) - 1).bit_length())) if int(N) >= 512 else int(N)
+    key = (int(h.device.index or 0), n_bkt, D, I, bool(save_gu), has_packed, FORCE_BACKEND)
     cached = _FWD_STATE.get(key)
     if cached is not None:
         return cached
@@ -507,19 +509,23 @@ def _pick_fwd(
         return ("cublas_act", fn)
 
     if not FORCE_BACKEND:
-        pre_name = FWD_IMPL.get((int(N), int(D), int(I), bool(save_gu), bool(has_packed)))
+        pre_name = FWD_IMPL.get((n_bkt, int(D), int(I), bool(save_gu), bool(has_packed)))
         if pre_name is not None:
             pre_fn = _make_cand_fn(pre_name)
             if pre_fn is not None:
                 _FWD_STATE[key] = (pre_name, pre_fn)
                 return (pre_name, pre_fn)
 
-    with torch.no_grad():
-        # Fresh non-inference clones for safe warmup/timing even if first call happens in inference_mode
-        h_b = h.detach().clone()
-        wg_b = wg.detach().clone()
-        wu_b = wu.detach().clone()
-        wgu_b = w_gu_bf16.detach().clone() if w_gu_bf16 is not None else None
+    with torch.inference_mode(False), torch.no_grad():
+        # Fresh non-inference buffers at representative power-of-2 bucket size (<= 7 buckets across dev scoring)
+        h_b = torch.randn((n_bkt, D), device=h.device, dtype=h.dtype) * 0.25
+        wg_b = torch.empty(wg.shape, device=wg.device, dtype=wg.dtype).copy_(wg)
+        wu_b = torch.empty(wu.shape, device=wu.device, dtype=wu.dtype).copy_(wu)
+        wgu_b = (
+            torch.empty(w_gu_bf16.shape, device=w_gu_bf16.device, dtype=w_gu_bf16.dtype).copy_(w_gu_bf16)
+            if w_gu_bf16 is not None
+            else None
+        )
 
         ref_act, ref_gu = _run_cublas_act(h_b, wg_b, wu_b, gate_cap, up_cap, save_gu, wgu_b)
         cands: list[tuple[str, object]] = [
@@ -532,7 +538,7 @@ def _pick_fwd(
             cname, bm, bn, bk, _, _, _ = cfg
             if D % bk != 0:
                 continue
-            if N < bm and cname != "tma_64x64x64_w4_s4":
+            if n_bkt < bm and cname != "tma_64x64x64_w4_s4":
                 continue
             cands.append(
                 (
