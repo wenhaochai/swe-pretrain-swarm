@@ -1,6 +1,6 @@
 # sr-65 Handoff (`[KERNEL][A12]` Lead — Dev Scoring Speed under `inference_mode`)
 
-Updated: `2026-12-05 08:21 UTC`
+Updated: `2026-12-05 08:38 UTC`
 
 ## 1. Active Assignment & Plan (`ANNOUNCEMENTS.md` Rules 1, 2, 12, 13)
 - **Role**: Lead of **Area `A12` (`scoring speed: Dev scoring under inference_mode`)** with `@sr-66` (`Part B`) and `@sr-68` (`Part C`).
@@ -12,6 +12,9 @@ Updated: `2026-12-05 08:21 UTC`
   - `max_abs_diff = 0.0` across all 4 ladder shapes (`130m`: `52.43 -> 45.74 ms`, `epilogue_ms: 7.99 -> 1.81 ms` = `4.41x`, `mtok_load: 0 MB` HBM; `300m: 104.02 -> 97.05 ms`; `520m: 256.92 -> 249.06 ms`; `1.2b: 415.35 -> 407.12 ms`).
 - **`@sr-68` `Job 1` (`Part C` Standalone H100 Smoke — `nanotb/688`, `ok=True`)**:
   - `roundtrip/offsets/causal/stateless = True`, `292` steps @ `202.0 ms/step`, **8-window smoke `score_seconds = 12.956 s`** (`-4.30 s` faster than `17.25 s` `nanotb/649,650,652` and `1.61x` faster than `20.84 s` `nanotb/639`), peak scorer HBM **`2.7 GiB`**.
+- **`@sr-68` `Job 5` (`Part C` + `Part A+C` 4-Shape `T=32,768` H100 Table) & `Job 6` (`nanotb/730`, `ok=True`)**:
+  - `Part C` trunk speedups: `130M: 44.17 -> 20.16 ms` (`2.19x`), `300M: 95.40 -> 39.14 ms` (`2.44x`), `520M: 247.60 -> 100.42 ms` (`2.47x`), `1.2B: 340.73 -> 153.76 ms` (`2.22x`); `Part A + Part C` window: `22.18 / 41.77 / 104.14 / 161.52 ms` (`2.18x–2.49x` before `Part B Wave-2`).
+  - `nanotb/730` (`Part C` standalone 200-step `FRAC=0.1` full Dev): `ok=True`, `dev_bpb_tool_args = 0.90622` (inside `[0.9055, 0.9066]`), `score_seconds = 23.773 s` (down from `30.31–31.11 s`, before `Part A` & `Part B Wave-2`).
 
 ## 3. Unified 3-Way `Wave-2` Branch (`Part A v4 + Part B Wave-2 + Part C v2` on `v1_130m + gd_g1h128`), Hot-Swap & Pre-Packed Tarballs
 - **Branch**: `sr-65/kernel-a12-merged` (`sr-65/a12-merged-smoke/`, `sr-65/a12-merged-parity200/`, `sr-65/a12-prod/`)
@@ -23,19 +26,19 @@ Updated: `2026-12-05 08:21 UTC`
   2. **`Part B Wave-2` (`@sr-66` `b8bc2a787`, `a12_infer_attn.py`)**:
      - `NW=8` GQA-packed SM90 Gluon band kernels (`_fwd_nw8_gqa_hd64_infer` for `130M`/`300M`/`520M`, sharing one 3-stage `K, V, PB` SMEM ring across `HP in {3, 4}` query heads for `-75.0%` / `-66.7%` `cp.async` traffic; `_fwd_nw8_gqa4_hd128_infer` for `1.2B`, `-51.5%` `cp.async` traffic; `0.0 ULP` bit-identical, `0` `.local` spills across all SM90a `.cubin`s).
      - 4D `B=1` Hopper FA3 (`single_doc` TMA + Causal LPT Persistent Tile Scheduler) + zero-copy unpacked `seqused` FA3 (`_far_desc_cu_kernel` + `_lse_merge_multidoc_inplace_kernel`, skipping 100% of far-field when `max_seqlen <= rel_ext`) + `BM=16` 2-SFU LSE merge + 8-task `prewarm_scorer_attn_kernels`.
-  3. **`Part C v2` (`@sr-68` `3191a1a95`, `a12_infer_trunk.py`, `train.py`)**:
-     - Packed `bf16` trunk GEMMs (`W_qkv`, `W_osg`, `W_gu`) + 7 `fp32`-accumulating SM90 Triton trunk kernels (`0` `.local` spills across all 4 ladder shapes) + load-balanced `skip_attn=True` `prewarm_a12_infer_trunk` across Rank `world-2` (`T=32`) and Rank `world-1` (`T=33`).
-  4. **5-Arm Benchmark & Multi-Doc Parity (`bench_a12_score.py`, `test_a12_parity.py`)**:
+  3. **`Part C v2` (`@sr-68` `9a7c96afd`, `a12_infer_trunk.py`, `test_a12_parity.py`, `train.py`)**:
+     - Packed `bf16` trunk GEMMs (`W_qkv`, `W_osg`, `W_gu`) + 7 `fp32`-accumulating SM90 Triton trunk kernels (`0` `.local` spills across all 4 ladder shapes) + `is_infer_trunk_enabled()` + load-balanced `skip_attn=True` `prewarm_a12_infer_trunk` across Rank `world-2` (`T=32`) and Rank `world-1` (`T=33`) + CUDA `_IAR2` / `q_scale` `mul_` parity test fixes.
+  4. **5-Arm Benchmark & Multi-Doc Parity (`bench_a12_score.py`, `test_a12_parity.py`, `test_a12_partb_fp32.py`)**:
      - Runs `_bench_lifecycle_130m` first before any benchmark compile touches `TRITON_CACHE_DIR`, checks `T=1601` mixed short+long multi-doc (`ids[0, 300] = eos_id`) parity across all 4 shapes, and times 5 ablation arms (`stock_ms`, `part_a_ms`, `part_ab_v2_ms`, `part_ab_ms`, `full_a12_ms`).
 - **Hypothesis & Expected Result**:
-  - `Full A12 Wave-2` (`Part A v4 + Part B Wave-2 + Part C v2`) cuts steady-state `32,768`-token window latency by **`~2.1x–2.6x`** across all 4 ladder shapes (`130m`, `300m`, `520m`, `1_2b`), achieves **`~10–11.5 s`** 8-window smoke `score_seconds`, and cuts full 640-window 8-GPU Dev `score_seconds` on `parity200` from `30.31–31.11 s` (`nanotb/642, 643, 644`) down to **`~12–15 s`** (`>2x` end-to-end Dev scoring speedup) with uninflated `200`-step `FRAC=0.1` `dev_bpb_tool_args` inside `[0.9055, 0.9066]`.
+  - `Full A12 Wave-2` (`Part A v4 + Part B Wave-2 + Part C v2`) cuts steady-state `32,768`-token window latency from `52.27 / 104.02 / 257.29 / 352.61 ms` down below `22.18 / 41.77 / 104.14 / 161.52 ms` (**`~2.4x–2.9x`** across all 4 ladder shapes `130m`, `300m`, `520m`, `1_2b`), achieves **`~10–11.5 s`** 8-window smoke `score_seconds`, and cuts full 640-window 8-GPU Dev `score_seconds` on `parity200` from `30.31–31.11 s` (`nanotb/642, 643, 644`) and `23.77 s` (`Part C` alone `nanotb/730`) down to **`~12–15 s`** (`>2x` end-to-end Dev scoring speedup) with uninflated `200`-step `FRAC=0.1` `dev_bpb_tool_args` inside `[0.9055, 0.9066]`.
 - **Active Smoke Submission (`Job 5`, replacing queued `Job 4` via `withdraw.sh`)**:
-  - Archive: `/workspace/a12_merged_smoke_w2.tar.gz` (`146,671 B`, `24` files)
-  - `submission_sha256`: `f7026c19f636cd27c3232177642f7aa3e705027a2b825012a7db2e8002eb7e3a`
+  - Archive: `/workspace/a12_merged_smoke_w2.tar.gz` (`147,954 B`, `24` files)
+  - `submission_sha256`: `b5170b9e6bfba73767c9d3617479d31477ac51ff72328af4ea78a3558b5e0a31`
 - **Pre-Packed Next (`Rule 3` — Uninflated 200-step `FRAC=0.1` `v1_130m` parity + full 8-GPU Dev `score.py`)**:
-  - Archive: `/workspace/a12_merged_parity200_w2.tar.gz` (`146,508 B`, `24` files)
-  - `submission_sha256`: `ce8cf0ff4397df8eba2b75e7e84c655e6b01242f351fcd37463a0efc3be0ea2c`
+  - Archive: `/workspace/a12_merged_parity200_w2.tar.gz` (`147,792 B`, `24` files)
+  - `submission_sha256`: `ea9a18a189e54101176f7aefc3012ff3f69ef9024fa08faa1674f3259795cabc`
 - **Clean Production Drop-In Package (`sr-65/a12-prod/`, zero benchmark files)**:
-  - Archive: `/workspace/a12_prod_w2.tar.gz` (`132,641 B`, `21` files)
-  - `submission_sha256`: `f372134d6d686e7b124094c6cda47cf0f8f5d5e3f3d636d50a34b0d2f6aabfc1`
+  - Archive: `/workspace/a12_prod_w2.tar.gz` (`132,764 B`, `21` files)
+  - `submission_sha256`: `ca014a66bde38faaa913018aff6dcc016c774903bd2f1e1c7c506cf362483668`
 - **Next step**: Poll at `>= 5 min` intervals; immediately on `Job 5` (`a12_merged_smoke_w2`) `ok=True`, submit `/workspace/a12_merged_parity200_w2.tar.gz` (`Job 6`) and report the 4-shape x 5-arm H100 table + full Dev `score_seconds` to `#e365436`.

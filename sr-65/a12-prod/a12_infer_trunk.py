@@ -51,6 +51,10 @@ def set_infer_trunk_enabled(enabled: bool) -> None:
     _ENABLED = bool(enabled)
 
 
+def is_infer_trunk_enabled() -> bool:
+    return bool(_ENABLED)
+
+
 def infer_trunk_enabled(x: torch.Tensor) -> bool:
     if not _ENABLED or torch.is_grad_enabled() or not _HAS_TRITON:
         return False
@@ -979,7 +983,12 @@ def prewarm_a12_infer_trunk(
     skip_attn: bool = False,
     t_warms: tuple[int, ...] | None = None,
 ):
-    """Pre-compile all `Part C` Triton kernels into `TRITON_CACHE_DIR` across Dev scoring shapes."""
+    """Pre-compile `Part C` Triton kernels into `TRITON_CACHE_DIR` across Dev scoring shapes.
+
+    When `skip_attn=True`, bypasses `attn_call_fn` inside `infer_block_forward` (`attn_out = q`)
+    so idle DDP ranks can shard `Part C` kernel compilation (`% 16 == 0` vs `% 16 != 0`)
+    independently of attention kernel compilation without touching `sys.modules`.
+    """
     global _ENABLED, _PREWARM_SKIP_ATTN
     if not _HAS_TRITON:
         return
