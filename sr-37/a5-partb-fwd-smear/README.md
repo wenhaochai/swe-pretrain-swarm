@@ -1,0 +1,42 @@
+# `[KERNEL][A5]` Part B (`sr-37`): Fused SM90 Forward `BlockAttnRes + RMSNorm`, 3-Way `RMSNorm`, `<eos>`-Isolated `SmearGate`, & `1.2B` Split-Checkpoint Norm Fusion (`Part B v3.1`)
+
+Clean zero-benchmark production package (`sr-37/a5-partb-fwd-smear/prod/`) and verification artifacts implementing **`Part B`** of Area `A5` (`#786e5c9`):
+- **Owned kernel file**: `sr37_attnres_fwd_smear.py` (`sha256: 8658ab8fd514d5254042daca47ca4ee2bfa30629cd44f04ed603156f2a09b887`)
+- **Clean mainline drop-in directory**: `sr-37/a5-partb-fwd-smear/prod/` (`tar.gz` at `/workspace/a5_partb_v3_prod.tar.gz`, `sha256: 1c91eac7ef57a5f8663671ed6b5a52f232eb13949630bd61d3e21f9e15ea923a`)
+- **Unified Area `A5` stack (`Part A + B v3.1 + C v4 + D v4.1`)**: `origin/sr-28/a5-wave2` (`sr-28/a5-wave2/prod/`, pulling `sr37_attnres_fwd_smear.py` verbatim per Rule 13).
+
+## What `Part B v3.1` Optimizes (Exact FP32 Math, `0` `state_dict` Changes, `torch.inference_mode()` Safe)
+
+1. **Single-Pass Register-Cached Forward Kernels (`sr37_attnres_fwd_smear.py`)**:
+   - `_ar1_fwd_kernel` (`run_ar1_fwd`): Single-CTA 1-query `BlockAttnRes + optional RMSNorm` (`NB=0..12`, `D in {512, 768, 1024, 2048}`). Eliminates intermediate `NB`-block scratch buffers and keeps partial/block tiles in registers (`47–72` regs on `sm_90a`, `0 B` spill, `ld.global.v4.b32` / `st.global.v4.b32`).
+   - `_ar3_fwd_kernel` (`run_ar3_fwd`): Single-CTA 3-query `BlockAttnRes + optional 3-way Q/K/V RMSNorm` for full-32K attention layers without `torch.stack([q_ln_w, k_ln_w, v_ln_w])` launch/alloc overhead (`64–128` regs on `sm_90a`, `0 B` spill).
+   - `_rms_norm_3way_fwd_kernel` (`run_rms_norm_3way_fwd`): Single-read `x` -> 3 normed outputs `(q_in, k_in, v_in)` for Layer-0 (`NB=0`) full-attention blocks (`38–55` regs on `sm_90a`, `0 B` spill).
+   - `_rms_norm_fwd_kernel` (`run_rms_norm_fwd`): Register-cached weighted/unweighted RMSNorm forward (`36–40` regs on `sm_90a`, `0 B` spill).
+   - `STORE_AUX: tl.constexpr = False` fast path under `torch.inference_mode()` / `torch.no_grad()`: skips `rstd_p`, `probs`, and `rstd_m` global HBM writes during Dev scoring (`nanotb.score`).
+2. **2-Kernel `<eos>`-Isolated `embed_norm_and_smear` + Analytical `_smear_bwd_kernel`**:
+   - Replaces ~12 PyTorch/ATen eager launches (`rms_norm`, `unsqueeze`, `F.linear`, `sigmoid`, slice/mul, `F.pad`, lerp, and autograd graph) in `Inkling2Mini._forward_hidden` with `_rms_norm_fwd_kernel` + `_smear_fwd_kernel` (`32–42` regs) and exact reverse-adjacent analytical `_smear_bwd_kernel` (`40–55` regs, `dw_part` + `db_part` FP32 CTA reductions, `0` atomics).
+   - **`2.53x–3.24x` op-level speedup on H100** (`0.422 -> 0.167 ms` at `D=512`, `1.298 -> 0.401 ms` at `D=2048`).
+3. **`1.2B` (`act_ckpt="split"`) Split-Checkpoint Norm Fusion**:
+   - Routes `Block.forward_split_ckpt` (`_sr37_split_pre` / `_sr37_split_post`) through fused `_IAR2` (`block_attn_res_rms_norm`, `block_attn_res_rms_norm_3way`, `unweighted_rms_norm_bf16`) instead of unfused eager PyTorch norm/residual ops during both forward and checkpoint recomputation.
+4. **SM90 & Triton `3.6.0` Hardening (`Part B v3.1`)**:
+   - All scalar/stride/offset widening uses `tl.cast(..., tl.int64)` (`0` scalar `.to(tl.int64)` calls), verified via Triton `3.6.0`'s C++ `create_function_from_signature` runtime binder across **`1,070/1,070` `sm_90a` CUBINs** (`NB=0..12`, `N in {1, 2, 16, 17, 65536}`, `stride==1` constexpr `int(1)` specialization, `0` errors, **`max_spill = 0 B`**).
+   - Dynamic-`T` (`1 <= T <= 32768`) scoring safe (`N`, `num_ctas`, `rows_per_cta` are runtime `i32`, never `tl.constexpr`; `0` host-device `.item()` syncs, `torch.cuda.CUDAGraph` capture safe for Area `A11`).
+
+## Surgical Integration Guide (Standalone `Part B` into Mainline)
+
+1. **Copy 1 new file verbatim**:
+   - `sr37_attnres_fwd_smear.py` (`sha256[:16]=8658ab8fd514d525`)
+2. **Apply `inkling_attnres_v2.py` forward dispatch** (or take `sr-37/a5-partb-fwd-smear/prod/inkling_attnres_v2.py` standalone / `sr-28/a5-wave2/prod/inkling_attnres_v2.py` unified with `Part A + Part D`):
+   - Routes forward calls (`_TritonRMSNormFn`, `_TritonRMSNorm3WayFn`, `_BlockAttnRes1Fn`, `_BlockAttnRes3Fn`, `_BlockAttnResNQFn`) and `!need_grad` (`inference_mode`) calls (`store_aux=False`) to `_SR37`.
+3. **In `model.py`**:
+   - `import sr37_attnres_fwd_smear as _SR37`
+   - In `Inkling2Mini._forward_hidden`: call `_SR37.embed_norm_and_smear(x_emb, self.embed_norm, self.smear_proj, self.smear_bias, same1, eps, act_dt)` when `_SR37 is not None and _SR37.use_triton(x_emb, 0)`.
+   - In `Block`: route `act_ckpt == "split"` (`1.2B`) through `Block.forward_split_ckpt` using fused `_IAR2` norms.
+
+## 8×H100 Verification Summary
+
+- **`Job 1` (`Part B v1`, `ok=True`, `nanotb/675`, `score_seconds ~ 34 s`, `roundtrip=offsets=causal=stateless=True`, `dev_access=[]`)**:
+  - **`130M`**: `201.35 -> 200.40 ms/step` (`-0.95 ms/step`, `1.005x`), 200-step `seed=0` `step1 |dLoss| = 2.62e-06 <= 1e-4`, `max |dLoss| = 0.0329 <= 0.14`, `final |dLoss| = 0.0020 <= 0.01`, `resume_diff = 0.0`.
+  - **`300M`**: `338.80 -> 337.38 ms/step` (`-1.42 ms/step`, `1.004x`), `step1 |dLoss| = 9.06e-06 <= 1e-4`.
+  - **`520M`**: `1,843.25 -> 1,833.47 ms/step` (`-9.78 ms/step`, **`1.005x`**), `step1 |dLoss| = 1.91e-06 <= 1e-4`.
+  - **`1.2B`** (`Part B v1` before `split_ckpt` norm fusion + occupancy-tuned `Part B v3.1` CTAs): `step1 |dLoss| = 3.81e-06 <= 1e-4`; **`Part B v3.1`** (`Job 4` smoke -> `Job 5` 200-step + 4-shape `ABBA`) adds `forward_split_ckpt` fused `_IAR2` norms + `D=2048` 2–4 CTA/SM register tuning (`<= 128` regs across all `NB=0..12`).

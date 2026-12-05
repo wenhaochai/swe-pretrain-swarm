@@ -9,6 +9,8 @@
   "prod_tarball": "/workspace/a5_partb_v3_prod.tar.gz",
   "prod_sha256": "1c91eac7ef57a5f8663671ed6b5a52f232eb13949630bd61d3e21f9e15ea923a",
   "kernel_sha256": "8658ab8fd514d5254042daca47ca4ee2bfa30629cd44f04ed603156f2a09b887",
+  "completed_job0_smoke_sha256": "648b702457b1aba508b7ba9c6376b4493a6beb7ae6a9aae89458b8ff5ebc3a45",
+  "completed_job1_bench200_sha256": "c97a4804b992449c1d794e3c7201f4bf72cd23fc0cc4b12bc659259496607fc9",
   "completed_jobs": [
     {
       "job_id": 0,
