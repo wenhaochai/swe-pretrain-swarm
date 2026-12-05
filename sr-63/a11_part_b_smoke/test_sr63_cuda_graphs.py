@@ -372,6 +372,11 @@ def verify_gpu_quick(device: torch.device) -> dict:
     test_static_trunk_meta_bit_exact(device=device)
 
     results = {}
+    try:
+        import inkling_attn_fused as _iaf_pre
+        saved_gl = dict(getattr(_iaf_pre, "_GL_STATE", {}))
+    except Exception:
+        saved_gl = {}
     saved_fns = (
         M._MLP_POST_NORMED,
         M._SLIDE_PRE,
@@ -469,6 +474,7 @@ def verify_gpu_quick(device: torch.device) -> dict:
         try:
             import inkling_attn_fused as _iaf_clean
             _iaf_clean._GL_STATE.clear()
+            _iaf_clean._GL_STATE.update(saved_gl)
             _iaf_clean._BOUNDS_CACHE.clear()
             _iaf_clean._BOUNDS_OWNER = (None, None, -1, -1)
         except Exception:
