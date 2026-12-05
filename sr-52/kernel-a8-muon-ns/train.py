@@ -25,6 +25,7 @@ import shutil
 import tempfile
 import traceback
 
+_orig_judge_tmp = os.environ.get("TMPDIR") or ""
 _local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
 _run_tag_env = os.environ.get("NANOTB_RUN_TAG", f"local_{os.getppid()}")
 _shared_tmp = f"/tmp/nanotb_tmp_{os.getuid()}_{_run_tag_env}"
@@ -406,18 +407,23 @@ def main():
     logf = None
     normal_done = False
     try:
-        ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
-            data_dir=args.data,
-            out_dir=args.out,
-            seed=args.seed,
-            frac=float(args.frac),
-            T=T,
-            B=B,
-            rank=rank,
-            world=world,
-            use_ddp=use_ddp,
-            is_cpu_only=(device.type == "cpu"),
-        )
+        _store_tmp_base = _orig_judge_tmp if (_orig_judge_tmp and os.path.isdir(_orig_judge_tmp)) else _shared_tmp
+        tempfile.tempdir = _store_tmp_base
+        try:
+            ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
+                data_dir=args.data,
+                out_dir=args.out,
+                seed=args.seed,
+                frac=float(args.frac),
+                T=T,
+                B=B,
+                rank=rank,
+                world=world,
+                use_ddp=use_ddp,
+                is_cpu_only=(device.type == "cpu"),
+            )
+        finally:
+            tempfile.tempdir = _shared_tmp
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
 
