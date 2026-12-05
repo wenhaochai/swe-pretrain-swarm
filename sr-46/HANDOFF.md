@@ -1,23 +1,33 @@
 # sr-46 Kernel Area A3 (`the full-32K attention layers`, Part B + ABC Unified) Handoff
 
-## 1. Active GPU Submission — `Job 3` (`sr46_a3_inplace_partb_smoke`, `#f008a21`, branch `sr-46/a3-inplace-partb`)
-- **Queued GPU Job**: **`Job 3`** (`/.pumpkin/bin/sandboxctl status 3`, preserving queue age from Rule 9 swap of `Job 2`).
-  - **Tarball**: `/workspace/sr46_a3_inplace_partb_smoke.tar.gz` (`sha256=cb317cdb833a586707df0be00c6126f74ad5df9ed46fbec3a688c0ac188ee564`, `budget.json`: `{"test_time_adaptation": false, "smoke": true}`, `state="running"` at `2026-12-05T05:11:07Z`).
-  - **Builds-on**: `sr-69/a3-far-inplace@73f6591c2` (`G1` `hd=64` + `G1h128` `sr53_attn_gl128`/`sr72_attn_gl2h` for `1.2B` + `@sr-69` `FAR_INPLACE` unpacked FA3 `seqused` + host `max_seqlen`).
-  - **Hypothesis (Part B `sr46_a3_inplace_fusions.py`, `0 B` spills on `sm_90a` across `HD=64` & `HD=128`)**:
-    1. `far_desc_cu` (`26 regs, 0 B spills`): 1-CTA fused `(cu_q, cu_k, used)` computation from `cu_seqlens` (no `far_rows` materialization).
-    2. `far_merge_inplace` (`121 regs` at `HD=64 BM=32`, `107/111 regs` at `HD=128 BM=16`, `0 B spills`): single-pass in-place `(out, lse)` Kahan `logaddexp` merge (`0` `[N, H, HD]`/`[N, H]` temporary HBM allocations vs ~9 eager ATen kernels), per-CTA `doc_start` early-exit (`n_far == 0` never touches uninitialized/NaN FA3 `seqused` rows), and simultaneous `[H, N]` `lse_hn` write when `need_bwd` (eliminating `lse.t().contiguous()` in backward).
-    3. `bwd_prep_do_delta_dsinks` (`80 regs` at `HD=64`, `64/94 regs` at `HD=128`, `0 B spills`): single-pass backward prep across **all 12/18/24 sliding + full layers** (zero-copy `do = dout` when contiguous `q.dtype`, FP32 register `delta = sum(do * out)`, direct `s_dtype` `dsinks`).
-    4. `far_inplace_grad_add_3` + `A3_BWD_EMPTY = True` (`80 regs, 0 B spills`): single-launch 3-tensor `(dq, dk, dv)` in-place far-gradient accumulation with per-CTA `far_q`/`far_kv` early-exit, replacing 3 `torch.zeros_like` HBM fills + 3 `add_` launches (`0.0 ULP` bit-exact vs `add_`, immune to uninitialized/NaN inactive rows).
-  - **Expected result**: Smoke `ok=true` + 8-rank `A3BENCH` JSON across all 4 ladder shapes (`130m, 300m, 520m, 1_2b`) x `{single, multi}` (`fp32_unit` `ok=True`, `bwd_empty_bitwise` `True`, `nan=False`, op speedups vs `packed` and `sr-69 inplace` on both full-32K and sliding-1024 layers).
+## 1. Completed GPU Smoke — `Job 3` (`sr46_a3_inplace_partb_smoke`, `ok=True`, `130M` = **`193.8 ms/step`**!)
+- **Tarball**: `/workspace/sr46_a3_inplace_partb_smoke.tar.gz` (`sha256=cb317cdb833a586707df0be00c6126f74ad5df9ed46fbec3a688c0ac188ee564`, `smoke=true`).
+- **Judge Result (`ok=True`)**:
+  - `310` clocked `130M` steps in `60.01 s`: **`median step = 193.8 ms`** (`0.193815 s/step` vs `gd_g1` `199.18–200.39 ms/step`, **`1.028x–1.034x` end-to-end step speedup**, `mem_gb = 18.38 GiB` unchanged).
+  - `roundtrip=True`, `offsets=True`, `causal=True`, `stateless=True`, `nan=False`, `inf_nan=False` across all 8 `(shape, layout)` pairs; `maxdiff_pb_vs_pk <= 4.88e-4` on `out` across all shapes.
+- **8xH100 `A3BENCH` Warm `fwd+bwd` (`ms`), `inference_mode` (`ms`), & Sliding-1024 `bwd_prep` (`ms`)**:
+  - **`130m` (`N=65536`)**:
+    - `single`: `packed` `19.595` (`6.800`) -> `inplace_mxs` `19.400` (`6.289`) -> **`inplace_pb_mxs` `18.317` (`5.669`)** (`1.070x` `fwdbwd`, `1.200x` `infer` vs `packed`; `1.059x` vs `inplace_mxs`).
+    - `multi`: `packed` `12.204` (`4.379`) -> `inplace_mxs` `11.652` (`3.936`) -> **`inplace_pb_mxs` `10.500` (`3.182`)** (`1.162x` `fwdbwd`, `1.376x` `infer` vs `packed`; `1.110x` vs `inplace_mxs`).
+    - `sliding-1024`: `5.149 -> 4.722 ms` (`single`, `1.090x`) / `4.967 -> 4.533 ms` (`multi`, `1.096x`, **`-4.3 ms/step`** across `10` sliding calls).
+  - **`300m` (`N=65536`)**:
+    - `single`: `packed` `29.681` (`10.117`) -> `inplace_mxs` `29.291` (`9.382`) -> **`inplace_pb_mxs` `27.853` (`8.330`)** (`1.066x` `fwdbwd`, `1.215x` `infer` vs `packed`; `1.052x` vs `inplace_mxs`).
+    - `multi`: `packed` `18.112` (`6.195`) -> `inplace_mxs` `17.529` (`5.868`) -> **`inplace_pb_mxs` `16.271` (`4.916`)** (`1.113x` `fwdbwd`, `1.260x` `infer` vs `packed`; `1.077x` vs `inplace_mxs`).
+    - `sliding-1024`: `7.386 -> 6.776 ms` (`single`, `1.090x`) / `7.062 -> 6.412 ms` (`multi`, `1.101x`, **`-6.1..-6.5 ms/step`** across `10` sliding calls).
+  - **`520m` (`N=32768`)**:
+    - `single`: `packed` `19.981` (`6.504`) -> `inplace_mxs` `19.187` (`6.476`) -> **`inplace_pb_mxs` `18.698` (`5.590`)** (`1.069x` `fwdbwd`, `1.164x` `infer` vs `packed`; `1.026x` vs `inplace_mxs`).
+    - `multi`: `packed` `12.042` (`4.258`) -> `inplace_mxs` `11.621` (`3.908`) -> **`inplace_pb_mxs` `10.578` (`3.164`)** (`1.138x` `fwdbwd`, `1.346x` `infer` vs `packed`; `1.099x` vs `inplace_mxs`).
+    - `sliding-1024`: `5.186 -> 4.728 ms` (`single`, `1.097x`) / `4.992 -> 4.538 ms` (`multi`, `1.100x`, **`-36.3..-36.6 ms/step`** across `80` sliding calls).
+  - **`1_2b` (`N=32768`)**:
+    - `single`: `packed` `33.445` (`9.359`) -> `inplace_mxs` `33.106` (`9.211`) -> **`inplace_pb_mxs` `31.226` (`7.783`)** (`1.071x` `fwdbwd`, `1.202x` `infer` vs `packed`; `1.060x` / `-1.88 ms` vs `inplace_mxs`).
+    - `multi`: `packed` `20.221` (`5.839`) -> `inplace_mxs` `19.976` (`5.638`) -> **`inplace_pb_mxs` `17.934` (`4.145`)** (`1.128x` `fwdbwd`, `1.409x` `infer` vs `packed`; `1.114x` / `-2.04 ms` vs `inplace_mxs`).
+    - `sliding-1024`: `8.279 -> 7.513 ms` (`single`, `1.102x`) / `7.808 -> 7.062 ms` (`multi`, `1.106x`, **`-44.8..-46.0 ms/step`** across `60` sliding calls).
 
-## 2. Pre-Packed Next Tarballs Ready on Disk (Rule 4)
-1. **Immediate next GPU submission on `Job 3` completion — All-4-Shape (`130m, 300m, 520m, 1_2b`) x 3-Arm (`g1_base, part_a, part_ab`) 200-Step `seed=0` Parity + Steady-State Timing (`sr46_a3_partb_all4_200`)**:
-   - **Tarball**: `/workspace/sr46_a3_partb_all4_200.tar.gz` (`sha256=6ab783234c72af13e7eb35b96956d42e589cedce2a4511adecf977ad2617e50c`, `120K`, `budget.json`: `{"test_time_adaptation": false}`).
-   - **Source**: `sr-46/a3_partb_all4_200` on `sr-46/a3-inplace-partb` (hardened with rank-0 `try/except` around `select_bwd_impl`, direct CPU `load_state_dict`, `PYTORCH_ALLOC_CONF=expandable_segments:True`, and per-trial `max_wall_s=7800.0` guard).
-   - Runs 200-step `seed=0` DDP trials across all 4 ladder geometries (`130m`, `300m`, `520m`, `1_2b`) comparing `g1_base`, `part_a`, and `part_ab` on the exact same 8xH100 node + Inductor binaries, followed by 200 clocked `130m` steps + checkpoint export + live 8-GPU judge `inference_mode` scoring.
-2. **Staged 3-Way `Part A + Part B + Part C` Unified Stack (`sr-46/a3_abc_unified`, H100-calibrated with `ENABLE_FULL_QSR_FUSE = False` + `DUAL_WIN_RATIO = 0.98, DUAL_MIN_SAVE_MS = 0.10, reps = 7`)**:
-   - **200-step tarball (`g1_base, part_ab, part_abc` across all 4 shapes)**: `/workspace/sr46_a3_abc_unified_200.tar.gz` (`sha256=481a94a07d611c04dd58ab82480ff8642130de2d4db7b6226f65805e648b6e15`, `128K`, `budget.json`: `{"test_time_adaptation": false}`).
-   - **Smoke + 4-shape op-bench tarball**: `/workspace/sr46_a3_abc_unified_smoke.tar.gz` (`sha256=e76b653facfdf2f42b1c937de58ffdaabf16b74177303bb646c0288d4eb288ae`, `128K`, `budget.json`: `{"smoke": true, "test_time_adaptation": false}`).
-   - **Composition**: Combines `@sr-69` `Part A` (`FAR_INPLACE` + `73f6591c2` `G1h128` `_dkv_kernel` `maxnreg` fix) + `@sr-46` `Part B` (`far_desc_cu`, `far_merge_inplace` with `SINGLE_SLICE`, `bwd_prep_do_delta_dsinks`, `far_inplace_grad_add_3` with `SINGLE_SLICE`) + `@sr-20` `Part C` (`sr20_full_attn_bwd.py`: `single_slice` `b1_4d` / `varlen_b1`, dual-stream `_band_bwd || _far_bwd` + `sm_margin` auto-picker, unzeroed static `_get_bwd_scratch`, host-int `max_seqlen <= rel_ext` early-out, and 16-row-aligned `full_q_sink_rel_proj` in `model.py:_full_attn_pre`), plus `_BOUNDS_CACHE` `inference_mode(False)` unwrapping across `_far_desc`, `_far_index`, and `far_desc_cu`.
-   - **Offline verification**: `sm_90a` `ptxas` `0 B` spills across all 12 `SINGLE_SLICE x HD x SAVE_LSE_T` variants; `TRITON_INTERPRET=1` `sr-46/a3tests/test_abc_unified.py` (`320` attention torture checks across `g1_base, part_a, part_ab, part_ac, part_abc` + `full_q_sink_rel_proj` `fp32/bf16`) green; `preflight.py` (`train`, `grad_modes` `0.0`), `nanotb.score.run` (`causal_check` `max_diff=0.0`, `stateless_check` `max_diff=0.0`, `roundtrip_check=True`, `offsets_check=True`), and Rule 12(e) checkpoint keys/shapes across all 4 ladder shapes (`290/290/574/432` tensors) green.
+## 2. Active GPU Submission — `sr46_a3_partb_all4_200` (All-4-Shape 200-Step Parity + Timing, `#f008a21`)
+- **Tarball**: `/workspace/sr46_a3_partb_all4_200.tar.gz` (`sha256=6ab783234c72af13e7eb35b96956d42e589cedce2a4511adecf977ad2617e50c`, `120K`, `budget.json`: `{"test_time_adaptation": false}`).
+- **Source**: `sr-46/a3_partb_all4_200` on `sr-46/a3-inplace-partb@d15780d0a`.
+- **Hypothesis & Expected Result**: Runs 200-step `seed=0` DDP trials across all 4 ladder shapes (`130m`, `300m`, `520m`, `1_2b`) comparing `g1_base`, `part_a`, and `part_ab` on the exact same 8xH100 node + Inductor binaries, verifying Rule 12(b) parity (`|dLoss_1| <= 1e-4`, `max |dLoss| <= 0.14`, `final |dLoss| <= 0.01`) and Rule 12(c) end-to-end `ms/step` reductions (`~-6 ms` at `130m`, `~-9 ms` at `300m`, `~-55 ms` at `520m`, `~-68 ms` at `1_2b`), plus live 8-GPU judge `inference_mode` scoring.
+
+## 3. Pre-Packed Next Tarball Ready on Disk (Rule 4) — Unified `Part A + Part B + Part C` (`sr-46/a3_abc_unified`)
+- **200-step tarball (`g1_base, part_ab, part_abc` across all 4 shapes)**: `/workspace/sr46_a3_abc_unified_200.tar.gz` (`sha256=481a94a07d611c04dd58ab82480ff8642130de2d4db7b6226f65805e648b6e15`, `128K`, `budget.json`: `{"test_time_adaptation": false}`).
+- **Smoke + 4-shape op-bench tarball**: `/workspace/sr46_a3_abc_unified_smoke.tar.gz` (`sha256=e76b653facfdf2f42b1c937de58ffdaabf16b74177303bb646c0288d4eb288ae`, `128K`, `budget.json`: `{"smoke": true, "test_time_adaptation": false}`).
