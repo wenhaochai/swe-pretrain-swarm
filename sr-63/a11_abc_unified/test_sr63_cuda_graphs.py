@@ -809,6 +809,29 @@ def test_a9_zero1_adam_and_ag_engine_compat_cpu() -> None:
             self._deferred_a6_refresh = None
             self.events.append("flush_a6")
 
+        def has_pending(self) -> bool:
+            return bool(
+                self._pending_b0
+                or self._pending_b0_l0
+                or self._pending_b0_rest
+                or self._pending_b1
+                or self._pending_b2
+                or self._pending_head
+                or (self._deferred_a6_refresh is not None)
+            )
+
+        def wait_muon_ready(self) -> None:
+            if self._pre_mlp_armed:
+                self._disarm_pre_mlp_hook()
+            self.wait_b2()
+            self.wait_b1()
+            self.wait_b0()
+            self.wait_b0_l0()
+            self.wait_b0_rest()
+            if self._deferred_a6_refresh is not None:
+                self._flush_deferred_a6_refresh()
+            self._active_attn_first = False
+
         def finish_all(self) -> None:
             if self._pre_mlp_armed:
                 self._disarm_pre_mlp_hook()
@@ -867,10 +890,11 @@ def test_a9_zero1_adam_and_ag_engine_compat_cpu() -> None:
         z1.non2d_rs_snapshot = None
 
         h_cg = eng.run_hidden(ids_1, cu_1, mx_1)
-        # Trunk buckets + deferred A6 refresh waited BEFORE trunk replay, while `_pending_head` stays overlapped!
+        # Trunk buckets + deferred A6 refresh waited BEFORE trunk replay, while `_pending_head` waited AT EXIT of `run_hidden`!
         assert not (ag._pending_b0 or ag._pending_b1 or ag._pending_b2), "Expected trunk AG buckets waited before replay"
         assert ag._deferred_a6_refresh is None, "Expected deferred A6 refresh flushed before replay"
-        assert ag._pending_head is True, "Expected Head-Last (`_pending_head`) kept in flight across trunk replay"
+        assert ag._pending_head is False, "Expected Head-Last (`_pending_head`) waited at exit of run_hidden before lm_head/A7"
+        assert ag.events.index("wait_b0") < ag.events.index("wait_head"), f"Expected wait_head after trunk wait_b0, got {ag.events}"
         assert torch.equal(h_ref, h_cg), f"h mismatch: {(h_ref - h_cg).abs().max().item()}"
 
         (h_cg * g_out).sum().backward()
@@ -885,12 +909,164 @@ def test_a9_zero1_adam_and_ag_engine_compat_cpu() -> None:
         for p_r, p_c in zip(opt_ref.muon_params, opt_cg.muon_params):
             assert torch.allclose(p_r.grad, p_c.grad, atol=1e-6, rtol=1e-6)
 
-        # Uninstall without passing `opt` explicitly — must still restore `_defer_mlp_ag` and `opt.zero_grads`
+        # Uninstall without passing `opt` explicitly — must still restore `_defer_mlp_ag`, `USE_CUDA_GRAPHS`, and `opt.zero_grads`
+        assert getattr(M, "USE_CUDA_GRAPHS", False) is True
         CG.uninstall_graphed_trunk(m_cg)
+        assert getattr(M, "USE_CUDA_GRAPHS", True) is False
         assert ag._defer_mlp_ag is True, "Expected uninstall_graphed_trunk to restore ag._defer_mlp_ag"
         assert not getattr(opt_cg, "_sr63_patched_zero_grads", False)
     finally:
         emb_hook.remove()
+
+
+def test_phase2_a3_a5_a10_a11v6_compat_cpu() -> None:
+    """Verify Phase-2 convergence:
+      - `Area A11 Part A v6`: 6-pair `_TILE_PAIRS` (`(64, 128)` included) + 9-slice `flat_bounds` 1-copy fast path;
+      - `Area A3`: `FAR_INPLACE = True` (`meta[8] = max_seqlen` without preseed; `meta[8] = None` & 0 `_far_index` with preseed);
+      - `Area A10`: `sr43_sac_ckpt` (`sac_full_attn_pre` + `sac_full_attn_post` on full-attention layers, `M.USE_CUDA_GRAPHS`);
+      - `Area A5`: `install_a10_g8_bridge()` sync.
+    """
+    import sys as _sys
+    import types as _types
+    import inkling_attn_fused as _iaf
+
+    device = torch.device("cpu")
+    assert (64, 128) in CG._TILE_PAIRS and len(CG._TILE_PAIRS) == 6
+
+    # 1. Verify `StaticTrunkMeta.refresh` with `FAR_INPLACE = True` (both with and without `flat_bounds` preseed)
+    meta_eng = CG.StaticTrunkMeta(M, N=256, n_floor=64, alpha=0.25, window=64, rel_ext=64, device=device)
+    assert tuple(meta_eng._sl_bounds_flat.shape) == (70,)
+    _, cu, mx = _sample_varlen_batch(2, 128, 128, 3, seed=901, device=device)
+    had_fi = hasattr(_iaf.InklingAttnFused, "FAR_INPLACE")
+    old_fi = getattr(_iaf.InklingAttnFused, "FAR_INPLACE", False)
+    old_pipe = CG._A11_PIPE
+    _iaf.InklingAttnFused.FAR_INPLACE = True
+    far_idx_calls = [0]
+
+    class _MockPipe:
+        ENABLED = True
+
+        @staticmethod
+        def build_doc_meta_fast(cu_s, N, n_floor, alpha, ref_fn, out_bufs=None):
+            ds, de, ls, s1, s2, s3 = ref_fn(cu_s, N, n_floor, alpha)
+            if out_bufs is not None:
+                for dst, src in zip(out_bufs, (ds, de, ls, s1, s2, s3)):
+                    dst.copy_(src)
+                return out_bufs
+            return ds, de, ls, s1, s2, s3
+
+        @staticmethod
+        def build_far_index_from_meta(*_a, **_kw):
+            far_idx_calls[0] += 1
+            return (torch.zeros(1, dtype=torch.long), torch.zeros(1, dtype=torch.long))
+
+    CG._A11_PIPE = _MockPipe
+    try:
+        m_no_pre = meta_eng.refresh(cu, max_seqlen=mx)
+        assert m_no_pre[8] == int(mx), f"Expected meta[8] == {mx} under FAR_INPLACE without preseed, got {m_no_pre[8]}"
+
+        cu_pre = cu.clone()
+        fake_flat = torch.arange(1, 71, dtype=torch.int32)
+        cu_pre._a11_preseed = {
+            "N": 256,
+            "window": 64,
+            "rel_ext": 64,
+            "flat_bounds": fake_flat,
+            "bounds": {},
+            "cu_u": cu_pre,
+            "cu_f": cu_pre.float(),
+            "tot": 256,
+            "far_mx": int(mx),
+        }
+        _iaf._BOUNDS_CACHE.clear()
+        m_with_pre = meta_eng.refresh(cu_pre, max_seqlen=mx)
+        assert m_with_pre[8] is None, f"Expected meta[8] is None under FAR_INPLACE with preseed, got {m_with_pre[8]}"
+        assert far_idx_calls[0] == 0 and ("far", 64) not in _iaf._BOUNDS_CACHE
+        kv64_128, qh128 = _iaf._BOUNDS_CACHE[(256, True, 64, 64, 128)]
+        assert int(kv64_128[0].item()) == 65 and int(qh128[0].item()) == 69
+    finally:
+        CG._A11_PIPE = old_pipe
+        if had_fi:
+            _iaf.InklingAttnFused.FAR_INPLACE = old_fi
+        else:
+            delattr(_iaf.InklingAttnFused, "FAR_INPLACE")
+        _iaf._BOUNDS_CACHE.clear()
+
+    # 2. Verify `Area A10` (`sr43_sac_ckpt.sac_full_attn_pre` / `sac_full_attn_post`) + `Area A5` (`install_a10_g8_bridge`)
+    cfg = _make_test_cfg(layers=8, hidden=64, inter=96, heads=4, kv_heads=2, head_dim=64, act_ckpt=True, seq_len=128)
+    N_micro = 2 * 128
+    m_ref = M.Inkling2Mini(cfg).to(device=device, dtype=torch.float32)
+    m_ref.init_weights(seed=91)
+    m_cg = M.Inkling2Mini(cfg).to(device=device, dtype=torch.float32)
+    m_cg.init_weights(seed=91)
+    for li, blk in enumerate(m_ref.layers):
+        blk.layer_idx = li
+    for li, blk in enumerate(m_cg.layers):
+        blk.layer_idx = li
+    opt_ref = OZ.ShardedInklingMuonH(m_ref, rank=0, world=1, horizon_b2=True, mom_warm_steps=10)
+    opt_cg = OZ.ShardedInklingMuonH(m_cg, rank=0, world=1, horizon_b2=True, mom_warm_steps=10)
+
+    sac_calls = {"pre": 0, "post": 0, "bridge": 0}
+    mock_sac = _types.ModuleType("sr43_sac_ckpt")
+
+    def _sac_pre(M_mod, blk, h, nbs, msg, meta, mode="sac_mm"):
+        sac_calls["pre"] += 1
+        return inkling_ckpt._pre(M_mod, blk, h, nbs, msg, meta)
+
+    def _sac_post(M_mod, blk, attn_out, q_in, h, nbs, msg, meta, mode="sac_mm"):
+        sac_calls["post"] += 1
+        return inkling_ckpt._post(M_mod, blk, attn_out, q_in, h, nbs, msg, meta)
+
+    mock_sac.sac_full_attn_pre = _sac_pre
+    mock_sac.sac_full_attn_post = _sac_post
+
+    def _sac_plan(_M, _blk, _h, _msg):
+        return tuple("sac_mm" for _ in range(8))
+
+    def _sac_dispatch(M_mod, blk, h, nbs, msg, meta):
+        q, k, v, rel, sk, q_in = inkling_ckpt._pre(M_mod, blk, h, nbs, msg, meta)
+        ao = inkling_ckpt._attn(M_mod, blk, q, k, v, rel, sk, meta)
+        return inkling_ckpt._post(M_mod, blk, ao, q_in, h, nbs, msg, meta)
+
+    orig_grad_ckpt = M.grad_ckpt
+    old_sac_mod = _sys.modules.get("sr43_sac_ckpt")
+    _sys.modules["sr43_sac_ckpt"] = mock_sac
+    inkling_ckpt._resolve_plan = _sac_plan
+    inkling_ckpt.dispatch_block = _sac_dispatch
+    inkling_ckpt.install_a10_g8_bridge = lambda: sac_calls.__setitem__("bridge", sac_calls["bridge"] + 1)
+    M.grad_ckpt = lambda fn, *a, **kw: _sac_dispatch(M, fn, *a) if isinstance(fn, M.Block) and not kw else orig_grad_ckpt(fn, *a, **kw)
+    try:
+        s_ids, s_cu, s_mx = _sample_varlen_batch(2, 128, cfg["vocab"], cfg["eos_id"], seed=902, device=device)
+        eng = CG.install_graphed_trunk(
+            M, m_cg, opt_cg, N_micro=N_micro, eos_id=cfg["eos_id"],
+            sample_ids_1d=s_ids, sample_cu=s_cu, warmup_iters=1, _dryrun_cpu_capture=True,
+        )
+        assert getattr(M, "USE_CUDA_GRAPHS", False) is True
+        assert sac_calls["pre"] > 0 and sac_calls["post"] > 0 and sac_calls["bridge"] > 0
+
+        ids_1, cu_1, mx_1 = _sample_varlen_batch(2, 128, cfg["vocab"], cfg["eos_id"], seed=903, device=device)
+        g_out = torch.randn(N_micro, cfg["hidden"], dtype=torch.float32, device=device)
+        opt_ref.zero_grads()
+        opt_cg.zero_grads()
+        h_ref = m_ref.hidden(ids_1, cu_1, mx_1)
+        h_cg = eng.run_hidden(ids_1, cu_1, mx_1)
+        assert torch.allclose(h_ref, h_cg, atol=1e-6, rtol=1e-6)
+        (h_ref * g_out).sum().backward()
+        (h_cg * g_out).sum().backward()
+        for p_r, p_c in zip(m_ref.parameters(), m_cg.parameters()):
+            if p_r.grad is not None:
+                assert torch.allclose(p_r.grad, p_c.grad, atol=1e-5, rtol=1e-5)
+        CG.uninstall_graphed_trunk(m_cg, opt_cg)
+        assert getattr(M, "USE_CUDA_GRAPHS", True) is False
+    finally:
+        M.grad_ckpt = orig_grad_ckpt
+        if old_sac_mod is None:
+            _sys.modules.pop("sr43_sac_ckpt", None)
+        else:
+            _sys.modules["sr43_sac_ckpt"] = old_sac_mod
+        for attr in ("_resolve_plan", "dispatch_block", "install_a10_g8_bridge"):
+            if hasattr(inkling_ckpt, attr):
+                delattr(inkling_ckpt, attr)
 
 
 if __name__ == "__main__":
@@ -906,6 +1082,8 @@ if __name__ == "__main__":
     print("[PASS] test_a5_a6_and_tuple_cu_compat_cpu (Area A5 _SR37/_G8_LIVE + Area A6 _A6_MLP cache refresh + tuple sample_cu)")
     test_a9_zero1_adam_and_ag_engine_compat_cpu()
     print("[PASS] test_a9_zero1_adam_and_ag_engine_compat_cpu (Area A9 ZeRO1AdamController + SR27AsyncAllGatherEngine Head-Last)")
+    test_phase2_a3_a5_a10_a11v6_compat_cpu()
+    print("[PASS] test_phase2_a3_a5_a10_a11v6_compat_cpu (Area A3 FAR_INPLACE + A5 G8 bridge + A10 SAC full_attn + A11v6 6-tile flat_bounds)")
     if torch.cuda.is_available():
         res = verify_gpu_quick(torch.device("cuda", 0))
         print("[PASS] verify_gpu_quick:", res)

@@ -17,10 +17,12 @@
   - **Tarball**: `/workspace/sr63_a11_cudagraphs_bench200_v2.tar.gz` (`sha256=ac3ebb1cd80fd3270be8fd6a41a9e82eaedbda5862259251d27c48e475ab6cb8`, `sr-63/a11_part_b/`).
   - **Expected Result**: All 4 ladder shapes (`130m, 300m, 520m, 1_2b`) complete 4-arm ABBA `(stock_1, cand_1, cand_2, stock_2)` x 200 steps (`seed 0`) + zero-GPU-bytes disk checkpoint save/resume mode-switch (`ckpt_keys_unchanged=True`), lower `cand_median_ms` vs `stock_median_ms` (`gd_g1` / `gd_g1h128`), followed by clean main-train + `nanotb.score` (`ok=True`).
 
-- **Pre-packed & Staged Next (`Rule 3`, `Rule 12` & Cross-Area `A1`–`A12` Ready)**:
-  1. **Unified 3-Way `Area A11 (Part A v5 + Part B v2 + Part C v6)` Stack (`@sr-62@f916177e0 + @sr-63 + @sr-64@712084ed1`)**:
-     - Smoke v2: `/workspace/sr63_a11_abc_unified_smoke_v2.tar.gz` (`sha256=bdeb7c91a25bb5aac360c1a209df6fe291d8696186097c9e377b5d894f27a835`, `sr-63/a11_abc_unified_smoke/`).
-     - 4-Shape ABBA Bench200 v2: `/workspace/sr63_a11_abc_unified_bench200_v2.tar.gz` (`sha256=36371473da02747c96e6bd501467d18ca870ecb1048eb71cd909c242e9937cff`, `sr-63/a11_abc_unified/`).
+- **Pre-packed & Staged Next (`Rule 3`, `Rule 12` & Full Phase-2 Cross-Area `A1`–`A12` Converged)**:
+  1. **Unified 3-Way `Area A11 (Part A v6 + Part B v2.1 + Part C v7)` Stack (`@sr-62@cf65ecc4d + @sr-63 + @sr-64@cfdcee236`)**:
+     - Converges `Part A v6` (`0.0-ULP` IEEE-754 SM90 PTX `_build_doc_meta_kernel`, 6-pair `_TILE_PAIRS` including `(64, 128)` for `A2` `sr-19`, 9-slice `flat_bounds` 1-copy fast path), `Part B v2.1` (zero-copy inter-segment I/O `-10.6 GiB` `520M` / `-12.3 GiB` `1.2B` HBM + full `A3` `FAR_INPLACE` & `max_seqlen`, `A5` `_use_a5_split` / `dp_tap` / `install_a10_g8_bridge`, `A6` `_A6_MLP`, `A8` post-accumulate grad hooks, `A9` `ZeRO1AdamController` & `Head-Last` `finish_all()` at `run_hidden` exit, `A10` `sac_full_attn_pre`/`sac_full_attn_post` & `M.USE_CUDA_GRAPHS`), and `Part C v7` (`__grp__*.json` `child_paths` rewrite for 100% warm `nanotb.score` Triton cache + `A12` `extra_src_dirs` seed-back + `FAR_INPLACE` Rank-0 warmup).
+     - Verified on CPU: `7/7 PASS` `test_sr63_cuda_graphs.py`, `5/5 PASS` `test_a11_fp32.py`, `5/5 PASS` `test_a11_partc_v7.py`, `7/7 PASS` `preflight.py --static` (`0.18 MiB`, `0` guarded paths).
+     - Smoke v3: `/workspace/sr63_a11_abc_unified_smoke_v3.tar.gz` (`sha256=f642e86d68360d13d7a049ce215b3f16a2eda705a04774859e5e55df2698dcdc`, `sr-63/a11_abc_unified_smoke/`).
+     - 4-Shape ABBA Bench200 v3: `/workspace/sr63_a11_abc_unified_bench200_v3.tar.gz` (`sha256=b476bf575460978150757bcafab9ab8150ad1281f0446f2be16e92470c5f8220`, `sr-63/a11_abc_unified/`).
   2. **Zero-Benchmark Production Ladder Drop-Ins (`NANOTB_MAX_STEPS=0`, `NANOTB_A11_BENCH_SHAPES=""`, `NANOTB_A11_VERIFY=0`)**:
-     - Standalone `Part B v2`: `sr-63/a11_part_b_prod/`.
-     - Unified `Part A + Part B v2 + Part C v6`: `sr-63/a11_abc_unified_prod/`.
+     - Standalone `Part B v2.1`: `sr-63/a11_part_b_prod/`.
+     - Unified `Part A v6 + Part B v2.1 + Part C v7`: `sr-63/a11_abc_unified_prod/` (`/workspace/sr63_a11_abc_unified_prod_v3.tar.gz`, `sha256=61d5067d4bdb0ead6110e60c3e6549ba2ee9fbcbd9b338c407169e82a4c9e9b6`).

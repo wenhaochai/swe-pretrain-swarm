@@ -384,7 +384,7 @@ def save_submission_checkpoint(
 def main():
     t_proc0 = time.perf_counter()
     args = parse()
-    apply_shape_preset(args, args.shape)
+    SC.apply_shape_preset(args, sys.argv[1:])
     use_cuda = torch.cuda.is_available()
     backend = "nccl" if use_cuda else "gloo"
     use_ddp = "RANK" in os.environ and "WORLD_SIZE" in os.environ
@@ -424,18 +424,24 @@ def main():
     bench_records = []
     clean_exit = False
     try:
-        ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
-            data_dir=args.data,
-            out_dir=args.out,
-            seed=args.seed,
-            frac=float(args.frac),
-            T=T,
-            B=B,
-            rank=rank,
-            world=world,
-            use_ddp=use_ddp,
-            is_cpu_only=(device.type == "cpu"),
-        )
+        _prev_tmp = tempfile.tempdir
+        if SC.ORIG_JUDGE_TMP and os.path.isdir(SC.ORIG_JUDGE_TMP):
+            tempfile.tempdir = SC.ORIG_JUDGE_TMP
+        try:
+            ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
+                data_dir=args.data,
+                out_dir=args.out,
+                seed=args.seed,
+                frac=float(args.frac),
+                T=T,
+                B=B,
+                rank=rank,
+                world=world,
+                use_ddp=use_ddp,
+                is_cpu_only=(device.type == "cpu"),
+            )
+        finally:
+            tempfile.tempdir = _prev_tmp
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
 
@@ -894,10 +900,13 @@ def main():
                 )
             return InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=start_step, pin=pin)
 
-        # Untimed Part C v3 parallel `/dev/shm` compile warmup + Part B Super-Segment CUDAGraph capture (`lr=0`)
+        # Untimed Part C v7 parallel `/dev/shm` compile warmup + Part B Super-Segment CUDAGraph capture (`lr=0`)
+        use_cg_here = bool(args.cuda_graphs and device.type == "cuda")
+        if bool(mcfg.get("checkpoint_loop", False)) and os.environ.get("NANOTB_CUDA_GRAPHS_CKPT", "1") in ("0", "false", "False"):
+            use_cg_here = False
         compile_stats = {}
         sample_ids_2d = None
-        if (args.compile or args.cuda_graphs) and device.type == "cuda":
+        if (args.compile or use_cg_here) and device.type == "cuda":
             mtp_opt, sample_ids_2d, compile_stats = SC.run_parallel_compile_warmup(
                 model=model,
                 mtp_mod=mtp_mod,
@@ -918,7 +927,7 @@ def main():
 
         cg_capture_s = 0.0
         cg_segments = 0
-        if args.cuda_graphs and device.type == "cuda" and sample_ids_2d is not None:
+        if use_cg_here and sample_ids_2d is not None:
             t_cg0 = time.perf_counter()
             if A11.ENABLED:
                 sample_cu, _ = A11.build_preseed_cu_gpu(
@@ -1115,7 +1124,13 @@ def main():
         }
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
         if rank == 0:
-            SC.seed_back_to_harness_cache()
+            _a12_mod = getattr(M, "_A12_INFER", None)
+            _extra_tc = []
+            if _a12_mod is not None and hasattr(_a12_mod, "get_prewarm_triton_dirs"):
+                _extra_tc = list(_a12_mod.get_prewarm_triton_dirs())
+            elif os.environ.get("NANOTB_A12_PREWARM_DIR"):
+                _extra_tc = [os.environ["NANOTB_A12_PREWARM_DIR"]]
+            SC.seed_back_to_harness_cache(extra_src_dirs=_extra_tc or None)
             if bench_records:
                 print("SR63_A11_BENCH_FINAL " + json.dumps(bench_records), flush=True)
                 compact_rows = [
