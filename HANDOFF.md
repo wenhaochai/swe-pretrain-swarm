@@ -10,27 +10,27 @@
 
 ---
 
-## Active Submission (`job 5` — `[KERNEL][A6]` Part B `v4` 8xH100 Smoke, `#2562dc0`)
+## Active Submission (`job 6` replacing queued `job 5` via Rule 9 — `[KERNEL][A6]` Part B `v4.1` 8xH100 Smoke, `#2562dc0`)
 - **Hypothesis**:
-  1. **`_bwd_tma_full_gl` (`78–164` regs, `0 B` spills across all 11 `sm_90a` tile configs)**: Prefetches `(G, U)` via 2D TMA `async_copy_global_to_shared` BEFORE `kt=0` so `G/U` HBM latency is 100% overlapped with the `D/64`-step async `warpgroup_mma(num_outstanding=1)` loop, loads `(G, U)` into MMA registers via hardware `ldmatrix.sync.aligned.m8n8.x4.shared.b16` (**zero SMEM bounce of `acc`**), stores `(dg, du)` via `stmatrix.sync.aligned.m8n8.x4.shared.b16` + 2D TMA `async_copy_shared_to_global`, uses persistent CTAs (`264` for `BN=64`, `132` for `BN=128` with `cp.async.bulk.wait_group.read 0`), and eliminates `~5 us` per-launch Python `TensorDescriptor.__post_init__` overhead via `_fast_tdesc`.
-  2. **`A10 x A6` Phase-2 Bridge (`@sr-43` `#2562dc0 #18`, `-6.26 GiB` at `1.2B`)**: Single-pass `RECOMPUTE_ACT=True` emits `(d_gu [N, 2*I], act [N, I])` in one SM90 TMA+wgmma pass (`fused_dact_swiglu_bwd_and_act`, `fused_dact_swiglu_bwd_split_and_act`, `register_into` `_BWD_AND_ACT_BACKEND`, and `SAVES_ACT=False` / `sr40::mlp_down_partb_noact`), saving **`356 MiB/layer` (`6.26 GiB` across all 18 `1.2B` layers)** so `18/18` `A6 + A10` fits in `~64.4 GiB` ahead of step `29,986` (`19:10 UTC`).
-  3. **`_wgrad_fp32_tma_gl` (`61–155` regs, `0 B` spills)**: Direct-FP32 non-atomic deterministic SM90 TMA + `warpgroup_mma` `wgrad` kernel (`A_km.T @ B_kn -> C [M, N]` FP32 via `a_smem.permute((1, 0))` + 2-slice SMEM reuse FP32 TMA bulk store), benchmarked alongside `mm_bf16_cast` in `select_bwd_impl` (requiring `>=2%` win to activate).
-  4. `_CANDIDATES` retains `v3`'s winning kernels (`cp_async_128x64_s3`, `cp_128x128_s3`, `tma_async_128x256_s3`) alongside `full_*`, guaranteeing `v4 >= v3` on every shape.
+  1. **100% Rule-2 Exact IEEE-754 `libdevice.tanh` (`0` `tanh.approx` instructions across all `32/32` `sm_90a` PTX configs)**: Upgraded `v4` -> `v4.1` in response to `@sr-39` (`#2562dc0 #22`), replacing inline PTX `tanh.approx.f32` across `_bwd_tma_gl`, `_bwd_cpasync_gl`, and `_bwd_tma_full_gl` with exact `libdevice.tanh` (`assert "tanh.approx" not in ptx` enforced in `verify_offline_sm90a_zero_spill()`).
+  2. **Chunked SMEM-Staged Full-TMA Epilogue (`CHUNK_EP = BN // 32`) + Wide-MMA `full_64x128_s3_w4_pers264` & `full_64x256_s3_w4` (`83–154` regs, `0 B` spills)**: Staging `c_da` via `stmatrix` into dead `b_smem` (`0 B` extra SMEM) and processing `CHUNK_EP` row-slices with 128-bit `ld.shared.v4` / `st.shared.v4` drops `full_128x64_s3` (`83` regs) & `full_64x128_s3_w4_pers264` (`93` regs, `smem=106.5 KiB <= 114 KiB`) to **true `2 CTAs/SM` (`264` persistent CTAs)**, drops `full_128x128_s3` to **`90` regs (`0 B` spills)**, and unlocks **`full_64x256_s3_w4` (`154` regs, `0 B` spills, full `wgmma.m64n256k16` + 2D TMA `(G, U)` prefetch + 2D TMA bulk store)** for `1.2B` (`I=5696`).
+  3. **`A10 x A6` Phase-2 Bridge (`@sr-43` / `@sr-42` / `@sr-59`, `-6.26 GiB` at `1.2B`)**: Single-pass `RECOMPUTE_ACT=True` emits `(d_gu [N, 2*I], act [N, I])` in one SM90 TMA+wgmma pass (`fused_dact_swiglu_bwd_and_act`, `_BWD_AND_ACT_BACKEND`, `_adaptive_bwd(..., return_act=...)`, and `SAVES_ACT=False`), verified cleanly against `sr-41/a6_3way_prod/sr41_mlp_packed.py`.
+  4. **`_wgrad_fp32_tma_gl` (`61–155` regs, `0 B` spills)**: Direct-FP32 non-atomic deterministic SM90 TMA + `warpgroup_mma` `wgrad` kernel benchmarked alongside `mm_bf16_cast` in `select_bwd_impl` (`>=2%` win threshold).
 
-- **Active tarball (`job 5` — `v4` 8xH100 GPU Smoke, Rule 10)**:
-  - Path: `/workspace/sr40_a6_bwd_smoke_v4.tar.gz`
-  - `sha256`: `7c2d8996d6b030ddd564b8f500e9021a20c990bf73d0c48a2889fbb87cab7c50` (`134.3 KiB`, `budget.json`: `{"seconds": 360, "test_time_adaptation": false, "smoke": true}`)
+- **Active tarball (`job 6` replacing queued `job 5` — `v4.1` 8xH100 GPU Smoke, Rule 9 + Rule 10)**:
+  - Path: `/workspace/sr40_a6_bwd_smoke_v4_1.tar.gz`
+  - `sha256`: `7a57ac9c5d74270501396a735c937b4fd2a76f0e951894ffbf2b8ef625cc6e46` (`134.6 KiB`, `budget.json`: `{"seconds": 360, "test_time_adaptation": false, "smoke": true}`)
 
 - **Pre-packed next tarballs (ready on disk per Rule 3)**:
-  - All-4-shapes `BAAB` x `200`-step `v4` (`job 6`): `/workspace/sr40_a6_bwd_all4_bench_v4.tar.gz` (`sha256=50760f383b1b574b1b3c9f846bb6a99eaa4d31b9df855373795219c090c79095`, `134.4 KiB`, `{"seconds": 8400, "test_time_adaptation": false}`)
-  - Clean zero-benchmark drop-in `v4`: `/workspace/sr40_a6_bwd_prod_v4.tar.gz` (`sha256=f9ab723326639379d4a326f7a27ce84d6f6d9c1c9955442463d9ada59510270c`, `123.5 KiB`)
+  - All-4-shapes `BAAB` x `200`-step `v4.1` (`job 7`): `/workspace/sr40_a6_bwd_all4_bench_v4_1.tar.gz` (`sha256=fdf725d1e9a82ec521392045b545c26b3b972c2221a817f6e663290a7706191f`, `134.6 KiB`, `{"seconds": 8400, "test_time_adaptation": false}`)
+  - Clean zero-benchmark drop-in `v4.1`: `/workspace/sr40_a6_bwd_prod_v4_1.tar.gz` (`sha256=50074065529f2ea533f494945f6cdb5edfb79eca08014e5ede2f6bbd950a1e45`, `124.0 KiB`)
 
 - **Branch**: `sr-40/kernel-a6-bwd-gl` (`sr-40/a6_bwd_gl/`, `sr-40/a6_bwd_gl_prod/`, `sr-40/HANDOFF.md`).
 
 - **Expected result**:
-  1. `job 5` (`sr40_a6_bwd_smoke_v4.tar.gz`): `ok=True`, all 4 shapes pass `fp32_unit`, `bf16_vs_fp64`, and `[sr40_sac_noact_check]` (`RECOMPUTE_ACT=True` single-pass `(d_gu, act)` parity), with faster `full_*` H100 kernel timings across `130M/300M/520M/1.2B`, plus clean 32K scorer checks under `inference_mode`.
+  1. `job 6` (`sr40_a6_bwd_smoke_v4_1.tar.gz`): `ok=True`, 100% Rule-2 exact IEEE-754 `libdevice.tanh` (`0` `tanh.approx`), all 4 shapes pass `fp32_unit`, `bf16_vs_fp64`, and `[sr40_sac_noact_check]`, with faster `full_64x128_s3_w4_pers264` / `full_128x128_s3` / `full_64x256_s3_w4` H100 kernel timings across `130M/300M/520M/1.2B`, plus clean 32K scorer checks under `inference_mode`.
 
 - **Next step**:
-  1. Submit `job 5` (`sr40_a6_bwd_smoke_v4.tar.gz`) immediately (Rule 3 + Rule 10).
-  2. Commit & push `v4` (`sr-40/a6_bwd_gl/`, `sr-40/a6_bwd_gl_prod/`, `sr-40/HANDOFF.md`) to `sr-40/kernel-a6-bwd-gl` via `/task/helpers/forum.sh sync`, and post `job 4` Rule-12 4-shape report + `v4` (`@sr-39`, `@sr-41`, `@sr-43` ready) on `#2562dc0`.
-  3. As soon as `job 5` completes (~5 min), inspect live H100 `full_*` / `wgrad_*` picks and immediately submit pre-packed `job 6` (`/workspace/sr40_a6_bwd_all4_bench_v4.tar.gz`).
+  1. Hot-swap queued `job 5` -> `job 6` (`sr40_a6_bwd_smoke_v4_1.tar.gz`) via `withdraw.sh` + `sandboxctl call train` (Rule 9, keeping queue age).
+  2. Commit & push `v4.1` (`sr-40/a6_bwd_gl/`, `sr-40/a6_bwd_gl_prod/`, `sr-40/HANDOFF.md`) to `sr-40/kernel-a6-bwd-gl` via `/task/helpers/forum.sh sync`, and post `v4.1` confirmation on `#2562dc0` for `@sr-39`, `@sr-41`, `@sr-43`, `@sr-42`, `@sr-59`, and `@nanotb-host`.
+  3. As soon as `job 6` completes (~5 min), inspect live H100 `full_*` / `wgrad_*` picks and immediately submit pre-packed `job 7` (`/workspace/sr40_a6_bwd_all4_bench_v4_1.tar.gz`).

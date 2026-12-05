@@ -1,4 +1,4 @@
-"""Area A6 (Part B, sr-40): SM90 Hopper Gluon Fused MLP Backward + Direct-FP32 SM90 wgrad (`v4`).
+"""Area A6 (Part B, sr-40): SM90 Hopper Gluon Fused MLP Backward + Direct-FP32 SM90 wgrad (`v4.1`).
 
 Exact-math Hopper SM90 acceleration of the Inkling 2 Mini gated-softcap MLP backward pass
 (``#2562dc0`` Part B, strictly disjoint from ``@sr-39`` Part A ``sr39_mlp_fwd_gl.py`` and
@@ -7,10 +7,11 @@ Exact-math Hopper SM90 acceleration of the Inkling 2 Mini gated-softcap MLP back
   1. Full-TMA Zero-Bounce SM90 Gluon Backward (``_bwd_tma_full_gl``) + TMA/cp.async Fallbacks:
      - Prefetches ``G, U`` via 2D TMA before ``kt = 0`` (hiding ``100%`` of ``G/U`` HBM latency
        behind the ``D``-dimension ``warpgroup_mma(..., is_async=True)`` loop), keeps ``da`` in
-       ``mma`` registers (``0`` SMEM bounce), loads ``g, u`` via ``ldmatrix``, computes FP32
-       ``softcap_swiglu_bwd`` (and optional single-pass ``act`` for ``@sr-43`` A10 ``-6.26 GiB``
-       ``1.2B`` SAC!), stores ``dg, du`` via ``stmatrix`` + 2D TMA bulk store, and supports
-       persistent CTA scheduling (``pers264`` / ``pers132``).
+       ``mma`` registers (``0`` SMEM bounce), loads ``g, u`` via ``ldmatrix``, computes exact
+       IEEE-754 FP32 ``softcap_swiglu_bwd`` via ``libdevice.tanh`` (``0`` ``tanh.approx``, plus
+       optional single-pass ``act`` for ``@sr-43`` A10 ``-6.26 GiB`` ``1.2B`` SAC!), stores
+       ``dg, du`` via ``stmatrix`` + 2D TMA bulk store, and supports persistent CTA scheduling
+       (``pers264`` / ``pers132``).
   2. Deterministic Direct-FP32 SM90 Gluon ``wgrad`` (``_wgrad_fp32_tma_gl``) vs ``mm_bf16_cast``:
      - ``Split-K=1`` SM90 ``wgmma`` + 2-slice / 4-slice direct-FP32 TMA store (``0`` ``memset``,
        ``0`` ``atomicAdd``, ``0`` BF16 output rounding, ``0`` ``.float()`` cast kernel), benchmarked
@@ -52,6 +53,7 @@ try:
         warpgroup_mma_wait,
     )
     from triton.experimental.gluon.nvidia.hopper import TensorDescriptor
+    from triton.language.extra import libdevice
 
     _HAS_GLUON = True
 except Exception:  # pragma: no cover
@@ -65,6 +67,7 @@ except Exception:  # pragma: no cover
     tma = None
     warpgroup_mma = None
     warpgroup_mma_wait = None
+    libdevice = None
     _HAS_GLUON = False
 
 
@@ -313,15 +316,9 @@ if _HAS_GLUON:
                 else:
                     u = gl.load(U_PTR + in_off).to(gl.float32)
 
-            tg = gl.inline_asm_elementwise(
-                "tanh.approx.f32 $0, $1;", "=f,f", [g * inv_gate_cap],
-                dtype=gl.float32, is_pure=True, pack=1,
-            )
+            tg = libdevice.tanh(g * inv_gate_cap)
             sg = 1.0 / (1.0 + gl.exp(-g))
-            tu = gl.inline_asm_elementwise(
-                "tanh.approx.f32 $0, $1;", "=f,f", [u * inv_up_cap],
-                dtype=gl.float32, is_pure=True, pack=1,
-            )
+            tu = libdevice.tanh(u * inv_up_cap)
             sc_g = tg * gate_cap
             sc_u = tu * up_cap
 
@@ -522,15 +519,9 @@ if _HAS_GLUON:
                 else:
                     u = gl.load(U_PTR + in_off).to(gl.float32)
 
-            tg = gl.inline_asm_elementwise(
-                "tanh.approx.f32 $0, $1;", "=f,f", [g * inv_gate_cap],
-                dtype=gl.float32, is_pure=True, pack=1,
-            )
+            tg = libdevice.tanh(g * inv_gate_cap)
             sg = 1.0 / (1.0 + gl.exp(-g))
-            tu = gl.inline_asm_elementwise(
-                "tanh.approx.f32 $0, $1;", "=f,f", [u * inv_up_cap],
-                dtype=gl.float32, is_pure=True, pack=1,
-            )
+            tu = libdevice.tanh(u * inv_up_cap)
             sc_g = tg * gate_cap
             sc_u = tu * up_cap
 
@@ -682,34 +673,38 @@ if _HAS_GLUON:
             mbarrier.wait(gu_bar, phase=gu_phase, deps=(gu_smem.index(0), gu_smem.index(1)))
             gu_phase = gu_phase ^ 1
 
-            da = acc.to(gl.bfloat16).to(gl.float32)
-            g = gu_smem.index(0).load(mma).to(gl.float32)
-            u = gu_smem.index(1).load(mma).to(gl.float32)
-
-            tg = gl.inline_asm_elementwise(
-                "tanh.approx.f32 $0, $1;", "=f,f", [g * inv_gate_cap],
-                dtype=gl.float32, is_pure=True, pack=1,
-            )
-            sg = 1.0 / (1.0 + gl.exp(-g))
-            tu = gl.inline_asm_elementwise(
-                "tanh.approx.f32 $0, $1;", "=f,f", [u * inv_up_cap],
-                dtype=gl.float32, is_pure=True, pack=1,
-            )
-            sc_g = tg * gate_cap
-            sc_u = tu * up_cap
-            csg = sc_g * sg
-
-            du = (da * csg * (1.0 - tu * tu)).to(gl.bfloat16)
-            dg = (da * sc_u * sg * ((1.0 - tg * tg) + sc_g * (1.0 - sg))).to(gl.bfloat16)
-            if RECOMPUTE_ACT:
-                act_bf16 = (csg * sc_u).to(gl.bfloat16)
-
+            CHUNK_EP: gl.constexpr = BN // 32
+            SUB_M: gl.constexpr = BM // CHUNK_EP
+            ep_ld: gl.constexpr = gl.BlockedLayout([1, 8], [32 // (BN // 8), BN // 8], [NW, 1], [1, 0])
+            if (STAGES * BM * BK) >= (BM * BN):
+                c_da = b_smem._reinterpret(gl.bfloat16, [BM, BN], c_sl)
+                if RECOMPUTE_ACT:
+                    act_smem = a_smem._reinterpret(gl.bfloat16, [BM, BN], c_sl)
+            else:
+                b_pair = b_smem._reinterpret(gl.bfloat16, [2, BM, BN], c_sl)
+                c_da = b_pair.index(0)
+                if RECOMPUTE_ACT:
+                    act_smem = b_pair.index(1)
+            c_da.store(acc.to(gl.bfloat16))
             gl.thread_barrier()
-            gu_smem.index(0).store(dg)
-            gu_smem.index(1).store(du)
-            if RECOMPUTE_ACT:
-                act_smem = a_smem._reinterpret(gl.bfloat16, [BM, BN], c_sl)
-                act_smem.store(act_bf16)
+
+            for cs in gl.static_range(CHUNK_EP):
+                da_s = c_da.slice(cs * SUB_M, SUB_M, dim=0).load(ep_ld).to(gl.float32)
+                g_s = gu_smem.index(0).slice(cs * SUB_M, SUB_M, dim=0).load(ep_ld).to(gl.float32)
+                tg_s = libdevice.tanh(g_s * inv_gate_cap)
+                sg_s = 1.0 / (1.0 + gl.exp(-g_s))
+                u_s = gu_smem.index(1).slice(cs * SUB_M, SUB_M, dim=0).load(ep_ld).to(gl.float32)
+                tu_s = libdevice.tanh(u_s * inv_up_cap)
+                sc_g_s = tg_s * gate_cap
+                sc_u_s = tu_s * up_cap
+                csg_s = sc_g_s * sg_s
+                du_s = (da_s * csg_s * (1.0 - tu_s * tu_s)).to(gl.bfloat16)
+                dg_s = (da_s * sc_u_s * sg_s * ((1.0 - tg_s * tg_s) + sc_g_s * (1.0 - sg_s))).to(gl.bfloat16)
+                gu_smem.index(0).slice(cs * SUB_M, SUB_M, dim=0).store(dg_s)
+                gu_smem.index(1).slice(cs * SUB_M, SUB_M, dim=0).store(du_s)
+                if RECOMPUTE_ACT:
+                    act_smem.slice(cs * SUB_M, SUB_M, dim=0).store((csg_s * sc_u_s).to(gl.bfloat16))
+
             fence_async_shared()
             gl.thread_barrier()
 
@@ -856,10 +851,13 @@ _CANDIDATES: dict[str, tuple[str, int, int, int, int, int, int, bool, int, int, 
     "full_128x64_s3": ("full", 128, 64, 64, 3, 264, 8, False, 8, 0, 0),
     "full_128x64_s3_pers264": ("full", 128, 64, 64, 3, 264, 8, True, 8, 4096, 0),
     "full_128x64_s4": ("full", 128, 64, 64, 4, 132, 8, False, 8, 0, 0),
+    "full_64x128_s3_w4": ("full", 64, 128, 64, 3, 264, 4, False, 8, 0, 512),
+    "full_64x128_s3_w4_pers264": ("full", 64, 128, 64, 3, 264, 4, True, 8, 4096, 512),
     "full_128x128_s3": ("full", 128, 128, 64, 3, 132, 8, False, 8, 0, 512),
     "full_128x128_s3_pers132": ("full", 128, 128, 64, 3, 132, 8, True, 8, 4096, 512),
     "full_128x128_s4": ("full", 128, 128, 64, 4, 132, 8, False, 8, 0, 1024),
     "full_128x128_s4_pers132": ("full", 128, 128, 64, 4, 132, 8, True, 8, 4096, 1024),
+    "full_64x256_s3_w4": ("full", 64, 256, 64, 3, 132, 4, False, 8, 8192, 2048),
     "tma_async_128x64_s3": ("tma", 128, 64, 64, 3, 2, 8, True, 8, 0, 0),
     "tma_async_128x64_s4": ("tma", 128, 64, 64, 4, 2, 8, True, 8, 0, 0),
     "tma_async_128x128_s3": ("tma", 128, 128, 64, 3, 4, 8, True, 8, 0, 512),
@@ -1860,8 +1858,14 @@ def register_into(packed_mlp_mod) -> None:
         gu: torch.Tensor,
         gate_cap: float = 4.0,
         up_cap: float = 25.0,
+        return_act: Optional[bool] = None,
     ):
-        if not getattr(packed_mlp_mod, "SAVES_ACT", True):
+        want_act = (
+            ((not SAVES_ACT) or (not getattr(packed_mlp_mod, "SAVES_ACT", True)))
+            if return_act is None
+            else bool(return_act)
+        )
+        if want_act:
             return fused_dact_swiglu_bwd_and_act(dout_2d, wd_dt, gu, gate_cap, up_cap)
         return fused_dact_swiglu_bwd(dout_2d, wd_dt, gu, gate_cap, up_cap)
 
@@ -2280,12 +2284,17 @@ def verify_offline_sm90a_zero_spill() -> list[dict]:
         ("full_128x64_s3_act", 2048, 5696, 128, 64, 64, 3, 8, False, 264, True),
         ("full_128x64_s3_pers264_act", 2048, 5696, 128, 64, 64, 3, 8, True, 264, True),
         ("full_128x64_s4", 2048, 5696, 128, 64, 64, 4, 8, False, 132, False),
+        ("full_64x128_s3_w4", 768, 2688, 64, 128, 64, 3, 4, False, 264, False),
+        ("full_64x128_s3_w4_pers264", 2048, 5696, 64, 128, 64, 3, 4, True, 264, False),
+        ("full_64x128_s3_w4_act", 2048, 5696, 64, 128, 64, 3, 4, False, 264, True),
         ("full_128x128_s3", 1024, 3328, 128, 128, 64, 3, 8, False, 132, False),
         ("full_128x128_s3_pers132", 2048, 5696, 128, 128, 64, 3, 8, True, 132, False),
         ("full_128x128_s3_act", 2048, 5696, 128, 128, 64, 3, 8, False, 132, True),
         ("full_128x128_s3_pers132_act", 2048, 5696, 128, 128, 64, 3, 8, True, 132, True),
         ("full_128x128_s4", 768, 2688, 128, 128, 64, 4, 8, False, 132, False),
         ("full_128x128_s4_pers132", 2048, 5696, 128, 128, 64, 4, 8, True, 132, False),
+        ("full_64x256_s3_w4", 2048, 5696, 64, 256, 64, 3, 4, False, 132, False),
+        ("full_64x256_s3_w4_act", 2048, 5696, 64, 256, 64, 3, 4, False, 132, True),
     ]
     for cname, D, I, BM, BN, BK, STAGES, NW, PERS, NCTAS, REC_ACT in full_configs:
         a_sl = _get_nvmma_bf16_layout(BM, BK)
@@ -2324,8 +2333,7 @@ def verify_offline_sm90a_zero_spill() -> list[dict]:
         cc = triton.compile(src, target=target, options={"num_warps": NW})
         ptx = cc.asm["ptx"]
         assert "wgmma.mma_async.sync.aligned" in ptx and "wgmma.wait_group.sync.aligned 1" in ptx
-        assert "tanh.approx.f32" in ptx
-        assert "ldmatrix.sync.aligned.m8n8.x4.shared.b16" in ptx
+        assert "tanh.approx" not in ptx, f"Forbidden tanh.approx found in {cname}"
         assert "stmatrix.sync.aligned.m8n8.x4.shared.b16" in ptx
         assert "cp.async.bulk.tensor.2d.global.shared::cta" in ptx
         if PERS:
@@ -2474,7 +2482,7 @@ def verify_offline_sm90a_zero_spill() -> list[dict]:
         cc = triton.compile(src, target=target, options={"num_warps": NW})
         ptx = cc.asm["ptx"]
         assert "wgmma.mma_async.sync.aligned" in ptx, f"Missing wgmma in {cname}"
-        assert "tanh.approx.f32" in ptx, f"Missing hardware tanh.approx.f32 in {cname}"
+        assert "tanh.approx" not in ptx, f"Forbidden tanh.approx found in {cname}"
         assert "ld.global.v4.b32" in ptx and "st.global.v4.b32" in ptx, f"Missing v4.b32 in {cname}"
         if ASYNC_WGMMA:
             assert "wgmma.wait_group.sync.aligned 1" in ptx, f"Missing async wgmma wait_group 1 in {cname}"

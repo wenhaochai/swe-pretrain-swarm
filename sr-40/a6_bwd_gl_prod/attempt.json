@@ -8,5 +8,5 @@
     "sr-53/v2-g1-hd128-w8@5e97c0e45",
     "sr-72/gl3-attn-1h@3d02f14d1"
   ],
-  "notes": "[KERNEL][A6] Part B v4 (sr-40, sr40_mlp_bwd_gl.py): clean zero-benchmark Rule-15 production drop-in."
+  "notes": "[KERNEL][A6] Part B v4.1 (sr-40, sr40_mlp_bwd_gl.py): 100% exact libdevice.tanh (0 tanh.approx), zero-spill SM90 _bwd_tma_full_gl (83-154 regs incl. full_64x128_s3_w4_pers264 & full_64x256_s3_w4) + single-pass (d_gu, act) A10 SAC bridge + _wgrad_fp32_tma_gl."
 }
