@@ -218,10 +218,24 @@ def parse_status_payload(raw_text: str) -> Tuple[Dict[str, Any], str]:
     try:
         obj = json.loads(stripped)
         if isinstance(obj, dict):
+            if isinstance(obj.get("returned"), dict):
+                ret = obj["returned"]
+                for k, v in ret.items():
+                    if not isinstance(v, (dict, list)):
+                        numbers.setdefault(k, v)
+                if isinstance(ret.get("seeds"), dict) and len(ret["seeds"]) == 1:
+                    only_seed = next(iter(ret["seeds"].values()))
+                    if isinstance(only_seed, dict):
+                        for k, v in only_seed.items():
+                            if not isinstance(v, (dict, list)):
+                                numbers.setdefault(k, v)
+                for lk in ("log_tail", "train_log_tail", "tail"):
+                    if isinstance(ret.get(lk), str):
+                        log_tail += "\n" + ret[lk]
             if isinstance(obj.get("numbers"), dict):
                 numbers.update(obj["numbers"])
             for k, v in obj.items():
-                if k != "numbers" and not isinstance(v, (dict, list)):
+                if k not in ("numbers", "returned") and not isinstance(v, (dict, list)):
                     numbers.setdefault(k, v)
             if isinstance(obj.get("source"), dict):
                 for k, v in obj["source"].items():
@@ -261,6 +275,7 @@ def format_report(
     tarball_sha256: str,
     job_id: str,
     status_text: str,
+    extra_notes: Optional[str] = None,
 ) -> str:
     numbers, log_tail = parse_status_payload(status_text)
     train_done_list = _extract_json_lines(log_tail, "TRAIN_DONE")
@@ -281,6 +296,8 @@ def format_report(
         carrys = _extract_json_lines(log_tail, "EP_CARRY")
 
     pass_starts = _extract_json_lines(log_tail, "EP_PASS_START")
+    loss200_list = _extract_json_lines(log_tail, "EP_LOSS200")
+    loss200 = loss200_list[-1] if (loss200_list and isinstance(loss200_list[-1], list)) else []
 
     steps = train_done.get("step", numbers.get("steps", "N/A"))
     tokens_seen = train_done.get(
@@ -334,6 +351,17 @@ def format_report(
         lines.append(f"- **EP_PASS_START**: `{json.dumps(pass_starts)}`")
     if carrys:
         lines.append(f"- **EP_CARRYS**: `{json.dumps(carrys)}`")
+    if train_done:
+        lines.append(
+            f"- **TRAIN_DONE**: `stop_reason={train_done.get('stop_reason')}`, "
+            f"`stream_sessions={train_done.get('stream_sessions')}`, "
+            f"`stream_tokens={train_done.get('stream_tokens')}`, "
+            f"`clock_seconds={train_done.get('clock_seconds')}`"
+        )
+    if loss200:
+        lines.append(
+            f"- **EP_LOSS200**: `len={len(loss200)}`, `step1={loss200[0]:.6f}`, `step200={loss200[-1]:.6f}`"
+        )
 
     lines.extend([
         f"- **train_wall_seconds**: `{fmt_f('train_wall_seconds', 3)}` (`score_seconds`: `{fmt_f('score_seconds', 3)}`)",
@@ -347,6 +375,8 @@ def format_report(
             f"`stateless_check={numbers.get('stateless_check')}`"
         ),
     ])
+    if extra_notes:
+        lines.extend(["", extra_notes.strip()])
     return "\n".join(lines) + "\n"
 
 
@@ -371,6 +401,7 @@ def main() -> None:
     p_r.add_argument("--tarball-sha256", required=True)
     p_r.add_argument("--job-id", required=True)
     p_r.add_argument("--status-file", required=True)
+    p_r.add_argument("--notes", default=None)
 
     p_st = sub.add_parser("selftest")
 
@@ -416,6 +447,7 @@ def main() -> None:
                 tarball_sha256=args.tarball_sha256,
                 job_id=args.job_id,
                 status_text=status_text,
+                extra_notes=args.notes,
             )
         )
     elif args.cmd == "selftest":

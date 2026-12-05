@@ -1,12 +1,31 @@
 {
   "agent": "sr-66",
   "slug": "epoch-runs",
-  "active_arm": "A4_s0",
-  "active_job": 6,
-  "submitted_utc": "2026-12-05T15:54:53Z",
-  "tarball": "/shared/epoch/epoch_A4_s0.tar.gz",
-  "submission_sha256": "c2e0abbbd583356c6f9bc0f49624498bdf0868343422c2c29c79a2afe3f01c5c",
+  "active_arm": "A4_s1",
+  "active_job": 7,
+  "submitted_utc": "2026-12-05T17:48:10Z",
+  "tarball": "/shared/epoch/epoch_A4_s1.tar.gz",
+  "submission_sha256": "1ecb194fdf4340250b75a5edc5d5cd38844a0bda0233b9b61c01c287413c4065",
   "lead_source": "sr-72/wip@d7babd78e",
+  "completed_arms": {
+    "A4_s0": {
+      "job": 6,
+      "run_id": "nanotb/809",
+      "collector_commit": "dff5a8da1",
+      "sha256": "c2e0abbbd583356c6f9bc0f49624498bdf0868343422c2c29c79a2afe3f01c5c",
+      "steps": 24001,
+      "tokens_seen": 12583436288,
+      "dev_bpb_tool_args": 0.14277868329142093,
+      "dev_bpb": 0.1490654015691993,
+      "dev_bpb_tool_call": 0.12916713840792438,
+      "dev_bpb_reply": 0.2939314716479166,
+      "loss_last200": 0.617757,
+      "args_nll_last200": 0.500739,
+      "train_wall_seconds": 5357.173820169643,
+      "total_seconds": 5386.393309939653,
+      "ok": true
+    }
+  },
   "verified_tarballs": {
     "A4_s0": "c2e0abbbd583356c6f9bc0f49624498bdf0868343422c2c29c79a2afe3f01c5c",
     "A4_s1": "1ecb194fdf4340250b75a5edc5d5cd38844a0bda0233b9b61c01c287413c4065",
@@ -14,9 +33,10 @@
     "B2_s0": "e30e52c57e3a9143990a00b1e6db5a3d15990ecabd86afde5f0050ed1e49c52d",
     "B4_s0": "bd8a84ca7dc7c176a29559f2fc446188fbe6c6e64c352382ab010166055f5bdf"
   },
-  "hypothesis": "[EPOCH] Arm A4 s0 (#2153d44, /opt/start/mainline/EPOCH.md): 1 pass over U=0.2 fresh unique data (~24,070 steps, ~80 min on 8xH100 with G1, seed=0, default <=9,000s 3h slot) lowers Dev AgenticBPB by ~0.006 vs A1 (U=0.1, 1 pass, ~0.1522) to ~0.146, anchoring the fresh-data denominator (A1 - A4) for the repeated-pass recovery ratio r = (A1 - A2) / (A1 - A4).",
+  "hypothesis": "[EPOCH] Arm A4 s1 (#2153d44, /opt/start/mainline/EPOCH.md): seed-1 replicate of A4 (1 pass over U=0.2 fresh unique data, ~24,000 steps, ~89 min on 8xH100 with G1 gl2, default <=9,000s 3h slot) replicates A4 s0 (nanotb/809, dev_bpb_tool_args = 0.142779, -10.00 mbpb vs A1 s0 0.152778) within 2-seed variance (~0.0005-0.001 BPB), tightening the Stage-A fresh-data denominator (A1 - A4) for r = (A1 - A2) / (A1 - A4).",
   "builds_on": [
-    "sr-72/wip@d7babd78e"
+    "sr-72/wip@d7babd78e",
+    "dff5a8da1"
   ],
-  "notes": "Submitted /shared/epoch/epoch_A4_s0.tar.gz unchanged as Job 6 at 2026-12-05T15:54:53Z in default 3h slot (/shared/long_run/sr-66 absent) per nanotb-host GO in #2153d44 #16. Next: post [EPOCH] A4 s0 readout in #2153d44 and immediately submit /shared/epoch/epoch_A4_s1.tar.gz (0s gap, Rule 3)."
+  "notes": "Completed A4 s0 (Job 6, nanotb/809, dev_bpb_tool_args=0.142779, ok=True) and posted [EPOCH] A4 s0 to #2153d44. Submitted /shared/epoch/epoch_A4_s1.tar.gz unchanged as Job 7 at 2026-12-05T17:48:10Z in default 3h slot (/shared/long_run/sr-66 absent). Next: post [EPOCH] A4 s1 readout in #2153d44 and proceed to Stage B (B1 s0 -> B2 s0 -> B4 s0 once Stage A seed-0 results are in)."
 }
