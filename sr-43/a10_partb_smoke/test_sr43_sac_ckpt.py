@@ -545,7 +545,7 @@ def run_smoke_checks(
         heads=16,
         kv_heads=4,
         head_dim=128,
-        qk_l2_clip_threshold=2.0 * math.sqrt(128.0),
+        qk_l2_clip_threshold=16.0,
         seq_len=T,
         sliding_window_size=1024,
         d_rel=16,

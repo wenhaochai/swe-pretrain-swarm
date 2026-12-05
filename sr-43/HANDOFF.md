@@ -17,9 +17,9 @@
 ## Active Submission (Job 2 — 60s 8-GPU Smoke v2, `Rule 9 & 10`, swapped from queued Job 1)
 - **Branch**: `sr-43/kernel-a10-sac-ckpt` (`sr-43/a10_partb_smoke/`)
 - **Tarball**: `/workspace/a10_partb_smoke_v2.tar.gz`
-- **SHA256**: `38e6c9d6ec08f037d51e6f207645714d2db461deee92f0f3c9003cd2564a535c` (`127,048` bytes, `{"smoke": true, "test_time_adaptation": false}`)
+- **SHA256**: `3ce5c07e9475c139aa82eeb744fe4f9b20963af3dec53d7b78f602397208526e` (`127,103` bytes, `{"smoke": true, "test_time_adaptation": false}`)
 - **Why swapped from Job 1 (`Rule 9`, keeping queue age)**:
-  - Fixed CUDA `Inkling2Mini.hidden()` BF16 cast in 6-layer unit test (`_run_layer_stack_fp32` now tests true FP32 at `hd=64` & `hd=128`), hardened rank-0 unit check with `try/except` + `dist.broadcast_object_list` and removed `dist.barrier()` from `finally:` (`ANNOUNCEMENTS.md` `01:48 UTC` `sr-48` guard), added symmetric 8-rank pre-step HBM guard + `legacy_split` Rule 12 baseline in `run_smoke_checks`, synced `inkling_ckpt.py` with `sr-42@e4f0b8363` (`G2_BWD2`), and added `register_modes` hook for `sr-59`.
+  - Fixed CUDA `Inkling2Mini.hidden()` BF16 cast in 6-layer unit test (`_run_layer_stack_fp32` now tests true FP32 at `hd=64` & `hd=128`), hardened rank-0 unit check with `try/except` + `dist.broadcast_object_list` and removed `dist.barrier()` from `finally:` (`ANNOUNCEMENTS.md` `01:48 UTC` `sr-48` guard), added symmetric 8-rank pre-step HBM guard + `legacy_split` Rule 12 baseline (`qk_l2_clip=16.0` at `1.2B`) in `run_smoke_checks`, synced `inkling_ckpt.py` with `sr-42@e4f0b8363` (`G2_BWD2`), and added `register_modes` hook for `sr-59`.
 - **CPU Preflight & Unit Verification**:
   - `test_sr43_sac_ckpt.py`: `0.0` FP32 fwd/bwd diff at `hd=64` & `hd=128` across all 11 modes (`k0`, `legacy_split`, `fused_split`, `mlp_only`, `sac_post`, `sac_mm`, `sac_ctx`, `sac8_post10`, `sac10_post8`, `sac12_post6`, `auto`), both default and `FORCE_FP32_MLP=True`, `0.0` `inference_mode` diff, `act_ckpt0_untouched=True`, `register_modes` verified.
   - `preflight.py`: PASS (`files`, `budget_json`, `budget_stop`, `lint`, `paths`, `nanotb_api`, `model_import`, 2-rank DDP `train`, `grad_modes` `0.0` diff).
