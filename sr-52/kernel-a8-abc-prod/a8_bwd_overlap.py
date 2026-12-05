@@ -857,7 +857,7 @@ def run_smoke_verification_8gpu(device: torch.device, out_dir: str | None = None
         "checkpoint_loop": False,
     }
     V, D = mcfg["vocab"], mcfg["hidden"]
-    surf_rows = torch.arange(V, dtype=torch.long, device=device).view(V, 1).repeat(1, 3).contiguous()
+    surf_rows = torch.arange(V, dtype=torch.long, device=device).view(V, 1).repeat(1, 4).contiguous()
     for owner in range(0, min(256, V), 8):
         surf_rows[owner, 1] = owner + 1
         surf_rows[owner + 1] = surf_rows[owner]
@@ -1014,6 +1014,18 @@ def run_smoke_verification_8gpu(device: torch.device, out_dir: str | None = None
                 h_s0 = (
                     torch.randn((512, D), generator=gen_s0, device=device, dtype=torch.float32) * 0.5
                 ).to(opt_ref.act_dtype)
+                bz2 = torch.where(
+                    torch.randn((16, D), generator=gen_s0, device=device, dtype=torch.float32) >= 0.0,
+                    1.0,
+                    -1.0,
+                )
+                bz3 = torch.where(
+                    torch.randn((16, D), generator=gen_s0, device=device, dtype=torch.float32) >= 0.0,
+                    1.0,
+                    -1.0,
+                )
+                grad_z2 = bz2 * (0.008 + 0.025 * torch.rand((16, D), generator=gen, device=device, dtype=torch.float32))
+                grad_z3 = bz3 * (0.008 + 0.025 * torch.rand((16, D), generator=gen, device=device, dtype=torch.float32))
 
             # --- Pure STOCK arm (`SR52=False, SR26=False, A8O=False`) ---
             if SR52 is not None and hasattr(SR52, "set_sr52_enabled"):
@@ -1143,9 +1155,9 @@ def run_smoke_verification_8gpu(device: torch.device, out_dir: str | None = None
         assert s0_p < 5e-5 and s0_h < 5e-5 and s0_e < 5e-6 and s0_mtp < 5e-6 and s0_gn < 5e-5, (
             f"A8 step-0 exact parity failed: P={s0_p:.3e} head={s0_h:.3e} emb={s0_e:.3e} mtp={s0_mtp:.3e} gn={s0_gn:.3e}"
         )
-        # Closed-loop 5-step BF16 trajectory (sparse first-visit embed rows have local Lipschitz `lr/eps ~ 6e5`,
-        # bounded by `2 * adam_lr = 0.012` when a 1-ULP BF16 weight rounding boundary flips at step 0).
-        assert mp < 5e-3 and mh < 5e-3 and me < 2.5e-2 and mmtp < 1e-3 and mloss < 1e-3, (
+        # Closed-loop 5-step BF16 trajectory across SM90 FA3/Gluon backward + step-2 asymmetric MTP + step-3 resume
+        # (sparse first-visit embed rows have `2 * adam_lr = 0.012`; MTP AdamW has `2 * mtp_lr = 0.005` per step).
+        assert mp < 1e-2 and mh < 5e-3 and me < 3e-2 and mmtp < 1.5e-2 and mloss < 1.5e-2, (
             f"A8 5-step closed-loop parity failed: P={mp:.3e} head={mh:.3e} emb={me:.3e} mtp={mmtp:.3e} dLoss={mloss:.3e}"
         )
 

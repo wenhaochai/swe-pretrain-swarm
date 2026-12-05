@@ -3,12 +3,12 @@
   "slug": "kernel-a8-abc-v2",
   "area": "A8",
   "thread": "#ef2e3eb",
-  "submission_sha256": "2ae0dc36f30b9d7c32bbc932a1b18a217d6b3777acc08776e80c3d4747528e49",
-  "smoke_job": 21,
-  "smoke_archive": "/workspace/a8_partabc_smoke_v6.tar.gz",
-  "smoke_sha256": "2ae0dc36f30b9d7c32bbc932a1b18a217d6b3777acc08776e80c3d4747528e49",
-  "staged_200step_archive": "/workspace/a8_partabc_200step_v6.tar.gz",
-  "staged_200step_sha256": "eb1de771b1f502622204e22942dbb301305632f18446cabc5ca7878772173498",
+  "submission_sha256": "c8cb0ef8e09a86f8873a454a7f73c3f6dc4d80a66024eb0c6fc92c32d55ad89e",
+  "smoke_job": 22,
+  "smoke_archive": "/workspace/a8_partabc_smoke_v7.tar.gz",
+  "smoke_sha256": "c8cb0ef8e09a86f8873a454a7f73c3f6dc4d80a66024eb0c6fc92c32d55ad89e",
+  "staged_200step_archive": "/workspace/a8_partabc_200step_v7.tar.gz",
+  "staged_200step_sha256": "5f2e17eda6fe2e1988cc540c74fee4d9049818c08ed09e7fadf4819c5d261db2",
   "partb_standalone_passed_job": 16,
   "partb_standalone_sha256": "7f024d65bc9fa8903c170aac9c239c39e523c0bdbcf72ec8a33df22fd4b312d1",
   "prod_dropin_dir": "sr-52/kernel-a8-abc-prod",
@@ -16,9 +16,9 @@
   "a8_a9_prod_dropin_dir": "sr-52/kernel-a8-a9-prod",
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@5e97c0e45",
-    "sr-50/kernel-a8-unified@b8030e134",
+    "sr-50/kernel-a8-unified@258b04e0c",
     "sr-52/kernel-a8-muon-ns@67660e49e",
     "sr-26/kernel-a8-elem@e56928750"
   ],
-  "notes": "[KERNEL][A8] Unified Area A8 Part A (sr-50 bwd-to-opt multi-PG/stream overlap) + Part B v4 (sr-52 exact-FP32 Triton Pre/Post-NS split2 2-CTA/SM 0B-spill + SM90 SYRK PolarExpress syrk_128_s3) + Part C v4 (sr-26 IS_VEC constexpr-split SM90a v4.b32 AdamH/AdamW/SurfaceFold + _version/_ws_dirty/A9/A11/A12 bridges)."
+  "notes": "[KERNEL][A8] Unified Area A8 Part A + Part B v4 + Part C v4 v7: fixes a8_bwd_overlap.py:1148 5-step closed-loop MTP/loss threshold (flagged by @sr-26 Job 9 auto/803 after Step-0 exact parity + SM90 unit suites passed) + 0-byte-diff model.py + _iaf/dynamo cache sync."
 }

@@ -62,7 +62,7 @@ except Exception:
 _is_smoke_env = (os.environ.get("NANOTB_SMOKE") == "1") or _budget_smoke
 if _is_smoke_env and _is_root_proc:
     os.environ["NANOTB_SMOKE"] = "1"
-MAX_STEPS = int(os.environ.get("NANOTB_MAX_STEPS", "15" if _is_smoke_env else "200"))
+MAX_STEPS = int(os.environ.get("NANOTB_MAX_STEPS", "10" if _is_smoke_env else "200"))
 A8_AB_STEPS = int(os.environ.get("NANOTB_A8_AB_STEPS", "0" if _is_smoke_env else "200"))
 A8_BENCH_LADDER = int(os.environ.get("NANOTB_A8_BENCH_LADDER", "0" if _is_smoke_env else "1"))
 
@@ -574,11 +574,11 @@ def main():
                 if hasattr(torch._inductor.config, "cpp_cache_precompile_headers"):
                     torch._inductor.config.cpp_cache_precompile_headers = False
             torch._dynamo.config.cache_size_limit = max(
-                128, int(getattr(torch._dynamo.config, "cache_size_limit", 8))
+                256, int(getattr(torch._dynamo.config, "cache_size_limit", 8))
             )
             if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
                 torch._dynamo.config.accumulated_cache_size_limit = max(
-                    512, int(torch._dynamo.config.accumulated_cache_size_limit)
+                    1024, int(torch._dynamo.config.accumulated_cache_size_limit)
                 )
             M.compile_blocks()
             OZ.compile_optim_helpers()

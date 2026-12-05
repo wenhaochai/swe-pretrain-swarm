@@ -19,31 +19,15 @@ reading ONLY sandbox mounts (`--data/train`, `--data/train/extra/*`, `--data/tok
 """
 from __future__ import annotations
 
-import atexit
 import json
-import multiprocessing as _mp
 import os
 import shutil
-import tempfile
 
-_is_root_proc = _mp.parent_process() is None
-_orig_judge_tmp = os.environ.get("TMPDIR") or ""
-_local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
-_run_tag_env = os.environ.get("NANOTB_RUN_TAG", f"local_{os.getppid()}")
-_shared_tmp = f"/tmp/nanotb_tmp_{os.getuid()}_{_run_tag_env}"
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_p{os.getpid()}_r{_local_rank_env}"
-os.makedirs(_shared_tmp, mode=0o755, exist_ok=True)
-if _is_root_proc:
-    for _jit_sub in ("triton", "inductor", "torch_ext"):
-        os.makedirs(f"{_jit_root}/{_jit_sub}", mode=0o755, exist_ok=True)
-    os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
-    os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
-    os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
-    atexit.register(shutil.rmtree, _jit_root, True)
-    os.environ["TMPDIR"] = _shared_tmp
-    os.environ["TEMP"] = _shared_tmp
-    os.environ["TMP"] = _shared_tmp
-    tempfile.tempdir = _shared_tmp
+_local_rank_env = os.environ.get("LOCAL_RANK", "0")
+_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
+os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
+os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
+os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
@@ -401,24 +385,18 @@ def main():
     loader = None
     logf = None
     try:
-        _store_tmp_base = _orig_judge_tmp if (_orig_judge_tmp and os.path.isdir(_orig_judge_tmp)) else _shared_tmp
-        tempfile.tempdir = _store_tmp_base
-        try:
-            ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
-                data_dir=args.data,
-                out_dir=args.out,
-                seed=args.seed,
-                frac=float(args.frac),
-                T=T,
-                B=B,
-                rank=rank,
-                world=world,
-                use_ddp=use_ddp,
-                is_cpu_only=(device.type == "cpu"),
-            )
-        finally:
-            os.makedirs(_shared_tmp, mode=0o755, exist_ok=True)
-            tempfile.tempdir = _shared_tmp
+        ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
+            data_dir=args.data,
+            out_dir=args.out,
+            seed=args.seed,
+            frac=float(args.frac),
+            T=T,
+            B=B,
+            rank=rank,
+            world=world,
+            use_ddp=use_ddp,
+            is_cpu_only=(device.type == "cpu"),
+        )
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
 
@@ -961,8 +939,6 @@ def main():
             if tmp_store_dir and os.path.isdir(tmp_store_dir):
                 shutil.rmtree(tmp_store_dir, ignore_errors=True)
                 tmp_store_dir = None
-            if _shared_tmp and os.path.isdir(_shared_tmp):
-                shutil.rmtree(_shared_tmp, ignore_errors=True)
         if use_ddp and dist.is_initialized():
             dist.barrier()
             dist.destroy_process_group()
@@ -983,8 +959,6 @@ def main():
         if rank == 0 and not use_ddp:
             if tmp_store_dir and os.path.isdir(tmp_store_dir):
                 shutil.rmtree(tmp_store_dir, ignore_errors=True)
-            if _shared_tmp and os.path.isdir(_shared_tmp):
-                shutil.rmtree(_shared_tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":
