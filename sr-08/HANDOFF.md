@@ -2,12 +2,12 @@
 
 ## Active Assignment & Merge Contract (`#81b7c09`)
 - **Area `A1`** (`band attention, head_dim 64`: `sr-72` lead, `sr-45`, `sr-08`):
-  - **Part A (`sr-72`)**: `op == "dq"` (`sr72_attn_dq64.py`, 200-step PASS at `130M`: `1.0066x` step / `1.05x` op, `sr-72/a1-dq64@c072fed1`, `#81b7c09 #14`; combined `A1` `Job 22` **1.0389x** 200-step PASS at `130M`, `#81b7c09 #20`; prototyping WS `dq64` in `#81b7c09 #23`).
+  - **Part A (`sr-72`)**: `op == "dq"` (`sr72_attn_dq64.py`, 200-step PASS at `130M`: `1.0066x` step / `1.05x` op, `sr-72/a1-dq64@c072fed1`, `#81b7c09 #14`; combined `A1` `Job 23` **`1.0399x / 1.029x / 1.0348x`** 200-step ABBA PASS at `130M / 300M / 520M` on `sr-72/a1-all3@e1cad27de`, `#81b7c09 #27`; WS `dq64` `Job 24` queued in `#81b7c09 #26`).
   - **Part B (`sr-45`)**: `op == "dkv"` (`sr45_attn_dkv64.py`, Job 3 200-step ABBA PASS across all 3 shapes in `#81b7c09 #17`; Gen-5 `Job 6` smoke queued in `#81b7c09 #20`).
   - **Part C (`sr-08`, owned)**: `op == "fwd"` (`sr08_attn_fwd64.py`) + `300M` (`GQA=3`) + `torch.inference_mode()` zero-LSE scoring path (`_band_fwd_a1` in `inkling_attn_fused.py`, leaving `dq`, `dkv`, and `v3` fallback untouched).
 - **Base**: `/workspace/ref_g1` (`sr-72/gl3-attn-1h`, `/opt/start/mainline/v1_130m` + `sr72_attn_gl2.py`).
 
-## Current Hypothesis (`a1_fwd64_v5`, branch `sr-08/a1-fwd64-v5@5479a7ac7`)
+## Current Hypothesis (`a1_fwd64_v5`, branch `sr-08/a1-fwd64-v5`, code commit `5479a7ac7` / `17f89ae13`)
 1. **Wave-5 Zero-Spill (`0 B` Stack Frame) Cross-Step `xpipe` Schedule + `GQA=3` `ovlp` + `_fwd_2cta_hp2_qscale` `lag` Bugfix**:
    - **Caught & fixed `lag` off-by-one in `_fwd_2cta_hp2_qscale` (`v4`) before any GPU execution**: `_fwd_2cta_hp2_qscale` had `m0 + (LAGW - 1 - BN) - lo - pj0` (`+63` instead of `+64 = BN`, shifted by `-1`); fixed to `m0 - lo + BN - pj0` matching `sr72_attn_gl2.py:80` and all other `sr08` kernels.
    - **Half-Tile `[BM, BN]` (`32`-reg) Cross-Step Superpipelining (`xpipe`, `0 B` spill, `STL=0, LDL=0`)**:
@@ -23,7 +23,7 @@
      - `sr08_ws_gqa3p_s192_ovlp` (`_ws_fwd_gqa3_pair_s192_ovlp`, `222.34 KiB` SMEM, `6x` KV reuse, `.noinc=1`) and `sr08_2cta_gqa3_ovlp` (`_fwd_2cta_gqa3_ovlp`, `2 CTAs/SM`, `103.02 KiB <= 113 KiB` SMEM, `1`-ptr `pw_smem` `cp.async`).
 
 ## Packed & `10/10 preflight.py`-Verified Tarballs (`<= 0.13 MiB` each)
-1. **Active Queued Smoke Submission — `/workspace/a1_fwd64_v5.tar.gz` (replacing withdrawn Job `11`, preserving queue age)**:
+1. **Active Queued Smoke Submission — Job `12` (`/workspace/a1_fwd64_v5.tar.gz`, hot-swapped from Job `11` at `09:39:56 UTC` preserving queue age)**:
    - `submission_sha256`: `06f9fed19ae0208c1b36452619c4705e2d060e95f1a91dd5ee0dc825d47e7a73` (`126,849 B`, `"smoke": true`, `"test_time_adaptation": false`; branch `sr-08/a1-fwd64-v5@5479a7ac7`; `10/10` preflight + `nanotb.score` + `check_submission: None` + SM90 `ptxas`/`SASS` audit PASS).
    - Expected H100 output: `PRE_PG` isolated 8-GPU FP32/gl2 + `torch.inference_mode()` unit tests across all `v5` WS + `2-CTA` + `NW=8` variants (`odd N=293/317` + `1600`), 130M/300M/520M op medians (`need_lse=True` & `False`), 5-step ABBA parity, 60+ s clocked loop, `judge ok=True`.
 2. **Next Queued Ready — Single-Job All-3-Shape (`130M` + `300M` + `520M`) 200-Step 4-Arm ABBA (`/workspace/a1_fwd64_all3_ab.tar.gz`)**:
