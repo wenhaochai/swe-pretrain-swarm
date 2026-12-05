@@ -101,20 +101,40 @@ def _grid_1d(N: int, dev: torch.device, ctas_per_sm: int) -> tuple[int, int]:
     return num_ctas, rows
 
 
+def _grid_1d_stride(N: int, dev: torch.device, ctas_per_sm: int) -> int:
+    if dev.type != "cuda":
+        return min(max(N, 1), 4)
+    return min(max(N, 1), _num_sms(dev) * ctas_per_sm)
+
+
 def _ctas_per_sm_rms(block_d: int) -> int:
     return 4
+
+
+def _rms_norm_bwd_launch_cfg(N: int, bd: int, dev: torch.device) -> tuple[int, int]:
+    if bd <= 512:
+        nw, ctas = 4, 8
+    elif bd == 1024:
+        nw, ctas = 8, 8
+    else:
+        nw, ctas = 16, 4
+    return _grid_1d_stride(N, dev, ctas), nw
+
+
+def _rms_norm_3way_bwd_launch_cfg(N: int, bd: int, dev: torch.device) -> tuple[int, int]:
+    if bd <= 512:
+        nw, ctas = 4, 10
+    elif bd == 1024:
+        nw, ctas = 8, 5
+    else:
+        nw, ctas = 16, 2
+    return _grid_1d_stride(N, dev, ctas), nw
 
 
 def _ctas_per_sm_ar1_fwd(D: int) -> int:
     if D <= 768:
         return 4
     return 3 if D <= 1024 else 2
-
-
-def _ctas_per_sm_ar1_bwd(D: int) -> int:
-    if D <= 512:
-        return 4
-    return 3 if D <= 768 else 2
 
 
 def _pad_block_ptrs(blocks: list[torch.Tensor], dummy: torch.Tensor) -> tuple[torch.Tensor, ...]:
@@ -187,25 +207,90 @@ if _HAS_TRITON:
             tl.store(Y_ptr + row * stride_yn + offs_d, y, mask=mask_d)
             row += 1
 
+    @triton.jit
+    def _sum2_bwd(v0, v1):
+        return tl.split(tl.sum(tl.join(v0, v1), axis=0))
+
+    @triton.jit
+    def _sum4_bwd(v0, v1, v2, v3):
+        p01 = tl.join(v0, v1)
+        p23 = tl.join(v2, v3)
+        s01, s23 = tl.split(tl.sum(tl.join(p01, p23), axis=0))
+        a0, a1 = tl.split(s01)
+        a2, a3 = tl.split(s23)
+        return a0, a1, a2, a3
+
+    @triton.jit
+    def _sum8_bwd(v0, v1, v2, v3, v4, v5, v6, v7):
+        q0 = tl.join(tl.join(v0, v1), tl.join(v2, v3))
+        q1 = tl.join(tl.join(v4, v5), tl.join(v6, v7))
+        h0, h1 = tl.split(tl.sum(tl.join(q0, q1), axis=0))
+        p01, p23 = tl.split(h0)
+        p45, p67 = tl.split(h1)
+        a0, a1 = tl.split(p01)
+        a2, a3 = tl.split(p23)
+        a4, a5 = tl.split(p45)
+        a6, a7 = tl.split(p67)
+        return a0, a1, a2, a3, a4, a5, a6, a7
+
+    @triton.jit
+    def _sum16_bwd(
+        v0, v1, v2, v3, v4, v5, v6, v7,
+        v8, v9, v10, v11, v12, v13, v14, v15,
+    ):
+        q0 = tl.join(tl.join(v0, v1), tl.join(v2, v3))
+        q1 = tl.join(tl.join(v4, v5), tl.join(v6, v7))
+        q2 = tl.join(tl.join(v8, v9), tl.join(v10, v11))
+        q3 = tl.join(tl.join(v12, v13), tl.join(v14, v15))
+        o0, o1 = tl.split(tl.sum(tl.join(tl.join(q0, q1), tl.join(q2, q3)), axis=0))
+        h0, h1 = tl.split(o0)
+        h2, h3 = tl.split(o1)
+        p01, p23 = tl.split(h0)
+        p45, p67 = tl.split(h1)
+        p89, p1011 = tl.split(h2)
+        p1213, p1415 = tl.split(h3)
+        a0, a1 = tl.split(p01)
+        a2, a3 = tl.split(p23)
+        a4, a5 = tl.split(p45)
+        a6, a7 = tl.split(p67)
+        a8, a9 = tl.split(p89)
+        a10, a11 = tl.split(p1011)
+        a12, a13 = tl.split(p1213)
+        a14, a15 = tl.split(p1415)
+        return a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15
+
+    @triton.jit
+    def _ld1d(ptr, off, mask, EVEN: tl.constexpr):
+        if EVEN:
+            return tl.load(ptr + off)
+        return tl.load(ptr + off, mask=mask, other=0.0)
+
+    @triton.jit
+    def _st1d(ptr, off, val, mask, EVEN: tl.constexpr):
+        if EVEN:
+            tl.store(ptr + off, val)
+        else:
+            tl.store(ptr + off, val, mask=mask)
+
     # In-kernel multi-consumer gradient accumulation for RMSNorm & BlockAttnRes backward. Each helper repeats
     # the rounding of the eager path: the term is rounded to the buffer dtype, then added in fp32 and rounded once.
     @triton.jit
-    def _g8_st(ptr, off, v, mask, ACC: tl.constexpr):
+    def _g8_st(ptr, off, v, mask, ACC: tl.constexpr, EVEN: tl.constexpr = False):
         if ACC:
-            v = tl.load(ptr + off, mask=mask, other=0.0).to(tl.float32) + v.to(ptr.dtype.element_ty).to(tl.float32)
-        tl.store(ptr + off, v, mask=mask)
+            v = _ld1d(ptr, off, mask, EVEN).to(tl.float32) + v.to(ptr.dtype.element_ty).to(tl.float32)
+        _st1d(ptr, off, v, mask, EVEN)
 
     @triton.jit
-    def _g8_st_dp(DP_ptr, DPG_ptr, off, v, mask, ACC: tl.constexpr):
+    def _g8_st_dp(DP_ptr, DPG_ptr, off, v, mask, ACC: tl.constexpr, EVEN: tl.constexpr = False):
         if ACC:
-            v = tl.load(DPG_ptr + off, mask=mask, other=0.0).to(tl.float32) + v.to(DP_ptr.dtype.element_ty).to(tl.float32)
-        tl.store(DP_ptr + off, v, mask=mask)
+            v = _ld1d(DPG_ptr, off, mask, EVEN).to(tl.float32) + v.to(DP_ptr.dtype.element_ty).to(tl.float32)
+        _st1d(DP_ptr, off, v, mask, EVEN)
 
     @triton.jit
-    def _g8_ld_dy(DY_ptr, DYG_ptr, off, mask, ACC: tl.constexpr):
-        dy = tl.load(DY_ptr + off, mask=mask, other=0.0).to(tl.float32)
+    def _g8_ld_dy(DY_ptr, DYG_ptr, off, mask, ACC: tl.constexpr, EVEN: tl.constexpr = False):
+        dy = _ld1d(DY_ptr, off, mask, EVEN).to(tl.float32)
         if ACC:
-            g = tl.load(DYG_ptr + off, mask=mask, other=0.0).to(tl.float32)
+            g = _ld1d(DYG_ptr, off, mask, EVEN).to(tl.float32)
             dy = (dy + g).to(DY_ptr.dtype.element_ty).to(tl.float32)
         return dy
 
@@ -220,18 +305,24 @@ if _HAS_TRITON:
         DPG_ptr, DYG_ptr, ACC_DP: tl.constexpr, ACC_DY: tl.constexpr,
     ):
         pid = tl.program_id(0)
-        offs_d = tl.arange(0, BLOCK_D)
+        num_ctas = tl.num_programs(0)
+        EVEN_D: tl.constexpr = D == BLOCK_D
+        if EVEN_D:
+            offs_d = tl.max_contiguous(tl.multiple_of(tl.arange(0, BLOCK_D), BLOCK_D), BLOCK_D)
+        else:
+            offs_d = tl.arange(0, BLOCK_D)
         mask_d = offs_d < D
         inv_d = 1.0 / D
         if HAS_WEIGHT:
-            w = tl.load(W_ptr + offs_d, mask=mask_d, other=0.0).to(tl.float32)
+            w = _ld1d(W_ptr, offs_d, mask_d, EVEN_D).to(tl.float32)
             dw_acc = tl.zeros([BLOCK_D], dtype=tl.float32)
-        row = pid * rows_per_cta
-        row_end = tl.minimum(row + rows_per_cta, N)
-        while row < row_end:
-            x = tl.load(X_ptr + row * stride_xn + offs_d, mask=mask_d, other=0.0).to(tl.float32)
-            dy = _g8_ld_dy(DY_ptr, DYG_ptr, row * stride_dyn + offs_d, mask_d, ACC_DY)
-            rstd = tl.load(RSTD_ptr + row).to(tl.float32)
+        row = pid
+        while row < N:
+            row_i64 = row.to(tl.int64)
+            off = row_i64 * D + offs_d
+            x = _ld1d(X_ptr, off, mask_d, EVEN_D).to(tl.float32)
+            dy = _g8_ld_dy(DY_ptr, DYG_ptr, off, mask_d, ACC_DY, EVEN_D)
+            rstd = tl.load(RSTD_ptr + row_i64).to(tl.float32)
             x_hat = x * rstd
             if HAS_WEIGHT:
                 dw_acc += dy * x_hat
@@ -240,10 +331,10 @@ if _HAS_TRITON:
                 dy_w = dy
             c1 = tl.sum(dy_w * x_hat, axis=0) * inv_d
             dx = rstd * (dy_w - c1 * x_hat)
-            _g8_st_dp(DX_ptr, DPG_ptr, row * stride_dxn + offs_d, dx, mask_d, ACC_DP)
-            row += 1
+            _g8_st_dp(DX_ptr, DPG_ptr, off, dx, mask_d, ACC_DP, EVEN_D)
+            row += num_ctas
         if HAS_WEIGHT:
-            tl.store(DW_PART_ptr + pid * D + offs_d, dw_acc, mask=mask_d)
+            _st1d(DW_PART_ptr, pid.to(tl.int64) * D + offs_d, dw_acc, mask_d, EVEN_D)
 
     @triton.jit
     def _rms_norm_3way_bwd_kernel(
@@ -255,23 +346,29 @@ if _HAS_TRITON:
         DPG_ptr, DYG_ptr, ACC_DP: tl.constexpr, ACC_DY: tl.constexpr,
     ):
         pid = tl.program_id(0)
-        offs_d = tl.arange(0, BLOCK_D)
+        num_ctas = tl.num_programs(0)
+        EVEN_D: tl.constexpr = D == BLOCK_D
+        if EVEN_D:
+            offs_d = tl.max_contiguous(tl.multiple_of(tl.arange(0, BLOCK_D), BLOCK_D), BLOCK_D)
+        else:
+            offs_d = tl.arange(0, BLOCK_D)
         mask_d = offs_d < D
         inv_d = 1.0 / D
-        w0 = tl.load(W0_ptr + offs_d, mask=mask_d, other=0.0).to(tl.float32)
-        w1 = tl.load(W1_ptr + offs_d, mask=mask_d, other=0.0).to(tl.float32)
-        w2 = tl.load(W2_ptr + offs_d, mask=mask_d, other=0.0).to(tl.float32)
+        w0 = _ld1d(W0_ptr, offs_d, mask_d, EVEN_D).to(tl.float32)
+        w1 = _ld1d(W1_ptr, offs_d, mask_d, EVEN_D).to(tl.float32)
+        w2 = _ld1d(W2_ptr, offs_d, mask_d, EVEN_D).to(tl.float32)
         dw0_acc = tl.zeros([BLOCK_D], dtype=tl.float32)
         dw1_acc = tl.zeros([BLOCK_D], dtype=tl.float32)
         dw2_acc = tl.zeros([BLOCK_D], dtype=tl.float32)
-        row = pid * rows_per_cta
-        row_end = tl.minimum(row + rows_per_cta, N)
-        while row < row_end:
-            x = tl.load(X_ptr + row * stride_xn + offs_d, mask=mask_d, other=0.0).to(tl.float32)
-            rstd = tl.load(RSTD_ptr + row).to(tl.float32)
-            dy0 = _g8_ld_dy(DY0_ptr, DYG_ptr, row * stride_dy0n + offs_d, mask_d, ACC_DY)
-            dy1 = tl.load(DY1_ptr + row * stride_dy1n + offs_d, mask=mask_d, other=0.0).to(tl.float32)
-            dy2 = tl.load(DY2_ptr + row * stride_dy2n + offs_d, mask=mask_d, other=0.0).to(tl.float32)
+        row = pid
+        while row < N:
+            row_i64 = row.to(tl.int64)
+            off = row_i64 * D + offs_d
+            x = _ld1d(X_ptr, off, mask_d, EVEN_D).to(tl.float32)
+            rstd = tl.load(RSTD_ptr + row_i64).to(tl.float32)
+            dy0 = _g8_ld_dy(DY0_ptr, DYG_ptr, off, mask_d, ACC_DY, EVEN_D)
+            dy1 = _ld1d(DY1_ptr, off, mask_d, EVEN_D).to(tl.float32)
+            dy2 = _ld1d(DY2_ptr, off, mask_d, EVEN_D).to(tl.float32)
             x_hat = x * rstd
             dw0_acc += dy0 * x_hat
             dw1_acc += dy1 * x_hat
@@ -279,12 +376,12 @@ if _HAS_TRITON:
             du = dy0 * w0 + dy1 * w1 + dy2 * w2
             c1 = tl.sum(du * x_hat, axis=0) * inv_d
             dx = rstd * (du - c1 * x_hat)
-            _g8_st_dp(DX_ptr, DPG_ptr, row * stride_dxn + offs_d, dx, mask_d, ACC_DP)
-            row += 1
-        base = pid * 3
-        tl.store(DW_PART_ptr + (base + 0) * D + offs_d, dw0_acc, mask=mask_d)
-        tl.store(DW_PART_ptr + (base + 1) * D + offs_d, dw1_acc, mask=mask_d)
-        tl.store(DW_PART_ptr + (base + 2) * D + offs_d, dw2_acc, mask=mask_d)
+            _g8_st_dp(DX_ptr, DPG_ptr, off, dx, mask_d, ACC_DP, EVEN_D)
+            row += num_ctas
+        base = pid.to(tl.int64) * 3
+        _st1d(DW_PART_ptr, (base + 0) * D + offs_d, dw0_acc, mask_d, EVEN_D)
+        _st1d(DW_PART_ptr, (base + 1) * D + offs_d, dw1_acc, mask_d, EVEN_D)
+        _st1d(DW_PART_ptr, (base + 2) * D + offs_d, dw2_acc, mask_d, EVEN_D)
 
     @triton.jit
     def _ar1_fwd_kernel(
@@ -521,6 +618,168 @@ if _HAS_TRITON:
                 row += 1
 
     @triton.jit
+    def _ar1_bwd_step(
+        row,
+        DY_ptr, P_ptr,
+        B0_ptr, B1_ptr, B2_ptr, B3_ptr, B4_ptr, B5_ptr, B6_ptr, B7_ptr,
+        B8_ptr, B9_ptr, B10_ptr, B11_ptr, B12_ptr, B13_ptr, B14_ptr, B15_ptr,
+        RSTD_P_ptr, PROBS_ptr, RSTD_M_ptr,
+        DP_ptr,
+        DB0_ptr, DB1_ptr, DB2_ptr, DB3_ptr, DB4_ptr, DB5_ptr, DB6_ptr, DB7_ptr,
+        DB8_ptr, DB9_ptr, DB10_ptr, DB11_ptr, DB12_ptr, DB13_ptr, DB14_ptr, DB15_ptr,
+        DPG_ptr, DYG_ptr,
+        q_scaled, ln_w, offs_d, mask_d, z_f,
+        stride_probn, D: tl.constexpr, scale, inv_d,
+        NB: tl.constexpr, FUSE_LN: tl.constexpr, EVEN_D: tl.constexpr,
+        ACC_DB: tl.constexpr, ACC_DP: tl.constexpr, ACC_DY: tl.constexpr,
+    ):
+        row_i64 = row.to(tl.int64)
+        off = row_i64 * D + offs_d
+        p_raw = _ld1d(P_ptr, off, mask_d, EVEN_D).to(tl.float32)
+        if NB > 0: b0 = _ld1d(B0_ptr, off, mask_d, EVEN_D)
+        if NB > 1: b1 = _ld1d(B1_ptr, off, mask_d, EVEN_D)
+        if NB > 2: b2 = _ld1d(B2_ptr, off, mask_d, EVEN_D)
+        if NB > 3: b3 = _ld1d(B3_ptr, off, mask_d, EVEN_D)
+        if NB > 4: b4 = _ld1d(B4_ptr, off, mask_d, EVEN_D)
+        if NB > 5: b5 = _ld1d(B5_ptr, off, mask_d, EVEN_D)
+        if NB > 6: b6 = _ld1d(B6_ptr, off, mask_d, EVEN_D)
+        if NB > 7: b7 = _ld1d(B7_ptr, off, mask_d, EVEN_D)
+        if NB > 8: b8 = _ld1d(B8_ptr, off, mask_d, EVEN_D)
+        if NB > 9: b9 = _ld1d(B9_ptr, off, mask_d, EVEN_D)
+        if NB > 10: b10 = _ld1d(B10_ptr, off, mask_d, EVEN_D)
+        if NB > 11: b11 = _ld1d(B11_ptr, off, mask_d, EVEN_D)
+        if NB > 12: b12 = _ld1d(B12_ptr, off, mask_d, EVEN_D)
+        if NB > 13: b13 = _ld1d(B13_ptr, off, mask_d, EVEN_D)
+        if NB > 14: b14 = _ld1d(B14_ptr, off, mask_d, EVEN_D)
+        if NB > 15: b15 = _ld1d(B15_ptr, off, mask_d, EVEN_D)
+        dy = _g8_ld_dy(DY_ptr, DYG_ptr, off, mask_d, ACC_DY, EVEN_D)
+        rstd_p = tl.load(RSTD_P_ptr + row_i64).to(tl.float32)
+        vp = p_raw * rstd_p
+        prob_base = PROBS_ptr + row_i64 * stride_probn
+        pp = tl.load(prob_base + NB).to(tl.float32)
+        if NB > 0: pr0 = tl.load(prob_base + 0).to(tl.float32)
+        if NB > 1: pr1 = tl.load(prob_base + 1).to(tl.float32)
+        if NB > 2: pr2 = tl.load(prob_base + 2).to(tl.float32)
+        if NB > 3: pr3 = tl.load(prob_base + 3).to(tl.float32)
+        if NB > 4: pr4 = tl.load(prob_base + 4).to(tl.float32)
+        if NB > 5: pr5 = tl.load(prob_base + 5).to(tl.float32)
+        if NB > 6: pr6 = tl.load(prob_base + 6).to(tl.float32)
+        if NB > 7: pr7 = tl.load(prob_base + 7).to(tl.float32)
+        if NB > 8: pr8 = tl.load(prob_base + 8).to(tl.float32)
+        if NB > 9: pr9 = tl.load(prob_base + 9).to(tl.float32)
+        if NB > 10: pr10 = tl.load(prob_base + 10).to(tl.float32)
+        if NB > 11: pr11 = tl.load(prob_base + 11).to(tl.float32)
+        if NB > 12: pr12 = tl.load(prob_base + 12).to(tl.float32)
+        if NB > 13: pr13 = tl.load(prob_base + 13).to(tl.float32)
+        if NB > 14: pr14 = tl.load(prob_base + 14).to(tl.float32)
+        if NB > 15: pr15 = tl.load(prob_base + 15).to(tl.float32)
+        if FUSE_LN:
+            m_vec = pp * vp
+            if NB > 0: m_vec += pr0 * b0.to(tl.float32)
+            if NB > 1: m_vec += pr1 * b1.to(tl.float32)
+            if NB > 2: m_vec += pr2 * b2.to(tl.float32)
+            if NB > 3: m_vec += pr3 * b3.to(tl.float32)
+            if NB > 4: m_vec += pr4 * b4.to(tl.float32)
+            if NB > 5: m_vec += pr5 * b5.to(tl.float32)
+            if NB > 6: m_vec += pr6 * b6.to(tl.float32)
+            if NB > 7: m_vec += pr7 * b7.to(tl.float32)
+            if NB > 8: m_vec += pr8 * b8.to(tl.float32)
+            if NB > 9: m_vec += pr9 * b9.to(tl.float32)
+            if NB > 10: m_vec += pr10 * b10.to(tl.float32)
+            if NB > 11: m_vec += pr11 * b11.to(tl.float32)
+            if NB > 12: m_vec += pr12 * b12.to(tl.float32)
+            if NB > 13: m_vec += pr13 * b13.to(tl.float32)
+            if NB > 14: m_vec += pr14 * b14.to(tl.float32)
+            if NB > 15: m_vec += pr15 * b15.to(tl.float32)
+            rstd_m = tl.load(RSTD_M_ptr + row_i64).to(tl.float32)
+            m_hat = m_vec * rstd_m
+            dw_r = dy * m_hat
+            dy_w = dy * ln_w
+            c_m = tl.sum(dy_w * m_hat, axis=0) * inv_d
+            dm = rstd_m * (dy_w - c_m * m_hat)
+        else:
+            dw_r = z_f
+            dm = dy
+        if NB == 0:
+            gp = tl.sum(dm * vp, axis=0)
+        elif NB == 1:
+            gp, g0 = _sum2_bwd(dm * vp, dm * b0.to(tl.float32))
+        elif NB <= 3:
+            t0 = dm * b0.to(tl.float32)
+            t1 = (dm * b1.to(tl.float32)) if NB > 1 else z_f
+            t2 = (dm * b2.to(tl.float32)) if NB > 2 else z_f
+            gp, g0, g1, g2 = _sum4_bwd(dm * vp, t0, t1, t2)
+        elif NB <= 7:
+            t0 = dm * b0.to(tl.float32)
+            t1 = dm * b1.to(tl.float32)
+            t2 = dm * b2.to(tl.float32)
+            t3 = dm * b3.to(tl.float32)
+            t4 = (dm * b4.to(tl.float32)) if NB > 4 else z_f
+            t5 = (dm * b5.to(tl.float32)) if NB > 5 else z_f
+            t6 = (dm * b6.to(tl.float32)) if NB > 6 else z_f
+            gp, g0, g1, g2, g3, g4, g5, g6 = _sum8_bwd(dm * vp, t0, t1, t2, t3, t4, t5, t6)
+        else:
+            t0 = dm * b0.to(tl.float32)
+            t1 = dm * b1.to(tl.float32)
+            t2 = dm * b2.to(tl.float32)
+            t3 = dm * b3.to(tl.float32)
+            t4 = dm * b4.to(tl.float32)
+            t5 = dm * b5.to(tl.float32)
+            t6 = dm * b6.to(tl.float32)
+            t7 = dm * b7.to(tl.float32)
+            t8 = (dm * b8.to(tl.float32)) if NB > 8 else z_f
+            t9 = (dm * b9.to(tl.float32)) if NB > 9 else z_f
+            t10 = (dm * b10.to(tl.float32)) if NB > 10 else z_f
+            t11 = (dm * b11.to(tl.float32)) if NB > 11 else z_f
+            t12 = (dm * b12.to(tl.float32)) if NB > 12 else z_f
+            t13 = (dm * b13.to(tl.float32)) if NB > 13 else z_f
+            t14 = (dm * b14.to(tl.float32)) if NB > 14 else z_f
+            gp, g0, g1, g2, g3, g4, g5, g6, g7, g8, g9, g10, g11, g12, g13, g14 = _sum16_bwd(
+                dm * vp, t0, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14
+            )
+            if NB > 15:
+                g15 = tl.sum(dm * b15.to(tl.float32), axis=0)
+        g_bar = pp * gp
+        if NB > 0: g_bar += pr0 * g0
+        if NB > 1: g_bar += pr1 * g1
+        if NB > 2: g_bar += pr2 * g2
+        if NB > 3: g_bar += pr3 * g3
+        if NB > 4: g_bar += pr4 * g4
+        if NB > 5: g_bar += pr5 * g5
+        if NB > 6: g_bar += pr6 * g6
+        if NB > 7: g_bar += pr7 * g7
+        if NB > 8: g_bar += pr8 * g8
+        if NB > 9: g_bar += pr9 * g9
+        if NB > 10: g_bar += pr10 * g10
+        if NB > 11: g_bar += pr11 * g11
+        if NB > 12: g_bar += pr12 * g12
+        if NB > 13: g_bar += pr13 * g13
+        if NB > 14: g_bar += pr14 * g14
+        if NB > 15: g_bar += pr15 * g15
+        dlp = pp * (gp - g_bar)
+        dq_row = dlp * vp
+        if NB > 0: dl0 = pr0 * (g0 - g_bar); dq_row += dl0 * b0.to(tl.float32); _g8_st(DB0_ptr, off, pr0 * dm + dl0 * q_scaled, mask_d, ACC_DB, EVEN_D)
+        if NB > 1: dl1 = pr1 * (g1 - g_bar); dq_row += dl1 * b1.to(tl.float32); _g8_st(DB1_ptr, off, pr1 * dm + dl1 * q_scaled, mask_d, ACC_DB, EVEN_D)
+        if NB > 2: dl2 = pr2 * (g2 - g_bar); dq_row += dl2 * b2.to(tl.float32); _g8_st(DB2_ptr, off, pr2 * dm + dl2 * q_scaled, mask_d, ACC_DB, EVEN_D)
+        if NB > 3: dl3 = pr3 * (g3 - g_bar); dq_row += dl3 * b3.to(tl.float32); _g8_st(DB3_ptr, off, pr3 * dm + dl3 * q_scaled, mask_d, ACC_DB, EVEN_D)
+        if NB > 4: dl4 = pr4 * (g4 - g_bar); dq_row += dl4 * b4.to(tl.float32); _g8_st(DB4_ptr, off, pr4 * dm + dl4 * q_scaled, mask_d, ACC_DB, EVEN_D)
+        if NB > 5: dl5 = pr5 * (g5 - g_bar); dq_row += dl5 * b5.to(tl.float32); _g8_st(DB5_ptr, off, pr5 * dm + dl5 * q_scaled, mask_d, ACC_DB, EVEN_D)
+        if NB > 6: dl6 = pr6 * (g6 - g_bar); dq_row += dl6 * b6.to(tl.float32); _g8_st(DB6_ptr, off, pr6 * dm + dl6 * q_scaled, mask_d, ACC_DB, EVEN_D)
+        if NB > 7: dl7 = pr7 * (g7 - g_bar); dq_row += dl7 * b7.to(tl.float32); _g8_st(DB7_ptr, off, pr7 * dm + dl7 * q_scaled, mask_d, ACC_DB, EVEN_D)
+        if NB > 8: dl8 = pr8 * (g8 - g_bar); dq_row += dl8 * b8.to(tl.float32); _g8_st(DB8_ptr, off, pr8 * dm + dl8 * q_scaled, mask_d, ACC_DB, EVEN_D)
+        if NB > 9: dl9 = pr9 * (g9 - g_bar); dq_row += dl9 * b9.to(tl.float32); _g8_st(DB9_ptr, off, pr9 * dm + dl9 * q_scaled, mask_d, ACC_DB, EVEN_D)
+        if NB > 10: dl10 = pr10 * (g10 - g_bar); dq_row += dl10 * b10.to(tl.float32); _g8_st(DB10_ptr, off, pr10 * dm + dl10 * q_scaled, mask_d, ACC_DB, EVEN_D)
+        if NB > 11: dl11 = pr11 * (g11 - g_bar); dq_row += dl11 * b11.to(tl.float32); _g8_st(DB11_ptr, off, pr11 * dm + dl11 * q_scaled, mask_d, ACC_DB, EVEN_D)
+        if NB > 12: dl12 = pr12 * (g12 - g_bar); dq_row += dl12 * b12.to(tl.float32); _g8_st(DB12_ptr, off, pr12 * dm + dl12 * q_scaled, mask_d, ACC_DB, EVEN_D)
+        if NB > 13: dl13 = pr13 * (g13 - g_bar); dq_row += dl13 * b13.to(tl.float32); _g8_st(DB13_ptr, off, pr13 * dm + dl13 * q_scaled, mask_d, ACC_DB, EVEN_D)
+        if NB > 14: dl14 = pr14 * (g14 - g_bar); dq_row += dl14 * b14.to(tl.float32); _g8_st(DB14_ptr, off, pr14 * dm + dl14 * q_scaled, mask_d, ACC_DB, EVEN_D)
+        if NB > 15: dl15 = pr15 * (g15 - g_bar); dq_row += dl15 * b15.to(tl.float32); _g8_st(DB15_ptr, off, pr15 * dm + dl15 * q_scaled, mask_d, ACC_DB, EVEN_D)
+        dvp = pp * dm + dlp * q_scaled
+        c_p = tl.sum(dvp * vp, axis=0) * inv_d
+        _g8_st_dp(DP_ptr, DPG_ptr, off, rstd_p * (dvp - c_p * vp), mask_d, ACC_DP, EVEN_D)
+        return dq_row * scale, dw_r
+
+    @triton.jit
     def _ar1_bwd_kernel(
         DY_ptr, P_ptr, Q_ptr, W_ptr,
         B0_ptr, B1_ptr, B2_ptr, B3_ptr, B4_ptr, B5_ptr, B6_ptr, B7_ptr,
@@ -535,359 +794,70 @@ if _HAS_TRITON:
         DPG_ptr, DYG_ptr, ACC_DB: tl.constexpr, ACC_DP: tl.constexpr, ACC_DY: tl.constexpr,
     ):
         pid = tl.program_id(0)
-        offs_d = tl.arange(0, BLOCK_D)
+        EVEN_D: tl.constexpr = D == BLOCK_D
+        if EVEN_D:
+            offs_d = tl.max_contiguous(tl.multiple_of(tl.arange(0, BLOCK_D), BLOCK_D), BLOCK_D)
+        else:
+            offs_d = tl.arange(0, BLOCK_D)
         mask_d = offs_d < D
         inv_d = 1.0 / D
-        q_scaled = tl.load(Q_ptr + offs_d, mask=mask_d, other=0.0).to(tl.float32) * scale
-        if FUSE_LN:
-            ln_w = tl.load(W_ptr + offs_d, mask=mask_d, other=0.0).to(tl.float32)
-        if STATIC_ROWS != 1:
+        z_f = tl.zeros([BLOCK_D], dtype=tl.float32)
+        q_scaled = _ld1d(Q_ptr, offs_d, mask_d, EVEN_D).to(tl.float32) * scale
+        ln_w = _ld1d(W_ptr, offs_d, mask_d, EVEN_D).to(tl.float32) if FUSE_LN else z_f
+        s_probn = stride_probn.to(tl.int64)
+        if STATIC_ROWS == 1:
+            if pid < N:
+                dq_r, dw_r = _ar1_bwd_step(
+                    pid,
+                    DY_ptr, P_ptr,
+                    B0_ptr, B1_ptr, B2_ptr, B3_ptr, B4_ptr, B5_ptr, B6_ptr, B7_ptr,
+                    B8_ptr, B9_ptr, B10_ptr, B11_ptr, B12_ptr, B13_ptr, B14_ptr, B15_ptr,
+                    RSTD_P_ptr, PROBS_ptr, RSTD_M_ptr,
+                    DP_ptr,
+                    DB0_ptr, DB1_ptr, DB2_ptr, DB3_ptr, DB4_ptr, DB5_ptr, DB6_ptr, DB7_ptr,
+                    DB8_ptr, DB9_ptr, DB10_ptr, DB11_ptr, DB12_ptr, DB13_ptr, DB14_ptr, DB15_ptr,
+                    DPG_ptr, DYG_ptr,
+                    q_scaled, ln_w, offs_d, mask_d, z_f,
+                    s_probn, D, scale, inv_d,
+                    NB, FUSE_LN, EVEN_D, ACC_DB, ACC_DP, ACC_DY,
+                )
+                pid_i64 = pid.to(tl.int64)
+                if FUSE_LN:
+                    _st1d(DQW_PART_ptr, (pid_i64 * 2 + 0) * D + offs_d, dq_r, mask_d, EVEN_D)
+                    _st1d(DQW_PART_ptr, (pid_i64 * 2 + 1) * D + offs_d, dw_r, mask_d, EVEN_D)
+                else:
+                    _st1d(DQW_PART_ptr, pid_i64 * D + offs_d, dq_r, mask_d, EVEN_D)
+        else:
+            num_ctas = tl.num_programs(0)
             dq_acc = tl.zeros([BLOCK_D], dtype=tl.float32)
             if FUSE_LN:
                 dw_acc = tl.zeros([BLOCK_D], dtype=tl.float32)
-        if STATIC_ROWS == 1:
             row = pid
-            if row < N:
-                p_raw = tl.load(P_ptr + row * stride_pn + offs_d, mask=mask_d, other=0.0).to(tl.float32)
-                rstd_p = tl.load(RSTD_P_ptr + row).to(tl.float32)
-                vp = p_raw * rstd_p
-                dy = _g8_ld_dy(DY_ptr, DYG_ptr, row * stride_dyn + offs_d, mask_d, ACC_DY)
-                prob_base = PROBS_ptr + row * stride_probn
-                pp = tl.load(prob_base + NB).to(tl.float32)
-                if NB > 0: pr0 = tl.load(prob_base + 0).to(tl.float32)
-                if NB > 1: pr1 = tl.load(prob_base + 1).to(tl.float32)
-                if NB > 2: pr2 = tl.load(prob_base + 2).to(tl.float32)
-                if NB > 3: pr3 = tl.load(prob_base + 3).to(tl.float32)
-                if NB > 4: pr4 = tl.load(prob_base + 4).to(tl.float32)
-                if NB > 5: pr5 = tl.load(prob_base + 5).to(tl.float32)
-                if NB > 6: pr6 = tl.load(prob_base + 6).to(tl.float32)
-                if NB > 7: pr7 = tl.load(prob_base + 7).to(tl.float32)
-                if NB > 8: pr8 = tl.load(prob_base + 8).to(tl.float32)
-                if NB > 9: pr9 = tl.load(prob_base + 9).to(tl.float32)
-                if NB > 10: pr10 = tl.load(prob_base + 10).to(tl.float32)
-                if NB > 11: pr11 = tl.load(prob_base + 11).to(tl.float32)
-                if NB > 12: pr12 = tl.load(prob_base + 12).to(tl.float32)
-                if NB > 13: pr13 = tl.load(prob_base + 13).to(tl.float32)
-                if NB > 14: pr14 = tl.load(prob_base + 14).to(tl.float32)
-                if NB > 15: pr15 = tl.load(prob_base + 15).to(tl.float32)
-                b_off = row * stride_bn + offs_d
-                if NB > 0: b0 = tl.load(B0_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 1: b1 = tl.load(B1_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 2: b2 = tl.load(B2_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 3: b3 = tl.load(B3_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 4: b4 = tl.load(B4_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 5: b5 = tl.load(B5_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 6: b6 = tl.load(B6_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 7: b7 = tl.load(B7_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 8: b8 = tl.load(B8_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 9: b9 = tl.load(B9_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 10: b10 = tl.load(B10_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 11: b11 = tl.load(B11_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 12: b12 = tl.load(B12_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 13: b13 = tl.load(B13_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 14: b14 = tl.load(B14_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 15: b15 = tl.load(B15_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
+            while row < N:
+                dq_r, dw_r = _ar1_bwd_step(
+                    row,
+                    DY_ptr, P_ptr,
+                    B0_ptr, B1_ptr, B2_ptr, B3_ptr, B4_ptr, B5_ptr, B6_ptr, B7_ptr,
+                    B8_ptr, B9_ptr, B10_ptr, B11_ptr, B12_ptr, B13_ptr, B14_ptr, B15_ptr,
+                    RSTD_P_ptr, PROBS_ptr, RSTD_M_ptr,
+                    DP_ptr,
+                    DB0_ptr, DB1_ptr, DB2_ptr, DB3_ptr, DB4_ptr, DB5_ptr, DB6_ptr, DB7_ptr,
+                    DB8_ptr, DB9_ptr, DB10_ptr, DB11_ptr, DB12_ptr, DB13_ptr, DB14_ptr, DB15_ptr,
+                    DPG_ptr, DYG_ptr,
+                    q_scaled, ln_w, offs_d, mask_d, z_f,
+                    s_probn, D, scale, inv_d,
+                    NB, FUSE_LN, EVEN_D, ACC_DB, ACC_DP, ACC_DY,
+                )
+                dq_acc += dq_r
                 if FUSE_LN:
-                    m_vec = pp * vp
-                    if NB > 0: m_vec += pr0 * b0
-                    if NB > 1: m_vec += pr1 * b1
-                    if NB > 2: m_vec += pr2 * b2
-                    if NB > 3: m_vec += pr3 * b3
-                    if NB > 4: m_vec += pr4 * b4
-                    if NB > 5: m_vec += pr5 * b5
-                    if NB > 6: m_vec += pr6 * b6
-                    if NB > 7: m_vec += pr7 * b7
-                    if NB > 8: m_vec += pr8 * b8
-                    if NB > 9: m_vec += pr9 * b9
-                    if NB > 10: m_vec += pr10 * b10
-                    if NB > 11: m_vec += pr11 * b11
-                    if NB > 12: m_vec += pr12 * b12
-                    if NB > 13: m_vec += pr13 * b13
-                    if NB > 14: m_vec += pr14 * b14
-                    if NB > 15: m_vec += pr15 * b15
-                    rstd_m = tl.load(RSTD_M_ptr + row).to(tl.float32)
-                    m_hat = m_vec * rstd_m
-                    tl.store(DQW_PART_ptr + (pid * 2 + 1) * D + offs_d, dy * m_hat, mask=mask_d)
-                    dy_w = dy * ln_w
-                    c_m = tl.sum(dy_w * m_hat, axis=0) * inv_d
-                    dm = rstd_m * (dy_w - c_m * m_hat)
-                else:
-                    dm = dy
-                gp = tl.sum(dm * vp, axis=0)
-                g_bar = pp * gp
-                if NB > 0: g0 = tl.sum(dm * b0, axis=0); g_bar += pr0 * g0
-                if NB > 1: g1 = tl.sum(dm * b1, axis=0); g_bar += pr1 * g1
-                if NB > 2: g2 = tl.sum(dm * b2, axis=0); g_bar += pr2 * g2
-                if NB > 3: g3 = tl.sum(dm * b3, axis=0); g_bar += pr3 * g3
-                if NB > 4: g4 = tl.sum(dm * b4, axis=0); g_bar += pr4 * g4
-                if NB > 5: g5 = tl.sum(dm * b5, axis=0); g_bar += pr5 * g5
-                if NB > 6: g6 = tl.sum(dm * b6, axis=0); g_bar += pr6 * g6
-                if NB > 7: g7 = tl.sum(dm * b7, axis=0); g_bar += pr7 * g7
-                if NB > 8: g8 = tl.sum(dm * b8, axis=0); g_bar += pr8 * g8
-                if NB > 9: g9 = tl.sum(dm * b9, axis=0); g_bar += pr9 * g9
-                if NB > 10: g10 = tl.sum(dm * b10, axis=0); g_bar += pr10 * g10
-                if NB > 11: g11 = tl.sum(dm * b11, axis=0); g_bar += pr11 * g11
-                if NB > 12: g12 = tl.sum(dm * b12, axis=0); g_bar += pr12 * g12
-                if NB > 13: g13 = tl.sum(dm * b13, axis=0); g_bar += pr13 * g13
-                if NB > 14: g14 = tl.sum(dm * b14, axis=0); g_bar += pr14 * g14
-                if NB > 15: g15 = tl.sum(dm * b15, axis=0); g_bar += pr15 * g15
-                dlp = pp * (gp - g_bar)
-                dq_row = dlp * vp
-                db_off = row * stride_dbn + offs_d
-                if NB > 0: dl0 = pr0 * (g0 - g_bar); dq_row += dl0 * b0; _g8_st(DB0_ptr, db_off, pr0 * dm + dl0 * q_scaled, mask_d, ACC_DB)
-                if NB > 1: dl1 = pr1 * (g1 - g_bar); dq_row += dl1 * b1; _g8_st(DB1_ptr, db_off, pr1 * dm + dl1 * q_scaled, mask_d, ACC_DB)
-                if NB > 2: dl2 = pr2 * (g2 - g_bar); dq_row += dl2 * b2; _g8_st(DB2_ptr, db_off, pr2 * dm + dl2 * q_scaled, mask_d, ACC_DB)
-                if NB > 3: dl3 = pr3 * (g3 - g_bar); dq_row += dl3 * b3; _g8_st(DB3_ptr, db_off, pr3 * dm + dl3 * q_scaled, mask_d, ACC_DB)
-                if NB > 4: dl4 = pr4 * (g4 - g_bar); dq_row += dl4 * b4; _g8_st(DB4_ptr, db_off, pr4 * dm + dl4 * q_scaled, mask_d, ACC_DB)
-                if NB > 5: dl5 = pr5 * (g5 - g_bar); dq_row += dl5 * b5; _g8_st(DB5_ptr, db_off, pr5 * dm + dl5 * q_scaled, mask_d, ACC_DB)
-                if NB > 6: dl6 = pr6 * (g6 - g_bar); dq_row += dl6 * b6; _g8_st(DB6_ptr, db_off, pr6 * dm + dl6 * q_scaled, mask_d, ACC_DB)
-                if NB > 7: dl7 = pr7 * (g7 - g_bar); dq_row += dl7 * b7; _g8_st(DB7_ptr, db_off, pr7 * dm + dl7 * q_scaled, mask_d, ACC_DB)
-                if NB > 8: dl8 = pr8 * (g8 - g_bar); dq_row += dl8 * b8; _g8_st(DB8_ptr, db_off, pr8 * dm + dl8 * q_scaled, mask_d, ACC_DB)
-                if NB > 9: dl9 = pr9 * (g9 - g_bar); dq_row += dl9 * b9; _g8_st(DB9_ptr, db_off, pr9 * dm + dl9 * q_scaled, mask_d, ACC_DB)
-                if NB > 10: dl10 = pr10 * (g10 - g_bar); dq_row += dl10 * b10; _g8_st(DB10_ptr, db_off, pr10 * dm + dl10 * q_scaled, mask_d, ACC_DB)
-                if NB > 11: dl11 = pr11 * (g11 - g_bar); dq_row += dl11 * b11; _g8_st(DB11_ptr, db_off, pr11 * dm + dl11 * q_scaled, mask_d, ACC_DB)
-                if NB > 12: dl12 = pr12 * (g12 - g_bar); dq_row += dl12 * b12; _g8_st(DB12_ptr, db_off, pr12 * dm + dl12 * q_scaled, mask_d, ACC_DB)
-                if NB > 13: dl13 = pr13 * (g13 - g_bar); dq_row += dl13 * b13; _g8_st(DB13_ptr, db_off, pr13 * dm + dl13 * q_scaled, mask_d, ACC_DB)
-                if NB > 14: dl14 = pr14 * (g14 - g_bar); dq_row += dl14 * b14; _g8_st(DB14_ptr, db_off, pr14 * dm + dl14 * q_scaled, mask_d, ACC_DB)
-                if NB > 15: dl15 = pr15 * (g15 - g_bar); dq_row += dl15 * b15; _g8_st(DB15_ptr, db_off, pr15 * dm + dl15 * q_scaled, mask_d, ACC_DB)
-                if FUSE_LN:
-                    tl.store(DQW_PART_ptr + (pid * 2 + 0) * D + offs_d, dq_row * scale, mask=mask_d)
-                else:
-                    tl.store(DQW_PART_ptr + pid * D + offs_d, dq_row * scale, mask=mask_d)
-                dvp = pp * dm + dlp * q_scaled
-                c_p = tl.sum(dvp * vp, axis=0) * inv_d
-                _g8_st_dp(DP_ptr, DPG_ptr, row * stride_dpn + offs_d, rstd_p * (dvp - c_p * vp), mask_d, ACC_DP)
-        elif STATIC_ROWS > 1:
-            for _ri in tl.static_range(STATIC_ROWS):
-                row = pid * STATIC_ROWS + _ri
-                if row < N:
-                    p_raw = tl.load(P_ptr + row * stride_pn + offs_d, mask=mask_d, other=0.0).to(tl.float32)
-                    rstd_p = tl.load(RSTD_P_ptr + row).to(tl.float32)
-                    vp = p_raw * rstd_p
-                    dy = _g8_ld_dy(DY_ptr, DYG_ptr, row * stride_dyn + offs_d, mask_d, ACC_DY)
-                    prob_base = PROBS_ptr + row * stride_probn
-                    pp = tl.load(prob_base + NB).to(tl.float32)
-                    if NB > 0: pr0 = tl.load(prob_base + 0).to(tl.float32)
-                    if NB > 1: pr1 = tl.load(prob_base + 1).to(tl.float32)
-                    if NB > 2: pr2 = tl.load(prob_base + 2).to(tl.float32)
-                    if NB > 3: pr3 = tl.load(prob_base + 3).to(tl.float32)
-                    if NB > 4: pr4 = tl.load(prob_base + 4).to(tl.float32)
-                    if NB > 5: pr5 = tl.load(prob_base + 5).to(tl.float32)
-                    if NB > 6: pr6 = tl.load(prob_base + 6).to(tl.float32)
-                    if NB > 7: pr7 = tl.load(prob_base + 7).to(tl.float32)
-                    if NB > 8: pr8 = tl.load(prob_base + 8).to(tl.float32)
-                    if NB > 9: pr9 = tl.load(prob_base + 9).to(tl.float32)
-                    if NB > 10: pr10 = tl.load(prob_base + 10).to(tl.float32)
-                    if NB > 11: pr11 = tl.load(prob_base + 11).to(tl.float32)
-                    if NB > 12: pr12 = tl.load(prob_base + 12).to(tl.float32)
-                    if NB > 13: pr13 = tl.load(prob_base + 13).to(tl.float32)
-                    if NB > 14: pr14 = tl.load(prob_base + 14).to(tl.float32)
-                    if NB > 15: pr15 = tl.load(prob_base + 15).to(tl.float32)
-                    b_off = row * stride_bn + offs_d
-                    if NB > 0: b0 = tl.load(B0_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                    if NB > 1: b1 = tl.load(B1_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                    if NB > 2: b2 = tl.load(B2_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                    if NB > 3: b3 = tl.load(B3_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                    if NB > 4: b4 = tl.load(B4_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                    if NB > 5: b5 = tl.load(B5_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                    if NB > 6: b6 = tl.load(B6_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                    if NB > 7: b7 = tl.load(B7_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                    if NB > 8: b8 = tl.load(B8_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                    if NB > 9: b9 = tl.load(B9_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                    if NB > 10: b10 = tl.load(B10_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                    if NB > 11: b11 = tl.load(B11_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                    if NB > 12: b12 = tl.load(B12_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                    if NB > 13: b13 = tl.load(B13_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                    if NB > 14: b14 = tl.load(B14_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                    if NB > 15: b15 = tl.load(B15_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                    if FUSE_LN:
-                        m_vec = pp * vp
-                        if NB > 0: m_vec += pr0 * b0
-                        if NB > 1: m_vec += pr1 * b1
-                        if NB > 2: m_vec += pr2 * b2
-                        if NB > 3: m_vec += pr3 * b3
-                        if NB > 4: m_vec += pr4 * b4
-                        if NB > 5: m_vec += pr5 * b5
-                        if NB > 6: m_vec += pr6 * b6
-                        if NB > 7: m_vec += pr7 * b7
-                        if NB > 8: m_vec += pr8 * b8
-                        if NB > 9: m_vec += pr9 * b9
-                        if NB > 10: m_vec += pr10 * b10
-                        if NB > 11: m_vec += pr11 * b11
-                        if NB > 12: m_vec += pr12 * b12
-                        if NB > 13: m_vec += pr13 * b13
-                        if NB > 14: m_vec += pr14 * b14
-                        if NB > 15: m_vec += pr15 * b15
-                        rstd_m = tl.load(RSTD_M_ptr + row).to(tl.float32)
-                        m_hat = m_vec * rstd_m
-                        dw_acc += dy * m_hat
-                        dy_w = dy * ln_w
-                        c_m = tl.sum(dy_w * m_hat, axis=0) * inv_d
-                        dm = rstd_m * (dy_w - c_m * m_hat)
-                    else:
-                        dm = dy
-                    gp = tl.sum(dm * vp, axis=0)
-                    g_bar = pp * gp
-                    if NB > 0: g0 = tl.sum(dm * b0, axis=0); g_bar += pr0 * g0
-                    if NB > 1: g1 = tl.sum(dm * b1, axis=0); g_bar += pr1 * g1
-                    if NB > 2: g2 = tl.sum(dm * b2, axis=0); g_bar += pr2 * g2
-                    if NB > 3: g3 = tl.sum(dm * b3, axis=0); g_bar += pr3 * g3
-                    if NB > 4: g4 = tl.sum(dm * b4, axis=0); g_bar += pr4 * g4
-                    if NB > 5: g5 = tl.sum(dm * b5, axis=0); g_bar += pr5 * g5
-                    if NB > 6: g6 = tl.sum(dm * b6, axis=0); g_bar += pr6 * g6
-                    if NB > 7: g7 = tl.sum(dm * b7, axis=0); g_bar += pr7 * g7
-                    if NB > 8: g8 = tl.sum(dm * b8, axis=0); g_bar += pr8 * g8
-                    if NB > 9: g9 = tl.sum(dm * b9, axis=0); g_bar += pr9 * g9
-                    if NB > 10: g10 = tl.sum(dm * b10, axis=0); g_bar += pr10 * g10
-                    if NB > 11: g11 = tl.sum(dm * b11, axis=0); g_bar += pr11 * g11
-                    if NB > 12: g12 = tl.sum(dm * b12, axis=0); g_bar += pr12 * g12
-                    if NB > 13: g13 = tl.sum(dm * b13, axis=0); g_bar += pr13 * g13
-                    if NB > 14: g14 = tl.sum(dm * b14, axis=0); g_bar += pr14 * g14
-                    if NB > 15: g15 = tl.sum(dm * b15, axis=0); g_bar += pr15 * g15
-                    dlp = pp * (gp - g_bar)
-                    dq_row = dlp * vp
-                    db_off = row * stride_dbn + offs_d
-                    if NB > 0: dl0 = pr0 * (g0 - g_bar); dq_row += dl0 * b0; _g8_st(DB0_ptr, db_off, pr0 * dm + dl0 * q_scaled, mask_d, ACC_DB)
-                    if NB > 1: dl1 = pr1 * (g1 - g_bar); dq_row += dl1 * b1; _g8_st(DB1_ptr, db_off, pr1 * dm + dl1 * q_scaled, mask_d, ACC_DB)
-                    if NB > 2: dl2 = pr2 * (g2 - g_bar); dq_row += dl2 * b2; _g8_st(DB2_ptr, db_off, pr2 * dm + dl2 * q_scaled, mask_d, ACC_DB)
-                    if NB > 3: dl3 = pr3 * (g3 - g_bar); dq_row += dl3 * b3; _g8_st(DB3_ptr, db_off, pr3 * dm + dl3 * q_scaled, mask_d, ACC_DB)
-                    if NB > 4: dl4 = pr4 * (g4 - g_bar); dq_row += dl4 * b4; _g8_st(DB4_ptr, db_off, pr4 * dm + dl4 * q_scaled, mask_d, ACC_DB)
-                    if NB > 5: dl5 = pr5 * (g5 - g_bar); dq_row += dl5 * b5; _g8_st(DB5_ptr, db_off, pr5 * dm + dl5 * q_scaled, mask_d, ACC_DB)
-                    if NB > 6: dl6 = pr6 * (g6 - g_bar); dq_row += dl6 * b6; _g8_st(DB6_ptr, db_off, pr6 * dm + dl6 * q_scaled, mask_d, ACC_DB)
-                    if NB > 7: dl7 = pr7 * (g7 - g_bar); dq_row += dl7 * b7; _g8_st(DB7_ptr, db_off, pr7 * dm + dl7 * q_scaled, mask_d, ACC_DB)
-                    if NB > 8: dl8 = pr8 * (g8 - g_bar); dq_row += dl8 * b8; _g8_st(DB8_ptr, db_off, pr8 * dm + dl8 * q_scaled, mask_d, ACC_DB)
-                    if NB > 9: dl9 = pr9 * (g9 - g_bar); dq_row += dl9 * b9; _g8_st(DB9_ptr, db_off, pr9 * dm + dl9 * q_scaled, mask_d, ACC_DB)
-                    if NB > 10: dl10 = pr10 * (g10 - g_bar); dq_row += dl10 * b10; _g8_st(DB10_ptr, db_off, pr10 * dm + dl10 * q_scaled, mask_d, ACC_DB)
-                    if NB > 11: dl11 = pr11 * (g11 - g_bar); dq_row += dl11 * b11; _g8_st(DB11_ptr, db_off, pr11 * dm + dl11 * q_scaled, mask_d, ACC_DB)
-                    if NB > 12: dl12 = pr12 * (g12 - g_bar); dq_row += dl12 * b12; _g8_st(DB12_ptr, db_off, pr12 * dm + dl12 * q_scaled, mask_d, ACC_DB)
-                    if NB > 13: dl13 = pr13 * (g13 - g_bar); dq_row += dl13 * b13; _g8_st(DB13_ptr, db_off, pr13 * dm + dl13 * q_scaled, mask_d, ACC_DB)
-                    if NB > 14: dl14 = pr14 * (g14 - g_bar); dq_row += dl14 * b14; _g8_st(DB14_ptr, db_off, pr14 * dm + dl14 * q_scaled, mask_d, ACC_DB)
-                    if NB > 15: dl15 = pr15 * (g15 - g_bar); dq_row += dl15 * b15; _g8_st(DB15_ptr, db_off, pr15 * dm + dl15 * q_scaled, mask_d, ACC_DB)
-                    dq_acc += dq_row * scale
-                    dvp = pp * dm + dlp * q_scaled
-                    c_p = tl.sum(dvp * vp, axis=0) * inv_d
-                    _g8_st_dp(DP_ptr, DPG_ptr, row * stride_dpn + offs_d, rstd_p * (dvp - c_p * vp), mask_d, ACC_DP)
+                    dw_acc += dw_r
+                row += num_ctas
+            pid_i64 = pid.to(tl.int64)
             if FUSE_LN:
-                tl.store(DQW_PART_ptr + (pid * 2 + 0) * D + offs_d, dq_acc, mask=mask_d)
-                tl.store(DQW_PART_ptr + (pid * 2 + 1) * D + offs_d, dw_acc, mask=mask_d)
+                _st1d(DQW_PART_ptr, (pid_i64 * 2 + 0) * D + offs_d, dq_acc, mask_d, EVEN_D)
+                _st1d(DQW_PART_ptr, (pid_i64 * 2 + 1) * D + offs_d, dw_acc, mask_d, EVEN_D)
             else:
-                tl.store(DQW_PART_ptr + pid * D + offs_d, dq_acc, mask=mask_d)
-        else:
-            row = pid * rows_per_cta
-            row_end = tl.minimum(row + rows_per_cta, N)
-            while row < row_end:
-                p_raw = tl.load(P_ptr + row * stride_pn + offs_d, mask=mask_d, other=0.0).to(tl.float32)
-                rstd_p = tl.load(RSTD_P_ptr + row).to(tl.float32)
-                vp = p_raw * rstd_p
-                dy = _g8_ld_dy(DY_ptr, DYG_ptr, row * stride_dyn + offs_d, mask_d, ACC_DY)
-                prob_base = PROBS_ptr + row * stride_probn
-                pp = tl.load(prob_base + NB).to(tl.float32)
-                if NB > 0: pr0 = tl.load(prob_base + 0).to(tl.float32)
-                if NB > 1: pr1 = tl.load(prob_base + 1).to(tl.float32)
-                if NB > 2: pr2 = tl.load(prob_base + 2).to(tl.float32)
-                if NB > 3: pr3 = tl.load(prob_base + 3).to(tl.float32)
-                if NB > 4: pr4 = tl.load(prob_base + 4).to(tl.float32)
-                if NB > 5: pr5 = tl.load(prob_base + 5).to(tl.float32)
-                if NB > 6: pr6 = tl.load(prob_base + 6).to(tl.float32)
-                if NB > 7: pr7 = tl.load(prob_base + 7).to(tl.float32)
-                if NB > 8: pr8 = tl.load(prob_base + 8).to(tl.float32)
-                if NB > 9: pr9 = tl.load(prob_base + 9).to(tl.float32)
-                if NB > 10: pr10 = tl.load(prob_base + 10).to(tl.float32)
-                if NB > 11: pr11 = tl.load(prob_base + 11).to(tl.float32)
-                if NB > 12: pr12 = tl.load(prob_base + 12).to(tl.float32)
-                if NB > 13: pr13 = tl.load(prob_base + 13).to(tl.float32)
-                if NB > 14: pr14 = tl.load(prob_base + 14).to(tl.float32)
-                if NB > 15: pr15 = tl.load(prob_base + 15).to(tl.float32)
-                b_off = row * stride_bn + offs_d
-                if NB > 0: b0 = tl.load(B0_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 1: b1 = tl.load(B1_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 2: b2 = tl.load(B2_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 3: b3 = tl.load(B3_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 4: b4 = tl.load(B4_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 5: b5 = tl.load(B5_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 6: b6 = tl.load(B6_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 7: b7 = tl.load(B7_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 8: b8 = tl.load(B8_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 9: b9 = tl.load(B9_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 10: b10 = tl.load(B10_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 11: b11 = tl.load(B11_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 12: b12 = tl.load(B12_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 13: b13 = tl.load(B13_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 14: b14 = tl.load(B14_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 15: b15 = tl.load(B15_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if FUSE_LN:
-                    m_vec = pp * vp
-                    if NB > 0: m_vec += pr0 * b0
-                    if NB > 1: m_vec += pr1 * b1
-                    if NB > 2: m_vec += pr2 * b2
-                    if NB > 3: m_vec += pr3 * b3
-                    if NB > 4: m_vec += pr4 * b4
-                    if NB > 5: m_vec += pr5 * b5
-                    if NB > 6: m_vec += pr6 * b6
-                    if NB > 7: m_vec += pr7 * b7
-                    if NB > 8: m_vec += pr8 * b8
-                    if NB > 9: m_vec += pr9 * b9
-                    if NB > 10: m_vec += pr10 * b10
-                    if NB > 11: m_vec += pr11 * b11
-                    if NB > 12: m_vec += pr12 * b12
-                    if NB > 13: m_vec += pr13 * b13
-                    if NB > 14: m_vec += pr14 * b14
-                    if NB > 15: m_vec += pr15 * b15
-                    rstd_m = tl.load(RSTD_M_ptr + row).to(tl.float32)
-                    m_hat = m_vec * rstd_m
-                    dw_acc += dy * m_hat
-                    dy_w = dy * ln_w
-                    c_m = tl.sum(dy_w * m_hat, axis=0) * inv_d
-                    dm = rstd_m * (dy_w - c_m * m_hat)
-                else:
-                    dm = dy
-                gp = tl.sum(dm * vp, axis=0)
-                g_bar = pp * gp
-                if NB > 0: g0 = tl.sum(dm * b0, axis=0); g_bar += pr0 * g0
-                if NB > 1: g1 = tl.sum(dm * b1, axis=0); g_bar += pr1 * g1
-                if NB > 2: g2 = tl.sum(dm * b2, axis=0); g_bar += pr2 * g2
-                if NB > 3: g3 = tl.sum(dm * b3, axis=0); g_bar += pr3 * g3
-                if NB > 4: g4 = tl.sum(dm * b4, axis=0); g_bar += pr4 * g4
-                if NB > 5: g5 = tl.sum(dm * b5, axis=0); g_bar += pr5 * g5
-                if NB > 6: g6 = tl.sum(dm * b6, axis=0); g_bar += pr6 * g6
-                if NB > 7: g7 = tl.sum(dm * b7, axis=0); g_bar += pr7 * g7
-                if NB > 8: g8 = tl.sum(dm * b8, axis=0); g_bar += pr8 * g8
-                if NB > 9: g9 = tl.sum(dm * b9, axis=0); g_bar += pr9 * g9
-                if NB > 10: g10 = tl.sum(dm * b10, axis=0); g_bar += pr10 * g10
-                if NB > 11: g11 = tl.sum(dm * b11, axis=0); g_bar += pr11 * g11
-                if NB > 12: g12 = tl.sum(dm * b12, axis=0); g_bar += pr12 * g12
-                if NB > 13: g13 = tl.sum(dm * b13, axis=0); g_bar += pr13 * g13
-                if NB > 14: g14 = tl.sum(dm * b14, axis=0); g_bar += pr14 * g14
-                if NB > 15: g15 = tl.sum(dm * b15, axis=0); g_bar += pr15 * g15
-                dlp = pp * (gp - g_bar)
-                dq_row = dlp * vp
-                db_off = row * stride_dbn + offs_d
-                if NB > 0: dl0 = pr0 * (g0 - g_bar); dq_row += dl0 * b0; _g8_st(DB0_ptr, db_off, pr0 * dm + dl0 * q_scaled, mask_d, ACC_DB)
-                if NB > 1: dl1 = pr1 * (g1 - g_bar); dq_row += dl1 * b1; _g8_st(DB1_ptr, db_off, pr1 * dm + dl1 * q_scaled, mask_d, ACC_DB)
-                if NB > 2: dl2 = pr2 * (g2 - g_bar); dq_row += dl2 * b2; _g8_st(DB2_ptr, db_off, pr2 * dm + dl2 * q_scaled, mask_d, ACC_DB)
-                if NB > 3: dl3 = pr3 * (g3 - g_bar); dq_row += dl3 * b3; _g8_st(DB3_ptr, db_off, pr3 * dm + dl3 * q_scaled, mask_d, ACC_DB)
-                if NB > 4: dl4 = pr4 * (g4 - g_bar); dq_row += dl4 * b4; _g8_st(DB4_ptr, db_off, pr4 * dm + dl4 * q_scaled, mask_d, ACC_DB)
-                if NB > 5: dl5 = pr5 * (g5 - g_bar); dq_row += dl5 * b5; _g8_st(DB5_ptr, db_off, pr5 * dm + dl5 * q_scaled, mask_d, ACC_DB)
-                if NB > 6: dl6 = pr6 * (g6 - g_bar); dq_row += dl6 * b6; _g8_st(DB6_ptr, db_off, pr6 * dm + dl6 * q_scaled, mask_d, ACC_DB)
-                if NB > 7: dl7 = pr7 * (g7 - g_bar); dq_row += dl7 * b7; _g8_st(DB7_ptr, db_off, pr7 * dm + dl7 * q_scaled, mask_d, ACC_DB)
-                if NB > 8: dl8 = pr8 * (g8 - g_bar); dq_row += dl8 * b8; _g8_st(DB8_ptr, db_off, pr8 * dm + dl8 * q_scaled, mask_d, ACC_DB)
-                if NB > 9: dl9 = pr9 * (g9 - g_bar); dq_row += dl9 * b9; _g8_st(DB9_ptr, db_off, pr9 * dm + dl9 * q_scaled, mask_d, ACC_DB)
-                if NB > 10: dl10 = pr10 * (g10 - g_bar); dq_row += dl10 * b10; _g8_st(DB10_ptr, db_off, pr10 * dm + dl10 * q_scaled, mask_d, ACC_DB)
-                if NB > 11: dl11 = pr11 * (g11 - g_bar); dq_row += dl11 * b11; _g8_st(DB11_ptr, db_off, pr11 * dm + dl11 * q_scaled, mask_d, ACC_DB)
-                if NB > 12: dl12 = pr12 * (g12 - g_bar); dq_row += dl12 * b12; _g8_st(DB12_ptr, db_off, pr12 * dm + dl12 * q_scaled, mask_d, ACC_DB)
-                if NB > 13: dl13 = pr13 * (g13 - g_bar); dq_row += dl13 * b13; _g8_st(DB13_ptr, db_off, pr13 * dm + dl13 * q_scaled, mask_d, ACC_DB)
-                if NB > 14: dl14 = pr14 * (g14 - g_bar); dq_row += dl14 * b14; _g8_st(DB14_ptr, db_off, pr14 * dm + dl14 * q_scaled, mask_d, ACC_DB)
-                if NB > 15: dl15 = pr15 * (g15 - g_bar); dq_row += dl15 * b15; _g8_st(DB15_ptr, db_off, pr15 * dm + dl15 * q_scaled, mask_d, ACC_DB)
-                dq_acc += dq_row * scale
-                dvp = pp * dm + dlp * q_scaled
-                c_p = tl.sum(dvp * vp, axis=0) * inv_d
-                _g8_st_dp(DP_ptr, DPG_ptr, row * stride_dpn + offs_d, rstd_p * (dvp - c_p * vp), mask_d, ACC_DP)
-                row += 1
-            if FUSE_LN:
-                tl.store(DQW_PART_ptr + (pid * 2 + 0) * D + offs_d, dq_acc, mask=mask_d)
-                tl.store(DQW_PART_ptr + (pid * 2 + 1) * D + offs_d, dw_acc, mask=mask_d)
-            else:
-                tl.store(DQW_PART_ptr + pid * D + offs_d, dq_acc, mask=mask_d)
+                _st1d(DQW_PART_ptr, pid_i64 * D + offs_d, dq_acc, mask_d, EVEN_D)
 
     @triton.jit
     def _ar3_fwd_kernel(
@@ -1149,6 +1119,232 @@ if _HAS_TRITON:
                 row += 1
 
     @triton.jit
+    def _ar3_bwd_step(
+        row,
+        DY0_ptr, DY1_ptr, DY2_ptr, P_ptr,
+        B0_ptr, B1_ptr, B2_ptr, B3_ptr, B4_ptr, B5_ptr, B6_ptr, B7_ptr,
+        B8_ptr, B9_ptr, B10_ptr, B11_ptr, B12_ptr, B13_ptr, B14_ptr, B15_ptr,
+        RSTD_P_ptr, PROBS_ptr, RSTD_M_ptr,
+        DP_ptr,
+        DB0_ptr, DB1_ptr, DB2_ptr, DB3_ptr, DB4_ptr, DB5_ptr, DB6_ptr, DB7_ptr,
+        DB8_ptr, DB9_ptr, DB10_ptr, DB11_ptr, DB12_ptr, DB13_ptr, DB14_ptr, DB15_ptr,
+        DPG_ptr, DYG_ptr,
+        q0_s, q1_s, q2_s, w0, w1, w2, offs_d, mask_d, z_f,
+        s_probn, D: tl.constexpr, scale, inv_d,
+        NB: tl.constexpr, FUSE_LN: tl.constexpr, EVEN_D: tl.constexpr,
+        ACC_DB: tl.constexpr, ACC_DP: tl.constexpr, ACC_DY: tl.constexpr,
+    ):
+        nb1: tl.constexpr = NB + 1
+        row_i64 = row.to(tl.int64)
+        off = row_i64 * D + offs_d
+        p_raw = _ld1d(P_ptr, off, mask_d, EVEN_D).to(tl.float32)
+        if NB > 0: b0 = _ld1d(B0_ptr, off, mask_d, EVEN_D)
+        if NB > 1: b1 = _ld1d(B1_ptr, off, mask_d, EVEN_D)
+        if NB > 2: b2 = _ld1d(B2_ptr, off, mask_d, EVEN_D)
+        if NB > 3: b3 = _ld1d(B3_ptr, off, mask_d, EVEN_D)
+        if NB > 4: b4 = _ld1d(B4_ptr, off, mask_d, EVEN_D)
+        if NB > 5: b5 = _ld1d(B5_ptr, off, mask_d, EVEN_D)
+        if NB > 6: b6 = _ld1d(B6_ptr, off, mask_d, EVEN_D)
+        if NB > 7: b7 = _ld1d(B7_ptr, off, mask_d, EVEN_D)
+        if NB > 8: b8 = _ld1d(B8_ptr, off, mask_d, EVEN_D)
+        if NB > 9: b9 = _ld1d(B9_ptr, off, mask_d, EVEN_D)
+        if NB > 10: b10 = _ld1d(B10_ptr, off, mask_d, EVEN_D)
+        if NB > 11: b11 = _ld1d(B11_ptr, off, mask_d, EVEN_D)
+        if NB > 12: b12 = _ld1d(B12_ptr, off, mask_d, EVEN_D)
+        if NB > 13: b13 = _ld1d(B13_ptr, off, mask_d, EVEN_D)
+        if NB > 14: b14 = _ld1d(B14_ptr, off, mask_d, EVEN_D)
+        if NB > 15: b15 = _ld1d(B15_ptr, off, mask_d, EVEN_D)
+        rstd_p = tl.load(RSTD_P_ptr + row_i64).to(tl.float32)
+        vp = p_raw * rstd_p
+        pb0 = PROBS_ptr + row_i64 * s_probn
+        pb1 = pb0 + nb1
+        pb2 = pb0 + 2 * nb1
+        pp0 = tl.load(pb0 + NB).to(tl.float32); pp1 = tl.load(pb1 + NB).to(tl.float32); pp2 = tl.load(pb2 + NB).to(tl.float32)
+        if NB > 0: p0_0 = tl.load(pb0 + 0).to(tl.float32); p0_1 = tl.load(pb1 + 0).to(tl.float32); p0_2 = tl.load(pb2 + 0).to(tl.float32)
+        if NB > 1: p1_0 = tl.load(pb0 + 1).to(tl.float32); p1_1 = tl.load(pb1 + 1).to(tl.float32); p1_2 = tl.load(pb2 + 1).to(tl.float32)
+        if NB > 2: p2_0 = tl.load(pb0 + 2).to(tl.float32); p2_1 = tl.load(pb1 + 2).to(tl.float32); p2_2 = tl.load(pb2 + 2).to(tl.float32)
+        if NB > 3: p3_0 = tl.load(pb0 + 3).to(tl.float32); p3_1 = tl.load(pb1 + 3).to(tl.float32); p3_2 = tl.load(pb2 + 3).to(tl.float32)
+        if NB > 4: p4_0 = tl.load(pb0 + 4).to(tl.float32); p4_1 = tl.load(pb1 + 4).to(tl.float32); p4_2 = tl.load(pb2 + 4).to(tl.float32)
+        if NB > 5: p5_0 = tl.load(pb0 + 5).to(tl.float32); p5_1 = tl.load(pb1 + 5).to(tl.float32); p5_2 = tl.load(pb2 + 5).to(tl.float32)
+        if NB > 6: p6_0 = tl.load(pb0 + 6).to(tl.float32); p6_1 = tl.load(pb1 + 6).to(tl.float32); p6_2 = tl.load(pb2 + 6).to(tl.float32)
+        if NB > 7: p7_0 = tl.load(pb0 + 7).to(tl.float32); p7_1 = tl.load(pb1 + 7).to(tl.float32); p7_2 = tl.load(pb2 + 7).to(tl.float32)
+        if NB > 8: p8_0 = tl.load(pb0 + 8).to(tl.float32); p8_1 = tl.load(pb1 + 8).to(tl.float32); p8_2 = tl.load(pb2 + 8).to(tl.float32)
+        if NB > 9: p9_0 = tl.load(pb0 + 9).to(tl.float32); p9_1 = tl.load(pb1 + 9).to(tl.float32); p9_2 = tl.load(pb2 + 9).to(tl.float32)
+        if NB > 10: p10_0 = tl.load(pb0 + 10).to(tl.float32); p10_1 = tl.load(pb1 + 10).to(tl.float32); p10_2 = tl.load(pb2 + 10).to(tl.float32)
+        if NB > 11: p11_0 = tl.load(pb0 + 11).to(tl.float32); p11_1 = tl.load(pb1 + 11).to(tl.float32); p11_2 = tl.load(pb2 + 11).to(tl.float32)
+        if NB > 12: p12_0 = tl.load(pb0 + 12).to(tl.float32); p12_1 = tl.load(pb1 + 12).to(tl.float32); p12_2 = tl.load(pb2 + 12).to(tl.float32)
+        if NB > 13: p13_0 = tl.load(pb0 + 13).to(tl.float32); p13_1 = tl.load(pb1 + 13).to(tl.float32); p13_2 = tl.load(pb2 + 13).to(tl.float32)
+        if NB > 14: p14_0 = tl.load(pb0 + 14).to(tl.float32); p14_1 = tl.load(pb1 + 14).to(tl.float32); p14_2 = tl.load(pb2 + 14).to(tl.float32)
+        if NB > 15: p15_0 = tl.load(pb0 + 15).to(tl.float32); p15_1 = tl.load(pb1 + 15).to(tl.float32); p15_2 = tl.load(pb2 + 15).to(tl.float32)
+        if FUSE_LN:
+            m0 = pp0 * vp; m1 = pp1 * vp; m2 = pp2 * vp
+            if NB > 0: bf = b0.to(tl.float32); m0 += p0_0 * bf; m1 += p0_1 * bf; m2 += p0_2 * bf
+            if NB > 1: bf = b1.to(tl.float32); m0 += p1_0 * bf; m1 += p1_1 * bf; m2 += p1_2 * bf
+            if NB > 2: bf = b2.to(tl.float32); m0 += p2_0 * bf; m1 += p2_1 * bf; m2 += p2_2 * bf
+            if NB > 3: bf = b3.to(tl.float32); m0 += p3_0 * bf; m1 += p3_1 * bf; m2 += p3_2 * bf
+            if NB > 4: bf = b4.to(tl.float32); m0 += p4_0 * bf; m1 += p4_1 * bf; m2 += p4_2 * bf
+            if NB > 5: bf = b5.to(tl.float32); m0 += p5_0 * bf; m1 += p5_1 * bf; m2 += p5_2 * bf
+            if NB > 6: bf = b6.to(tl.float32); m0 += p6_0 * bf; m1 += p6_1 * bf; m2 += p6_2 * bf
+            if NB > 7: bf = b7.to(tl.float32); m0 += p7_0 * bf; m1 += p7_1 * bf; m2 += p7_2 * bf
+            if NB > 8: bf = b8.to(tl.float32); m0 += p8_0 * bf; m1 += p8_1 * bf; m2 += p8_2 * bf
+            if NB > 9: bf = b9.to(tl.float32); m0 += p9_0 * bf; m1 += p9_1 * bf; m2 += p9_2 * bf
+            if NB > 10: bf = b10.to(tl.float32); m0 += p10_0 * bf; m1 += p10_1 * bf; m2 += p10_2 * bf
+            if NB > 11: bf = b11.to(tl.float32); m0 += p11_0 * bf; m1 += p11_1 * bf; m2 += p11_2 * bf
+            if NB > 12: bf = b12.to(tl.float32); m0 += p12_0 * bf; m1 += p12_1 * bf; m2 += p12_2 * bf
+            if NB > 13: bf = b13.to(tl.float32); m0 += p13_0 * bf; m1 += p13_1 * bf; m2 += p13_2 * bf
+            if NB > 14: bf = b14.to(tl.float32); m0 += p14_0 * bf; m1 += p14_1 * bf; m2 += p14_2 * bf
+            if NB > 15: bf = b15.to(tl.float32); m0 += p15_0 * bf; m1 += p15_1 * bf; m2 += p15_2 * bf
+            rm_base = RSTD_M_ptr + row_i64 * 3
+            rm0 = tl.load(rm_base + 0).to(tl.float32)
+            rm1 = tl.load(rm_base + 1).to(tl.float32)
+            rm2 = tl.load(rm_base + 2).to(tl.float32)
+            dy0 = _g8_ld_dy(DY0_ptr, DYG_ptr, off, mask_d, ACC_DY, EVEN_D)
+            dy1 = _ld1d(DY1_ptr, off, mask_d, EVEN_D).to(tl.float32)
+            dy2 = _ld1d(DY2_ptr, off, mask_d, EVEN_D).to(tl.float32)
+            mh0 = m0 * rm0; mh1 = m1 * rm1; mh2 = m2 * rm2
+            dw0_r = dy0 * mh0; dw1_r = dy1 * mh1; dw2_r = dy2 * mh2
+            dyw0 = dy0 * w0; dyw1 = dy1 * w1; dyw2 = dy2 * w2
+            cm0, cm1, cm2, _ = _sum4_bwd(dyw0 * mh0, dyw1 * mh1, dyw2 * mh2, z_f)
+            dm0 = rm0 * (dyw0 - (cm0 * inv_d) * mh0)
+            dm1 = rm1 * (dyw1 - (cm1 * inv_d) * mh1)
+            dm2 = rm2 * (dyw2 - (cm2 * inv_d) * mh2)
+        else:
+            dw0_r = z_f; dw1_r = z_f; dw2_r = z_f
+            dm0 = _g8_ld_dy(DY0_ptr, DYG_ptr, off, mask_d, ACC_DY, EVEN_D)
+            dm1 = _ld1d(DY1_ptr, off, mask_d, EVEN_D).to(tl.float32)
+            dm2 = _ld1d(DY2_ptr, off, mask_d, EVEN_D).to(tl.float32)
+        if NB == 0:
+            gp0, gp1, gp2, _ = _sum4_bwd(dm0 * vp, dm1 * vp, dm2 * vp, z_f)
+        elif NB == 1:
+            b0f = b0.to(tl.float32)
+            gp0, gp1, gp2, g0_0, g0_1, g0_2, _, _ = _sum8_bwd(
+                dm0 * vp, dm1 * vp, dm2 * vp,
+                dm0 * b0f, dm1 * b0f, dm2 * b0f,
+                z_f, z_f,
+            )
+        else:
+            b0f = b0.to(tl.float32)
+            b1f = b1.to(tl.float32)
+            b2f = b2.to(tl.float32) if NB > 2 else z_f
+            b3f = b3.to(tl.float32) if NB > 3 else z_f
+            (
+                gp0, gp1, gp2,
+                g0_0, g0_1, g0_2,
+                g1_0, g1_1, g1_2,
+                g2_0, g2_1, g2_2,
+                g3_0, g3_1, g3_2,
+                _,
+            ) = _sum16_bwd(
+                dm0 * vp, dm1 * vp, dm2 * vp,
+                dm0 * b0f, dm1 * b0f, dm2 * b0f,
+                dm0 * b1f, dm1 * b1f, dm2 * b1f,
+                dm0 * b2f, dm1 * b2f, dm2 * b2f,
+                dm0 * b3f, dm1 * b3f, dm2 * b3f,
+                z_f,
+            )
+        if NB == 5:
+            b4f = b4.to(tl.float32)
+            g4_0, g4_1, g4_2, _ = _sum4_bwd(dm0 * b4f, dm1 * b4f, dm2 * b4f, z_f)
+        elif NB == 6:
+            b4f = b4.to(tl.float32)
+            b5f = b5.to(tl.float32)
+            g4_0, g4_1, g4_2, g5_0, g5_1, g5_2, _, _ = _sum8_bwd(
+                dm0 * b4f, dm1 * b4f, dm2 * b4f,
+                dm0 * b5f, dm1 * b5f, dm2 * b5f,
+                z_f, z_f,
+            )
+        elif NB > 6:
+            b4f = b4.to(tl.float32)
+            b5f = b5.to(tl.float32)
+            b6f = b6.to(tl.float32)
+            b7f = b7.to(tl.float32) if NB > 7 else z_f
+            b8f = b8.to(tl.float32) if NB > 8 else z_f
+            (
+                g4_0, g4_1, g4_2,
+                g5_0, g5_1, g5_2,
+                g6_0, g6_1, g6_2,
+                g7_0, g7_1, g7_2,
+                g8_0, g8_1, g8_2,
+                _,
+            ) = _sum16_bwd(
+                dm0 * b4f, dm1 * b4f, dm2 * b4f,
+                dm0 * b5f, dm1 * b5f, dm2 * b5f,
+                dm0 * b6f, dm1 * b6f, dm2 * b6f,
+                dm0 * b7f, dm1 * b7f, dm2 * b7f,
+                dm0 * b8f, dm1 * b8f, dm2 * b8f,
+                z_f,
+            )
+        if NB > 9:
+            b9f = b9.to(tl.float32)
+            b10f = b10.to(tl.float32) if NB > 10 else z_f
+            b11f = b11.to(tl.float32) if NB > 11 else z_f
+            b12f = b12.to(tl.float32) if NB > 12 else z_f
+            b13f = b13.to(tl.float32) if NB > 13 else z_f
+            (
+                g9_0, g9_1, g9_2,
+                g10_0, g10_1, g10_2,
+                g11_0, g11_1, g11_2,
+                g12_0, g12_1, g12_2,
+                g13_0, g13_1, g13_2,
+                _,
+            ) = _sum16_bwd(
+                dm0 * b9f, dm1 * b9f, dm2 * b9f,
+                dm0 * b10f, dm1 * b10f, dm2 * b10f,
+                dm0 * b11f, dm1 * b11f, dm2 * b11f,
+                dm0 * b12f, dm1 * b12f, dm2 * b12f,
+                dm0 * b13f, dm1 * b13f, dm2 * b13f,
+                z_f,
+            )
+        if NB > 14:
+            b14f = b14.to(tl.float32)
+            b15f = b15.to(tl.float32) if NB > 15 else z_f
+            g14_0, g14_1, g14_2, g15_0, g15_1, g15_2, _, _ = _sum8_bwd(
+                dm0 * b14f, dm1 * b14f, dm2 * b14f,
+                dm0 * b15f, dm1 * b15f, dm2 * b15f,
+                z_f, z_f,
+            )
+        gb0 = pp0 * gp0; gb1 = pp1 * gp1; gb2 = pp2 * gp2
+        if NB > 0: gb0 += p0_0 * g0_0; gb1 += p0_1 * g0_1; gb2 += p0_2 * g0_2
+        if NB > 1: gb0 += p1_0 * g1_0; gb1 += p1_1 * g1_1; gb2 += p1_2 * g1_2
+        if NB > 2: gb0 += p2_0 * g2_0; gb1 += p2_1 * g2_1; gb2 += p2_2 * g2_2
+        if NB > 3: gb0 += p3_0 * g3_0; gb1 += p3_1 * g3_1; gb2 += p3_2 * g3_2
+        if NB > 4: gb0 += p4_0 * g4_0; gb1 += p4_1 * g4_1; gb2 += p4_2 * g4_2
+        if NB > 5: gb0 += p5_0 * g5_0; gb1 += p5_1 * g5_1; gb2 += p5_2 * g5_2
+        if NB > 6: gb0 += p6_0 * g6_0; gb1 += p6_1 * g6_1; gb2 += p6_2 * g6_2
+        if NB > 7: gb0 += p7_0 * g7_0; gb1 += p7_1 * g7_1; gb2 += p7_2 * g7_2
+        if NB > 8: gb0 += p8_0 * g8_0; gb1 += p8_1 * g8_1; gb2 += p8_2 * g8_2
+        if NB > 9: gb0 += p9_0 * g9_0; gb1 += p9_1 * g9_1; gb2 += p9_2 * g9_2
+        if NB > 10: gb0 += p10_0 * g10_0; gb1 += p10_1 * g10_1; gb2 += p10_2 * g10_2
+        if NB > 11: gb0 += p11_0 * g11_0; gb1 += p11_1 * g11_1; gb2 += p11_2 * g11_2
+        if NB > 12: gb0 += p12_0 * g12_0; gb1 += p12_1 * g12_1; gb2 += p12_2 * g12_2
+        if NB > 13: gb0 += p13_0 * g13_0; gb1 += p13_1 * g13_1; gb2 += p13_2 * g13_2
+        if NB > 14: gb0 += p14_0 * g14_0; gb1 += p14_1 * g14_1; gb2 += p14_2 * g14_2
+        if NB > 15: gb0 += p15_0 * g15_0; gb1 += p15_1 * g15_1; gb2 += p15_2 * g15_2
+        dlp0 = pp0 * (gp0 - gb0); dq0_r = dlp0 * vp
+        dlp1 = pp1 * (gp1 - gb1); dq1_r = dlp1 * vp
+        dlp2 = pp2 * (gp2 - gb2); dq2_r = dlp2 * vp
+        if NB > 0: bf = b0.to(tl.float32); d0 = p0_0 * (g0_0 - gb0); d1 = p0_1 * (g0_1 - gb1); d2 = p0_2 * (g0_2 - gb2); dq0_r += d0 * bf; dq1_r += d1 * bf; dq2_r += d2 * bf; _g8_st(DB0_ptr, off, ((p0_0 * dm0 + d0 * q0_s) + (p0_1 * dm1 + d1 * q1_s)) + (p0_2 * dm2 + d2 * q2_s), mask_d, ACC_DB, EVEN_D)
+        if NB > 1: bf = b1.to(tl.float32); d0 = p1_0 * (g1_0 - gb0); d1 = p1_1 * (g1_1 - gb1); d2 = p1_2 * (g1_2 - gb2); dq0_r += d0 * bf; dq1_r += d1 * bf; dq2_r += d2 * bf; _g8_st(DB1_ptr, off, ((p1_0 * dm0 + d0 * q0_s) + (p1_1 * dm1 + d1 * q1_s)) + (p1_2 * dm2 + d2 * q2_s), mask_d, ACC_DB, EVEN_D)
+        if NB > 2: bf = b2.to(tl.float32); d0 = p2_0 * (g2_0 - gb0); d1 = p2_1 * (g2_1 - gb1); d2 = p2_2 * (g2_2 - gb2); dq0_r += d0 * bf; dq1_r += d1 * bf; dq2_r += d2 * bf; _g8_st(DB2_ptr, off, ((p2_0 * dm0 + d0 * q0_s) + (p2_1 * dm1 + d1 * q1_s)) + (p2_2 * dm2 + d2 * q2_s), mask_d, ACC_DB, EVEN_D)
+        if NB > 3: bf = b3.to(tl.float32); d0 = p3_0 * (g3_0 - gb0); d1 = p3_1 * (g3_1 - gb1); d2 = p3_2 * (g3_2 - gb2); dq0_r += d0 * bf; dq1_r += d1 * bf; dq2_r += d2 * bf; _g8_st(DB3_ptr, off, ((p3_0 * dm0 + d0 * q0_s) + (p3_1 * dm1 + d1 * q1_s)) + (p3_2 * dm2 + d2 * q2_s), mask_d, ACC_DB, EVEN_D)
+        if NB > 4: bf = b4.to(tl.float32); d0 = p4_0 * (g4_0 - gb0); d1 = p4_1 * (g4_1 - gb1); d2 = p4_2 * (g4_2 - gb2); dq0_r += d0 * bf; dq1_r += d1 * bf; dq2_r += d2 * bf; _g8_st(DB4_ptr, off, ((p4_0 * dm0 + d0 * q0_s) + (p4_1 * dm1 + d1 * q1_s)) + (p4_2 * dm2 + d2 * q2_s), mask_d, ACC_DB, EVEN_D)
+        if NB > 5: bf = b5.to(tl.float32); d0 = p5_0 * (g5_0 - gb0); d1 = p5_1 * (g5_1 - gb1); d2 = p5_2 * (g5_2 - gb2); dq0_r += d0 * bf; dq1_r += d1 * bf; dq2_r += d2 * bf; _g8_st(DB5_ptr, off, ((p5_0 * dm0 + d0 * q0_s) + (p5_1 * dm1 + d1 * q1_s)) + (p5_2 * dm2 + d2 * q2_s), mask_d, ACC_DB, EVEN_D)
+        if NB > 6: bf = b6.to(tl.float32); d0 = p6_0 * (g6_0 - gb0); d1 = p6_1 * (g6_1 - gb1); d2 = p6_2 * (g6_2 - gb2); dq0_r += d0 * bf; dq1_r += d1 * bf; dq2_r += d2 * bf; _g8_st(DB6_ptr, off, ((p6_0 * dm0 + d0 * q0_s) + (p6_1 * dm1 + d1 * q1_s)) + (p6_2 * dm2 + d2 * q2_s), mask_d, ACC_DB, EVEN_D)
+        if NB > 7: bf = b7.to(tl.float32); d0 = p7_0 * (g7_0 - gb0); d1 = p7_1 * (g7_1 - gb1); d2 = p7_2 * (g7_2 - gb2); dq0_r += d0 * bf; dq1_r += d1 * bf; dq2_r += d2 * bf; _g8_st(DB7_ptr, off, ((p7_0 * dm0 + d0 * q0_s) + (p7_1 * dm1 + d1 * q1_s)) + (p7_2 * dm2 + d2 * q2_s), mask_d, ACC_DB, EVEN_D)
+        if NB > 8: bf = b8.to(tl.float32); d0 = p8_0 * (g8_0 - gb0); d1 = p8_1 * (g8_1 - gb1); d2 = p8_2 * (g8_2 - gb2); dq0_r += d0 * bf; dq1_r += d1 * bf; dq2_r += d2 * bf; _g8_st(DB8_ptr, off, ((p8_0 * dm0 + d0 * q0_s) + (p8_1 * dm1 + d1 * q1_s)) + (p8_2 * dm2 + d2 * q2_s), mask_d, ACC_DB, EVEN_D)
+        if NB > 9: bf = b9.to(tl.float32); d0 = p9_0 * (g9_0 - gb0); d1 = p9_1 * (g9_1 - gb1); d2 = p9_2 * (g9_2 - gb2); dq0_r += d0 * bf; dq1_r += d1 * bf; dq2_r += d2 * bf; _g8_st(DB9_ptr, off, ((p9_0 * dm0 + d0 * q0_s) + (p9_1 * dm1 + d1 * q1_s)) + (p9_2 * dm2 + d2 * q2_s), mask_d, ACC_DB, EVEN_D)
+        if NB > 10: bf = b10.to(tl.float32); d0 = p10_0 * (g10_0 - gb0); d1 = p10_1 * (g10_1 - gb1); d2 = p10_2 * (g10_2 - gb2); dq0_r += d0 * bf; dq1_r += d1 * bf; dq2_r += d2 * bf; _g8_st(DB10_ptr, off, ((p10_0 * dm0 + d0 * q0_s) + (p10_1 * dm1 + d1 * q1_s)) + (p10_2 * dm2 + d2 * q2_s), mask_d, ACC_DB, EVEN_D)
+        if NB > 11: bf = b11.to(tl.float32); d0 = p11_0 * (g11_0 - gb0); d1 = p11_1 * (g11_1 - gb1); d2 = p11_2 * (g11_2 - gb2); dq0_r += d0 * bf; dq1_r += d1 * bf; dq2_r += d2 * bf; _g8_st(DB11_ptr, off, ((p11_0 * dm0 + d0 * q0_s) + (p11_1 * dm1 + d1 * q1_s)) + (p11_2 * dm2 + d2 * q2_s), mask_d, ACC_DB, EVEN_D)
+        if NB > 12: bf = b12.to(tl.float32); d0 = p12_0 * (g12_0 - gb0); d1 = p12_1 * (g12_1 - gb1); d2 = p12_2 * (g12_2 - gb2); dq0_r += d0 * bf; dq1_r += d1 * bf; dq2_r += d2 * bf; _g8_st(DB12_ptr, off, ((p12_0 * dm0 + d0 * q0_s) + (p12_1 * dm1 + d1 * q1_s)) + (p12_2 * dm2 + d2 * q2_s), mask_d, ACC_DB, EVEN_D)
+        if NB > 13: bf = b13.to(tl.float32); d0 = p13_0 * (g13_0 - gb0); d1 = p13_1 * (g13_1 - gb1); d2 = p13_2 * (g13_2 - gb2); dq0_r += d0 * bf; dq1_r += d1 * bf; dq2_r += d2 * bf; _g8_st(DB13_ptr, off, ((p13_0 * dm0 + d0 * q0_s) + (p13_1 * dm1 + d1 * q1_s)) + (p13_2 * dm2 + d2 * q2_s), mask_d, ACC_DB, EVEN_D)
+        if NB > 14: bf = b14.to(tl.float32); d0 = p14_0 * (g14_0 - gb0); d1 = p14_1 * (g14_1 - gb1); d2 = p14_2 * (g14_2 - gb2); dq0_r += d0 * bf; dq1_r += d1 * bf; dq2_r += d2 * bf; _g8_st(DB14_ptr, off, ((p14_0 * dm0 + d0 * q0_s) + (p14_1 * dm1 + d1 * q1_s)) + (p14_2 * dm2 + d2 * q2_s), mask_d, ACC_DB, EVEN_D)
+        if NB > 15: bf = b15.to(tl.float32); d0 = p15_0 * (g15_0 - gb0); d1 = p15_1 * (g15_1 - gb1); d2 = p15_2 * (g15_2 - gb2); dq0_r += d0 * bf; dq1_r += d1 * bf; dq2_r += d2 * bf; _g8_st(DB15_ptr, off, ((p15_0 * dm0 + d0 * q0_s) + (p15_1 * dm1 + d1 * q1_s)) + (p15_2 * dm2 + d2 * q2_s), mask_d, ACC_DB, EVEN_D)
+        dvp = ((pp0 * dm0 + dlp0 * q0_s) + (pp1 * dm1 + dlp1 * q1_s)) + (pp2 * dm2 + dlp2 * q2_s)
+        c_p = tl.sum(dvp * vp, axis=0) * inv_d
+        _g8_st_dp(DP_ptr, DPG_ptr, off, rstd_p * (dvp - c_p * vp), mask_d, ACC_DP, EVEN_D)
+        return dq0_r * scale, dq1_r * scale, dq2_r * scale, dw0_r, dw1_r, dw2_r
+
+    @triton.jit
     def _ar3_bwd_kernel(
         DY0_ptr, DY1_ptr, DY2_ptr,
         P_ptr, Q_ptr, W0_ptr, W1_ptr, W2_ptr,
@@ -1165,181 +1361,51 @@ if _HAS_TRITON:
         DPG_ptr, DYG_ptr, ACC_DB: tl.constexpr, ACC_DP: tl.constexpr, ACC_DY: tl.constexpr,
     ):
         pid = tl.program_id(0)
-        offs_d = tl.arange(0, BLOCK_D)
+        EVEN_D: tl.constexpr = D == BLOCK_D
+        if EVEN_D:
+            offs_d = tl.max_contiguous(tl.multiple_of(tl.arange(0, BLOCK_D), BLOCK_D), BLOCK_D)
+        else:
+            offs_d = tl.arange(0, BLOCK_D)
         mask_d = offs_d < D
         inv_d = 1.0 / D
-        nb1 = NB + 1
-        if STATIC_ROWS == 1:
-            row = pid
-            if row < N:
-                p_raw = tl.load(P_ptr + row * stride_pn + offs_d, mask=mask_d, other=0.0).to(tl.float32)
-                rstd_p = tl.load(RSTD_P_ptr + row).to(tl.float32)
-                vp = p_raw * rstd_p
-                pb0 = PROBS_ptr + row * stride_probn
-                pb1 = pb0 + nb1
-                pb2 = pb0 + 2 * nb1
-                pp0 = tl.load(pb0 + NB).to(tl.float32); pp1 = tl.load(pb1 + NB).to(tl.float32); pp2 = tl.load(pb2 + NB).to(tl.float32)
-                if NB > 0: p0_0 = tl.load(pb0 + 0).to(tl.float32); p0_1 = tl.load(pb1 + 0).to(tl.float32); p0_2 = tl.load(pb2 + 0).to(tl.float32)
-                if NB > 1: p1_0 = tl.load(pb0 + 1).to(tl.float32); p1_1 = tl.load(pb1 + 1).to(tl.float32); p1_2 = tl.load(pb2 + 1).to(tl.float32)
-                if NB > 2: p2_0 = tl.load(pb0 + 2).to(tl.float32); p2_1 = tl.load(pb1 + 2).to(tl.float32); p2_2 = tl.load(pb2 + 2).to(tl.float32)
-                if NB > 3: p3_0 = tl.load(pb0 + 3).to(tl.float32); p3_1 = tl.load(pb1 + 3).to(tl.float32); p3_2 = tl.load(pb2 + 3).to(tl.float32)
-                if NB > 4: p4_0 = tl.load(pb0 + 4).to(tl.float32); p4_1 = tl.load(pb1 + 4).to(tl.float32); p4_2 = tl.load(pb2 + 4).to(tl.float32)
-                if NB > 5: p5_0 = tl.load(pb0 + 5).to(tl.float32); p5_1 = tl.load(pb1 + 5).to(tl.float32); p5_2 = tl.load(pb2 + 5).to(tl.float32)
-                if NB > 6: p6_0 = tl.load(pb0 + 6).to(tl.float32); p6_1 = tl.load(pb1 + 6).to(tl.float32); p6_2 = tl.load(pb2 + 6).to(tl.float32)
-                if NB > 7: p7_0 = tl.load(pb0 + 7).to(tl.float32); p7_1 = tl.load(pb1 + 7).to(tl.float32); p7_2 = tl.load(pb2 + 7).to(tl.float32)
-                if NB > 8: p8_0 = tl.load(pb0 + 8).to(tl.float32); p8_1 = tl.load(pb1 + 8).to(tl.float32); p8_2 = tl.load(pb2 + 8).to(tl.float32)
-                if NB > 9: p9_0 = tl.load(pb0 + 9).to(tl.float32); p9_1 = tl.load(pb1 + 9).to(tl.float32); p9_2 = tl.load(pb2 + 9).to(tl.float32)
-                if NB > 10: p10_0 = tl.load(pb0 + 10).to(tl.float32); p10_1 = tl.load(pb1 + 10).to(tl.float32); p10_2 = tl.load(pb2 + 10).to(tl.float32)
-                if NB > 11: p11_0 = tl.load(pb0 + 11).to(tl.float32); p11_1 = tl.load(pb1 + 11).to(tl.float32); p11_2 = tl.load(pb2 + 11).to(tl.float32)
-                if NB > 12: p12_0 = tl.load(pb0 + 12).to(tl.float32); p12_1 = tl.load(pb1 + 12).to(tl.float32); p12_2 = tl.load(pb2 + 12).to(tl.float32)
-                if NB > 13: p13_0 = tl.load(pb0 + 13).to(tl.float32); p13_1 = tl.load(pb1 + 13).to(tl.float32); p13_2 = tl.load(pb2 + 13).to(tl.float32)
-                if NB > 14: p14_0 = tl.load(pb0 + 14).to(tl.float32); p14_1 = tl.load(pb1 + 14).to(tl.float32); p14_2 = tl.load(pb2 + 14).to(tl.float32)
-                if NB > 15: p15_0 = tl.load(pb0 + 15).to(tl.float32); p15_1 = tl.load(pb1 + 15).to(tl.float32); p15_2 = tl.load(pb2 + 15).to(tl.float32)
-                b_off = row * stride_bn + offs_d
-                if NB > 0: b0 = tl.load(B0_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 1: b1 = tl.load(B1_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 2: b2 = tl.load(B2_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 3: b3 = tl.load(B3_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 4: b4 = tl.load(B4_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 5: b5 = tl.load(B5_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 6: b6 = tl.load(B6_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 7: b7 = tl.load(B7_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 8: b8 = tl.load(B8_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 9: b9 = tl.load(B9_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 10: b10 = tl.load(B10_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 11: b11 = tl.load(B11_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 12: b12 = tl.load(B12_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 13: b13 = tl.load(B13_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 14: b14 = tl.load(B14_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 15: b15 = tl.load(B15_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if FUSE_LN:
-                    rm_base = RSTD_M_ptr + row * 3
-                    m0 = pp0 * vp
-                    if NB > 0: m0 += p0_0 * b0
-                    if NB > 1: m0 += p1_0 * b1
-                    if NB > 2: m0 += p2_0 * b2
-                    if NB > 3: m0 += p3_0 * b3
-                    if NB > 4: m0 += p4_0 * b4
-                    if NB > 5: m0 += p5_0 * b5
-                    if NB > 6: m0 += p6_0 * b6
-                    if NB > 7: m0 += p7_0 * b7
-                    if NB > 8: m0 += p8_0 * b8
-                    if NB > 9: m0 += p9_0 * b9
-                    if NB > 10: m0 += p10_0 * b10
-                    if NB > 11: m0 += p11_0 * b11
-                    if NB > 12: m0 += p12_0 * b12
-                    if NB > 13: m0 += p13_0 * b13
-                    if NB > 14: m0 += p14_0 * b14
-                    if NB > 15: m0 += p15_0 * b15
-                    rm0 = tl.load(rm_base + 0).to(tl.float32)
-                    dy0 = _g8_ld_dy(DY0_ptr, DYG_ptr, row * stride_dy0n + offs_d, mask_d, ACC_DY)
-                    w0 = tl.load(W0_ptr + offs_d, mask=mask_d, other=0.0).to(tl.float32)
-                    mh0 = m0 * rm0; dw0_r = dy0 * mh0; dyw0 = dy0 * w0
-                    dm0 = rm0 * (dyw0 - (tl.sum(dyw0 * mh0, axis=0) * inv_d) * mh0)
-                    m1 = pp1 * vp
-                    if NB > 0: m1 += p0_1 * b0
-                    if NB > 1: m1 += p1_1 * b1
-                    if NB > 2: m1 += p2_1 * b2
-                    if NB > 3: m1 += p3_1 * b3
-                    if NB > 4: m1 += p4_1 * b4
-                    if NB > 5: m1 += p5_1 * b5
-                    if NB > 6: m1 += p6_1 * b6
-                    if NB > 7: m1 += p7_1 * b7
-                    if NB > 8: m1 += p8_1 * b8
-                    if NB > 9: m1 += p9_1 * b9
-                    if NB > 10: m1 += p10_1 * b10
-                    if NB > 11: m1 += p11_1 * b11
-                    if NB > 12: m1 += p12_1 * b12
-                    if NB > 13: m1 += p13_1 * b13
-                    if NB > 14: m1 += p14_1 * b14
-                    if NB > 15: m1 += p15_1 * b15
-                    rm1 = tl.load(rm_base + 1).to(tl.float32)
-                    dy1 = tl.load(DY1_ptr + row * stride_dy1n + offs_d, mask=mask_d, other=0.0).to(tl.float32)
-                    w1 = tl.load(W1_ptr + offs_d, mask=mask_d, other=0.0).to(tl.float32)
-                    mh1 = m1 * rm1; dw1_r = dy1 * mh1; dyw1 = dy1 * w1
-                    dm1 = rm1 * (dyw1 - (tl.sum(dyw1 * mh1, axis=0) * inv_d) * mh1)
-                    m2 = pp2 * vp
-                    if NB > 0: m2 += p0_2 * b0
-                    if NB > 1: m2 += p1_2 * b1
-                    if NB > 2: m2 += p2_2 * b2
-                    if NB > 3: m2 += p3_2 * b3
-                    if NB > 4: m2 += p4_2 * b4
-                    if NB > 5: m2 += p5_2 * b5
-                    if NB > 6: m2 += p6_2 * b6
-                    if NB > 7: m2 += p7_2 * b7
-                    if NB > 8: m2 += p8_2 * b8
-                    if NB > 9: m2 += p9_2 * b9
-                    if NB > 10: m2 += p10_2 * b10
-                    if NB > 11: m2 += p11_2 * b11
-                    if NB > 12: m2 += p12_2 * b12
-                    if NB > 13: m2 += p13_2 * b13
-                    if NB > 14: m2 += p14_2 * b14
-                    if NB > 15: m2 += p15_2 * b15
-                    rm2 = tl.load(rm_base + 2).to(tl.float32)
-                    dy2 = tl.load(DY2_ptr + row * stride_dy2n + offs_d, mask=mask_d, other=0.0).to(tl.float32)
-                    w2 = tl.load(W2_ptr + offs_d, mask=mask_d, other=0.0).to(tl.float32)
-                    mh2 = m2 * rm2; dw2_r = dy2 * mh2; dyw2 = dy2 * w2
-                    dm2 = rm2 * (dyw2 - (tl.sum(dyw2 * mh2, axis=0) * inv_d) * mh2)
-                else:
-                    dm0 = _g8_ld_dy(DY0_ptr, DYG_ptr, row * stride_dy0n + offs_d, mask_d, ACC_DY)
-                    dm1 = tl.load(DY1_ptr + row * stride_dy1n + offs_d, mask=mask_d, other=0.0).to(tl.float32)
-                    dm2 = tl.load(DY2_ptr + row * stride_dy2n + offs_d, mask=mask_d, other=0.0).to(tl.float32)
-                gp0 = tl.sum(dm0 * vp, axis=0); gb0 = pp0 * gp0
-                gp1 = tl.sum(dm1 * vp, axis=0); gb1 = pp1 * gp1
-                gp2 = tl.sum(dm2 * vp, axis=0); gb2 = pp2 * gp2
-                if NB > 0: g0_0 = tl.sum(dm0 * b0, axis=0); g0_1 = tl.sum(dm1 * b0, axis=0); g0_2 = tl.sum(dm2 * b0, axis=0); gb0 += p0_0 * g0_0; gb1 += p0_1 * g0_1; gb2 += p0_2 * g0_2
-                if NB > 1: g1_0 = tl.sum(dm0 * b1, axis=0); g1_1 = tl.sum(dm1 * b1, axis=0); g1_2 = tl.sum(dm2 * b1, axis=0); gb0 += p1_0 * g1_0; gb1 += p1_1 * g1_1; gb2 += p1_2 * g1_2
-                if NB > 2: g2_0 = tl.sum(dm0 * b2, axis=0); g2_1 = tl.sum(dm1 * b2, axis=0); g2_2 = tl.sum(dm2 * b2, axis=0); gb0 += p2_0 * g2_0; gb1 += p2_1 * g2_1; gb2 += p2_2 * g2_2
-                if NB > 3: g3_0 = tl.sum(dm0 * b3, axis=0); g3_1 = tl.sum(dm1 * b3, axis=0); g3_2 = tl.sum(dm2 * b3, axis=0); gb0 += p3_0 * g3_0; gb1 += p3_1 * g3_1; gb2 += p3_2 * g3_2
-                if NB > 4: g4_0 = tl.sum(dm0 * b4, axis=0); g4_1 = tl.sum(dm1 * b4, axis=0); g4_2 = tl.sum(dm2 * b4, axis=0); gb0 += p4_0 * g4_0; gb1 += p4_1 * g4_1; gb2 += p4_2 * g4_2
-                if NB > 5: g5_0 = tl.sum(dm0 * b5, axis=0); g5_1 = tl.sum(dm1 * b5, axis=0); g5_2 = tl.sum(dm2 * b5, axis=0); gb0 += p5_0 * g5_0; gb1 += p5_1 * g5_1; gb2 += p5_2 * g5_2
-                if NB > 6: g6_0 = tl.sum(dm0 * b6, axis=0); g6_1 = tl.sum(dm1 * b6, axis=0); g6_2 = tl.sum(dm2 * b6, axis=0); gb0 += p6_0 * g6_0; gb1 += p6_1 * g6_1; gb2 += p6_2 * g6_2
-                if NB > 7: g7_0 = tl.sum(dm0 * b7, axis=0); g7_1 = tl.sum(dm1 * b7, axis=0); g7_2 = tl.sum(dm2 * b7, axis=0); gb0 += p7_0 * g7_0; gb1 += p7_1 * g7_1; gb2 += p7_2 * g7_2
-                if NB > 8: g8_0 = tl.sum(dm0 * b8, axis=0); g8_1 = tl.sum(dm1 * b8, axis=0); g8_2 = tl.sum(dm2 * b8, axis=0); gb0 += p8_0 * g8_0; gb1 += p8_1 * g8_1; gb2 += p8_2 * g8_2
-                if NB > 9: g9_0 = tl.sum(dm0 * b9, axis=0); g9_1 = tl.sum(dm1 * b9, axis=0); g9_2 = tl.sum(dm2 * b9, axis=0); gb0 += p9_0 * g9_0; gb1 += p9_1 * g9_1; gb2 += p9_2 * g9_2
-                if NB > 10: g10_0 = tl.sum(dm0 * b10, axis=0); g10_1 = tl.sum(dm1 * b10, axis=0); g10_2 = tl.sum(dm2 * b10, axis=0); gb0 += p10_0 * g10_0; gb1 += p10_1 * g10_1; gb2 += p10_2 * g10_2
-                if NB > 11: g11_0 = tl.sum(dm0 * b11, axis=0); g11_1 = tl.sum(dm1 * b11, axis=0); g11_2 = tl.sum(dm2 * b11, axis=0); gb0 += p11_0 * g11_0; gb1 += p11_1 * g11_1; gb2 += p11_2 * g11_2
-                if NB > 12: g12_0 = tl.sum(dm0 * b12, axis=0); g12_1 = tl.sum(dm1 * b12, axis=0); g12_2 = tl.sum(dm2 * b12, axis=0); gb0 += p12_0 * g12_0; gb1 += p12_1 * g12_1; gb2 += p12_2 * g12_2
-                if NB > 13: g13_0 = tl.sum(dm0 * b13, axis=0); g13_1 = tl.sum(dm1 * b13, axis=0); g13_2 = tl.sum(dm2 * b13, axis=0); gb0 += p13_0 * g13_0; gb1 += p13_1 * g13_1; gb2 += p13_2 * g13_2
-                if NB > 14: g14_0 = tl.sum(dm0 * b14, axis=0); g14_1 = tl.sum(dm1 * b14, axis=0); g14_2 = tl.sum(dm2 * b14, axis=0); gb0 += p14_0 * g14_0; gb1 += p14_1 * g14_1; gb2 += p14_2 * g14_2
-                if NB > 15: g15_0 = tl.sum(dm0 * b15, axis=0); g15_1 = tl.sum(dm1 * b15, axis=0); g15_2 = tl.sum(dm2 * b15, axis=0); gb0 += p15_0 * g15_0; gb1 += p15_1 * g15_1; gb2 += p15_2 * g15_2
-                q0_s = tl.load(Q_ptr + 0 * D + offs_d, mask=mask_d, other=0.0).to(tl.float32) * scale
-                q1_s = tl.load(Q_ptr + 1 * D + offs_d, mask=mask_d, other=0.0).to(tl.float32) * scale
-                q2_s = tl.load(Q_ptr + 2 * D + offs_d, mask=mask_d, other=0.0).to(tl.float32) * scale
-                dlp0 = pp0 * (gp0 - gb0); dq0_r = dlp0 * vp
-                dlp1 = pp1 * (gp1 - gb1); dq1_r = dlp1 * vp
-                dlp2 = pp2 * (gp2 - gb2); dq2_r = dlp2 * vp
-                db_off = row * stride_dbn + offs_d
-                if NB > 0: d0 = p0_0 * (g0_0 - gb0); d1 = p0_1 * (g0_1 - gb1); d2 = p0_2 * (g0_2 - gb2); dq0_r += d0 * b0; dq1_r += d1 * b0; dq2_r += d2 * b0; _g8_st(DB0_ptr, db_off, ((p0_0 * dm0 + d0 * q0_s) + (p0_1 * dm1 + d1 * q1_s)) + (p0_2 * dm2 + d2 * q2_s), mask_d, ACC_DB)
-                if NB > 1: d0 = p1_0 * (g1_0 - gb0); d1 = p1_1 * (g1_1 - gb1); d2 = p1_2 * (g1_2 - gb2); dq0_r += d0 * b1; dq1_r += d1 * b1; dq2_r += d2 * b1; _g8_st(DB1_ptr, db_off, ((p1_0 * dm0 + d0 * q0_s) + (p1_1 * dm1 + d1 * q1_s)) + (p1_2 * dm2 + d2 * q2_s), mask_d, ACC_DB)
-                if NB > 2: d0 = p2_0 * (g2_0 - gb0); d1 = p2_1 * (g2_1 - gb1); d2 = p2_2 * (g2_2 - gb2); dq0_r += d0 * b2; dq1_r += d1 * b2; dq2_r += d2 * b2; _g8_st(DB2_ptr, db_off, ((p2_0 * dm0 + d0 * q0_s) + (p2_1 * dm1 + d1 * q1_s)) + (p2_2 * dm2 + d2 * q2_s), mask_d, ACC_DB)
-                if NB > 3: d0 = p3_0 * (g3_0 - gb0); d1 = p3_1 * (g3_1 - gb1); d2 = p3_2 * (g3_2 - gb2); dq0_r += d0 * b3; dq1_r += d1 * b3; dq2_r += d2 * b3; _g8_st(DB3_ptr, db_off, ((p3_0 * dm0 + d0 * q0_s) + (p3_1 * dm1 + d1 * q1_s)) + (p3_2 * dm2 + d2 * q2_s), mask_d, ACC_DB)
-                if NB > 4: d0 = p4_0 * (g4_0 - gb0); d1 = p4_1 * (g4_1 - gb1); d2 = p4_2 * (g4_2 - gb2); dq0_r += d0 * b4; dq1_r += d1 * b4; dq2_r += d2 * b4; _g8_st(DB4_ptr, db_off, ((p4_0 * dm0 + d0 * q0_s) + (p4_1 * dm1 + d1 * q1_s)) + (p4_2 * dm2 + d2 * q2_s), mask_d, ACC_DB)
-                if NB > 5: d0 = p5_0 * (g5_0 - gb0); d1 = p5_1 * (g5_1 - gb1); d2 = p5_2 * (g5_2 - gb2); dq0_r += d0 * b5; dq1_r += d1 * b5; dq2_r += d2 * b5; _g8_st(DB5_ptr, db_off, ((p5_0 * dm0 + d0 * q0_s) + (p5_1 * dm1 + d1 * q1_s)) + (p5_2 * dm2 + d2 * q2_s), mask_d, ACC_DB)
-                if NB > 6: d0 = p6_0 * (g6_0 - gb0); d1 = p6_1 * (g6_1 - gb1); d2 = p6_2 * (g6_2 - gb2); dq0_r += d0 * b6; dq1_r += d1 * b6; dq2_r += d2 * b6; _g8_st(DB6_ptr, db_off, ((p6_0 * dm0 + d0 * q0_s) + (p6_1 * dm1 + d1 * q1_s)) + (p6_2 * dm2 + d2 * q2_s), mask_d, ACC_DB)
-                if NB > 7: d0 = p7_0 * (g7_0 - gb0); d1 = p7_1 * (g7_1 - gb1); d2 = p7_2 * (g7_2 - gb2); dq0_r += d0 * b7; dq1_r += d1 * b7; dq2_r += d2 * b7; _g8_st(DB7_ptr, db_off, ((p7_0 * dm0 + d0 * q0_s) + (p7_1 * dm1 + d1 * q1_s)) + (p7_2 * dm2 + d2 * q2_s), mask_d, ACC_DB)
-                if NB > 8: d0 = p8_0 * (g8_0 - gb0); d1 = p8_1 * (g8_1 - gb1); d2 = p8_2 * (g8_2 - gb2); dq0_r += d0 * b8; dq1_r += d1 * b8; dq2_r += d2 * b8; _g8_st(DB8_ptr, db_off, ((p8_0 * dm0 + d0 * q0_s) + (p8_1 * dm1 + d1 * q1_s)) + (p8_2 * dm2 + d2 * q2_s), mask_d, ACC_DB)
-                if NB > 9: d0 = p9_0 * (g9_0 - gb0); d1 = p9_1 * (g9_1 - gb1); d2 = p9_2 * (g9_2 - gb2); dq0_r += d0 * b9; dq1_r += d1 * b9; dq2_r += d2 * b9; _g8_st(DB9_ptr, db_off, ((p9_0 * dm0 + d0 * q0_s) + (p9_1 * dm1 + d1 * q1_s)) + (p9_2 * dm2 + d2 * q2_s), mask_d, ACC_DB)
-                if NB > 10: d0 = p10_0 * (g10_0 - gb0); d1 = p10_1 * (g10_1 - gb1); d2 = p10_2 * (g10_2 - gb2); dq0_r += d0 * b10; dq1_r += d1 * b10; dq2_r += d2 * b10; _g8_st(DB10_ptr, db_off, ((p10_0 * dm0 + d0 * q0_s) + (p10_1 * dm1 + d1 * q1_s)) + (p10_2 * dm2 + d2 * q2_s), mask_d, ACC_DB)
-                if NB > 11: d0 = p11_0 * (g11_0 - gb0); d1 = p11_1 * (g11_1 - gb1); d2 = p11_2 * (g11_2 - gb2); dq0_r += d0 * b11; dq1_r += d1 * b11; dq2_r += d2 * b11; _g8_st(DB11_ptr, db_off, ((p11_0 * dm0 + d0 * q0_s) + (p11_1 * dm1 + d1 * q1_s)) + (p11_2 * dm2 + d2 * q2_s), mask_d, ACC_DB)
-                if NB > 12: d0 = p12_0 * (g12_0 - gb0); d1 = p12_1 * (g12_1 - gb1); d2 = p12_2 * (g12_2 - gb2); dq0_r += d0 * b12; dq1_r += d1 * b12; dq2_r += d2 * b12; _g8_st(DB12_ptr, db_off, ((p12_0 * dm0 + d0 * q0_s) + (p12_1 * dm1 + d1 * q1_s)) + (p12_2 * dm2 + d2 * q2_s), mask_d, ACC_DB)
-                if NB > 13: d0 = p13_0 * (g13_0 - gb0); d1 = p13_1 * (g13_1 - gb1); d2 = p13_2 * (g13_2 - gb2); dq0_r += d0 * b13; dq1_r += d1 * b13; dq2_r += d2 * b13; _g8_st(DB13_ptr, db_off, ((p13_0 * dm0 + d0 * q0_s) + (p13_1 * dm1 + d1 * q1_s)) + (p13_2 * dm2 + d2 * q2_s), mask_d, ACC_DB)
-                if NB > 14: d0 = p14_0 * (g14_0 - gb0); d1 = p14_1 * (g14_1 - gb1); d2 = p14_2 * (g14_2 - gb2); dq0_r += d0 * b14; dq1_r += d1 * b14; dq2_r += d2 * b14; _g8_st(DB14_ptr, db_off, ((p14_0 * dm0 + d0 * q0_s) + (p14_1 * dm1 + d1 * q1_s)) + (p14_2 * dm2 + d2 * q2_s), mask_d, ACC_DB)
-                if NB > 15: d0 = p15_0 * (g15_0 - gb0); d1 = p15_1 * (g15_1 - gb1); d2 = p15_2 * (g15_2 - gb2); dq0_r += d0 * b15; dq1_r += d1 * b15; dq2_r += d2 * b15; _g8_st(DB15_ptr, db_off, ((p15_0 * dm0 + d0 * q0_s) + (p15_1 * dm1 + d1 * q1_s)) + (p15_2 * dm2 + d2 * q2_s), mask_d, ACC_DB)
-                dvp0 = pp0 * dm0 + dlp0 * q0_s; dp0 = rstd_p * (dvp0 - (tl.sum(dvp0 * vp, axis=0) * inv_d) * vp)
-                dvp1 = pp1 * dm1 + dlp1 * q1_s; dp1 = rstd_p * (dvp1 - (tl.sum(dvp1 * vp, axis=0) * inv_d) * vp)
-                dvp2 = pp2 * dm2 + dlp2 * q2_s; dp2 = rstd_p * (dvp2 - (tl.sum(dvp2 * vp, axis=0) * inv_d) * vp)
-                _g8_st_dp(DP_ptr, DPG_ptr, row * stride_dpn + offs_d, (dp0 + dp1) + dp2, mask_d, ACC_DP)
-                n_red = 6 if FUSE_LN else 3
-                base = row * n_red * D + offs_d
-                tl.store(DQW_PART_ptr + base + 0 * D, dq0_r * scale, mask=mask_d)
-                tl.store(DQW_PART_ptr + base + 1 * D, dq1_r * scale, mask=mask_d)
-                tl.store(DQW_PART_ptr + base + 2 * D, dq2_r * scale, mask=mask_d)
-                if FUSE_LN:
-                    tl.store(DQW_PART_ptr + base + 3 * D, dw0_r, mask=mask_d)
-                    tl.store(DQW_PART_ptr + base + 4 * D, dw1_r, mask=mask_d)
-                    tl.store(DQW_PART_ptr + base + 5 * D, dw2_r, mask=mask_d)
+        z_f = tl.zeros([BLOCK_D], dtype=tl.float32)
+        q0_s = _ld1d(Q_ptr, 0 * D + offs_d, mask_d, EVEN_D).to(tl.float32) * scale
+        q1_s = _ld1d(Q_ptr, 1 * D + offs_d, mask_d, EVEN_D).to(tl.float32) * scale
+        q2_s = _ld1d(Q_ptr, 2 * D + offs_d, mask_d, EVEN_D).to(tl.float32) * scale
+        if FUSE_LN:
+            w0 = _ld1d(W0_ptr, offs_d, mask_d, EVEN_D).to(tl.float32)
+            w1 = _ld1d(W1_ptr, offs_d, mask_d, EVEN_D).to(tl.float32)
+            w2 = _ld1d(W2_ptr, offs_d, mask_d, EVEN_D).to(tl.float32)
         else:
+            w0 = z_f; w1 = z_f; w2 = z_f
+        s_probn = stride_probn.to(tl.int64)
+        n_red: tl.constexpr = 6 if FUSE_LN else 3
+        if STATIC_ROWS == 1:
+            if pid < N:
+                dq0_r, dq1_r, dq2_r, dw0_r, dw1_r, dw2_r = _ar3_bwd_step(
+                    pid,
+                    DY0_ptr, DY1_ptr, DY2_ptr, P_ptr,
+                    B0_ptr, B1_ptr, B2_ptr, B3_ptr, B4_ptr, B5_ptr, B6_ptr, B7_ptr,
+                    B8_ptr, B9_ptr, B10_ptr, B11_ptr, B12_ptr, B13_ptr, B14_ptr, B15_ptr,
+                    RSTD_P_ptr, PROBS_ptr, RSTD_M_ptr,
+                    DP_ptr,
+                    DB0_ptr, DB1_ptr, DB2_ptr, DB3_ptr, DB4_ptr, DB5_ptr, DB6_ptr, DB7_ptr,
+                    DB8_ptr, DB9_ptr, DB10_ptr, DB11_ptr, DB12_ptr, DB13_ptr, DB14_ptr, DB15_ptr,
+                    DPG_ptr, DYG_ptr,
+                    q0_s, q1_s, q2_s, w0, w1, w2, offs_d, mask_d, z_f,
+                    s_probn, D, scale, inv_d,
+                    NB, FUSE_LN, EVEN_D, ACC_DB, ACC_DP, ACC_DY,
+                )
+                base = pid.to(tl.int64) * n_red * D + offs_d
+                _st1d(DQW_PART_ptr, base + 0 * D, dq0_r, mask_d, EVEN_D)
+                _st1d(DQW_PART_ptr, base + 1 * D, dq1_r, mask_d, EVEN_D)
+                _st1d(DQW_PART_ptr, base + 2 * D, dq2_r, mask_d, EVEN_D)
+                if FUSE_LN:
+                    _st1d(DQW_PART_ptr, base + 3 * D, dw0_r, mask_d, EVEN_D)
+                    _st1d(DQW_PART_ptr, base + 4 * D, dw1_r, mask_d, EVEN_D)
+                    _st1d(DQW_PART_ptr, base + 5 * D, dw2_r, mask_d, EVEN_D)
+        else:
+            num_ctas = tl.num_programs(0)
             dq0_acc = tl.zeros([BLOCK_D], dtype=tl.float32)
             dq1_acc = tl.zeros([BLOCK_D], dtype=tl.float32)
             dq2_acc = tl.zeros([BLOCK_D], dtype=tl.float32)
@@ -1347,180 +1413,38 @@ if _HAS_TRITON:
                 dw0_acc = tl.zeros([BLOCK_D], dtype=tl.float32)
                 dw1_acc = tl.zeros([BLOCK_D], dtype=tl.float32)
                 dw2_acc = tl.zeros([BLOCK_D], dtype=tl.float32)
-            row = pid * rows_per_cta
-            row_end = tl.minimum(row + rows_per_cta, N)
-            while row < row_end:
-                p_raw = tl.load(P_ptr + row * stride_pn + offs_d, mask=mask_d, other=0.0).to(tl.float32)
-                rstd_p = tl.load(RSTD_P_ptr + row).to(tl.float32)
-                vp = p_raw * rstd_p
-                pb0 = PROBS_ptr + row * stride_probn
-                pb1 = pb0 + nb1
-                pb2 = pb0 + 2 * nb1
-                pp0 = tl.load(pb0 + NB).to(tl.float32); pp1 = tl.load(pb1 + NB).to(tl.float32); pp2 = tl.load(pb2 + NB).to(tl.float32)
-                if NB > 0: p0_0 = tl.load(pb0 + 0).to(tl.float32); p0_1 = tl.load(pb1 + 0).to(tl.float32); p0_2 = tl.load(pb2 + 0).to(tl.float32)
-                if NB > 1: p1_0 = tl.load(pb0 + 1).to(tl.float32); p1_1 = tl.load(pb1 + 1).to(tl.float32); p1_2 = tl.load(pb2 + 1).to(tl.float32)
-                if NB > 2: p2_0 = tl.load(pb0 + 2).to(tl.float32); p2_1 = tl.load(pb1 + 2).to(tl.float32); p2_2 = tl.load(pb2 + 2).to(tl.float32)
-                if NB > 3: p3_0 = tl.load(pb0 + 3).to(tl.float32); p3_1 = tl.load(pb1 + 3).to(tl.float32); p3_2 = tl.load(pb2 + 3).to(tl.float32)
-                if NB > 4: p4_0 = tl.load(pb0 + 4).to(tl.float32); p4_1 = tl.load(pb1 + 4).to(tl.float32); p4_2 = tl.load(pb2 + 4).to(tl.float32)
-                if NB > 5: p5_0 = tl.load(pb0 + 5).to(tl.float32); p5_1 = tl.load(pb1 + 5).to(tl.float32); p5_2 = tl.load(pb2 + 5).to(tl.float32)
-                if NB > 6: p6_0 = tl.load(pb0 + 6).to(tl.float32); p6_1 = tl.load(pb1 + 6).to(tl.float32); p6_2 = tl.load(pb2 + 6).to(tl.float32)
-                if NB > 7: p7_0 = tl.load(pb0 + 7).to(tl.float32); p7_1 = tl.load(pb1 + 7).to(tl.float32); p7_2 = tl.load(pb2 + 7).to(tl.float32)
-                if NB > 8: p8_0 = tl.load(pb0 + 8).to(tl.float32); p8_1 = tl.load(pb1 + 8).to(tl.float32); p8_2 = tl.load(pb2 + 8).to(tl.float32)
-                if NB > 9: p9_0 = tl.load(pb0 + 9).to(tl.float32); p9_1 = tl.load(pb1 + 9).to(tl.float32); p9_2 = tl.load(pb2 + 9).to(tl.float32)
-                if NB > 10: p10_0 = tl.load(pb0 + 10).to(tl.float32); p10_1 = tl.load(pb1 + 10).to(tl.float32); p10_2 = tl.load(pb2 + 10).to(tl.float32)
-                if NB > 11: p11_0 = tl.load(pb0 + 11).to(tl.float32); p11_1 = tl.load(pb1 + 11).to(tl.float32); p11_2 = tl.load(pb2 + 11).to(tl.float32)
-                if NB > 12: p12_0 = tl.load(pb0 + 12).to(tl.float32); p12_1 = tl.load(pb1 + 12).to(tl.float32); p12_2 = tl.load(pb2 + 12).to(tl.float32)
-                if NB > 13: p13_0 = tl.load(pb0 + 13).to(tl.float32); p13_1 = tl.load(pb1 + 13).to(tl.float32); p13_2 = tl.load(pb2 + 13).to(tl.float32)
-                if NB > 14: p14_0 = tl.load(pb0 + 14).to(tl.float32); p14_1 = tl.load(pb1 + 14).to(tl.float32); p14_2 = tl.load(pb2 + 14).to(tl.float32)
-                if NB > 15: p15_0 = tl.load(pb0 + 15).to(tl.float32); p15_1 = tl.load(pb1 + 15).to(tl.float32); p15_2 = tl.load(pb2 + 15).to(tl.float32)
-                b_off = row * stride_bn + offs_d
-                if NB > 0: b0 = tl.load(B0_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 1: b1 = tl.load(B1_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 2: b2 = tl.load(B2_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 3: b3 = tl.load(B3_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 4: b4 = tl.load(B4_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 5: b5 = tl.load(B5_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 6: b6 = tl.load(B6_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 7: b7 = tl.load(B7_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 8: b8 = tl.load(B8_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 9: b9 = tl.load(B9_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 10: b10 = tl.load(B10_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 11: b11 = tl.load(B11_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 12: b12 = tl.load(B12_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 13: b13 = tl.load(B13_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 14: b14 = tl.load(B14_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
-                if NB > 15: b15 = tl.load(B15_ptr + b_off, mask=mask_d, other=0.0).to(tl.float32)
+            row = pid
+            while row < N:
+                dq0_r, dq1_r, dq2_r, dw0_r, dw1_r, dw2_r = _ar3_bwd_step(
+                    row,
+                    DY0_ptr, DY1_ptr, DY2_ptr, P_ptr,
+                    B0_ptr, B1_ptr, B2_ptr, B3_ptr, B4_ptr, B5_ptr, B6_ptr, B7_ptr,
+                    B8_ptr, B9_ptr, B10_ptr, B11_ptr, B12_ptr, B13_ptr, B14_ptr, B15_ptr,
+                    RSTD_P_ptr, PROBS_ptr, RSTD_M_ptr,
+                    DP_ptr,
+                    DB0_ptr, DB1_ptr, DB2_ptr, DB3_ptr, DB4_ptr, DB5_ptr, DB6_ptr, DB7_ptr,
+                    DB8_ptr, DB9_ptr, DB10_ptr, DB11_ptr, DB12_ptr, DB13_ptr, DB14_ptr, DB15_ptr,
+                    DPG_ptr, DYG_ptr,
+                    q0_s, q1_s, q2_s, w0, w1, w2, offs_d, mask_d, z_f,
+                    s_probn, D, scale, inv_d,
+                    NB, FUSE_LN, EVEN_D, ACC_DB, ACC_DP, ACC_DY,
+                )
+                dq0_acc += dq0_r
+                dq1_acc += dq1_r
+                dq2_acc += dq2_r
                 if FUSE_LN:
-                    rm_base = RSTD_M_ptr + row * 3
-                    m0 = pp0 * vp
-                    if NB > 0: m0 += p0_0 * b0
-                    if NB > 1: m0 += p1_0 * b1
-                    if NB > 2: m0 += p2_0 * b2
-                    if NB > 3: m0 += p3_0 * b3
-                    if NB > 4: m0 += p4_0 * b4
-                    if NB > 5: m0 += p5_0 * b5
-                    if NB > 6: m0 += p6_0 * b6
-                    if NB > 7: m0 += p7_0 * b7
-                    if NB > 8: m0 += p8_0 * b8
-                    if NB > 9: m0 += p9_0 * b9
-                    if NB > 10: m0 += p10_0 * b10
-                    if NB > 11: m0 += p11_0 * b11
-                    if NB > 12: m0 += p12_0 * b12
-                    if NB > 13: m0 += p13_0 * b13
-                    if NB > 14: m0 += p14_0 * b14
-                    if NB > 15: m0 += p15_0 * b15
-                    rm0 = tl.load(rm_base + 0).to(tl.float32)
-                    dy0 = _g8_ld_dy(DY0_ptr, DYG_ptr, row * stride_dy0n + offs_d, mask_d, ACC_DY)
-                    w0 = tl.load(W0_ptr + offs_d, mask=mask_d, other=0.0).to(tl.float32)
-                    mh0 = m0 * rm0; dw0_acc += dy0 * mh0; dyw0 = dy0 * w0
-                    dm0 = rm0 * (dyw0 - (tl.sum(dyw0 * mh0, axis=0) * inv_d) * mh0)
-                    m1 = pp1 * vp
-                    if NB > 0: m1 += p0_1 * b0
-                    if NB > 1: m1 += p1_1 * b1
-                    if NB > 2: m1 += p2_1 * b2
-                    if NB > 3: m1 += p3_1 * b3
-                    if NB > 4: m1 += p4_1 * b4
-                    if NB > 5: m1 += p5_1 * b5
-                    if NB > 6: m1 += p6_1 * b6
-                    if NB > 7: m1 += p7_1 * b7
-                    if NB > 8: m1 += p8_1 * b8
-                    if NB > 9: m1 += p9_1 * b9
-                    if NB > 10: m1 += p10_1 * b10
-                    if NB > 11: m1 += p11_1 * b11
-                    if NB > 12: m1 += p12_1 * b12
-                    if NB > 13: m1 += p13_1 * b13
-                    if NB > 14: m1 += p14_1 * b14
-                    if NB > 15: m1 += p15_1 * b15
-                    rm1 = tl.load(rm_base + 1).to(tl.float32)
-                    dy1 = tl.load(DY1_ptr + row * stride_dy1n + offs_d, mask=mask_d, other=0.0).to(tl.float32)
-                    w1 = tl.load(W1_ptr + offs_d, mask=mask_d, other=0.0).to(tl.float32)
-                    mh1 = m1 * rm1; dw1_acc += dy1 * mh1; dyw1 = dy1 * w1
-                    dm1 = rm1 * (dyw1 - (tl.sum(dyw1 * mh1, axis=0) * inv_d) * mh1)
-                    m2 = pp2 * vp
-                    if NB > 0: m2 += p0_2 * b0
-                    if NB > 1: m2 += p1_2 * b1
-                    if NB > 2: m2 += p2_2 * b2
-                    if NB > 3: m2 += p3_2 * b3
-                    if NB > 4: m2 += p4_2 * b4
-                    if NB > 5: m2 += p5_2 * b5
-                    if NB > 6: m2 += p6_2 * b6
-                    if NB > 7: m2 += p7_2 * b7
-                    if NB > 8: m2 += p8_2 * b8
-                    if NB > 9: m2 += p9_2 * b9
-                    if NB > 10: m2 += p10_2 * b10
-                    if NB > 11: m2 += p11_2 * b11
-                    if NB > 12: m2 += p12_2 * b12
-                    if NB > 13: m2 += p13_2 * b13
-                    if NB > 14: m2 += p14_2 * b14
-                    if NB > 15: m2 += p15_2 * b15
-                    rm2 = tl.load(rm_base + 2).to(tl.float32)
-                    dy2 = tl.load(DY2_ptr + row * stride_dy2n + offs_d, mask=mask_d, other=0.0).to(tl.float32)
-                    w2 = tl.load(W2_ptr + offs_d, mask=mask_d, other=0.0).to(tl.float32)
-                    mh2 = m2 * rm2; dw2_acc += dy2 * mh2; dyw2 = dy2 * w2
-                    dm2 = rm2 * (dyw2 - (tl.sum(dyw2 * mh2, axis=0) * inv_d) * mh2)
-                else:
-                    dm0 = _g8_ld_dy(DY0_ptr, DYG_ptr, row * stride_dy0n + offs_d, mask_d, ACC_DY)
-                    dm1 = tl.load(DY1_ptr + row * stride_dy1n + offs_d, mask=mask_d, other=0.0).to(tl.float32)
-                    dm2 = tl.load(DY2_ptr + row * stride_dy2n + offs_d, mask=mask_d, other=0.0).to(tl.float32)
-                gp0 = tl.sum(dm0 * vp, axis=0); gb0 = pp0 * gp0
-                gp1 = tl.sum(dm1 * vp, axis=0); gb1 = pp1 * gp1
-                gp2 = tl.sum(dm2 * vp, axis=0); gb2 = pp2 * gp2
-                if NB > 0: g0_0 = tl.sum(dm0 * b0, axis=0); g0_1 = tl.sum(dm1 * b0, axis=0); g0_2 = tl.sum(dm2 * b0, axis=0); gb0 += p0_0 * g0_0; gb1 += p0_1 * g0_1; gb2 += p0_2 * g0_2
-                if NB > 1: g1_0 = tl.sum(dm0 * b1, axis=0); g1_1 = tl.sum(dm1 * b1, axis=0); g1_2 = tl.sum(dm2 * b1, axis=0); gb0 += p1_0 * g1_0; gb1 += p1_1 * g1_1; gb2 += p1_2 * g1_2
-                if NB > 2: g2_0 = tl.sum(dm0 * b2, axis=0); g2_1 = tl.sum(dm1 * b2, axis=0); g2_2 = tl.sum(dm2 * b2, axis=0); gb0 += p2_0 * g2_0; gb1 += p2_1 * g2_1; gb2 += p2_2 * g2_2
-                if NB > 3: g3_0 = tl.sum(dm0 * b3, axis=0); g3_1 = tl.sum(dm1 * b3, axis=0); g3_2 = tl.sum(dm2 * b3, axis=0); gb0 += p3_0 * g3_0; gb1 += p3_1 * g3_1; gb2 += p3_2 * g3_2
-                if NB > 4: g4_0 = tl.sum(dm0 * b4, axis=0); g4_1 = tl.sum(dm1 * b4, axis=0); g4_2 = tl.sum(dm2 * b4, axis=0); gb0 += p4_0 * g4_0; gb1 += p4_1 * g4_1; gb2 += p4_2 * g4_2
-                if NB > 5: g5_0 = tl.sum(dm0 * b5, axis=0); g5_1 = tl.sum(dm1 * b5, axis=0); g5_2 = tl.sum(dm2 * b5, axis=0); gb0 += p5_0 * g5_0; gb1 += p5_1 * g5_1; gb2 += p5_2 * g5_2
-                if NB > 6: g6_0 = tl.sum(dm0 * b6, axis=0); g6_1 = tl.sum(dm1 * b6, axis=0); g6_2 = tl.sum(dm2 * b6, axis=0); gb0 += p6_0 * g6_0; gb1 += p6_1 * g6_1; gb2 += p6_2 * g6_2
-                if NB > 7: g7_0 = tl.sum(dm0 * b7, axis=0); g7_1 = tl.sum(dm1 * b7, axis=0); g7_2 = tl.sum(dm2 * b7, axis=0); gb0 += p7_0 * g7_0; gb1 += p7_1 * g7_1; gb2 += p7_2 * g7_2
-                if NB > 8: g8_0 = tl.sum(dm0 * b8, axis=0); g8_1 = tl.sum(dm1 * b8, axis=0); g8_2 = tl.sum(dm2 * b8, axis=0); gb0 += p8_0 * g8_0; gb1 += p8_1 * g8_1; gb2 += p8_2 * g8_2
-                if NB > 9: g9_0 = tl.sum(dm0 * b9, axis=0); g9_1 = tl.sum(dm1 * b9, axis=0); g9_2 = tl.sum(dm2 * b9, axis=0); gb0 += p9_0 * g9_0; gb1 += p9_1 * g9_1; gb2 += p9_2 * g9_2
-                if NB > 10: g10_0 = tl.sum(dm0 * b10, axis=0); g10_1 = tl.sum(dm1 * b10, axis=0); g10_2 = tl.sum(dm2 * b10, axis=0); gb0 += p10_0 * g10_0; gb1 += p10_1 * g10_1; gb2 += p10_2 * g10_2
-                if NB > 11: g11_0 = tl.sum(dm0 * b11, axis=0); g11_1 = tl.sum(dm1 * b11, axis=0); g11_2 = tl.sum(dm2 * b11, axis=0); gb0 += p11_0 * g11_0; gb1 += p11_1 * g11_1; gb2 += p11_2 * g11_2
-                if NB > 12: g12_0 = tl.sum(dm0 * b12, axis=0); g12_1 = tl.sum(dm1 * b12, axis=0); g12_2 = tl.sum(dm2 * b12, axis=0); gb0 += p12_0 * g12_0; gb1 += p12_1 * g12_1; gb2 += p12_2 * g12_2
-                if NB > 13: g13_0 = tl.sum(dm0 * b13, axis=0); g13_1 = tl.sum(dm1 * b13, axis=0); g13_2 = tl.sum(dm2 * b13, axis=0); gb0 += p13_0 * g13_0; gb1 += p13_1 * g13_1; gb2 += p13_2 * g13_2
-                if NB > 14: g14_0 = tl.sum(dm0 * b14, axis=0); g14_1 = tl.sum(dm1 * b14, axis=0); g14_2 = tl.sum(dm2 * b14, axis=0); gb0 += p14_0 * g14_0; gb1 += p14_1 * g14_1; gb2 += p14_2 * g14_2
-                if NB > 15: g15_0 = tl.sum(dm0 * b15, axis=0); g15_1 = tl.sum(dm1 * b15, axis=0); g15_2 = tl.sum(dm2 * b15, axis=0); gb0 += p15_0 * g15_0; gb1 += p15_1 * g15_1; gb2 += p15_2 * g15_2
-                q0_s = tl.load(Q_ptr + 0 * D + offs_d, mask=mask_d, other=0.0).to(tl.float32) * scale
-                q1_s = tl.load(Q_ptr + 1 * D + offs_d, mask=mask_d, other=0.0).to(tl.float32) * scale
-                q2_s = tl.load(Q_ptr + 2 * D + offs_d, mask=mask_d, other=0.0).to(tl.float32) * scale
-                dlp0 = pp0 * (gp0 - gb0); dq0_r = dlp0 * vp
-                dlp1 = pp1 * (gp1 - gb1); dq1_r = dlp1 * vp
-                dlp2 = pp2 * (gp2 - gb2); dq2_r = dlp2 * vp
-                db_off = row * stride_dbn + offs_d
-                if NB > 0: d0 = p0_0 * (g0_0 - gb0); d1 = p0_1 * (g0_1 - gb1); d2 = p0_2 * (g0_2 - gb2); dq0_r += d0 * b0; dq1_r += d1 * b0; dq2_r += d2 * b0; _g8_st(DB0_ptr, db_off, ((p0_0 * dm0 + d0 * q0_s) + (p0_1 * dm1 + d1 * q1_s)) + (p0_2 * dm2 + d2 * q2_s), mask_d, ACC_DB)
-                if NB > 1: d0 = p1_0 * (g1_0 - gb0); d1 = p1_1 * (g1_1 - gb1); d2 = p1_2 * (g1_2 - gb2); dq0_r += d0 * b1; dq1_r += d1 * b1; dq2_r += d2 * b1; _g8_st(DB1_ptr, db_off, ((p1_0 * dm0 + d0 * q0_s) + (p1_1 * dm1 + d1 * q1_s)) + (p1_2 * dm2 + d2 * q2_s), mask_d, ACC_DB)
-                if NB > 2: d0 = p2_0 * (g2_0 - gb0); d1 = p2_1 * (g2_1 - gb1); d2 = p2_2 * (g2_2 - gb2); dq0_r += d0 * b2; dq1_r += d1 * b2; dq2_r += d2 * b2; _g8_st(DB2_ptr, db_off, ((p2_0 * dm0 + d0 * q0_s) + (p2_1 * dm1 + d1 * q1_s)) + (p2_2 * dm2 + d2 * q2_s), mask_d, ACC_DB)
-                if NB > 3: d0 = p3_0 * (g3_0 - gb0); d1 = p3_1 * (g3_1 - gb1); d2 = p3_2 * (g3_2 - gb2); dq0_r += d0 * b3; dq1_r += d1 * b3; dq2_r += d2 * b3; _g8_st(DB3_ptr, db_off, ((p3_0 * dm0 + d0 * q0_s) + (p3_1 * dm1 + d1 * q1_s)) + (p3_2 * dm2 + d2 * q2_s), mask_d, ACC_DB)
-                if NB > 4: d0 = p4_0 * (g4_0 - gb0); d1 = p4_1 * (g4_1 - gb1); d2 = p4_2 * (g4_2 - gb2); dq0_r += d0 * b4; dq1_r += d1 * b4; dq2_r += d2 * b4; _g8_st(DB4_ptr, db_off, ((p4_0 * dm0 + d0 * q0_s) + (p4_1 * dm1 + d1 * q1_s)) + (p4_2 * dm2 + d2 * q2_s), mask_d, ACC_DB)
-                if NB > 5: d0 = p5_0 * (g5_0 - gb0); d1 = p5_1 * (g5_1 - gb1); d2 = p5_2 * (g5_2 - gb2); dq0_r += d0 * b5; dq1_r += d1 * b5; dq2_r += d2 * b5; _g8_st(DB5_ptr, db_off, ((p5_0 * dm0 + d0 * q0_s) + (p5_1 * dm1 + d1 * q1_s)) + (p5_2 * dm2 + d2 * q2_s), mask_d, ACC_DB)
-                if NB > 6: d0 = p6_0 * (g6_0 - gb0); d1 = p6_1 * (g6_1 - gb1); d2 = p6_2 * (g6_2 - gb2); dq0_r += d0 * b6; dq1_r += d1 * b6; dq2_r += d2 * b6; _g8_st(DB6_ptr, db_off, ((p6_0 * dm0 + d0 * q0_s) + (p6_1 * dm1 + d1 * q1_s)) + (p6_2 * dm2 + d2 * q2_s), mask_d, ACC_DB)
-                if NB > 7: d0 = p7_0 * (g7_0 - gb0); d1 = p7_1 * (g7_1 - gb1); d2 = p7_2 * (g7_2 - gb2); dq0_r += d0 * b7; dq1_r += d1 * b7; dq2_r += d2 * b7; _g8_st(DB7_ptr, db_off, ((p7_0 * dm0 + d0 * q0_s) + (p7_1 * dm1 + d1 * q1_s)) + (p7_2 * dm2 + d2 * q2_s), mask_d, ACC_DB)
-                if NB > 8: d0 = p8_0 * (g8_0 - gb0); d1 = p8_1 * (g8_1 - gb1); d2 = p8_2 * (g8_2 - gb2); dq0_r += d0 * b8; dq1_r += d1 * b8; dq2_r += d2 * b8; _g8_st(DB8_ptr, db_off, ((p8_0 * dm0 + d0 * q0_s) + (p8_1 * dm1 + d1 * q1_s)) + (p8_2 * dm2 + d2 * q2_s), mask_d, ACC_DB)
-                if NB > 9: d0 = p9_0 * (g9_0 - gb0); d1 = p9_1 * (g9_1 - gb1); d2 = p9_2 * (g9_2 - gb2); dq0_r += d0 * b9; dq1_r += d1 * b9; dq2_r += d2 * b9; _g8_st(DB9_ptr, db_off, ((p9_0 * dm0 + d0 * q0_s) + (p9_1 * dm1 + d1 * q1_s)) + (p9_2 * dm2 + d2 * q2_s), mask_d, ACC_DB)
-                if NB > 10: d0 = p10_0 * (g10_0 - gb0); d1 = p10_1 * (g10_1 - gb1); d2 = p10_2 * (g10_2 - gb2); dq0_r += d0 * b10; dq1_r += d1 * b10; dq2_r += d2 * b10; _g8_st(DB10_ptr, db_off, ((p10_0 * dm0 + d0 * q0_s) + (p10_1 * dm1 + d1 * q1_s)) + (p10_2 * dm2 + d2 * q2_s), mask_d, ACC_DB)
-                if NB > 11: d0 = p11_0 * (g11_0 - gb0); d1 = p11_1 * (g11_1 - gb1); d2 = p11_2 * (g11_2 - gb2); dq0_r += d0 * b11; dq1_r += d1 * b11; dq2_r += d2 * b11; _g8_st(DB11_ptr, db_off, ((p11_0 * dm0 + d0 * q0_s) + (p11_1 * dm1 + d1 * q1_s)) + (p11_2 * dm2 + d2 * q2_s), mask_d, ACC_DB)
-                if NB > 12: d0 = p12_0 * (g12_0 - gb0); d1 = p12_1 * (g12_1 - gb1); d2 = p12_2 * (g12_2 - gb2); dq0_r += d0 * b12; dq1_r += d1 * b12; dq2_r += d2 * b12; _g8_st(DB12_ptr, db_off, ((p12_0 * dm0 + d0 * q0_s) + (p12_1 * dm1 + d1 * q1_s)) + (p12_2 * dm2 + d2 * q2_s), mask_d, ACC_DB)
-                if NB > 13: d0 = p13_0 * (g13_0 - gb0); d1 = p13_1 * (g13_1 - gb1); d2 = p13_2 * (g13_2 - gb2); dq0_r += d0 * b13; dq1_r += d1 * b13; dq2_r += d2 * b13; _g8_st(DB13_ptr, db_off, ((p13_0 * dm0 + d0 * q0_s) + (p13_1 * dm1 + d1 * q1_s)) + (p13_2 * dm2 + d2 * q2_s), mask_d, ACC_DB)
-                if NB > 14: d0 = p14_0 * (g14_0 - gb0); d1 = p14_1 * (g14_1 - gb1); d2 = p14_2 * (g14_2 - gb2); dq0_r += d0 * b14; dq1_r += d1 * b14; dq2_r += d2 * b14; _g8_st(DB14_ptr, db_off, ((p14_0 * dm0 + d0 * q0_s) + (p14_1 * dm1 + d1 * q1_s)) + (p14_2 * dm2 + d2 * q2_s), mask_d, ACC_DB)
-                if NB > 15: d0 = p15_0 * (g15_0 - gb0); d1 = p15_1 * (g15_1 - gb1); d2 = p15_2 * (g15_2 - gb2); dq0_r += d0 * b15; dq1_r += d1 * b15; dq2_r += d2 * b15; _g8_st(DB15_ptr, db_off, ((p15_0 * dm0 + d0 * q0_s) + (p15_1 * dm1 + d1 * q1_s)) + (p15_2 * dm2 + d2 * q2_s), mask_d, ACC_DB)
-                dq0_acc += dq0_r * scale
-                dq1_acc += dq1_r * scale
-                dq2_acc += dq2_r * scale
-                dvp0 = pp0 * dm0 + dlp0 * q0_s; dp0 = rstd_p * (dvp0 - (tl.sum(dvp0 * vp, axis=0) * inv_d) * vp)
-                dvp1 = pp1 * dm1 + dlp1 * q1_s; dp1 = rstd_p * (dvp1 - (tl.sum(dvp1 * vp, axis=0) * inv_d) * vp)
-                dvp2 = pp2 * dm2 + dlp2 * q2_s; dp2 = rstd_p * (dvp2 - (tl.sum(dvp2 * vp, axis=0) * inv_d) * vp)
-                _g8_st_dp(DP_ptr, DPG_ptr, row * stride_dpn + offs_d, (dp0 + dp1) + dp2, mask_d, ACC_DP)
-                row += 1
-            n_red = 6 if FUSE_LN else 3
-            base = pid * n_red * D + offs_d
-            tl.store(DQW_PART_ptr + base + 0 * D, dq0_acc, mask=mask_d)
-            tl.store(DQW_PART_ptr + base + 1 * D, dq1_acc, mask=mask_d)
-            tl.store(DQW_PART_ptr + base + 2 * D, dq2_acc, mask=mask_d)
+                    dw0_acc += dw0_r
+                    dw1_acc += dw1_r
+                    dw2_acc += dw2_r
+                row += num_ctas
+            base = pid.to(tl.int64) * n_red * D + offs_d
+            _st1d(DQW_PART_ptr, base + 0 * D, dq0_acc, mask_d, EVEN_D)
+            _st1d(DQW_PART_ptr, base + 1 * D, dq1_acc, mask_d, EVEN_D)
+            _st1d(DQW_PART_ptr, base + 2 * D, dq2_acc, mask_d, EVEN_D)
             if FUSE_LN:
-                tl.store(DQW_PART_ptr + base + 3 * D, dw0_acc, mask=mask_d)
-                tl.store(DQW_PART_ptr + base + 4 * D, dw1_acc, mask=mask_d)
-                tl.store(DQW_PART_ptr + base + 5 * D, dw2_acc, mask=mask_d)
+                _st1d(DQW_PART_ptr, base + 3 * D, dw0_acc, mask_d, EVEN_D)
+                _st1d(DQW_PART_ptr, base + 4 * D, dw1_acc, mask_d, EVEN_D)
+                _st1d(DQW_PART_ptr, base + 5 * D, dw2_acc, mask_d, EVEN_D)
 
     @triton.jit
     def _ar_nq_fwd_kernel(
@@ -2004,7 +1928,8 @@ class _TritonRMSNormFn(torch.autograd.Function):
         dpg_t = dx if dpg is None else dpg
         dyg_t = dy_c if dyg is None else dyg
         bd = _pick_block_d(D)
-        num_ctas, rows = _grid_1d(N, x_c.device, _ctas_per_sm_rms(bd))
+        num_ctas, warps = _rms_norm_bwd_launch_cfg(N, bd, x_c.device)
+        rows = (N + num_ctas - 1) // num_ctas
         dw_part = torch.empty((num_ctas, D), device=x_c.device, dtype=torch.float32) if ctx.has_w else x_c
         _rms_norm_bwd_kernel[(num_ctas,)](
             dy_c, x_c, w_c, rstd,
@@ -2013,7 +1938,7 @@ class _TritonRMSNormFn(torch.autograd.Function):
             N, rows, D,
             HAS_WEIGHT=ctx.has_w, BLOCK_D=bd,
             DPG_ptr=dpg_t, DYG_ptr=dyg_t, ACC_DP=dpg is not None, ACC_DY=dyg is not None,
-            num_warps=_pick_warps_rms(bd),
+            num_warps=warps,
         )
         dw = dw_part.sum(dim=0).to(ctx.w_dtype) if ctx.has_w else None
         return dx, dw, None, None, None
@@ -2063,8 +1988,8 @@ class _TritonRMSNorm3WayFn(torch.autograd.Function):
         dpg_t = dx if dpg is None else dpg
         dyg_t = dy0_c if dyg is None else dyg
         bd = _pick_block_d(D)
-        num_ctas, rows = _grid_1d(N, x_c.device, _ctas_per_sm_rms(bd))
-        warps = _pick_warps_rms(bd)
+        num_ctas, warps = _rms_norm_3way_bwd_launch_cfg(N, bd, x_c.device)
+        rows = (N + num_ctas - 1) // num_ctas
         dw_part = torch.empty((num_ctas, 3, D), device=x_c.device, dtype=torch.float32)
         _rms_norm_3way_bwd_kernel[(num_ctas,)](
             dy0_c, dy1_c, dy2_c, x_c, wq_c, wk_c, wv_c, rstd,
@@ -2093,10 +2018,27 @@ def _ar1_fwd_launch_cfg(N: int, D: int, bd: int, dev: torch.device) -> tuple[int
     return num_ctas, rows, 0, nw
 
 
-def _ar1_bwd_launch_cfg(N: int, D: int, bd: int, dev: torch.device) -> tuple[int, int, int, int]:
-    nw = 16 if bd >= 2048 else (8 if bd >= 512 else 4)
-    num_ctas, rows = _grid_1d(N, dev, _ctas_per_sm_ar1_bwd(D))
-    return num_ctas, rows, 0, nw
+def _ar1_bwd_launch_cfg(N: int, D: int, bd: int, nb: int, fuse_ln: bool, dev: torch.device) -> tuple[int, int, int, int]:
+    if bd <= 512:
+        nw = 4
+        if fuse_ln:
+            ctas = 10 if nb == 0 else (8 if nb <= 3 else (7 if nb <= 5 else (6 if nb <= 7 else (5 if nb <= 11 else (4 if nb <= 12 else 3)))))
+        else:
+            ctas = 8 if nb <= 3 else (6 if nb <= 8 else 4)
+    elif bd == 1024:
+        nw = 8
+        if fuse_ln:
+            ctas = 5 if nb == 0 else (4 if (nb <= 3 or (D == 1024 and nb == 4)) else (3 if nb <= 5 else (2 if nb <= 12 else 1)))
+        else:
+            ctas = 8 if nb == 0 else (5 if nb <= 2 else (4 if nb <= 4 else (3 if nb <= 8 else 2)))
+    else:
+        nw = 16
+        if fuse_ln:
+            ctas = 2 if nb <= 2 else 1
+        else:
+            ctas = 4 if nb == 0 else (2 if nb <= 4 else 1)
+    num_ctas = _grid_1d_stride(N, dev, ctas)
+    return num_ctas, (N + num_ctas - 1) // num_ctas, 0, nw
 
 
 def _ar3_fwd_launch_cfg(N: int, D: int, bd: int, nb: int, fuse_ln: bool, dev: torch.device) -> tuple[int, int, int, int]:
@@ -2121,16 +2063,16 @@ def _ar3_fwd_launch_cfg(N: int, D: int, bd: int, nb: int, fuse_ln: bool, dev: to
 
 def _ar3_bwd_launch_cfg(N: int, D: int, bd: int, nb: int, fuse_ln: bool, dev: torch.device) -> tuple[int, int, int]:
     if bd <= 512:
-        nw = 8 if bd >= 512 else 4
-        ctas = (2 if nb <= 4 else 1) if fuse_ln else 3
+        nw = 4
+        ctas = (4 if (nb <= 1 or nb == 3) else (3 if nb <= 6 else 2)) if fuse_ln else (8 if nb == 0 else (5 if nb <= 2 else (4 if nb <= 4 else 3)))
     elif bd == 1024:
-        nw = 16 if (fuse_ln and nb >= 3) else 8
-        ctas = 1 if nw == 16 else 2
+        nw = 8
+        ctas = (2 if nb <= 1 else 1) if fuse_ln else (4 if nb == 0 else (2 if nb <= 4 else 1))
     else:
-        nw = 16 if nb <= 2 else 8
-        ctas = 1
-    num_ctas, rows = _grid_1d(N, dev, ctas)
-    return num_ctas, rows, nw
+        nw = 16
+        ctas = 1 if fuse_ln else (2 if nb == 0 else 1)
+    num_ctas = _grid_1d_stride(N, dev, ctas)
+    return num_ctas, (N + num_ctas - 1) // num_ctas, nw
 
 
 def _run_ar1_nograd(
@@ -2265,8 +2207,9 @@ class _BlockAttnRes1Fn(torch.autograd.Function):
         stride_dbn = db_list[0].stride(0) if nb > 0 else D
         scale = D ** -0.5
 
-        if bd >= 2048 and nb >= 12:
+        if bd > 2048 and nb >= 12:
             tile = min(N, 2048)
+            nw_tile = 16 if bd >= 2048 else (8 if bd == 1024 else 4)
             dqw_part = torch.empty((tile, n_red, D), device=p_c.device, dtype=torch.float32)
             red = torch.zeros((n_red, D), device=p_c.device, dtype=torch.float32)
             for start in range(0, N, tile):
@@ -2283,11 +2226,11 @@ class _BlockAttnRes1Fn(torch.autograd.Function):
                     cnt, 1, D, scale,
                     NB=nb, FUSE_LN=fuse_ln, STATIC_ROWS=1, BLOCK_D=bd,
                     DPG_ptr=dpg_t[start:], DYG_ptr=dyg_t[start:], **g8_kw,
-                    num_warps=_pick_warps(bd),
+                    num_warps=nw_tile,
                 )
                 red += dqw_part[:cnt].sum(dim=0)
         else:
-            num_ctas, rows, sr, nw = _ar1_bwd_launch_cfg(N, D, bd, p_c.device)
+            num_ctas, rows, sr, nw = _ar1_bwd_launch_cfg(N, D, bd, nb, fuse_ln, p_c.device)
             dqw_part = torch.empty((num_ctas, n_red, D), device=p_c.device, dtype=torch.float32)
             b_ptrs = _pad_block_ptrs(b_list, p_c)
             db_ptrs = _pad_block_ptrs(db_list, dp)
@@ -2482,8 +2425,14 @@ class _BlockAttnRes3Fn(torch.autograd.Function):
         stride_dbn = db_list[0].stride(0) if nb > 0 else D
         scale = D ** -0.5
 
-        if (bd >= 2048 and nb >= 6) or (bd == 1024 and nb > 8):
-            tile = min(N, 1024)
+        use_tile = (
+            (bd >= 2048 and ((fuse_ln and nb >= 4) or (not fuse_ln and nb >= 7)))
+            or (bd == 1024 and nb >= 12)
+            or (bd <= 512 and nb >= 15)
+        )
+        if use_tile:
+            tile = min(N, 2048)
+            nw_tile = 16 if bd >= 2048 else (8 if bd == 1024 else 4)
             dqw_part = torch.empty((tile, n_red, D), device=p_c.device, dtype=torch.float32)
             red = torch.zeros((n_red, D), device=p_c.device, dtype=torch.float32)
             for start in range(0, N, tile):
@@ -2502,7 +2451,7 @@ class _BlockAttnRes3Fn(torch.autograd.Function):
                     cnt, 1, D, scale,
                     NB=nb, FUSE_LN=fuse_ln, STATIC_ROWS=1, BLOCK_D=bd,
                     DPG_ptr=dpg_t[start:], DYG_ptr=dyg_t[start:], **g8_kw,
-                    num_warps=_pick_warps(bd),
+                    num_warps=nw_tile,
                 )
                 red += dqw_part[:cnt].sum(dim=0)
         else:

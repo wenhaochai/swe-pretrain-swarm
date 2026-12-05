@@ -17,13 +17,19 @@ import re
 import sys
 
 # Guard standalone `nanotb.score` worker processes against `noexec` FUSE JIT cache dirs.
-if not os.environ.get("TRITON_CACHE_DIR", "").startswith("/tmp/"):
+if (
+    not os.environ.get("TRITON_CACHE_DIR", "").startswith("/tmp/")
+    or not os.environ.get("TORCHINDUCTOR_CACHE_DIR", "").startswith("/tmp/")
+):
     _m_jit = f"/tmp/nanotb_mjit_{os.getuid()}_p{os.getpid()}"
     for _m_sub in ("triton", "inductor", "torch_ext"):
         os.makedirs(f"{_m_jit}/{_m_sub}", mode=0o755, exist_ok=True)
-    os.environ["TRITON_CACHE_DIR"] = f"{_m_jit}/triton"
-    os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_m_jit}/inductor"
-    os.environ["TORCH_EXTENSIONS_DIR"] = f"{_m_jit}/torch_ext"
+    if not os.environ.get("TRITON_CACHE_DIR", "").startswith("/tmp/"):
+        os.environ["TRITON_CACHE_DIR"] = f"{_m_jit}/triton"
+    if not os.environ.get("TORCHINDUCTOR_CACHE_DIR", "").startswith("/tmp/"):
+        os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_m_jit}/inductor"
+    if not os.environ.get("TORCH_EXTENSIONS_DIR", "").startswith("/tmp/"):
+        os.environ["TORCH_EXTENSIONS_DIR"] = f"{_m_jit}/torch_ext"
 
 import numpy as np
 import torch
