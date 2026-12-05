@@ -21,5 +21,9 @@ Call `opt.begin_backward_comm()` right before the final microbatch's `loss.backw
 - **Exact Persistent HBM Delta vs Stock on `1.2B` (`A2 + sac_full = 69.1 GiB`, cap `<= 72.0 GiB`)**:
   - **Step 1 (before SWA/EMA)**: Stock `g_tot_buf` (`3.516 GiB`) + `adam_flat_buf` (`0.507 GiB`) + replicated Adam `m, v` (`1.015 GiB`) = `5.038 GiB` vs `Unified A9` balanced RS (`4.076 GiB`) + `Part B` `b2` slab (`0.117 GiB`) + `Part C` sharded `ZeRO-1` Adam (`0.757 GiB`, `adam_flat_buf = None`) = `4.950 GiB` (**`-0.09 GiB` net**).
   - **Live `1.2B` Ladder (`step >= 27,940`, EMA + SWA + late-SWA active)**: Stock adds `4` replicated FP32 `adam` average lists (`+2.029 GiB` -> `7.067 GiB`), whereas `Part C` shards all `4` `8`-ways (`+0.254 GiB` -> `5.204 GiB`), **freeing `-1.86 GiB` net (`69.1 GiB -> ~67.2 GiB`, `4.8 GiB` below the `72.0 GiB` cap)**.
+- **Verified Multi-Area Super-Stack & `step 35,983` (`60%`) Hot-Swap Matrix**:
+  - **`A5 Wave-6 v3.3` (`sr-28@b27a9ab9`) & `A6 Part B v4.1` (`sr-40@590f530d`)**: `max_dloss = 0.0`, `traces = ['blk0_entry', 'blk0_pre_mlp', 'blk1_entry', 'head_wait']` (including `configure_kernel_set` called after `ShardedInklingMuonH`).
+  - **`A11 Part B v2.2` (`sr-63@b1f8ed53` `0`-edit `model.__dict__["hidden"]`) & `Part C GpuStateSnapshot`**: `GraphedTrunkEngine` `max_dloss = 2.98e-8`; `GpuStateSnapshot` warmup -> `_drain_opt_async` -> `snap.restore(model)` -> `opt.reset_from_model()` `max_dloss = 0.0`, `max_pdiff = 0.0`, `100% data_ptr()` invariant (including `Part C` `64B` zero-copy `non_2d` views).
+  - **`A12 Wave-3.1` (`sr-68@1f415853`) & `step 35,983` (`60%`) Bidirectional Super-Stack Hot-Swap (`sr-25@c3a8a6c4`)**: `eval_diff = 1.19e-6`, `folded_sd_diff = 1.45e-6`, `DL_60PCT_HOTSWAP <= 9.54e-7`, `DL_65PCT_REVERSE <= 4.77e-7`.
 - **Clean Runtime Disables**:
   - `OTINK_A9_RS_OVERLAP=0`, `OTINK_A9_AG_OVERLAP=0`, `OTINK_ZERO1_ADAM=0` independently revert each slice cleanly to Stock.
