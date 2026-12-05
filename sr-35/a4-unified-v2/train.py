@@ -1053,7 +1053,7 @@ def main():
 
         is_full_seq_cuda = (device.type == "cuda" and T == 32768)
         eff_ref_steps = int(args.ref_steps) if (is_full_seq_cuda and not is_smoke_lane) else 0
-        eff_max_steps = int(args.max_steps) if (is_full_seq_cuda and not is_smoke_lane) else 0
+        eff_max_steps = 60 if is_smoke_lane else (int(args.max_steps) if is_full_seq_cuda else 0)
 
         def _seed_train_rng():
             s = 133700 + args.seed * 100 + rank
@@ -1184,8 +1184,8 @@ def main():
         raw_budget_s = float(clock.budget_seconds())
         declared_budget = os.environ.get("NANOTB_BUDGET_DECLARED") == "1"
         if is_smoke_lane:
-            hard_wall_s = 420.0
-            wall_stop_s = max(30.0, hard_wall_s - 30.0)
+            hard_wall_s = 360.0
+            wall_stop_s = max(30.0, hard_wall_s - 25.0)
         elif declared_budget:
             hard_wall_s = raw_budget_s
             wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
@@ -1306,7 +1306,7 @@ def main():
             if step >= step_cap:
                 stop_reason = "max_steps" if (eff_max_steps > 0 and step_cap < total_steps) else "completed_frac"
                 break
-            if step % 10 == 0:
+            if (is_smoke_lane and step % 2 == 0) or step % 10 == 0:
                 w_flag = torch.tensor(
                     [1 if (rank == 0 and (time.perf_counter() - t_proc0) >= wall_stop_s) else 0],
                     dtype=torch.int32,

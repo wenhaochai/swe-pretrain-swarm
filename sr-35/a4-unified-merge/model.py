@@ -9,33 +9,12 @@ SPLIT_FAR (exact Triton relative-lag band + FA3 far field, "hyb" bias gradient) 
 
 Spec 8.2 interface: load(out_dir, device) -> M with tokenize / detokenize / token_offsets / bos_id / context / logits.
 """
-import atexit
 import base64
 import json
 import math
 import os
 import re
-import shutil
 import sys
-import tempfile
-
-_score_jit_root = f"/tmp/nanotb_score_jit_{os.getuid()}_p{os.getpid()}"
-for _ek, _sub in (
-    ("TRITON_CACHE_DIR", "triton"),
-    ("TORCHINDUCTOR_CACHE_DIR", "inductor"),
-    ("TORCH_EXTENSIONS_DIR", "torch_ext"),
-):
-    if not (os.environ.get(_ek) or "").startswith("/tmp/"):
-        os.makedirs(f"{_score_jit_root}/{_sub}", mode=0o755, exist_ok=True)
-        os.environ[_ek] = f"{_score_jit_root}/{_sub}"
-if not (os.environ.get("TMPDIR") or "").startswith("/tmp/"):
-    os.makedirs(f"{_score_jit_root}/tmp", mode=0o755, exist_ok=True)
-    os.environ["TMPDIR"] = f"{_score_jit_root}/tmp"
-    os.environ["TEMP"] = f"{_score_jit_root}/tmp"
-    os.environ["TMP"] = f"{_score_jit_root}/tmp"
-    tempfile.tempdir = f"{_score_jit_root}/tmp"
-if os.path.isdir(_score_jit_root):
-    atexit.register(shutil.rmtree, _score_jit_root, True)
 
 import numpy as np
 import torch
@@ -78,16 +57,6 @@ try:
     import inkling_static_sconv
 except ImportError:
     inkling_static_sconv = None
-
-try:
-    import inkling_sconv
-except ImportError:
-    inkling_sconv = None
-
-try:
-    import sr35_static_sconv_kv
-except ImportError:
-    sr35_static_sconv_kv = None
 
 _INKLING_SB = None   # v1's separate split-band module is replaced by SPLIT_FAR inside inkling_attn_fused
 
@@ -642,6 +611,16 @@ if inkling_static_sconv is not None:
     static_sconv = inkling_static_sconv.static_sconv
 static_sconv_res = getattr(inkling_static_sconv, "static_sconv_res", None)   # sr-71 G2 phase 1-4 (fused epilogue op)
 static_sconv_scale = getattr(inkling_static_sconv, "static_sconv_scale", None)   # sr-71 G2 phase 5 (no residual)
+
+try:
+    import sr35_static_sconv_kv
+except ImportError:
+    sr35_static_sconv_kv = None
+
+try:
+    import inkling_sconv
+except ImportError:
+    inkling_sconv = None
 
 
 def static_sconv_kv(

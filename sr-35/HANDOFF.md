@@ -27,8 +27,10 @@
    - `/workspace/tarballs/a4_kv_bench200.tar.gz` (`133 KB`, `sha256=aac5298bfafed7e5d3b295073deabcf6b08356eb520511a3643ef7e3e9f60781`).
    - `{"test_time_adaptation": false}`, `A4_KV_BENCH_SUITE = True`: runs full 8xH100 DDP 4-arm `ABBA` x 200-step (`seed=0`) parity & timing benchmarks across all four shapes (`130M`, `300M`, `520M`, `1.2B` `act_ckpt=1` `gd_g1h128`), full-trunk `0-ULP` `model.hidden` checks, `#8ed854e #13` same-job self-rerun bands, and official judge Dev scoring under `torch.inference_mode()`.
    - Submit immediately with `/.pumpkin/bin/sandboxctl call train /workspace/tarballs/a4_kv_bench200.tar.gz` as soon as smoke v4 (`job 4`) completes (`ok=true`), then post all 4-shape Rule-12 numbers in `#dbc99fe`.
-3. **Staged Unified 3-Way Area A4 v2 (`Part A Phase 5 @sr-71 + Part B Gen-5 v5f @sr-24 + Part C sr-35`, `/workspace/a4_unified`)**:
-   - Syncing `@sr-24`'s `v5f` `inkling_sconv.py` (`origin/sr-24/a4-joint-v2@5202f1538`, enabling `packed=ON` across all 4 ladder shapes) into `/workspace/a4_unified` and `/workspace/a4_unified_merge` while `job 4` runs.
+3. **Staged Unified 3-Way Area A4 v2 (`Part A Phase 5 @sr-71 + Part B Gen-5 v5f @sr-24 87a535bba + Part C sr-35`, `/workspace/a4_unified`)**:
+   - Synced `@sr-24`'s `87a535bba` `inkling_sconv.py` (`v5f` `pk_rel_f32 < 2.5e-3` `packed=ON` gate across all 4 ladder shapes + H100 `job 16` defaults when `FWD_IMPL`/`BWD_IMPL` are empty + import-time `/tmp` & Dynamo cache guard) + `sr35_static_sconv_kv.py` H100 `job 3` `"split_u4_r128_bc128_w4"` default & import-time `/tmp` guard + zero-conflict `model.py` header + `360s/335s` 60-step smoke guard.
+   - `/workspace/tarballs/a4_unified_v2_smoke.tar.gz` (`148 KB`, `sha256=964692fbd7d6dbeaa77415e127276abeca06e46609691872d4db34bb75227567`).
+   - `/workspace/tarballs/a4_unified_v2_p200.tar.gz` (`148 KB`, `sha256=fbe29b7e341c05a0eac9c85d92e4b4c6d0829c4d08e5b01d236a46d8de8080e9`).
 4. **Clean Zero-Benchmark Ladder Merge Directories (`preflight.py` `PASS`, `0` benchmark loops)**:
    - `/workspace/a4_kv_merge` (tracked on branch `sr-35/kernel-a4-sconv-kv` under `sr-35/a4-kv-merge`): standalone Part C drop-in onto `/opt/start/mainline/v1_130m` + `G1`/`G1h128` (`0.11 MiB` packed).
    - `/workspace/a4_unified_merge` (tracked on branch `sr-35/kernel-a4-sconv-kv` under `sr-35/a4-unified-merge`): unified 3-way Area A4 (`Part A Phase 5 + Part B Gen-5 + Part C`) drop-in onto `/opt/start/mainline/v1_130m` + `G1`/`G1h128` (`0.13 MiB` packed).
