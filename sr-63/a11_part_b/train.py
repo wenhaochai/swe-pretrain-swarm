@@ -24,25 +24,50 @@ import os
 import shutil
 import tempfile
 
+def _pick_fast_exec_tmp() -> str:
+    try:
+        if os.path.isdir("/dev/shm") and shutil.disk_usage("/dev/shm").free >= (64 << 30):
+            shm_noexec = False
+            if os.path.isfile("/proc/mounts"):
+                with open("/proc/mounts", "r", encoding="utf-8") as mf:
+                    for line in mf:
+                        parts = line.split()
+                        if len(parts) >= 4 and parts[1] == "/dev/shm" and "noexec" in parts[3].split(","):
+                            shm_noexec = True
+                            break
+            if not shm_noexec and os.access("/dev/shm", os.W_OK | os.X_OK):
+                return "/dev/shm"
+    except OSError:
+        pass
+    return "/tmp"
+
+
 _orig_judge_tmp = os.environ.get("TMPDIR") or ""
+_orig_judge_triton = os.environ.get("TRITON_CACHE_DIR") or ""
 _local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
-_jit_root = f"/tmp/nanotb_sr63_{os.getuid()}_p{os.getpid()}_r{_local_rank_env}"
+_world_env = max(1, int(os.environ.get("WORLD_SIZE", "1") or "1"))
+_exec_base = _pick_fast_exec_tmp()
+_jit_root = f"{_exec_base}/nanotb_sr63_{os.getuid()}_p{os.getpid()}_r{_local_rank_env}"
 for _jit_sub in ("triton", "inductor", "torch_ext"):
     os.makedirs(f"{_jit_root}/{_jit_sub}", mode=0o755, exist_ok=True)
-# Unconditionally place Inductor/Triton caches on executable `/tmp` (judge pre-sets `noexec` jobtmp)
+# Unconditionally place Inductor/Triton caches on executable `/dev/shm` (fallback `/tmp`)
 os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
 os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
 os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
-_shared_tmp = ""
+_shared_tmp = f"{_exec_base}/nanotb_sr63_tmp_{os.getuid()}"
 try:
-    if shutil.disk_usage("/tmp").free >= (32 << 30):
-        _shared_tmp = f"/tmp/nanotb_sr63_tmp_{os.getuid()}"
-        os.makedirs(_shared_tmp, mode=0o755, exist_ok=True)
-        os.environ["TMPDIR"] = _shared_tmp
-        tempfile.tempdir = _shared_tmp
+    os.makedirs(_shared_tmp, mode=0o755, exist_ok=True)
+    os.environ["TMPDIR"] = _shared_tmp
+    os.environ["TEMP"] = _shared_tmp
+    os.environ["TMP"] = _shared_tmp
+    tempfile.tempdir = _shared_tmp
 except OSError:
-    pass
-os.environ.setdefault("TORCHINDUCTOR_COMPILE_THREADS", "4")
+    _shared_tmp = ""
+try:
+    _avail_cpus = len(os.sched_getaffinity(0))
+except Exception:
+    _avail_cpus = os.cpu_count() or 32
+os.environ["TORCHINDUCTOR_COMPILE_THREADS"] = str(max(4, min(12, _avail_cpus // _world_env)))
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 atexit.register(shutil.rmtree, _jit_root, True)
 
@@ -426,10 +451,21 @@ def main():
     model = None
     opt = None
     bench_records = []
+    clean_exit = False
     try:
         _prev_tmp = tempfile.tempdir
-        if _orig_judge_tmp and os.path.isdir(_orig_judge_tmp):
-            tempfile.tempdir = _orig_judge_tmp
+        _prev_env_tmp = os.environ.get("TMPDIR")
+        _store_tmp = ""
+        try:
+            if os.path.isdir("/dev/shm") and shutil.disk_usage("/dev/shm").free >= (64 << 30):
+                _store_tmp = "/dev/shm"
+        except OSError:
+            _store_tmp = ""
+        if not _store_tmp and _orig_judge_tmp and os.path.isdir(_orig_judge_tmp):
+            _store_tmp = _orig_judge_tmp
+        if _store_tmp:
+            tempfile.tempdir = _store_tmp
+            os.environ["TMPDIR"] = _store_tmp
         try:
             ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
                 data_dir=args.data,
@@ -445,6 +481,8 @@ def main():
             )
         finally:
             tempfile.tempdir = _prev_tmp
+            if _prev_env_tmp is not None:
+                os.environ["TMPDIR"] = _prev_env_tmp
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
 
@@ -1060,6 +1098,16 @@ def main():
         }
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
         if rank == 0:
+            if (
+                _orig_judge_triton
+                and os.path.abspath(_orig_judge_triton) != os.path.abspath(f"{_jit_root}/triton")
+                and os.path.isdir(f"{_jit_root}/triton")
+            ):
+                try:
+                    os.makedirs(_orig_judge_triton, exist_ok=True)
+                    shutil.copytree(f"{_jit_root}/triton", _orig_judge_triton, dirs_exist_ok=True)
+                except OSError:
+                    pass
             if bench_records:
                 print("SR63_A11_BENCH_FINAL " + json.dumps(bench_records), flush=True)
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
@@ -1070,6 +1118,7 @@ def main():
             tmp_store_dir = None
         if use_ddp and dist.is_initialized():
             dist.barrier()
+        clean_exit = True
     finally:
         if model is not None:
             CG.uninstall_graphed_trunk(model, opt)
@@ -1083,7 +1132,7 @@ def main():
             stream = None
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
-        if use_ddp and dist.is_initialized():
+        if clean_exit and use_ddp and dist.is_initialized():
             dist.destroy_process_group()
 
 

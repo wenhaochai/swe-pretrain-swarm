@@ -72,6 +72,11 @@ def run_shape_pair(
 
     torch._dynamo.reset()
     torch._dynamo.config.cache_size_limit = max(64, int(torch._dynamo.config.cache_size_limit))
+    try:
+        import torch._inductor.config as _ind_cfg
+        _ind_cfg.cpp_cache_precompile_headers = False
+    except Exception:
+        pass
 
     kernel_set = M.configure_kernel_set(args.kernel_set, size=shape_name)
     OZ.ShardedInklingMuonH.TAIL_ONLY_ZERO = (kernel_set == "gd_joint_opt")
@@ -401,6 +406,30 @@ def run_shape_pair(
     if args.compile:
         run_step(b_ids_warm, b_cats_warm, step_1idx=1, zero_lr=True)
         torch.cuda.synchronize()
+        if world > 1:
+            try:
+                import inkling_attn_fused as _ia_mod
+
+                _gl_st = getattr(_ia_mod, "_GL_STATE", None)
+                _gl_out = {}
+                if rank == 0 and isinstance(_gl_st, dict):
+                    for _gk, _gfn in list(_gl_st.items()):
+                        if _gfn is not None and hasattr(_gfn, "__name__"):
+                            _gl_out[_gk] = str(_gfn.__name__)
+                _gl_payload = [_gl_out if rank == 0 else None]
+                dist.broadcast_object_list(_gl_payload, src=0)
+                if rank != 0 and isinstance(_gl_payload[0], dict) and isinstance(_gl_st, dict):
+                    _fn_map = {}
+                    for _impls in getattr(_ia_mod, "_GL_IMPLS", {}).values():
+                        for _fn in _impls:
+                            if _fn is not None and hasattr(_fn, "__name__"):
+                                _fn_map[_fn.__name__] = _fn
+                    for _gk, _gname in _gl_payload[0].items():
+                        _fn = _fn_map.get(_gname) or getattr(_ia_mod, _gname, None)
+                        if callable(_fn):
+                            _gl_st[_gk] = _fn
+            except Exception:
+                pass
     del b_ids_warm, b_cats_warm
 
     def _run_arm(use_cuda_graphs: bool) -> dict:

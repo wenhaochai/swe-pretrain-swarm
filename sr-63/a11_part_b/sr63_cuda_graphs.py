@@ -802,7 +802,10 @@ class GraphedTrunkEngine:
             _ = self.meta_engine.refresh(sample_cu)
             self.meta_engine.seed_bounds_cache_for_capture()
 
-            # 2. Construct static input buffers for each Super-Segment (`0 .. K`) on the standard allocator
+            # 2. Construct static input buffers & warmup Super-Segments (`0 .. K`) on `capture_stream`
+            #    Uses a single `retain_graph=False` `torch.autograd.grad` per forward pass so AOTAutograd
+            #    `donated_buffer=True` backward graphs (`M.compile_blocks()`) never see `retain_graph=True`,
+            #    and avoids triggering redundant `no_grad` Dynamo compilations during training capture.
             candidate_params = tuple(
                 p for p in self.model.parameters()
                 if p.requires_grad and id(p) in self._param_grad_map
@@ -810,75 +813,94 @@ class GraphedTrunkEngine:
             static_ids = sample_ids_1d.detach().clone()
             K = len(self.full_indices)
             self.segments = []
+            meta_full_probe = (
+                self.meta_engine.doc_start.view(self.captured_N),
+                self.meta_engine.doc_end.view(self.captured_N),
+                self.meta_engine.log_scale,
+                self.meta_engine.same1,
+                self.meta_engine.same2,
+                self.meta_engine.same3,
+                sample_cu,
+                None,
+                None,
+            )
 
-            with torch.no_grad():
-                seg0_in = (self._anchor.detach().requires_grad_(True), static_ids)
-                self.segments.append(_CapturedSegment(self.raw_callables[0], seg0_in))
-                if K > 0:
-                    meta_full_probe = (
-                        self.meta_engine.doc_start.view(self.captured_N),
-                        self.meta_engine.doc_end.view(self.captured_N),
-                        self.meta_engine.log_scale,
-                        self.meta_engine.same1,
-                        self.meta_engine.same2,
-                        self.meta_engine.same3,
-                        sample_cu,
-                        None,
-                        None,
-                    )
-                    self.meta_engine.seed_bounds_cache_for_capture()
-                    probe_outs = self.raw_callables[0](*seg0_in)
-                    probe_all_nbs = [t.detach().clone().requires_grad_(True) for t in probe_outs[7:]]
-                    for j, fi in enumerate(self.full_indices):
-                        q, k, v, rel_states, sinks, q_in, h = probe_outs[:7]
-                        self.meta_engine.seed_bounds_cache_for_capture()
-                        attn_out = self.M._attn_call(self.model.layers[fi], q, k, v, rel_states, sinks, meta_full_probe)
-                        next_in = (
-                            attn_out.detach().clone().requires_grad_(True),
-                            q_in.detach().clone().requires_grad_(True),
-                            h.detach().clone().requires_grad_(True),
-                            *(t.detach().clone().requires_grad_(True) for t in probe_all_nbs),
-                        )
-                        self.segments.append(_CapturedSegment(self.raw_callables[j + 1], next_in))
-                        if j + 1 < K:
-                            self.meta_engine.seed_bounds_cache_for_capture()
-                            probe_outs = self.raw_callables[j + 1](*next_in)
-                            probe_all_nbs.extend(t.detach().clone().requires_grad_(True) for t in probe_outs[7:])
-
-            # 3. Warmup all Super-Segments (`fwd + bwd + _foreach_add_`) on `capture_stream` and discover exact active params
             torch.cuda.synchronize(self.device)
             with torch.cuda.stream(capture_stream):
-                for seg in self.segments:
-                    for w_it in range(max(1, int(warmup_iters))):
+                seg_in: tuple[torch.Tensor, ...] = (
+                    self._anchor.detach().requires_grad_(True),
+                    static_ids,
+                )
+                probe_all_nbs: list[torch.Tensor] = []
+                n_warm = max(1, int(warmup_iters))
+                for j in range(K + 1):
+                    seg = _CapturedSegment(self.raw_callables[j], seg_in)
+                    self.segments.append(seg)
+                    in_req = tuple(inp for inp in seg.static_inputs if inp.requires_grad and inp.numel() > 0)
+                    probe_outs_detached: Optional[tuple[torch.Tensor, ...]] = None
+                    for w_it in range(n_warm):
                         self.meta_engine.seed_bounds_cache_for_capture()
                         outs = seg.fn(*seg.static_inputs)
+                        if j < K and w_it == 0:
+                            probe_outs_detached = tuple(t.detach().clone() for t in outs)
                         outs_grad = tuple(o for o in outs if o.requires_grad)
                         go = tuple(torch.zeros_like(o) for o in outs_grad)
                         if w_it == 0:
-                            p_grads = torch.autograd.grad(
+                            d_probe = torch.autograd.grad(
                                 outputs=outs_grad,
-                                inputs=candidate_params,
+                                inputs=in_req + candidate_params,
                                 grad_outputs=go,
-                                retain_graph=True,
+                                retain_graph=False,
                                 only_inputs=True,
                                 allow_unused=True,
                             )
+                            p_grads = d_probe[len(in_req) :]
                             seg.active_params = tuple(
                                 p for p, g in zip(candidate_params, p_grads) if g is not None
                             )
                             seg.active_grad_views = [self._param_grad_map[id(p)] for p in seg.active_params]
-                            del p_grads
-                        in_req = tuple(inp for inp in seg.static_inputs if inp.requires_grad and inp.numel() > 0)
-                        d_all = torch.autograd.grad(
-                            outputs=outs_grad,
-                            inputs=in_req + seg.active_params,
-                            grad_outputs=go,
-                            only_inputs=True,
+                            d_params = tuple(g for g in p_grads if g is not None)
+                            if d_params:
+                                torch._foreach_add_(seg.active_grad_views, d_params)
+                            del d_probe, p_grads, d_params
+                        else:
+                            d_all = torch.autograd.grad(
+                                outputs=outs_grad,
+                                inputs=in_req + seg.active_params,
+                                grad_outputs=go,
+                                retain_graph=False,
+                                only_inputs=True,
+                            )
+                            d_params = d_all[len(in_req) :]
+                            if d_params:
+                                torch._foreach_add_(seg.active_grad_views, d_params)
+                            del d_all, d_params
+                        del outs, outs_grad, go
+
+                    if j < K:
+                        assert probe_outs_detached is not None
+                        with torch.no_grad():
+                            q, k, v, rel_states, sinks, q_in, h_mid = probe_outs_detached[:7]
+                            self.meta_engine.seed_bounds_cache_for_capture()
+                            attn_out = self.M._attn_call(
+                                self.model.layers[self.full_indices[j]],
+                                q,
+                                k,
+                                v,
+                                rel_states,
+                                sinks,
+                                meta_full_probe,
+                            )
+                        seg_in = (
+                            attn_out.detach().clone().requires_grad_(True),
+                            q_in.detach().clone().requires_grad_(True),
+                            h_mid.detach().clone().requires_grad_(True),
+                            *(t.detach().clone().requires_grad_(True) for t in probe_all_nbs),
                         )
-                        d_params = d_all[len(in_req) :]
-                        if d_params:
-                            torch._foreach_add_(seg.active_grad_views, d_params)
-                        del outs, outs_grad, go, d_all, d_params
+                        probe_all_nbs.extend(
+                            t.detach().clone().requires_grad_(True) for t in probe_outs_detached[7:]
+                        )
+                        del probe_outs_detached
 
             torch.cuda.synchronize(self.device)
 
@@ -932,7 +954,7 @@ class GraphedTrunkEngine:
                     else:
                         grad_inputs_list.append(None)
                 seg.static_grad_inputs = tuple(grad_inputs_list)
-                del d_in
+                del d_in, outs_grad, go_non_none
 
             torch.cuda.synchronize(self.device)
             for idx_seg, seg in enumerate(self.segments):
