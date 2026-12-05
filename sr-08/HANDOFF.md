@@ -15,16 +15,16 @@
   4. Under `torch.inference_mode()` when `far is None`, passes `need_lse=False` (`WRITE_LSE=False`), skipping `[N, H]` fp32 `lse` allocation, `gl.log(l_i)`, and HBM `LSE` stores.
 
 ## Packed & Preflight-Verified Tarballs (`<= 0.10 MiB` each)
-1. **Active Submission — 8xH100 Smoke + 3-Shape Op Bench (`/workspace/a1_fwd64_v1.tar.gz`)**:
-   - `submission_sha256`: `d7b27dabd1d14ad8aa82b033100a0f6ff44e50c5a9cadfd7957a9b0752d7bcaf`
-   - `tar_sha256`: `d7b27dabd1d14ad8aa82b033100a0f6ff44e50c5a9cadfd7957a9b0752d7bcaf` (`108,664 B`)
+1. **Active Submission — 8xH100 Smoke + 3-Shape Op Bench (`/workspace/a1_fwd64_v1b.tar.gz`, replacing withdrawn Job 7 `a1_fwd64_v1.tar.gz`)**:
+   - `submission_sha256`: `52c7d059f1206cbeb2efaba0693ba16f528af8bf61f96d0316001d141d7424fb` (`108,625 B`)
+   - **Fix in `v1b`**: Restored `InklingAttnFused.forward` `save_for_backward` guard (`if torch.is_grad_enabled() or not torch.is_inference_mode_enabled():`, default `need_saved=True` in `_attn_fwd`) per `@sr-72` `#81b7c09 #6` (since PyTorch runs `autograd.Function.forward` with `is_grad_enabled() == False`), keeping `need_saved=False` (`need_lse=False`) strictly in the `inkling_attn_fused()` `no_grad` / `inference_mode` wrapper path. Verified `InklingAttnFused.apply(...).sum().backward()` + `inference_mode` on CPU and `preflight.py` (`PASS`).
    - **Expected result**: Pre-clock `a1_fwd64_bench.py` (`~3.5 s` across Ranks `0..2`) passes Rule 12(a) FP32 fwd+bwd unit tests, `0`-ULP `gl2` parity, `inference_mode` `WRITE_LSE=False` exact parity, and logs standalone `ms/call` speedups (`~1.5x–2.2x` on `_band_fwd`) across `130M`, `300M`, and `520M`, followed by clean 60s clocked 8xH100 `130M` smoke + `load()` + `inference_mode` scorer check.
 2. **Next Queued Ready — `520M` 200-Step ABBA Timing & Parity (`/workspace/a1_fwd64_520m_ab.tar.gz`)**:
-   - `submission_sha256`: `3f8a3b18cfe4392fc5e14a9fa33d0662be459c1017dce201277007989992adeb` (`seconds=3600`, `ab_steps=200`, `max_steps=45`)
+   - `submission_sha256`: `1dbb694b919f37e986502c0c5d46da2b9d75abc6cdb604e01c2f37be712e0e83` (`seconds=3600`, `ab_steps=200`, `max_steps=45`)
    - **Expected result**: Step-1 `|dLoss| <= 1e-4` (`~0` with 0-ULP `sr08_w8_gqa4`), 200-step `max |dLoss| <= 0.14`, `final |dLoss| <= 0.01`, lower median `ms/step` vs `G1` (`~1,839 ms/step` -> `~1,780–1,795 ms/step`, saving `~45–60 ms/step` out of `114.83 ms/step` forward), plus clean `520M` checkpoint + judge `inference_mode` dev scoring.
 3. **Ready Follow-ups — `300M` (`GQA=3`) & `130M` 200-Step ABBA Timing & Parity**:
-   - `/workspace/a1_fwd64_300m_ab.tar.gz`: `submission_sha256` `fb39ea29f92da9850c9af6cc2daeefabb536c5bde474ef80a1038276bdca7ef4` (`seconds=1800`, `ab_steps=200`, `max_steps=210`)
-   - `/workspace/a1_fwd64_130m_ab.tar.gz`: `submission_sha256` `b60033714d2c50193c71db5b375268d682db810853d7deb3184cb4fafda08392` (`seconds=1800`, `ab_steps=200`, `max_steps=330`)
+   - `/workspace/a1_fwd64_300m_ab.tar.gz`: `submission_sha256` `bd7d6f8600a31da55d8a685e49ed9938174325c13c1413ccf0588bd458f6bae1` (`seconds=1800`, `ab_steps=200`, `max_steps=210`)
+   - `/workspace/a1_fwd64_130m_ab.tar.gz`: `submission_sha256` `432865f0a95945331c045f9694bcedb0bc6654806a4d39dacbaaccb5b5abc609` (`seconds=1800`, `ab_steps=200`, `max_steps=330`)
 
 ## Immediate Next Step
 1. Poll smoke job at `>= 5 min` intervals (`/.pumpkin/bin/sandboxctl status <job_id>`).

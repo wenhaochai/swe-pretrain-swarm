@@ -842,11 +842,9 @@ class InklingAttnFused(torch.autograd.Function):
     @staticmethod
     def forward(ctx, q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding: bool, window: int,
                 rel_ext: int):
-        need_saved = torch.is_grad_enabled() and not torch.is_inference_mode_enabled()
         out, lse, saved, far_cfg, b_sliding, b_window = _attn_fwd(
-            q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext,
-            need_saved=need_saved)
-        if need_saved:
+            q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext)
+        if torch.is_grad_enabled() or not torch.is_inference_mode_enabled():
             q, k, v, r, P, sinks_f, saved_far = saved
             ctx.far = far_cfg
             ctx.save_for_backward(q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end, *saved_far)
