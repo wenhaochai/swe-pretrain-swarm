@@ -17,7 +17,7 @@
   4. **Zero-race `/tmp` training cache + single-writer relocated `TRITON_CACHE_DIR` publish (`_IAR2` `N >= 512` fix)**: Isolates training `TRITON_CACHE_DIR` per rank onto `/tmp` (`0` 8-rank `fuse-overlayfs` races), runs balanced 8-rank prewarm (`reserve_tail_ranks`, `include_rank0=True`, plus `T=(32, 33, 512, 513)` `_IAR2` warm), and relocates `__grp__*.json["child_paths"]` from `[pw_root/r0..7, _jit_root/triton]` into judge `TRITON_CACHE_DIR` (`21/21` `FileCacheManager.get_group` hits verified after `/tmp` deletion).
 
 ## 3. Preflight-Verified Tarballs (`PASS` on `preflight.py` + `pyflakes` + `nanotb.score.run`, `71/71` SM90a specs `0 B` spills)
-- **Active Queued GPU Smoke Job (`job 4`, `Rule 10`)**:
+- **Active Running GPU Smoke Job (`job 4`, `Rule 10`, `state: "running"` on 8xH100)**:
   - Path: `/workspace/sr66_a12_partb_smoke_w2.tar.gz` (`124 KiB`, `{"smoke": true, "test_time_adaptation": false}`)
   - `sha256`: `daf7a225c1ddb282bfe3d37a2875c09a5556f4c47e112deb333bb54ed8d3de19`
   - Repo dir: `sr-66/a12-partb-smoke/` on branch `sr-66/a12-partb-infer-attn`
@@ -28,7 +28,7 @@
   - Repo dir: `sr-66/a12-partb-200s/` on branch `sr-66/a12-partb-infer-attn`
 - **Pre-verified 3-way merged stack & clean production drop-in (`v1_130m + gd_g1h128 + Part A v4 + Part B Wave-2 + Part C v2`)**:
   - Repo dirs: `sr-66/a12-merged-ready/` & `sr-66/a12-prod/` on branch `sr-66/a12-partb-infer-attn`
-  - Clean prod tarball: `/workspace/sr66_a12_prod_w2.tar.gz` (`137 KiB`, `sha256`: `119f3ff4f2c9ae07cd23cc5274556e3f239b986b6f20320c78274dcf851a3c28`)
+  - Clean prod tarball: `/workspace/sr66_a12_prod_w2.tar.gz` (`137 KiB`, `sha256`: `2f79cbf396b8174c84d3d9d0c304e76cb12e05fef5a2202ac894c76d96d4e89e`, 100% byte-aligned with `origin/sr-65/kernel-a12-merged@db5bdc7eb:sr-65/a12-prod`)
 
 ## 4. Expected Result & Next Steps
 - **Expected `job 4` smoke result**: `ok = True`, `step-1 |dLoss| == 0.0`, `|dGnorm| <= 1e-5`, SM90 FP32 parity `<= 0.035` & `max_vs_v2 ~ 0.0` across all 24 `(shape, doc, sliding)` combinations, `causal_prefix_diff == 0.0`, and side-by-side 3-arm (`Stock` vs `Part B v2` vs `Part B Wave-2`) `ms/window` table across all 4 ladder shapes (`130M`, `300M`, `520M`, `1.2B`) printed in `A12_PARTB_SHAPE` log lines at the end of `train.log`.
