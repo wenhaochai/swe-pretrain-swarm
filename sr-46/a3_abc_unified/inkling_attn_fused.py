@@ -21,6 +21,8 @@ Changes against data_ref_v2, all exact up to fp32 summation order:
     sr72_attn_gl2h variants (score mask from one per-row bound; a dkv with one CTA for dK and one for dV per key tile),
     as the gl2 kernels sit at 255 registers and spill at HD 128.
 """
+import contextlib
+
 import torch
 import triton
 import triton.language as tl
@@ -622,6 +624,7 @@ def _gl_say(msg):
 def _gl_atexit():
     if _GL_REPORT:
         print("[gl summary] " + " | ".join(_GL_REPORT), flush=True)
+        _GL_REPORT.clear()
 
 
 import atexit as _atexit  # noqa: E402
@@ -1063,76 +1066,78 @@ class InklingAttnFused(torch.autograd.Function):
     @staticmethod
     def backward(ctx, dout):
         q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end, *saved_far = ctx.saved_tensors
-        is_sliding, window, rel_ext, r_dtype, p_dtype, s_dtype = ctx.cfg
-        A = InklingAttnFused
-        if A.A3_PARTB_FUSED:
-            do, delta, dsinks = _PBF.bwd_prep_do_delta_dsinks(dout, out, sinks_f, lse, q.dtype, s_dtype)
-        else:
-            do = dout.to(q.dtype).contiguous()
-            delta = (do.float() * out.float()).sum(-1).contiguous()
-            dsinks = (-torch.exp(sinks_f - lse) * delta).to(s_dtype)
-        if ctx.far is not None and ctx.far[-1] in ("inplace_pbc", "inplace_pc"):
-            mx, win_left, s1_used, tag = ctx.far
-            if tag == "inplace_pbc":
+        dev_ctx = torch.cuda.device(q.device) if q.is_cuda else contextlib.nullcontext()
+        with dev_ctx:
+            is_sliding, window, rel_ext, r_dtype, p_dtype, s_dtype = ctx.cfg
+            A = InklingAttnFused
+            if A.A3_PARTB_FUSED:
+                do, delta, dsinks = _PBF.bwd_prep_do_delta_dsinks(dout, out, sinks_f, lse, q.dtype, s_dtype)
+            else:
+                do = dout.to(q.dtype).contiguous()
+                delta = (do.float() * out.float()).sum(-1).contiguous()
+                dsinks = (-torch.exp(sinks_f - lse) * delta).to(s_dtype)
+            if ctx.far is not None and ctx.far[-1] in ("inplace_pbc", "inplace_pc"):
+                mx, win_left, s1_used, tag = ctx.far
+                if tag == "inplace_pbc":
+                    cu_q, cu_k, used, lse_hn = saved_far
+                else:
+                    cu_q, cu_k, used = saved_far
+                    lse_hn = None
+                dq, dk, dv, dr, dP = _SR20.run_inplace_band_and_far_bwd(
+                    _far_backend(q), _band_bwd,
+                    (do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext),
+                    do, q, k, v, out, lse, cu_q, cu_k, used, mx, win_left, rel_ext,
+                    part_b=bool(A.A3_PARTB_FUSED),
+                    empty_alloc=bool(A.A3_BWD_EMPTY) and (not A.FAR_ADD_FP32),
+                    far_add_fp32=bool(A.FAR_ADD_FP32),
+                    lse_hn=lse_hn,
+                    single_slice_fwd=s1_used,
+                    doc_start=doc_start,
+                    doc_end=doc_end,
+                )
+                return dq, dk, dv, dr.to(r_dtype), dP.to(p_dtype), dsinks, None, None, None, None, None, None, None
+            dq, dk, dv, dr, dP = _band_bwd(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window,
+                                           rel_ext)
+            if ctx.far is not None and ctx.far[-1] == "inplace_pb":
                 cu_q, cu_k, used, lse_hn = saved_far
-            else:
+                mx, win_left, _ = ctx.far
+                use_empty = bool(A.A3_BWD_EMPTY) and (not A.FAR_ADD_FP32)
+                dq_f, dk_f, dv_f = _far_bwd_inplace(do, q, k, v, out, lse_hn, cu_q, cu_k, used, mx,
+                                                    win_left, _far_backend(q), empty_alloc=use_empty)
+                if A.FAR_ADD_FP32 or dq_f.dtype != dq.dtype:
+                    N = q.shape[0]
+                    idx = torch.arange(N, device=doc_start.device, dtype=torch.int32)
+                    q_m = (idx - doc_start.to(torch.int32)) >= int(rel_ext)
+                    kv_m = (doc_end.to(torch.int32).clamp(max=N) - idx) > int(rel_ext)
+                    if bool(q_m.any()):
+                        dq[q_m] = (dq[q_m].float() + dq_f[q_m].float()).to(q.dtype)
+                    if bool(kv_m.any()):
+                        dk[kv_m] = (dk[kv_m].float() + dk_f[kv_m].float()).to(k.dtype)
+                        dv[kv_m] = (dv[kv_m].float() + dv_f[kv_m].float()).to(v.dtype)
+                else:
+                    dq, dk, dv = _PBF.far_inplace_grad_add_3(dq, dk, dv, dq_f, dk_f, dv_f, doc_start, doc_end, rel_ext)
+            elif ctx.far is not None and ctx.far[-1] == "inplace":
                 cu_q, cu_k, used = saved_far
-                lse_hn = None
-            dq, dk, dv, dr, dP = _SR20.run_inplace_band_and_far_bwd(
-                _far_backend(q), _band_bwd,
-                (do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext),
-                do, q, k, v, out, lse, cu_q, cu_k, used, mx, win_left, rel_ext,
-                part_b=bool(A.A3_PARTB_FUSED),
-                empty_alloc=bool(A.A3_BWD_EMPTY) and (not A.FAR_ADD_FP32),
-                far_add_fp32=bool(A.FAR_ADD_FP32),
-                lse_hn=lse_hn,
-                single_slice_fwd=s1_used,
-                doc_start=doc_start,
-                doc_end=doc_end,
-            )
+                mx, win_left, _ = ctx.far
+                dq_f, dk_f, dv_f = _far_bwd_inplace(do, q, k, v, out, lse.t().contiguous(), cu_q, cu_k, used, mx,
+                                                    win_left, _far_backend(q))
+                dq.add_(dq_f)
+                dk.add_(dk_f)
+                dv.add_(dv_f)
+            elif ctx.far is not None:
+                idx_q, idx_k, cu_f = saved_far
+                mx, win_left = ctx.far
+                dq_f, dk_f, dv_f = _far_bwd(do[idx_q], q[idx_q], k[idx_k], v[idx_k], out[idx_q],
+                                            lse[idx_q].t().contiguous(), cu_f, mx, win_left)
+                if InklingAttnFused.FAR_ADD_FP32 or dq_f.dtype != dq.dtype:
+                    dq = dq.float().index_add_(0, idx_q, dq_f.float()).to(q.dtype)
+                    dk = dk.float().index_add_(0, idx_k, dk_f.float()).to(k.dtype)
+                    dv = dv.float().index_add_(0, idx_k, dv_f.float()).to(v.dtype)
+                else:   # idx_q / idx_k rows are unique, so each sum is rounded once either way
+                    dq.index_add_(0, idx_q, dq_f.to(dq.dtype))
+                    dk.index_add_(0, idx_k, dk_f.to(dk.dtype))
+                    dv.index_add_(0, idx_k, dv_f.to(dv.dtype))
             return dq, dk, dv, dr.to(r_dtype), dP.to(p_dtype), dsinks, None, None, None, None, None, None, None
-        dq, dk, dv, dr, dP = _band_bwd(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window,
-                                       rel_ext)
-        if ctx.far is not None and ctx.far[-1] == "inplace_pb":
-            cu_q, cu_k, used, lse_hn = saved_far
-            mx, win_left, _ = ctx.far
-            use_empty = bool(A.A3_BWD_EMPTY) and (not A.FAR_ADD_FP32)
-            dq_f, dk_f, dv_f = _far_bwd_inplace(do, q, k, v, out, lse_hn, cu_q, cu_k, used, mx,
-                                                win_left, _far_backend(q), empty_alloc=use_empty)
-            if A.FAR_ADD_FP32 or dq_f.dtype != dq.dtype:
-                N = q.shape[0]
-                idx = torch.arange(N, device=doc_start.device, dtype=torch.int32)
-                q_m = (idx - doc_start.to(torch.int32)) >= int(rel_ext)
-                kv_m = (doc_end.to(torch.int32).clamp(max=N) - idx) > int(rel_ext)
-                if bool(q_m.any()):
-                    dq[q_m] = (dq[q_m].float() + dq_f[q_m].float()).to(q.dtype)
-                if bool(kv_m.any()):
-                    dk[kv_m] = (dk[kv_m].float() + dk_f[kv_m].float()).to(k.dtype)
-                    dv[kv_m] = (dv[kv_m].float() + dv_f[kv_m].float()).to(v.dtype)
-            else:
-                dq, dk, dv = _PBF.far_inplace_grad_add_3(dq, dk, dv, dq_f, dk_f, dv_f, doc_start, doc_end, rel_ext)
-        elif ctx.far is not None and ctx.far[-1] == "inplace":
-            cu_q, cu_k, used = saved_far
-            mx, win_left, _ = ctx.far
-            dq_f, dk_f, dv_f = _far_bwd_inplace(do, q, k, v, out, lse.t().contiguous(), cu_q, cu_k, used, mx,
-                                                win_left, _far_backend(q))
-            dq.add_(dq_f)
-            dk.add_(dk_f)
-            dv.add_(dv_f)
-        elif ctx.far is not None:
-            idx_q, idx_k, cu_f = saved_far
-            mx, win_left = ctx.far
-            dq_f, dk_f, dv_f = _far_bwd(do[idx_q], q[idx_q], k[idx_k], v[idx_k], out[idx_q],
-                                        lse[idx_q].t().contiguous(), cu_f, mx, win_left)
-            if InklingAttnFused.FAR_ADD_FP32 or dq_f.dtype != dq.dtype:
-                dq = dq.float().index_add_(0, idx_q, dq_f.float()).to(q.dtype)
-                dk = dk.float().index_add_(0, idx_k, dk_f.float()).to(k.dtype)
-                dv = dv.float().index_add_(0, idx_k, dv_f.float()).to(v.dtype)
-            else:   # idx_q / idx_k rows are unique, so each sum is rounded once either way
-                dq.index_add_(0, idx_q, dq_f.to(dq.dtype))
-                dk.index_add_(0, idx_k, dk_f.to(dk.dtype))
-                dv.index_add_(0, idx_k, dv_f.to(dv.dtype))
-        return dq, dk, dv, dr.to(r_dtype), dP.to(p_dtype), dsinks, None, None, None, None, None, None, None
 
 # ------------------------------------------------------------------ selectable legacy v2_base (nanotb/463) attention
 

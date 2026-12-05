@@ -530,6 +530,25 @@ def run_trial(
         dist.all_reduce(mem_vec, op=dist.ReduceOp.MAX)
     peak_mem_gb = round(float(mem_vec.item()), 2)
 
+    h_cur, hd_cur = int(spec["heads"]), int(spec["head_dim"])
+    fwd_plans_cur = (
+        {
+            f"s{int(k[6])}m{k[8]}": [int(v[0]), int(v[1]), str(v[2])]
+            for k, v in _SR20._FWD_PLAN_CACHE.items()
+            if len(k) >= 9 and int(k[2]) == h_cur and int(k[4]) == hd_cur
+        }
+        if partc_on
+        else {}
+    )
+    bwd_plans_cur = (
+        {
+            f"s{int(k[6])}m{k[7]}": [int(v[0]), int(v[1]), str(v[2])]
+            for k, v in _SR20._BWD_PLAN_CACHE.items()
+            if len(k) >= 8 and int(k[2]) == h_cur and int(k[4]) == hd_cur
+        }
+        if partc_on
+        else {}
+    )
     summary = summarize_steps(losses_avg, step_ms_max, warmup=20)
     summary.update({
         "size": size_name,
@@ -539,8 +558,8 @@ def run_trial(
         "a3_partc": bool(partc_on),
         "peak_mem_gb": peak_mem_gb,
         "wall_s": round(time.perf_counter() - t_trial0, 2),
-        "fwd_plans": {str(k): v for k, v in _SR20._FWD_PLAN_CACHE.items()} if partc_on else {},
-        "bwd_plans": {str(k): v for k, v in _SR20._BWD_PLAN_CACHE.items()} if partc_on else {},
+        "fwd_plans": fwd_plans_cur,
+        "bwd_plans": bwd_plans_cur,
     })
 
     del losses_gpu, losses_vec, ms_vec, mem_vec

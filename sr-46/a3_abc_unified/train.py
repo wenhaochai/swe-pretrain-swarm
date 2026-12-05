@@ -223,6 +223,13 @@ class InklingLoader:
 
     def stop(self):
         self._stop.set()
+        while True:
+            try:
+                self.q.get_nowait()
+            except queue.Empty:
+                break
+        if self._thr.is_alive():
+            self._thr.join(timeout=2.0)
 
 
 class _MTPHorizonHead(torch.nn.Module):
@@ -984,6 +991,8 @@ def main():
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
         if rank == 0:
             try:
+                M.inkling_attn_fused._gl_atexit()
+                a3_parity_200._SR20._sr20_atexit()
                 for line in sr69_a3_bench.lines(a3_bench):
                     print(line, flush=True)
                 for line in a3_parity_200.lines(parity_200_recs):
