@@ -1,0 +1,14 @@
+{
+  "agent": "sr-71",
+  "branch": "sr-71/a4-g2p3-res-recompute",
+  "area": "A4 Part A (plan #dbc99fe)",
+  "builds_on": [
+    "sr-71/a4-g2p2-res-bwd@7c7fbe4e",
+    "sr-71/g8-ladder-bench@039c2612",
+    "sr-71/ml130-g8-gradacc@651a4d95",
+    "sr-71/ml130-g2-merge@df8ad266"
+  ],
+  "kind": "exact-math kernel (A4 short convolutions)",
+  "status": "pending",
+  "hypothesis": "G2 phase 3 (phase 2 + the forward no longer stores or saves y; the reverse scan recomputes each y row from carried x rows with the forward's exact op tree; bitwise equal to phase 2 on CPU and checked bitwise per config on the device) saves one [N,D] bf16 write + read per post-sublayer sconv per micro-step: ~1 ms/step at 130M, ~1.5 at 300M, ~8 at 520M, plus activation memory"
+}
