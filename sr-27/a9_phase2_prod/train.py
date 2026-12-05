@@ -19,30 +19,13 @@ reading ONLY sandbox mounts (`--data/train`, `--data/train/extra/*`, `--data/tok
 """
 from __future__ import annotations
 
-import atexit
-import multiprocessing as _mp
 import os
-import shutil
-import tempfile
 
-_orig_judge_tmp = os.environ.get("TMPDIR") or os.environ.get("TEMP") or os.environ.get("TMP") or ""
 _local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_{os.getpid()}_r{_local_rank_env}"
-_shared_tmp = f"/tmp/nanotb_tmp_{os.getuid()}"
-if _mp.parent_process() is None:
-    os.makedirs(_jit_root, exist_ok=True)
-    os.makedirs(_shared_tmp, exist_ok=True)
-    # Unconditionally override TMPDIR/TEMP/TMP to `/tmp` (exec-mounted tmpfs) so TorchInductor/Triton
-    # C++ compilation never hits a `noexec`-mounted judge output directory (`PermissionError` on `1.2B`).
-    os.environ["TMPDIR"] = _shared_tmp
-    os.environ["TEMP"] = _shared_tmp
-    os.environ["TMP"] = _shared_tmp
-    tempfile.tempdir = _shared_tmp
-    os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
-    os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
-    os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
-    atexit.register(shutil.rmtree, _jit_root, True)
-os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
+_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
+os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
+os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
+os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
@@ -54,23 +37,16 @@ import datetime
 import json
 import math
 import queue
+import shutil
 import sys
 import threading
 import time
-import traceback
-import types
 import warnings
 
 import numpy as np
 import torch
 import torch.distributed as dist
 import torch.nn.functional as F
-
-try:
-    import torch._inductor.config as _ind_cfg
-    _ind_cfg.cpp_cache_precompile_headers = False
-except Exception:
-    pass
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -374,28 +350,20 @@ def save_submission_checkpoint(
 ):
     """Exports Spec 8.2 checkpoint (`model.pt` with folded DualSurface + `config.json`) into `out_dir`."""
     folded_sd = opt.export_folded_eval_state_dict(use_ema_slow=False)
-    save_err = [None]
     if rank == 0:
-        try:
-            assert folded_sd is not None
-            os.makedirs(out_dir, exist_ok=True)
-            tmp_pt = os.path.join(out_dir, "model.pt.tmp")
-            torch.save(folded_sd, tmp_pt)
-            os.replace(tmp_pt, os.path.join(out_dir, "model.pt"))
+        assert folded_sd is not None
+        os.makedirs(out_dir, exist_ok=True)
+        tmp_pt = os.path.join(out_dir, "model.pt.tmp")
+        torch.save(folded_sd, tmp_pt)
+        os.replace(tmp_pt, os.path.join(out_dir, "model.pt"))
 
-            cfg_export = dict(mcfg)
-            cfg_export["checkpoint_loop"] = False
-            cfg_export["seq_len"] = max(32768, int(mcfg["seq_len"]))
-            tmp_cfg = os.path.join(out_dir, "config.json.tmp")
-            with open(tmp_cfg, "w", encoding="utf-8") as f:
-                json.dump({"model": cfg_export, "meta": meta_dict}, f, indent=2)
-            os.replace(tmp_cfg, os.path.join(out_dir, "config.json"))
-        except Exception as exc:
-            save_err[0] = f"{type(exc).__name__}: {exc}"
-    if world > 1:
-        dist.broadcast_object_list(save_err, src=0)
-    if save_err[0] is not None:
-        raise RuntimeError(f"save_submission_checkpoint failed on rank 0: {save_err[0]}")
+        cfg_export = dict(mcfg)
+        cfg_export["checkpoint_loop"] = False
+        cfg_export["seq_len"] = max(32768, int(mcfg["seq_len"]))
+        tmp_cfg = os.path.join(out_dir, "config.json.tmp")
+        with open(tmp_cfg, "w", encoding="utf-8") as f:
+            json.dump({"model": cfg_export, "meta": meta_dict}, f, indent=2)
+        os.replace(tmp_cfg, os.path.join(out_dir, "config.json"))
     if world > 1:
         dist.barrier()
 
@@ -441,25 +409,18 @@ def main():
     logf = None
     opt = None
     try:
-        # Keep the ~19 GiB `.u16`/`.u8` memmap store (`FRAC = 0.1`) on the judge's NVMe TMPDIR when present,
-        # while keeping `/tmp` (`_shared_tmp`) active for Inductor/Triton C++ compilation (`noexec` safe).
-        _store_tmp_base = _orig_judge_tmp if (_orig_judge_tmp and os.path.isdir(_orig_judge_tmp)) else _shared_tmp
-        tempfile.tempdir = _store_tmp_base
-        try:
-            ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
-                data_dir=args.data,
-                out_dir=args.out,
-                seed=args.seed,
-                frac=float(args.frac),
-                T=T,
-                B=B,
-                rank=rank,
-                world=world,
-                use_ddp=use_ddp,
-                is_cpu_only=(device.type == "cpu"),
-            )
-        finally:
-            tempfile.tempdir = _shared_tmp
+        ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
+            data_dir=args.data,
+            out_dir=args.out,
+            seed=args.seed,
+            frac=float(args.frac),
+            T=T,
+            B=B,
+            rank=rank,
+            world=world,
+            use_ddp=use_ddp,
+            is_cpu_only=(device.type == "cpu"),
+        )
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
 
@@ -475,16 +436,10 @@ def main():
             sr27_comm_ag.verify_sr27_cuda(device)
             if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
                 cs_list = sorted({int(args.hidden), int(args.kv_heads) * int(args.head_dim)})
-                obj = [{c: "triton" for c in cs_list}, []]
+                obj = [None, []]
                 if rank == 0:
-                    try:
-                        ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
-                        obj = [ch, ln]
-                    except Exception as exc:
-                        obj = [
-                            {c: "triton" for c in cs_list},
-                            [f"[sconv_bwd] select_bwd_impl fallback -> triton ({type(exc).__name__}: {exc})"],
-                        ]
+                    ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
+                    obj = [ch, ln]
                 if world > 1:
                     dist.broadcast_object_list(obj, src=0)
                 sconv_bwd_choice, sconv_bwd_lines = obj[0], obj[1]
@@ -833,15 +788,7 @@ def main():
         clock.init(args.out)
         raw_budget_s = float(clock.budget_seconds())
         declared_budget = os.environ.get("NANOTB_BUDGET_DECLARED") == "1"
-        _bjson_p = os.path.join(HERE, "budget.json")
-        _bjson_smoke = False
-        if os.path.isfile(_bjson_p):
-            try:
-                with open(_bjson_p, "r", encoding="utf-8") as _bf:
-                    _bjson_smoke = bool(json.load(_bf).get("smoke", False))
-            except Exception:
-                _bjson_smoke = False
-        is_smoke_lane = (os.environ.get("NANOTB_SMOKE") == "1") or _bjson_smoke
+        is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
         if is_smoke_lane:
             hard_wall_s = 420.0
         elif declared_budget:
@@ -980,11 +927,7 @@ def main():
         }
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
         if rank == 0:
-            try:
-                print("TRAIN_DONE", json.dumps(meta_end), flush=True)
-            except Exception:
-                traceback.print_exc()
-                sys.stderr.flush()
+            print("TRAIN_DONE", json.dumps(meta_end), flush=True)
         if stream is not None:
             stream.toks.clear()
             stream.cats.clear()
