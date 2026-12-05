@@ -63,11 +63,23 @@ LADDER_SHAPES: dict[str, dict] = {
     ),
     "1_2b": dict(
         layers=18, hidden=2048, inter=5696, heads=16, kv_heads=4, head_dim=128,
-        batch=32, micro=1, act_ckpt=1, qk_l2_clip=16.0, est_3mode_s=2650.0,
+        batch=32, micro=1, act_ckpt=1, qk_l2_clip=22.627417, est_3mode_s=2650.0,
     ),
 }
 
 DEFAULT_SHAPE_ORDER = ("130m", "520m", "1_2b", "300m")
+
+
+def _cpu_clone_tree(obj):
+    if torch.is_tensor(obj):
+        return obj.detach().cpu().clone()
+    if isinstance(obj, dict):
+        return {k: _cpu_clone_tree(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_cpu_clone_tree(v) for v in obj]
+    if isinstance(obj, tuple):
+        return tuple(_cpu_clone_tree(v) for v in obj)
+    return copy.deepcopy(obj)
 
 
 def _set_lex_impl(use_cand: bool) -> None:
@@ -1210,12 +1222,12 @@ def _run_single_mode_200(
             fused_mtp_opt.sync_to_torch_opt()
         sd_snap = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
         mtp_snap = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
-        mtp_opt_snap = copy.deepcopy(mtp_opt.state_dict())
+        mtp_opt_snap = _cpu_clone_tree(mtp_opt.state_dict())
         rsd_snap = opt.rank_state_dict()
         shared_keys = (
             "w_act_tot", "head_act_pad", "adam_state", "swa_adam", "swa_late_adam", "ema_fast_adam", "ema_slow_adam"
         )
-        shared_obj = [{k: copy.deepcopy(rsd_snap[k]) for k in shared_keys} if rank == 0 else None]
+        shared_obj = [{k: _cpu_clone_tree(rsd_snap[k]) for k in shared_keys} if rank == 0 else None]
         if world > 1 and dist.is_initialized():
             dist.broadcast_object_list(shared_obj, src=0)
         shared_snap = shared_obj[0]
