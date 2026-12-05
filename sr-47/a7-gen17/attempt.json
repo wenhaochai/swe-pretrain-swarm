@@ -1,0 +1,12 @@
+{
+  "submission_sha256": "af6b74fc7d108c8cade44520dec1709c86ff9ad9dab3090d23cd5946eb471d1b",
+  "bench200_sha256": "0aab70d6f28e4817571970a63f3128d6c2c0e1f0674291ed4b8732e70059984c",
+  "smoke_sha256": "49829fab7e8a02783da7dc3e0b69d3f885108c957e7df53c7b4dc6cc862fa042",
+  "budget_seconds": 5400,
+  "notes": "[KERNEL][A7] Area A7 Gen-17 (Part 1 Gen-14 f75dc376 4-CTA SM90 hybrid CE + .cs L2 hints + shared_buf_bf16 + zero-copy z_cat + 26-reg scale_2span + 18-reg finalize_stats + multi-root bwd; Part 2 ca2a2fcc; Part 3 7d33f631)",
+  "builds_on": [
+    "sr-47/a7-merged@8ba533267",
+    "sr-48/kernel-a7-p2-lexical@d2eeb647d",
+    "sr-25/kernel-a7-part3-mtp@d9b9fc215"
+  ]
+}
