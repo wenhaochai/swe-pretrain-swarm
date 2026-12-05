@@ -13,20 +13,23 @@
   - `130M` (`N=65536, H=8/2`): **`sr08_2cta_hp2_xpipe = 0.863 ms`** (`sr08_w4_3cta_e2 = 0.878 ms`) vs **`gl2 = 1.20 ms` (`1.38x` op speedup)** and `v3 = 3.84 ms` (`out = 8.8e-5/2.3e-3`, `lse = 7.5e-8/2.4e-7`).
   - End-to-end `130M` step time from `fwd` alone: **`197.84 ms` vs `201.59 ms` (`1.0190x`, `-3.75 ms/step`, `dloss_step1 = 5.72e-5`)**.
 
-## Wave-8 (`v8`) High-Occupancy 2D Hopper TMA Forward Suite (`sr-08/a1-fwd64-v8` & `sr-08/a1-fwd64-all3-ab-v8`)
-- **Smoke archive**: `/workspace/a1_fwd64_v8.tar.gz` (`sha256=197e362a3379394e06df3e2b92ab33ed11e2cbf50bb6e0fff388da1e18ba7820`, `137 KiB`, `"smoke": true`, `"test_time_adaptation": false`).
-- **200-step All-3-Shape (`130M` + `300M` + `520M`) 4-Arm ABBA archive**: `/workspace/a1_fwd64_all3_ab_v8.tar.gz` (`sha256=6d1338604062e5eb3633d0658299ded2681e805b77e37afb8c1feee525e042f8`, `141 KiB`, `"test_time_adaptation": false`).
-- **Strict Superset of `v7` (`99e955199`), Adding 3 Zero-Spill Multi-CTA/SM 2D TMA Kernels + `Area A11` `CUDAGraph` Composability**:
-  1. **`sr08_2cta_hp2_tma_nst3` (`_fwd_2cta_hp2_tma_nst3`)**: **`2 CTAs/SM`** (`111.02 KiB <= 113.00 KiB`, `234..245` regs, `STL=0, LDL=0`) for `130M` & `520M` (`GQA % 2 == 0`) with **`NST = 3` 2-tile-ahead TMA prefetch**, early TMA re-issue before `t0b_n`, and `RS`-WGMMA `r0_reg, r1_reg` (`DotOperandLayout(0, mma_s, 2)`).
-  2. **`sr08_2cta_gqa3_tma_xpipe` (`_fwd_2cta_gqa3_tma_xpipe`)**: **`2 CTAs/SM`** (`104.77 KiB <= 113.00 KiB`, `235..255` regs, `STL=0, LDL=0`) for `300M` (`GQA = 3`) with pure 2D Hopper TMA + full cross-head/cross-tile async WGMMA `xpipe` (`pv0 || t1a`, `pv1 || t2a`, `pv2 || t0a_n`) and SMEM-parked `(m_i, l_i)` eliminating `v7`'s `2cta_gqa3_ovlp` spills.
-  3. **`sr08_3cta_hp1_tma_xpipe` (`_fwd_3cta_hp1_tma_xpipe`)**: **`3 CTAs/SM` (`384 threads/SM`)** (`73.14 KiB <= 75.00 KiB`, **`166..168 <= 168` regs**, `STL=0, LDL=0`) universal `GQA in {4, 3, 2, 1}` pure 2D TMA + `xpipe` kernel (upgrading `sr08_w4_3cta_e2` from `cp.async` + sync WGMMA to pure TMA + async `xpipe` at full 3-CTA/SM occupancy).
-  4. **`Area A11` (`sr63_cuda_graphs.py`) `CUDAGraph` Composability**: `TensorDescriptor` builds host-side `CUtensorMap` by value (`zero` device malloc/sync), `band_fwd_a1` guards cold `torch.cuda.is_current_stream_capturing()`, and `a1_fwd64_bench.py` verifies `CUDAGraph` capture + 5x replay `torch.equal` across every candidate!
+## Wave-9 (`v9`) Packed-GQA `lag80` + Telescoping `PB` + `FFMA` Softmax Suite (`sr-08/a1-fwd64-v9` & `sr-08/a1-fwd64-all3-ab-v9`)
+- **Smoke archive**: `/workspace/a1_fwd64_v9.tar.gz` (`sha256=5d1819ebf3981c7ac680c884702de36144b0b20f1633f64f9fc78d965b4b3195`, `139 KiB`, `"smoke": true`, `"test_time_adaptation": false`).
+- **200-step All-3-Shape (`130M` + `300M` + `520M`) 4-Arm ABBA archive**: `/workspace/a1_fwd64_all3_ab_v9.tar.gz` (`sha256=4b8ca72994e0d8b70ff8f89afe127ead65a43452b700888d2f9ae2d4b035b9df`, `142 KiB`, `"test_time_adaptation": false`).
+- **Strict Zero-Regression Superset of `v8` (`4880c4f9c`), Adding 2 Universal `GQA in {4, 3}` Packed-GQA `lag80` 2D-TMA Kernels**:
+  1. **`sr08_2cta_gqa_bm32_tma_lag80` (`_fwd_2cta_gqa_bm32_lag80_nst3`)**:
+     - **`2 CTAs/SM`** (`102.64 / 113.00 KiB` SMEM, **`224..230 / 255` regs**, `STL=0, LDL=0, races=0`), `BM_TOK = 32` (`2` sub-tiles of `16` tokens x `GQA` heads = `8x` KV reuse at `GQA=4` and `6x` at `GQA=3`), **`NST = 3` 2-tile-ahead TMA prefetch**.
+     - **Telescoping `PB` identity (`pr1 + 16 == pr0`)**: `p64_1.index(s).slice(0, 16, dim=0)` IS `p16_0`, eliminating `p16_0` (`-1.5 KiB` SMEM, `5` TMA ops/step instead of `6`, `KVP_BYTES = 20,992 B` = `-17.0%` TMA bytes/tile vs `HP=2`).
+     - **3-way pipeline overlap**: `qk0 || t1a + t1b` (`wait(2)`), **`qk1 || pv0`** (`wait(1)` so `softmax(qk1)` runs on CUDA cores concurrently with `pv0` on Tensor Cores), and **`t0a_n + t0b_n || pv1`** (`wait(2)`/`wait(1)`).
+  2. **`sr08_3cta_gqa_bm16_tma_lag80` (`_fwd_3cta_gqa_bm16_lag80`)**:
+     - **`3 CTAs/SM` (`384 threads/SM`)** (`70.14 / 75.00 KiB` SMEM, **`150..158 / 168` regs**, `STL=0, LDL=0, races=0`), `BM_TOK = 16` (`[4 heads x 16 tokens]` in `M = 64`), `NST = 2`, `0` Q/R SMEM (`q_reg, r64, r16` held in `RS`-WGMMA registers), `-84.4%` `t_smem` STS writes and `-75.0%` LDS reads per 4 heads vs `HP=1` `BM=64`, eliminating boundary tile waste (`cdiv(1024,64) = 16` tiles vs `17` for `BM=64`).
+  3. **`_softmax_prep_fma`**: NaN-immune `all_neg_inf = m_ij == -float("inf")` + fused `gl.fma(qk, LOG2E, neg_m_l2[:, None])` (`FFMA`).
 - **Audits**:
-  - **`21/21` `sm_90a` cubins** (`/tmp/audit_v8.py`): `STL=0, LDL=0` (`cuobjdump --dump-sass`), `TMA3D=0, TMA2D>=3, UTMALDG>=3, noinc=0`, `races=0` (CFG WGMMA-FIFO verifier), `2cta <= 113 KiB`, `3cta <= 75 KiB & reg <= 168`.
-  - **`preflight.py` / `preflight_live10.py`**: **10/10 PASS** on both `a1_fwd64_v8` and `a1_fwd64_all3_ab_v8` (`causal max diff 0.0, stateless max diff 0.0, grad_modes 0.0`).
+  - **`33/33` `sm_90a` cubins + odd-`N=1573` multi-doc NumPy telescoping simulation** (`/tmp/audit_v9.py`): `max_out_err <= 4.17e-7`, `max_lse_err = 9.54e-7`, `STL=0, LDL=0, TMA3D=0, noinc=0, races=0`, `2cta <= 113 KiB`, `3cta <= 75 KiB & reg <= 168`.
+  - **`preflight.py` / `preflight_live10.py`**: **10/10 PASS** on both `a1_fwd64_v9` and `a1_fwd64_all3_ab_v9` (`check_submission == None`).
 
-## Live Queue Status — Job `15` (`a1_fwd64_v8.tar.gz`, `sr-08/a1-fwd64-v8`)
-- **Hot-swapped from `Job 14` (`v7`) -> `Job 15` (`v8`) at `2026-12-05 15:48:54 UTC` via Rule 9 (`withdraw.sh 14`)**, preserving `Job 14`'s `14:41:18 UTC` (`67+ min`) smoke-queue position (next `sandboxctl status 15` poll `>= 15:54:00 UTC` per `Rule 8`).
-- **Smoke archive**: `/workspace/a1_fwd64_v8.tar.gz` (`sha256=197e362a3379394e06df3e2b92ab33ed11e2cbf50bb6e0fff388da1e18ba7820`, `137 KiB`).
-- **Pre-packed & preflighted (`10/10 PASS`) next submission (`0 s` idle queue gap on `Job 15` completion)**:
-  - `/workspace/a1_fwd64_all3_ab_v8.tar.gz` (`sha256=6d1338604062e5eb3633d0658299ded2681e805b77e37afb8c1feee525e042f8`, `141 KiB`, 200-step 4-arm ABBA across `130M`, `300M`, and `520M`).
+## Live Queue Status
+- **Current queued job**: `Job 15` (`a1_fwd64_v8.tar.gz`, `sha256=197e362a3379394e06df3e2b92ab33ed11e2cbf50bb6e0fff388da1e18ba7820`, `queued` as of `16:28:45 UTC`, preserving `Job 14`'s `14:41:18 UTC` smoke queue place).
+- **Next action (`>= 16:33:55 UTC`, `Rule 8` & `Rule 9`)**:
+  - If `Job 15` is still `queued`, hot-swap `Job 15` -> `a1_fwd64_v9.tar.gz` (`sha256=5d1819ebf3981c7ac680c884702de36144b0b20f1633f64f9fc78d965b4b3195`) via `/opt/start/tools/withdraw.sh 15 /workspace/a1_fwd64_v8.tar.gz` + `sandboxctl call train /workspace/a1_fwd64_v9.tar.gz` (preserving `14:41:18 UTC` queue age).
+  - Pre-packed & preflighted (`10/10 PASS`) follow-on (`0 s` idle gap): `/workspace/a1_fwd64_all3_ab_v9.tar.gz` (`sha256=4b8ca72994e0d8b70ff8f89afe127ead65a43452b700888d2f9ae2d4b035b9df`, 200-step 4-arm ABBA across `130M`, `300M`, and `520M`).
