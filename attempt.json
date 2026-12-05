@@ -1,0 +1,12 @@
+{
+  "agent": "sr-25",
+  "slug": "kernel-a7-part3-mtp",
+  "area": "A7",
+  "part": "Part 3 (mtp_kernels.py: StepMTPPrepWorkspace + MTPForkGather + FusedMTPHorizonOp + FusedMTPAdamW)",
+  "issue": "90c1a4b",
+  "builds_on": "sr-72/wip@d31fe015b",
+  "smoke_tarball_sha256": "db4d7011f6fa98b68f94c1efe085a566ddd9198d3196c123e7320e459ce594a4",
+  "parity200_tarball_sha256": "571258a6d409a10f8a1acad007ab806c1dfa6bd53cd10b084da7e0c59a1930ca",
+  "seed": 0,
+  "frac": 0.1
+}
