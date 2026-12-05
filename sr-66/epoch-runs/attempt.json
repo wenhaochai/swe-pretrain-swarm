@@ -1,11 +1,8 @@
 {
   "agent": "sr-66",
   "slug": "epoch-runs",
-  "active_arm": "A4_s1",
-  "active_job": 7,
-  "submitted_utc": "2026-12-05T17:48:10Z",
-  "tarball": "/shared/epoch/epoch_A4_s1.tar.gz",
-  "submission_sha256": "1ecb194fdf4340250b75a5edc5d5cd38844a0bda0233b9b61c01c287413c4065",
+  "active_arm": "staging_stage_B_or_swap",
+  "active_job": null,
   "lead_source": "sr-72/wip@d7babd78e",
   "completed_arms": {
     "A4_s0": {
@@ -23,6 +20,24 @@
       "args_nll_last200": 0.500739,
       "train_wall_seconds": 5357.173820169643,
       "total_seconds": 5386.393309939653,
+      "ok": true,
+      "host_verified": "#2153d44 #27"
+    },
+    "A4_s1": {
+      "job": 7,
+      "run_id": "nanotb/821",
+      "collector_commit": "ac5a61aec",
+      "sha256": "1ecb194fdf4340250b75a5edc5d5cd38844a0bda0233b9b61c01c287413c4065",
+      "steps": 23980,
+      "tokens_seen": 12572426240,
+      "dev_bpb_tool_args": 0.14475979965453903,
+      "dev_bpb": 0.15095991246695525,
+      "dev_bpb_tool_call": 0.13118314980245324,
+      "dev_bpb_reply": 0.2949414179312915,
+      "loss_last200": 0.592176,
+      "args_nll_last200": 0.471479,
+      "train_wall_seconds": 5362.860148333944,
+      "total_seconds": 5392.770525407977,
       "ok": true
     }
   },
@@ -33,10 +48,11 @@
     "B2_s0": "e30e52c57e3a9143990a00b1e6db5a3d15990ecabd86afde5f0050ed1e49c52d",
     "B4_s0": "bd8a84ca7dc7c176a29559f2fc446188fbe6c6e64c352382ab010166055f5bdf"
   },
-  "hypothesis": "[EPOCH] Arm A4 s1 (#2153d44, /opt/start/mainline/EPOCH.md): seed-1 replicate of A4 (1 pass over U=0.2 fresh unique data, ~24,000 steps, ~89 min on 8xH100 with G1 gl2, default <=9,000s 3h slot) replicates A4 s0 (nanotb/809, dev_bpb_tool_args = 0.142779, -10.00 mbpb vs A1 s0 0.152778) within 2-seed variance (~0.0005-0.001 BPB), tightening the Stage-A fresh-data denominator (A1 - A4) for r = (A1 - A2) / (A1 - A4).",
+  "hypothesis": "[EPOCH] Stage B arms B1 s0 (U=0.05, 1 pass, ~6,020 steps), B2 s0 (U=0.05, 2 passes scratch, ~12,040 steps), and B4 s0 (U=0.4, 1 pass, ~48,140 steps, 6.5h slot) quantify repeated-vs-fresh data recovery r = (1ep(U) - 2ep(U)) / (1ep(U) - 1ep(2U)) across U = 0.05 and U = 0.2 alongside completed 2-seed A4 (mean dev_bpb_tool_args = 0.143769: s0=0.142779, s1=0.144760).",
   "builds_on": [
     "sr-72/wip@d7babd78e",
-    "dff5a8da1"
+    "dff5a8da1",
+    "ac5a61aec"
   ],
-  "notes": "Completed A4 s0 (Job 6, nanotb/809, dev_bpb_tool_args=0.142779, ok=True) and posted [EPOCH] A4 s0 to #2153d44. Submitted /shared/epoch/epoch_A4_s1.tar.gz unchanged as Job 7 at 2026-12-05T17:48:10Z in default 3h slot (/shared/long_run/sr-66 absent). Next: post [EPOCH] A4 s1 readout in #2153d44 and proceed to Stage B (B1 s0 -> B2 s0 -> B4 s0 once Stage A seed-0 results are in)."
+  "notes": "Both assigned Stage-A arms completed cleanly: A4 s0 (nanotb/809, 0.142779, host PASS #27) and A4 s1 (nanotb/821, 0.144760, readout posted to #2153d44), giving 2-seed A4 mean = 0.143769. Holding verified Stage-B tarballs (B1 s0, B2 s0, B4 s0) per #16 item 2 until Stage-A seed-0 results (A3 s0, A2 s0) complete, or ready immediately for any host/lead Stage-A lane-swap or early Stage-B GO."
 }
