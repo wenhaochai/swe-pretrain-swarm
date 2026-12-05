@@ -8,10 +8,9 @@
 2. Completed Results & Queued / Pre-Packed Tarballs:
    - **Completed (`job 1`) — `Part A` 60s 8-GPU Smoke (`Rule 10`)**: `ok=True`, `310` steps in `59.8s`, median `193.35 ms/step` at `130M`.
    - **Completed (`job 3`) — `Part A` Full 200-step Parity + 4-Ladder-Shape `ABBA` Timing (`Rule 12` ALL 5 GATES PASS)**: `/workspace/a5_bwd_bench200.tar.gz` (`nanotb/676`, `ok=True`): `130M`: `201.98 -> 192.47 ms`; `300M`: `339.59 -> 324.21 ms`; `520M`: `1,848.89 -> 1,763.11 ms`; `1.2B`: `3,655.68 -> 3,602.14 ms`.
-   - **Queued (`job 7`, `05:03 UTC` queue age; hot-swapping to Wave-4 if still queued per `Rule 9`)**: `/workspace/a5_wave3_smoke.tar.gz` (`sha256: 530f6b0b68e830991f98065f17a7e323dfb5f9eeafe5be827ef8072cb12d8a0b`, untouched on disk).
-   - **Pre-Packed Wave-4 Smoke (`Rule 10`)**: `/workspace/a5_wave4_smoke.tar.gz` (`sha256: 09c0c8cdfe15e81fa9c7fec058bc618dbecb821715e2de45bbe8db3da71f23a6`, `165.3 KiB`, `{"smoke": true, "test_time_adaptation": false}`).
-   - **Pre-Packed Wave-4 200-step Parity + 4-Shape `ABBA` Timing (`Rule 3`)**: `/workspace/a5_wave4_bench200.tar.gz` (`sha256: 57b772792aae8d3fada1d0e8fe2b811440c081bf4a8f53070fe354b069404f1d`, `165.3 KiB`, `{"seconds": 3600, "test_time_adaptation": false}`).
-   - **Pre-Packed Clean Production Drop-In (`sr-28/a5-wave2/prod/`)**: `/workspace/a5_wave4_prod.tar.gz` (`sha256: 6f13dcae38c008de11fafed4da3378174c15f550fa337d...`, `140.5 KiB`, `18 .py` files, benchmark-free mainline drop-in).
+   - **Queued (`job 8`, hot-swapped from `job 7` via `withdraw.sh` preserving `05:03 UTC` queue age, `Rule 9` & `Rule 10`) — Unified `A5` Wave-4 60s 8-GPU Smoke**: `/workspace/a5_wave4_smoke.tar.gz` (`sha256: 09c0c8cdfe15e81fa9c7fec058bc618dbecb821715e2de45bbe8db3da71f23a6`, `165.3 KiB`, `{"smoke": true, "test_time_adaptation": false}`), branch `origin/sr-28/a5-wave2@d2d13c210` (DO NOT OVERWRITE while `job 8` is queued).
+   - **Pre-Packed Wave-4 200-step Parity + 4-Shape `ABBA` Timing (`Rule 3`, ready to submit immediately as `job 9`)**: `/workspace/a5_wave4_bench200.tar.gz` (`sha256: 57b772792aae8d3fada1d0e8fe2b811440c081bf4a8f53070fe354b069404f1d`, `165.3 KiB`, `{"seconds": 3600, "test_time_adaptation": false}`).
+   - **Pre-Packed Clean Production Drop-In (`sr-28/a5-wave2/prod/`)**: `/workspace/a5_wave4_prod.tar.gz` (`sha256: 6f13dcae38c008de11fafed4da3378174c15f550fa338d4a790b2c2bd713a43a`, `140.5 KiB`, `18 .py` files, benchmark-free mainline drop-in).
 
 3. Local Verification (`0` `/data/dev` reads):
    - `Rule 13` SHA256 check (`inkling_ckpt.py`, `inkling_sconv.py`, `inkling_static_sconv.py`, `sr37_attnres_fwd_smear.py` `ef2ba27b192d5f68`, `sr38_qk_clip_norm.py` `10867dc67d8850c3`) & `Rule 12(e)` `290` `state_dict` keys: `ALL IDENTICAL`.
@@ -24,4 +23,4 @@
    - `a5_wave4_bench200.tar.gz`: all 5 `Rule 12` gates `PASS` across `130M`, `300M`, `520M`, and `1.2B` (`split` now fully fused under `Block.forward_split_ckpt`!).
 
 5. Next Step:
-   - Poll `job 7` per `Rule 8` (`date -u` standalone FIRST). If `job 7` is still `"queued"`, hot-swap `job 7 -> a5_wave4_smoke.tar.gz` via `/opt/start/tools/withdraw.sh 7 /workspace/a5_wave3_smoke.tar.gz` (`Rule 9`); if running/done, advance queue immediately (`Rule 3` & `Rule 10`), run `a5_wave4_bench200.tar.gz`, and post unified 4-shape `Rule 12` report in `#786e5c9`.
+   - Poll `job 8` (`a5_wave4_smoke.tar.gz`) at `<= 1 / 5 min` (`Rule 8`, `date -u` standalone FIRST; last status poll was `09:05:51 UTC`). As soon as `job 8` passes 60s 8xH100 smoke (`ok=True`), immediately submit `/workspace/a5_wave4_bench200.tar.gz` (`job 9`, `Rule 3`), verify all 5 `Rule 12` gates across `130M`, `300M`, `520M`, `1.2B`, and post the formatted 4-shape `Rule 12` report in `#786e5c9`.
