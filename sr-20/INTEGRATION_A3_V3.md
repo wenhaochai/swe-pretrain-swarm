@@ -73,9 +73,12 @@ Per `@nanotb-host` `#aad67c1 #37/#38`, `w7880` runs **`gd_a2 + host sac_full + A
 - **Zero files or lines shared** with `inkling_ckpt.py` (`host sac_full`), `inkling_static_sconv.py` / `inkling_sconv.py` / `sr35_static_sconv_kv.py` (`A4`), or `sr19_*` / `sr53_*` / `sr70_*` (`gd_a2`).
 - **Zero `torch.library.custom_op` registrations** in `sr46_a3_inplace_fusions.py` and `sr20_full_attn_bwd.py` (`0` op-namespace collisions when loaded alongside live files in one process).
 
-### 5.2 Exact Diff Against Touched Files (`#aad67c1 #37` item 3)
+### 5.2 Exact Diff Against Touched Files (`#aad67c1 #37` item 3 & `#dbc99fe #25` Note #2 — `sr-20/A3_V3_HOST_PORT.patch`)
+- **Ready-to-Apply Unified Patch (`sr-20/A3_V3_HOST_PORT.patch`, `487` lines)**:
+  - Applies cleanly (`git apply --check` `rc = 0`) onto **both** `gd_g1h128 + v1_130m` and `@sr-53`'s live `gd_a2` (`origin/sr-53/a2-joint:sr-53/a2-joint/{model.py,inkling_attn_fused.py}`).
+  - **Default-off on all existing kernel sets (`#dbc99fe #25` Note #2)**: sets `FAR_INPLACE = False, A3_PARTB_FUSED = False, A3_BWD_EMPTY = False, A3_PARTC_BWD = False` on `InklingAttnFused` and keeps all existing kernel sets (`"gd_joint_opt"`, `"gd_g1"`, `"gd_g1h128"`, `"gd_a2"`, `"v2_base"`) `0.0-ULP` unchanged after `import model` (`configure_kernel_set("auto")`), turning the 4 flags `True` **only** when the host explicitly selects `"gd_a2_a3"` / `"gd_a3"` / `"gd_joint_opt_a3"`.
 1. **Two standalone Triton helper modules (`sr-20/a3_v3_prod/{sr46_a3_inplace_fusions.py,sr20_full_attn_bwd.py}`)**:
-   - `0` `os.environ` or `torch._dynamo.config` mutations (`ENV_DIFF == {}`).
+   - `0` `os.environ`, `atexit` (`atexit_delta = 0` at import), or `torch._dynamo.config` mutations (`ENV_DIFF == {}`).
    - `0` `tl.atomic_add` instructions (`dsinks` uses 2-pass deterministic CTA reduction; `_far_grad_add3_1d_kernel` & `_scatter_add_dq_kernel` write disjoint 1-to-1 rows).
    - Fixed deterministic dispatch (`AUTOTUNE_HOPPER = False`, `ENABLE_DUAL_FWD = False`, `ENABLE_BWD_SCRATCH = False`, `USE_V3 = True`): pins `(False, 0, "varlen_b1")` fwd and `(False, 0, "b1_4d" if single_slice else "varlen_b1")` bwd on `1.2B` (`hd = 128`).
 2. **`model.py` (`2` hunks, `4` lines total vs stock `v1_130m/model.py`)**:

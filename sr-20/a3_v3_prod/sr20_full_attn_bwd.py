@@ -52,10 +52,7 @@ DUAL_WIN_RATIO = 0.98  # require >= 2.0% and >= 0.15 ms speedup to enable dual-s
 DUAL_MIN_SAVE_MS = 0.15
 
 
-def _say(msg: str) -> None:
-    if os.environ.get("RANK", "0") == "0":
-        _SR20_REPORT.append(msg)
-        print(msg, flush=True)
+_ATEXIT_REGISTERED = False
 
 
 def _sr20_atexit() -> None:
@@ -64,7 +61,14 @@ def _sr20_atexit() -> None:
         _SR20_REPORT.clear()
 
 
-atexit.register(_sr20_atexit)
+def _say(msg: str) -> None:
+    global _ATEXIT_REGISTERED
+    if os.environ.get("RANK", "0") == "0":
+        if not _ATEXIT_REGISTERED:
+            atexit.register(_sr20_atexit)
+            _ATEXIT_REGISTERED = True
+        _SR20_REPORT.append(msg)
+        print(msg, flush=True)
 
 
 def _can_use_partb_triton(q: torch.Tensor) -> bool:
