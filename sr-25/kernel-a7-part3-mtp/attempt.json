@@ -21,7 +21,10 @@
   ],
   "notes": "[KERNEL][A7] Part 3 SM90 Gen-3 v14 (fixed Hopper WARPSYNC 0xffffffff deadlock in doc_boundaries_compact_kernel + WAR-free sm_red[9] block_sum_256; 44 zero-spill NVRTC kernels + comm_pack NVLink overlap) + True Gen-16 3-Way A7-Merged (Part 1 Gen-13 + Part 2 SM90 Gen-5 + Part 3 SM90 Gen-3 v14)",
   "staged_merged_gen16_all4_v14_sha256": "1fe15c2baa75aa37e01c132f6f563c03be4119f30e2cce81b0550737c70e565a",
-  "staged_part3_gen3_all4_v14_sha256": "313299d881cc148092e5ca9cca40736f49ba7705531cab8a7b32ab379e1ff782",
+  "staged_part3_gen3_all4_v14_sha256": "bbf724c2bfbcecb4f6bf1a9370253f7a985411b0f5f54d2f80cabd081512af4b",
   "staged_merged_gen16_prod_v14_sha256": "5421abe27f30fabedb3c7a113da69060492a108c27eaaff1e2635576738d4a3f",
-  "staged_part3_gen3_prod_v14_sha256": "b2a007c7d2d59fdf26f96f5d2546ac78d21a9e3b071f9904e932bd0c9528e969"
+  "staged_part3_gen3_prod_v14_sha256": "b2a007c7d2d59fdf26f96f5d2546ac78d21a9e3b071f9904e932bd0c9528e969",
+  "kernel_mtp_v14_sha256": "7d33f6316a47a11bc77abe3eb0d3fc19dca41e6efbcb7cec3ba3826a6d405263",
+  "kernel_lexical_gen5_sha256": "09ebbc62747eddf1f7ce11530328666e4dc3407d80bfc4423adf41099e84e9df",
+  "kernel_cuda_gen13_sha256": "71daaf668774c5262b55afac14948ca2eec96c4283409f337121d6bb3e21b538"
 }
