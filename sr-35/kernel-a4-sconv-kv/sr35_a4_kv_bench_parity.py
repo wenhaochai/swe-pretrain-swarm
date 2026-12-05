@@ -23,6 +23,7 @@ import math
 import os
 import statistics
 import time
+import traceback
 
 import numpy as np
 import torch
@@ -315,16 +316,22 @@ def prepare_shape_kernels(
 
     c_kv = int(kv_heads) * int(head_dim)
     cs_list = sorted({int(hidden), c_kv})
-    obj = [None, [], sr35_static_sconv_kv.FWD_KV_IMPL, sr35_static_sconv_kv.BWD_KV_IMPL, ""]
+    obj = [{}, [], sr35_static_sconv_kv.FWD_KV_IMPL, sr35_static_sconv_kv.BWD_KV_IMPL, "", None]
     if rank == 0:
-        ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
-        f_kv, b_kv, kv_t = sr35_static_sconv_kv.select_kv_impl(N_micro, c_kv, device=device, warmup=6, iters=30)
-        f_us = kv_t["fwd"].get(f_kv, float("nan"))
-        b_us = kv_t["bwd"].get(b_kv, float("nan"))
-        kv_msg = f"[sconv_kv] N={N_micro} C_kv={c_kv} fwd={f_kv}({f_us:.1f}us) bwd={b_kv}({b_us:.1f}us)"
-        obj = [ch, ln, f_kv, b_kv, kv_msg]
+        try:
+            ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
+            f_kv, b_kv, kv_t = sr35_static_sconv_kv.select_kv_impl(N_micro, c_kv, device=device, warmup=6, iters=30)
+            f_us = kv_t["fwd"].get(f_kv, float("nan"))
+            b_us = kv_t["bwd"].get(b_kv, float("nan"))
+            kv_msg = f"[sconv_kv] N={N_micro} C_kv={c_kv} fwd={f_kv}({f_us:.1f}us) bwd={b_kv}({b_us:.1f}us)"
+            obj = [ch, ln, f_kv, b_kv, kv_msg, None]
+        except Exception as exc:
+            traceback.print_exc()
+            obj[5] = repr(exc)
     if world > 1:
         dist.broadcast_object_list(obj, src=0)
+    if obj[5] is not None:
+        raise RuntimeError(f"prepare_shape_kernels rank-0 failure: {obj[5]}")
 
     inkling_static_sconv.BWD_IMPL.clear()
     inkling_static_sconv.BWD_IMPL.update(obj[0])
@@ -902,12 +909,19 @@ def run_pre_clock_suite(
 
     # 1a. Rank-0 FP32 + BF16 + inference_mode unit tests & 4-shape op + compiled `_sliding_attn_pre` microbench
     op_verify = None
+    op_err = [None]
     if rank == 0:
-        op_verify = sr35_sconv_kv_verify.run_smoke_checks(device, args.out, compile_pre=True, emit_atexit=False)
-        emit_a4_kv("unit_tests", op_verify["unit_tests"], rank=0)
-        emit_a4_kv("op_microbench", op_verify["bench"], rank=0)
+        try:
+            op_verify = sr35_sconv_kv_verify.run_smoke_checks(device, args.out, compile_pre=True, emit_atexit=False)
+            emit_a4_kv("unit_tests", op_verify["unit_tests"], rank=0)
+            emit_a4_kv("op_microbench", op_verify["bench"], rank=0)
+        except Exception as exc:
+            traceback.print_exc()
+            op_err[0] = repr(exc)
     if world > 1:
-        dist.barrier()
+        dist.broadcast_object_list(op_err, src=0)
+    if op_err[0] is not None:
+        raise RuntimeError(f"run_smoke_checks rank-0 failure: {op_err[0]}")
 
     # 1b. 8-GPU DDP FP32 checkpoint keys & mid-run resume check (`Rule 12e`)
     ddp_res = run_ddp_ckpt_resume_check(device, rank, world)

@@ -19,13 +19,24 @@ reading ONLY sandbox mounts (`--data/train`, `--data/train/extra/*`, `--data/tok
 """
 from __future__ import annotations
 
+import atexit
 import os
+import shutil
+import tempfile
+import traceback
 
 _local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
-os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_{os.getpid()}_r{_local_rank_env}"
+_jit_tmp = f"{_jit_root}/tmp"
+os.makedirs(_jit_tmp, exist_ok=True)
+atexit.register(shutil.rmtree, _jit_root, True)
+os.environ["TMPDIR"] = _jit_tmp
+os.environ["TEMP"] = _jit_tmp
+os.environ["TMP"] = _jit_tmp
+tempfile.tempdir = _jit_tmp
+os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
+os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
+os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
@@ -40,7 +51,6 @@ import datetime
 import json
 import math
 import queue
-import shutil
 import sys
 import threading
 import time
@@ -48,8 +58,12 @@ import warnings
 
 import numpy as np
 import torch
+import torch._inductor.config as _inductor_cfg
 import torch.distributed as dist
 import torch.nn.functional as F
+
+if hasattr(_inductor_cfg, "cpp_cache_precompile_headers"):
+    _inductor_cfg.cpp_cache_precompile_headers = False
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -422,12 +436,18 @@ def main():
         elif device.type == "cuda":
             if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
                 cs_list = sorted({int(args.hidden), int(args.kv_heads) * int(args.head_dim)})
-                obj = [None, []]
+                obj = [{}, [], None]
                 if rank == 0:
-                    ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
-                    obj = [ch, ln]
+                    try:
+                        ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
+                        obj = [ch, ln, None]
+                    except Exception as exc:
+                        traceback.print_exc()
+                        obj[2] = repr(exc)
                 if world > 1:
                     dist.broadcast_object_list(obj, src=0)
+                if obj[2] is not None:
+                    raise RuntimeError(f"select_bwd_impl rank-0 failure: {obj[2]}")
                 sconv_bwd_choice, sconv_bwd_lines = obj[0], obj[1]
                 inkling_static_sconv.BWD_IMPL.clear()
                 inkling_static_sconv.BWD_IMPL.update(sconv_bwd_choice)
@@ -440,14 +460,25 @@ def main():
                 inkling_static_sconv.BWD_IMPL.clear()
             if kernel_set == "gd_joint_opt" and M.USE_KV_SCONV:
                 c_kv = int(args.kv_heads) * int(args.head_dim)
-                kv_obj = [sr35_static_sconv_kv.FWD_KV_IMPL, sr35_static_sconv_kv.BWD_KV_IMPL, ""]
+                kv_obj = [sr35_static_sconv_kv.FWD_KV_IMPL, sr35_static_sconv_kv.BWD_KV_IMPL, "", None]
                 if rank == 0:
-                    f_kv, b_kv, kv_t = sr35_static_sconv_kv.select_kv_impl(N_micro, c_kv, device=device, warmup=6, iters=30)
-                    f_us = kv_t["fwd"].get(f_kv, float("nan"))
-                    b_us = kv_t["bwd"].get(b_kv, float("nan"))
-                    kv_obj = [f_kv, b_kv, f"[sconv_kv] N={N_micro} C_kv={c_kv} fwd={f_kv}({f_us:.1f}us) bwd={b_kv}({b_us:.1f}us)"]
+                    try:
+                        f_kv, b_kv, kv_t = sr35_static_sconv_kv.select_kv_impl(N_micro, c_kv, device=device, warmup=6, iters=30)
+                        f_us = kv_t["fwd"].get(f_kv, float("nan"))
+                        b_us = kv_t["bwd"].get(b_kv, float("nan"))
+                        kv_obj = [
+                            f_kv,
+                            b_kv,
+                            f"[sconv_kv] N={N_micro} C_kv={c_kv} fwd={f_kv}({f_us:.1f}us) bwd={b_kv}({b_us:.1f}us)",
+                            None,
+                        ]
+                    except Exception as exc:
+                        traceback.print_exc()
+                        kv_obj[3] = repr(exc)
                 if world > 1:
                     dist.broadcast_object_list(kv_obj, src=0)
+                if kv_obj[3] is not None:
+                    raise RuntimeError(f"select_kv_impl rank-0 failure: {kv_obj[3]}")
                 sr35_static_sconv_kv.FWD_KV_IMPL = kv_obj[0]
                 sr35_static_sconv_kv.BWD_KV_IMPL = kv_obj[1]
                 sr35_static_sconv_kv.FWD_KV_BY_C[c_kv] = kv_obj[0]
@@ -457,11 +488,18 @@ def main():
                 torch.cuda.empty_cache()
                 torch.cuda.reset_peak_memory_stats(device)
             if os.environ.get("NANOTB_SMOKE") == "1":
+                smoke_err = [None]
                 if rank == 0:
-                    import sr35_sconv_kv_verify
-                    sr35_sconv_kv_verify.run_smoke_checks(device, args.out, compile_pre=False, emit_atexit=True)
+                    try:
+                        import sr35_sconv_kv_verify
+                        sr35_sconv_kv_verify.run_smoke_checks(device, args.out, compile_pre=False, emit_atexit=True)
+                    except Exception as exc:
+                        traceback.print_exc()
+                        smoke_err[0] = repr(exc)
                 if world > 1:
-                    dist.barrier()
+                    dist.broadcast_object_list(smoke_err, src=0)
+                if smoke_err[0] is not None:
+                    raise RuntimeError(f"run_smoke_checks rank-0 failure: {smoke_err[0]}")
         if args.compile and device.type == "cuda" and not a4_suite_active:
             M.compile_blocks()
             OZ.compile_optim_helpers()
@@ -998,6 +1036,21 @@ def main():
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
         if rank == 0:
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+        if loader is not None:
+            loader.stop()
+            loader = None
+        if stream is not None:
+            stream.toks.clear()
+            stream.cats.clear()
+            stream = None
+        if use_ddp and dist.is_initialized():
+            dist.barrier()
+        if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
+            shutil.rmtree(tmp_store_dir, ignore_errors=True)
+            tmp_store_dir = None
+        if use_ddp and dist.is_initialized():
+            dist.barrier()
+            dist.destroy_process_group()
     finally:
         if loader is not None:
             loader.stop()
@@ -1007,13 +1060,8 @@ def main():
             stream.toks.clear()
             stream.cats.clear()
             stream = None
-        if use_ddp and dist.is_initialized():
-            dist.barrier()
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
-        if use_ddp and dist.is_initialized():
-            dist.barrier()
-            dist.destroy_process_group()
 
 
 if __name__ == "__main__":

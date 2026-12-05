@@ -222,11 +222,15 @@ def run_four_shape_bench(device: torch.device, warmup: int = 8, iters: int = 30,
     prev_fwd_by_c = dict(kv_mod.FWD_KV_BY_C)
     prev_bwd_by_c = dict(kv_mod.BWD_KV_BY_C)
 
-    comp_stock = torch.compile(M._sliding_attn_pre_stock) if compile_pre else None
-    comp_kv = torch.compile(M._sliding_attn_pre_kv) if compile_pre else None
-
     try:
         for name, N, n_micro, n_sl, act_ckpt, D, H, KV, hd, qk_clip in LADDER_SHAPES:
+            if compile_pre:
+                torch._dynamo.reset()
+                comp_stock = torch.compile(M._sliding_attn_pre_stock)
+                comp_kv = torch.compile(M._sliding_attn_pre_kv)
+            else:
+                comp_stock = None
+                comp_kv = None
             C = KV * hd
             ch, _ = inkling_static_sconv.select_bwd_impl(device, [C], N=N, iters=20)
             inkling_static_sconv.BWD_IMPL.update(ch)
