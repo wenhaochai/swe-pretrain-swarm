@@ -56,8 +56,9 @@ def _bwd_dq_kernel_a1(Q, K, V, R, PB, DO, LSE, DELTA, DS, KVLO, DQ, DR_OUT, DPS,
     pw_smem = gl.allocate_shared_memory(gl.bfloat16, [2, LAGW, DR], gl.NVMMASharedLayout(32, 16))
     t_smem = gl.allocate_shared_memory(gl.float32, [BM, LAGW], st_l)
     if DSB:
+        # zeroed with 2-element (4 B) stores: the padded rows are only 4 B aligned (16 B stores: misaligned address)
         d_smem = gl.allocate_shared_memory(gl.bfloat16, [BM, LAGW], st_l,
-                                           gl.zeros([BM, LAGW], gl.bfloat16, gl.BlockedLayout([1, 8], [4, 8], [NW, 1],
+                                           gl.zeros([BM, LAGW], gl.bfloat16, gl.BlockedLayout([1, 2], [1, 32], [NW, 1],
                                                                                               [1, 0])))
         lag_smem = d_smem
     else:

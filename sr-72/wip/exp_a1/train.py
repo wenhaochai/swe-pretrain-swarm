@@ -95,6 +95,8 @@ def parse():
     ap.add_argument("--ab_steps", type=int, default=30,
                     help="[KERNEL][A1] in-run A/B before the clock: this many steps per arm (a1, g1, g1, a1), 0 = off")
     ap.add_argument("--max_steps", type=int, default=0, help="stop the clocked loop after this many steps (0 = off)")
+    ap.add_argument("--a1_bench", type=int, default=1,
+                    help="[KERNEL][A1] pre-clock dq64 op bench (a1_bench.py, subprocesses, before the process group)")
     ap.add_argument(
         "--kernel_set",
         default="auto",
@@ -346,6 +348,13 @@ def main():
     use_cuda = torch.cuda.is_available()
     backend = "nccl" if use_cuda else "gloo"
     use_ddp = "RANK" in os.environ and "WORLD_SIZE" in os.environ
+    a1b_lines = []
+    if args.a1_bench and use_cuda:
+        import a1_bench
+        a1b_lines = a1_bench.run(args.out, int(os.environ.get("LOCAL_RANK", 0)),
+                                 int(os.environ.get("LOCAL_WORLD_SIZE", os.environ.get("WORLD_SIZE", 1))))
+        for line in a1b_lines:
+            print(line, flush=True)
     if use_ddp:
         dist.init_process_group(backend, timeout=datetime.timedelta(minutes=30))
         rank, world = dist.get_rank(), dist.get_world_size()
@@ -937,6 +946,8 @@ def main():
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
         if rank == 0:
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+            for line in a1b_lines:
+                print(line, flush=True)
             if ab_line:
                 print(ab_line, flush=True)
     finally:
