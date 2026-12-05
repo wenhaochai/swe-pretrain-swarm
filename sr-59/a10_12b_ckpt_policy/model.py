@@ -30,11 +30,6 @@ import lexical as LEX
 import inkling_attn_fused
 
 try:
-    import sr59_ckpt_policy as _CKPT_POLICY
-except ImportError:
-    _CKPT_POLICY = None
-
-try:
     import triton  # noqa: F401
     import inkling_attnres_v2 as _IAR2
     _HAS_TRITON = True
@@ -1196,8 +1191,6 @@ class Inkling2Mini(nn.Module):
         self.register_buffer("head_surface_rows", None, persistent=False)
         self.emb_drop_p = float(self.c.get("emb_drop", 0.0))
         self._ws_dirty = True
-        default_ckpt_mode = "split" if bool(self.c.get("checkpoint_loop", True)) else "none"
-        self.layer_ckpt_modes: list[str] = [default_ckpt_mode] * int(self.c["layers"])
 
     def set_dropout(self, emb_p: float = 0.0):
         self.emb_drop_p = max(0.0, float(emb_p))
@@ -1207,22 +1200,6 @@ class Inkling2Mini(nn.Module):
 
     def mark_weights_dirty(self):
         self._ws_dirty = True
-
-    def set_layer_ckpt_modes(self, modes) -> None:
-        assert len(modes) == len(self.layers), f"Expected {len(self.layers)} layer modes, got {len(modes)}"
-        self.layer_ckpt_modes = [str(m) for m in modes]
-
-    def _run_block(self, li: int, blk: Block, hidden_states, normed_blocks, messages, meta, use_ckpt: bool):
-        if not use_ckpt:
-            return blk(hidden_states, normed_blocks, messages, meta)
-        mode_i = self.layer_ckpt_modes[li] if li < len(self.layer_ckpt_modes) else "split"
-        if mode_i == "none":
-            return blk(hidden_states, normed_blocks, messages, meta)
-        if _CKPT_POLICY is not None:
-            custom_fn = _CKPT_POLICY.MODE_DISPATCH.get(mode_i)
-            if custom_fn is not None:
-                return custom_fn(blk, hidden_states, normed_blocks, messages, meta)
-        return grad_ckpt(blk, hidden_states, normed_blocks, messages, meta, use_reentrant=False)
 
     @torch.no_grad()
     def init_weights(self, seed: int):
@@ -1345,8 +1322,11 @@ class Inkling2Mini(nn.Module):
 
         use_ckpt = torch.is_grad_enabled() and self.c.get("checkpoint_loop", True)
         if n_passes == 1:
-            for li, blk in enumerate(self.layers):
-                new_h, nbr = self._run_block(li, blk, hidden_states, normed_blocks, None, meta, use_ckpt)
+            for blk in self.layers:
+                if use_ckpt:
+                    new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, None, meta, use_reentrant=False)
+                else:
+                    new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
                 if nbr is not None:
                     normed_blocks = [*normed_blocks, nbr]
                 hidden_states = new_h
@@ -1363,10 +1343,11 @@ class Inkling2Mini(nn.Module):
             pre_loop_blocks = list(normed_blocks)
             num_pre_loop_blocks = len(pre_loop_blocks)
 
-            for off_i, blk in enumerate(self.layers[loop_start:loop_end]):
-                new_h, nbr = self._run_block(
-                    loop_start + off_i, blk, hidden_states, normed_blocks, None, meta, use_ckpt
-                )
+            for blk in self.layers[loop_start:loop_end]:
+                if use_ckpt:
+                    new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, None, meta, use_reentrant=False)
+                else:
+                    new_h, nbr = blk(hidden_states, normed_blocks, None, meta)
                 if nbr is not None:
                     normed_blocks = [*normed_blocks, nbr]
                 hidden_states = new_h
@@ -1377,11 +1358,12 @@ class Inkling2Mini(nn.Module):
                 hidden_states = pre_loop_hidden
                 normed_blocks = list(pre_loop_blocks)
                 all_msgs = message_attn_res_all(prev_blocks, prev_hidden, self.message_queries, eps)
-                for off_i, blk in enumerate(self.layers[loop_start:loop_end]):
-                    msgs_i = all_msgs[off_i].unbind(0)
-                    new_h, nbr = self._run_block(
-                        loop_start + off_i, blk, hidden_states, normed_blocks, msgs_i, meta, use_ckpt
-                    )
+                for li, blk in enumerate(self.layers[loop_start:loop_end]):
+                    msgs_i = all_msgs[li].unbind(0)
+                    if use_ckpt:
+                        new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, msgs_i, meta, use_reentrant=False)
+                    else:
+                        new_h, nbr = blk(hidden_states, normed_blocks, msgs_i, meta)
                     if nbr is not None:
                         normed_blocks = [*normed_blocks, nbr]
                     hidden_states = new_h

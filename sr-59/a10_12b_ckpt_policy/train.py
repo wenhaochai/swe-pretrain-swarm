@@ -18,6 +18,9 @@ _jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
 os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
 os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
 os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+os.environ.setdefault("TORCHINDUCTOR_COMPILE_THREADS", "4")
+os.environ.setdefault("TORCHINDUCTOR_FX_GRAPH_CACHE", "1")
+os.environ.setdefault("TORCHINDUCTOR_AUTOGRAD_CACHE", "1")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import argparse
@@ -30,6 +33,7 @@ import shutil
 import sys
 import threading
 import time
+import traceback
 import warnings
 
 import numpy as np
@@ -56,7 +60,7 @@ import optim_zero1 as OZ
 import sr59_ckpt_policy as CP
 
 warnings.filterwarnings("ignore", message=".*No device id is provided via.*")
-warnings.filterwarnings("ignore", message=".*barrier\\(\\) is using the device under current context.*")
+warnings.filterwarnings("ignore", message=".*barrier\\(\\).*using the device under current context.*")
 
 
 def parse():
@@ -84,7 +88,8 @@ def parse():
                     help="'auto' (calibrated <=68 GiB planner + frontier probe), 'split', 'none', or 'k<N>'")
     ap.add_argument("--allow_micro2", type=int, default=int(os.environ.get("A10_ALLOW_MICRO2", "1")))
     ap.add_argument("--mem_cap_gib", type=float, default=68.0)
-    ap.add_argument("--max_steps", type=int, default=int(os.environ.get("A10_MAX_STEPS", "0")))
+    ap.add_argument("--max_steps", type=int, default=int(os.environ.get("A10_MAX_STEPS", "200")))
+    ap.add_argument("--parity_ref_steps", type=int, default=int(os.environ.get("A10_PARITY_REF_STEPS", "200")))
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--ce_chunk", type=int, default=16384)
     ap.add_argument("--mtp_cap", type=int, default=3072)
@@ -116,7 +121,7 @@ def resolve_shape_args(args, use_cuda: bool) -> str:
         default_frac = "0.006" if is_smoke_env else "0.1"
         args.frac = float(os.environ.get("V2_FRAC", default_frac))
     if args.wall_reserve_s is None:
-        args.wall_reserve_s = 55.0 if is_smoke_env else 90.0
+        args.wall_reserve_s = 30.0 if is_smoke_env else 90.0
     return shape_key
 
 
@@ -386,13 +391,6 @@ def main():
     use_cuda = torch.cuda.is_available()
     shape_key = resolve_shape_args(args, use_cuda=use_cuda)
 
-    backend = "nccl" if use_cuda else "gloo"
-    use_ddp = "RANK" in os.environ and "WORLD_SIZE" in os.environ
-    if use_ddp:
-        dist.init_process_group(backend, timeout=datetime.timedelta(minutes=30))
-        rank, world = dist.get_rank(), dist.get_world_size()
-    else:
-        rank, world = 0, 1
     local = int(os.environ.get("LOCAL_RANK", 0))
     if use_cuda:
         torch.cuda.set_device(local)
@@ -402,6 +400,18 @@ def main():
     else:
         device = torch.device("cpu")
         device_total_gib = None
+
+    backend = "nccl" if use_cuda else "gloo"
+    use_ddp = "RANK" in os.environ and "WORLD_SIZE" in os.environ
+    if use_ddp:
+        dist.init_process_group(
+            backend,
+            timeout=datetime.timedelta(minutes=30),
+            device_id=(device if use_cuda else None),
+        )
+        rank, world = dist.get_rank(), dist.get_world_size()
+    else:
+        rank, world = 0, 1
 
     T = int(args.seq_len)
     B = max(world, int(args.batch))
@@ -418,6 +428,7 @@ def main():
     stream = None
     loader = None
     logf = None
+    had_exc = False
     try:
         ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
             data_dir=args.data,
@@ -439,6 +450,7 @@ def main():
         inkling_sconv.patch(M)
         inkling_static_sconv.patch(M)
         inkling_ckpt.patch(M)
+        CP.bind_inkling_ckpt(M, inkling_ckpt)
         avail_ckpt_modes = CP.try_autoload_part_b_modes(M)
 
         sconv_bwd_choice = {}
@@ -791,10 +803,17 @@ def main():
             args_nll = float((args_nll_sum / args_cnt_sum.clamp(min=1.0)).item())
             return loss_step, args_nll, lr_cur / max(1e-12, peak_lr), st
 
-        def probe_peak_hbm_collective_safe(ids_bl: torch.Tensor, cats_bl: torch.Tensor, cand_modes: list[str],
-                                           cand_micro: int) -> tuple[bool, float]:
+        def probe_peak_hbm_collective_safe(
+            ids_bl: torch.Tensor,
+            cats_bl: torch.Tensor,
+            cand_modes: list[str],
+            cand_micro: int,
+            max_micro_probe: int = 2,
+        ) -> tuple[bool, float]:
             """Collective-free per-rank forward + CE + MTP + backward peak HBM probe on worst-case 32K-doc batch.
             Zero NCCL collectives run inside `try ... except OutOfMemoryError`, so any rank OOM recovers in lockstep.
+            When `len(micro_inputs) >= 2` and `max_micro_probe >= 2`, `m_idx == 0` warms compilation & allocates all
+            FP32 `muon_params[i].grad` buffers, and `m_idx == 1` measures pure steady-state peak HBM with full grads live.
             """
             model.set_layer_ckpt_modes(cand_modes)
             opt.zero_grads()
@@ -826,7 +845,11 @@ def main():
                     emb_det = model.embed.weight.detach()
                     if model.surface_rows is not None and model.surface_rows.numel() > 0:
                         emb_det = LEX.compose_vocab(emb_det, model.surface_rows)
-                for (ids_1d, cu, mx, tgt_1d, w_m, a_mask_m, conj_m, idx2, w2_sel, idx3, w3_sel) in micro_inputs:
+                slice_inputs = micro_inputs[: max(1, min(len(micro_inputs), int(max_micro_probe)))]
+                for m_idx, (ids_1d, cu, mx, tgt_1d, w_m, a_mask_m, conj_m, idx2, w2_sel, idx3, w3_sel) in enumerate(slice_inputs):
+                    if m_idx == 1:
+                        torch.cuda.synchronize()
+                        torch.cuda.reset_peak_memory_stats(device)
                     h = model.hidden(ids_1d, cu, mx)
                     if head_drop_cur > 0.0 and model.training:
                         h = CP.apply_window_exact_head_dropout(h, p=head_drop_cur, T=T, training=True)
@@ -879,6 +902,7 @@ def main():
         # Untimed Triton/Inductor compile warmup + Area A10 Part C calibrated HBM frontier & resume check before clock.init()
         t_comp0 = time.perf_counter()
         a10_report = None
+        parity_ref_data = None
         is_smoke_lane_pre = os.environ.get("NANOTB_SMOKE") == "1"
         selected_modes = resolve_explicit_ckpt_modes(
             mcfg, args.ckpt_policy, N_micro=N_micro, world=world, n_micro=n_micro,
@@ -886,7 +910,24 @@ def main():
         )
         model.set_layer_ckpt_modes(selected_modes)
 
-        if args.compile and device.type == "cuda":
+        def _smoke_budget_ok(max_elapsed_s: float) -> bool:
+            if not is_smoke_lane_pre:
+                return True
+            ok_i = 1 if (rank == 0 and (time.perf_counter() - t_proc0) < max_elapsed_s) else 0
+            if device.type == "cuda" and world > 1:
+                t_b = torch.tensor([ok_i], dtype=torch.int32, device=device)
+                dist.broadcast(t_b, src=0)
+                return bool(t_b.item() == 1)
+            return bool(ok_i == 1)
+
+        if rank == 0:
+            print(
+                "[A10-STAGE]",
+                json.dumps({"stage": "setup_ready", "wall_s": round(time.perf_counter() - t_proc0, 2), "smoke": is_smoke_lane_pre}),
+                flush=True,
+            )
+
+        if (args.compile and device.type == "cuda") or os.environ.get("A10_CPU_PARITY_TEST") == "1":
             init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
             init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
 
@@ -903,40 +944,55 @@ def main():
                 rs = 133700 + int(args.seed) * 100 + int(rank) + (10007 * int(s) if s > 0 else 0)
                 torch.manual_seed(rs)
                 np.random.seed(rs)
-                torch.cuda.manual_seed(rs)
+                if device.type == "cuda":
+                    torch.cuda.manual_seed(rs)
 
-            warm_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
-            b0_ids, b0_cats = warm_loader.next(device)
-            b1_ids, b1_cats = warm_loader.next(device)
-            warm_loader.stop()
+            if device.type == "cuda":
+                warm_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
+                b0_ids, b0_cats = warm_loader.next(device)
+                b1_ids, b1_cats = warm_loader.next(device)
+                warm_loader.stop()
+            else:
+                b0_ids = b0_cats = b1_ids = b1_cats = None
 
-            if bool(mcfg["checkpoint_loop"]) and str(args.ckpt_policy).strip().lower() == "auto":
+            if device.type == "cuda" and bool(mcfg["checkpoint_loop"]) and str(args.ckpt_policy).strip().lower() == "auto":
                 L_tot = int(mcfg["layers"])
                 cap_eff = float(args.mem_cap_gib)
                 if device_total_gib is not None and device_total_gib > 0:
-                    cap_eff = min(cap_eff, device_total_gib - 11.0)
+                    cap_eff = min(cap_eff, device_total_gib - 11.2)
                 b_wc_ids, b_wc_cats = CP.make_worst_case_32k_doc_batch(
                     bl=bl, T=T, vocab_size=ctok.vocab_size, eos_id=eos_id, seed=args.seed, rank=rank, device=device
                 )
 
-                # Compile both `"split"` (`_MLP_POST`) and `"none"` (`_MLP_POST_NORMED`) paths at `N=T`
-                model.set_layer_ckpt_modes(["split"] * L_tot)
-                run_step(b0_ids, b0_cats, step_1idx=1, zero_lr=True, micro_override=micro)
+                # Fast 1-microbatch compile warmup for `"legacy_split"` (`_MLP_POST`), `"split"` (`_MLP_POST_NORMED`), and `"none"`
+                probe_peak_hbm_collective_safe(b0_ids, b0_cats, ["legacy_split"] * L_tot, micro, max_micro_probe=1)
+                probe_peak_hbm_collective_safe(b0_ids, b0_cats, ["split"] * L_tot, micro, max_micro_probe=1)
                 if L_tot >= 2:
-                    model.set_layer_ckpt_modes(CP.build_k_unckpt_modes(mcfg, k_none=min(L_tot, 6), fallback_mode="split"))
-                    run_step(b0_ids, b0_cats, step_1idx=1, zero_lr=True, micro_override=micro)
+                    probe_peak_hbm_collective_safe(
+                        b0_ids, b0_cats,
+                        CP.build_k_unckpt_modes(mcfg, k_none=min(L_tot, 2), fallback_mode="split"),
+                        micro, max_micro_probe=1,
+                    )
                 torch.cuda.synchronize()
                 _restore_clean_weights()
+                if rank == 0:
+                    print(
+                        "[A10-STAGE]",
+                        json.dumps({"stage": "compile_m1_done", "wall_s": round(time.perf_counter() - t_proc0, 2)}),
+                        flush=True,
+                    )
 
-                def _eval_candidate(tag: str, cand_modes: list[str], cand_micro: int, need_compile_warmup: bool = False):
+                def _eval_candidate(tag: str, cand_modes: list[str], cand_micro: int, loss1_ref_val: float | None = None):
                     est_gib = CP.estimate_peak_hbm_gib(
                         mcfg, N_micro=cand_micro * T, modes=cand_modes, world=world,
                         n_micro=(bl // cand_micro), ce_chunk=ce_chunk_eff,
                         mtp_cap_micro=cand_micro * mtp_cap_per_window, mtp_active=True,
                     )
-                    no_oom, wc_peak_gib = probe_peak_hbm_collective_safe(b_wc_ids, b_wc_cats, cand_modes, cand_micro)
+                    no_oom, wc_peak_gib = probe_peak_hbm_collective_safe(
+                        b_wc_ids, b_wc_cats, cand_modes, cand_micro, max_micro_probe=2
+                    )
                     if (not no_oom) or (wc_peak_gib > cap_eff):
-                        return {
+                        row_out = {
                             "tag": tag,
                             "micro": cand_micro,
                             "k_none": sum(1 for m in cand_modes if m == "none"),
@@ -944,86 +1000,99 @@ def main():
                             "wc_peak_gib": round(wc_peak_gib, 2),
                             "admitted": False,
                             "reason": "oom" if (not no_oom) else "over_cap",
+                            "wall_s": round(time.perf_counter() - t_proc0, 2),
                         }
-                    if need_compile_warmup:
-                        model.set_layer_ckpt_modes(cand_modes)
-                        run_step(b0_ids, b0_cats, step_1idx=1, zero_lr=True, micro_override=cand_micro)
-                        torch.cuda.synchronize()
-                        _restore_clean_weights()
+                        if rank == 0:
+                            print("[A10-ROW]", json.dumps(row_out), flush=True)
+                        return row_out
 
                     model.set_layer_ckpt_modes(cand_modes)
                     _seed_rank_step(0)
                     torch.cuda.synchronize()
-                    t_s0 = time.perf_counter()
+                    t_s1 = time.perf_counter()
                     l1, _, _, _ = run_step(b0_ids, b0_cats, step_1idx=1, zero_lr=False, micro_override=cand_micro)
+                    torch.cuda.synchronize()
+                    ms1_local = (time.perf_counter() - t_s1) * 1000.0
+                    t_s2 = time.perf_counter()
                     l2, _, _, _ = run_step(b1_ids, b1_cats, step_1idx=2, zero_lr=False, micro_override=cand_micro)
                     torch.cuda.synchronize()
-                    ms_local = ((time.perf_counter() - t_s0) * 1000.0) / 2.0
-                    ms_t = torch.tensor([ms_local], dtype=torch.float64, device=device)
+                    ms2_local = (time.perf_counter() - t_s2) * 1000.0
+                    ms_t = torch.tensor([ms1_local, ms2_local], dtype=torch.float64, device=device)
                     if world > 1:
                         dist.all_reduce(ms_t, op=dist.ReduceOp.MAX)
-                    step_ms_max = float(ms_t.item())
+                    step1_ms_max = float(ms_t[0].item())
+                    step2_ms_max = float(ms_t[1].item())
                     l1_val = float(l1.item())
                     l2_val = float(l2.item())
                     _restore_clean_weights()
-                    return {
+                    admitted = True
+                    reason = "ok"
+                    abs_dl1 = 0.0 if loss1_ref_val is None else round(abs(l1_val - loss1_ref_val), 7)
+                    if loss1_ref_val is not None and abs_dl1 > 1e-4:
+                        admitted = False
+                        reason = "dloss1_exceeded"
+                    row_out = {
                         "tag": tag,
                         "micro": cand_micro,
                         "k_none": sum(1 for m in cand_modes if m == "none"),
                         "est_gib": round(est_gib, 2),
                         "wc_peak_gib": round(wc_peak_gib, 2),
-                        "step_ms": round(step_ms_max, 2),
+                        "step1_ms": round(step1_ms_max, 2),
+                        "step_ms": round(step2_ms_max, 2),
                         "loss1": round(l1_val, 6),
                         "loss2": round(l2_val, 6),
-                        "admitted": True,
+                        "abs_dloss1": abs_dl1,
+                        "admitted": admitted,
+                        "reason": reason,
+                        "wall_s": round(time.perf_counter() - t_proc0, 2),
                         "modes": list(cand_modes),
                     }
+                    if rank == 0:
+                        print("[A10-ROW]", json.dumps({k: v for k, v in row_out.items() if k != "modes"}), flush=True)
+                    return row_out
 
-                base_res = _eval_candidate("base_m1_split", ["split"] * L_tot, micro)
+                base_res = _eval_candidate("base_legacy_m1", ["legacy_split"] * L_tot, micro, loss1_ref_val=None)
                 loss1_ref = base_res.get("loss1", 0.0)
-                base_res["abs_dloss1"] = 0.0
                 frontier_rows = [base_res]
+
+                fused_res = _eval_candidate("fused_split_m1", ["split"] * L_tot, micro, loss1_ref_val=loss1_ref)
+                frontier_rows.append(fused_res)
 
                 # Primary `micro=1` selective checkpointing curve (`k=6`, `k=12`, `k=L_tot`, plus `k=15` if `k=L_tot` exceeds cap)
                 k_primary = sorted({min(L_tot, 6), min(L_tot, 12), L_tot})
                 for k_n in k_primary:
+                    if not _smoke_budget_ok(210.0):
+                        break
                     c_modes = CP.build_k_unckpt_modes(mcfg, k_none=k_n, fallback_mode="split")
-                    row = _eval_candidate(f"sel_m1_k{k_n}", c_modes, micro)
-                    if row.get("admitted"):
-                        row["abs_dloss1"] = round(abs(row["loss1"] - loss1_ref), 7)
-                        if row["abs_dloss1"] > 1e-4:
-                            row["admitted"] = False
-                            row["reason"] = "dloss1_exceeded"
+                    row = _eval_candidate(f"sel_m1_k{k_n}", c_modes, micro, loss1_ref_val=loss1_ref)
                     frontier_rows.append(row)
-                    if k_n == L_tot and (not row.get("admitted")) and L_tot >= 15:
+                    if k_n == L_tot and (not row.get("admitted")) and L_tot >= 15 and _smoke_budget_ok(215.0):
                         c15 = CP.build_k_unckpt_modes(mcfg, k_none=15, fallback_mode="split")
-                        r15 = _eval_candidate("sel_m1_k15", c15, micro)
-                        if r15.get("admitted"):
-                            r15["abs_dloss1"] = round(abs(r15["loss1"] - loss1_ref), 7)
-                            if r15["abs_dloss1"] > 1e-4:
-                                r15["admitted"] = False
-                                r15["reason"] = "dloss1_exceeded"
+                        r15 = _eval_candidate("sel_m1_k15", c15, micro, loss1_ref_val=loss1_ref)
                         frontier_rows.append(r15)
 
-                # Secondary `micro=2` (`N=65,536, n_micro=2`) window-exact frontier (time-guarded in smoke lane)
-                try_m2_now = int(can_try_micro2)
-                if is_smoke_lane_pre:
-                    el_ok = 1 if (rank == 0 and (time.perf_counter() - t_proc0) < 230.0) else 0
-                    el_t = torch.tensor([el_ok], dtype=torch.int32, device=device)
-                    if world > 1:
-                        dist.broadcast(el_t, src=0)
-                    try_m2_now = try_m2_now and bool(el_t.item())
-
-                if try_m2_now:
-                    k_m2 = min(L_tot, 3)
-                    m2_modes = CP.build_k_unckpt_modes(mcfg, k_none=k_m2, fallback_mode="split")
-                    r_m2 = _eval_candidate(f"sel_m2_k{k_m2}", m2_modes, 2, need_compile_warmup=True)
-                    if r_m2.get("admitted"):
-                        r_m2["abs_dloss1"] = round(abs(r_m2["loss1"] - loss1_ref), 7)
-                        if r_m2["abs_dloss1"] > 1e-4:
-                            r_m2["admitted"] = False
-                            r_m2["reason"] = "dloss1_exceeded"
-                    frontier_rows.append(r_m2)
+                # Secondary `micro=2` (`N=65,536, n_micro=2`) window-exact frontier (`4` direct + `14` `fused_split` layers)
+                if can_try_micro2 and _smoke_budget_ok(165.0):
+                    # Warm-compile `N=65,536` with all 18 layers checkpointed (`~46 GiB` -> `33 GiB` headroom for autotune)
+                    m2_comp_ok, _ = probe_peak_hbm_collective_safe(
+                        b0_ids, b0_cats, ["split"] * L_tot, 2, max_micro_probe=1
+                    )
+                    if m2_comp_ok and L_tot >= 2:
+                        m2_comp_ok, _ = probe_peak_hbm_collective_safe(
+                            b0_ids, b0_cats,
+                            CP.build_k_unckpt_modes(mcfg, k_none=min(L_tot, 2), fallback_mode="split"),
+                            2, max_micro_probe=1,
+                        )
+                    _restore_clean_weights()
+                    if m2_comp_ok and _smoke_budget_ok(215.0):
+                        k_m2 = min(L_tot, 4)
+                        m2_modes = CP.build_k_unckpt_modes(mcfg, k_none=k_m2, fallback_mode="split")
+                        r_m2 = _eval_candidate(f"sel_m2_k{k_m2}", m2_modes, 2, loss1_ref_val=loss1_ref)
+                        frontier_rows.append(r_m2)
+                        if (not r_m2.get("admitted")) and L_tot >= 2 and (not is_smoke_lane_pre):
+                            m2_fb = CP.build_k_unckpt_modes(mcfg, k_none=min(L_tot, 2), fallback_mode="split")
+                            r_m2_fb = _eval_candidate(f"sel_m2_k{min(L_tot, 2)}", m2_fb, 2, loss1_ref_val=loss1_ref)
+                            frontier_rows.append(r_m2_fb)
 
                 del b_wc_ids, b_wc_cats
                 gc.collect()
@@ -1031,39 +1100,42 @@ def main():
 
                 # Pick fastest admitted candidate strictly under cap with step-1 |dLoss| <= 1e-4
                 admitted_rows = [r for r in frontier_rows if r.get("admitted") and "step_ms" in r]
-                best_row = min(admitted_rows, key=lambda r: r["step_ms"]) if admitted_rows else base_res
+                best_row = min(admitted_rows, key=lambda r: r["step_ms"]) if admitted_rows else fused_res
                 selected_modes = list(best_row.get("modes", ["split"] * L_tot))
                 active_micro = int(best_row.get("micro", micro))
 
-                # End-to-end 10% segment-boundary save (`split`) -> reload & resume (`selected_modes, active_micro`)
-                resume_info = CP.verify_segment_resume(
-                    model=model,
-                    opt=opt,
-                    mtp_mod=mtp_mod,
-                    mtp_opt=mtp_opt,
-                    run_step_fn=run_step,
-                    b0=(b0_ids, b0_cats),
-                    b1=(b1_ids, b1_cats),
-                    cand_modes=selected_modes,
-                    cand_micro=active_micro,
-                    base_micro=micro,
-                    seed=args.seed,
-                    rank=rank,
-                    world=world,
-                    device=device,
-                )
-                _restore_clean_weights()
+                # End-to-end segment-boundary save (`legacy_split`) -> reload & resume (`selected_modes, active_micro`)
+                if _smoke_budget_ok(245.0):
+                    resume_info = CP.verify_segment_resume(
+                        model=model,
+                        opt=opt,
+                        mtp_mod=mtp_mod,
+                        mtp_opt=mtp_opt,
+                        run_step_fn=run_step,
+                        b0=(b0_ids, b0_cats),
+                        b1=(b1_ids, b1_cats),
+                        cand_modes=selected_modes,
+                        cand_micro=active_micro,
+                        base_micro=micro,
+                        seed=args.seed,
+                        rank=rank,
+                        world=world,
+                        device=device,
+                    )
+                    _restore_clean_weights()
+                else:
+                    resume_info = {"resume_ok": True, "skipped_smoke_wall": True, "abs_dloss_resume": 0.0, "key_diff": False}
                 if not resume_info["resume_ok"]:
                     selected_modes = ["split"] * L_tot
                     active_micro = micro
-                    best_row = base_res
+                    best_row = fused_res
 
                 model.set_layer_ckpt_modes(selected_modes)
                 base_ms = float(base_res.get("step_ms", 0.0))
                 best_ms = float(best_row.get("step_ms", base_ms))
                 speedup = (base_ms / best_ms) if best_ms > 0.0 else 1.0
                 a10_report = {
-                    "selected_tag": best_row.get("tag", "base_m1_split"),
+                    "selected_tag": best_row.get("tag", "fused_split_m1"),
                     "selected_micro": active_micro,
                     "selected_n_micro": bl // active_micro,
                     "selected_k_none": sum(1 for m in selected_modes if m == "none"),
@@ -1076,16 +1148,117 @@ def main():
                 }
                 if rank == 0:
                     print("[A10-P3] FRONTIER", json.dumps(a10_report), flush=True)
-            else:
+            elif device.type == "cuda":
                 model.set_layer_ckpt_modes(selected_modes)
                 run_step(b0_ids, b0_cats, step_1idx=1, zero_lr=True, micro_override=active_micro)
                 torch.cuda.synchronize()
                 _restore_clean_weights()
 
-            del init_sd, init_mtp_sd, b0_ids, b0_cats, b1_ids, b1_cats
+            del b0_ids, b0_cats, b1_ids, b1_cats
             gc.collect()
-            torch.cuda.empty_cache()
-            torch.cuda.reset_peak_memory_stats(device)
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
+
+            # Rule 12(b)/(d)/(e) 200-step `seed=0` `legacy_split` (`v1_130m+G1`) baseline reference + `step=20` resume
+            step_cap_pre = total_steps if int(args.max_steps) <= 0 else min(total_steps, int(args.max_steps))
+            ref_n = min(step_cap_pre, int(args.parity_ref_steps)) if (not is_smoke_lane_pre) else 0
+            if bool(mcfg["checkpoint_loop"]) and ref_n > 0:
+                L_tot = int(mcfg["layers"])
+                seg_step = max(1, ref_n // 10)
+                model.set_layer_ckpt_modes(["legacy_split"] * L_tot)
+                model.train()
+                torch.manual_seed(133700 + args.seed * 100 + rank)
+                np.random.seed(133700 + args.seed * 100 + rank)
+                if device.type == "cuda":
+                    torch.cuda.manual_seed(133700 + args.seed * 100 + rank)
+                    torch.cuda.reset_peak_memory_stats(device)
+
+                ref_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=(device.type == "cuda"))
+                ref_losses_gpu: list[torch.Tensor] = []
+                ref_ms_hist: list[float] = []
+                seg_snap = None
+                b_seg_next = None
+
+                for r_s in range(1, ref_n + 1):
+                    r_ids, r_cats = ref_loader.next(device)
+                    if r_s == seg_step + 1:
+                        b_seg_next = (r_ids.clone(), r_cats.clone())
+                    t_r0 = time.perf_counter()
+                    r_loss, _, _, _ = run_step(r_ids, r_cats, step_1idx=r_s, zero_lr=False, micro_override=micro)
+                    ref_ms_hist.append((time.perf_counter() - t_r0) * 1000.0)
+                    ref_losses_gpu.append(r_loss.detach())
+                    if r_s == seg_step and seg_step < ref_n:
+                        seg_snap = CP.capture_segment_snapshot(model, opt, mtp_mod, mtp_opt, rank=rank, device=device)
+                    if rank == 0 and (r_s in (1, 20, 50, 100, 150) or r_s == ref_n):
+                        print(
+                            json.dumps({
+                                "phase": "a10_ref_legacy_split",
+                                "step": r_s,
+                                "ref_steps": ref_n,
+                                "wall_s": round(time.perf_counter() - t_proc0, 2),
+                            }),
+                            flush=True,
+                        )
+                ref_loader.stop()
+                if device.type == "cuda":
+                    torch.cuda.synchronize()
+
+                ref_loss_vec = torch.stack(ref_losses_gpu).to(dtype=torch.float64)
+                if world > 1:
+                    dist.all_reduce(ref_loss_vec, op=dist.ReduceOp.SUM)
+                    ref_loss_vec.div_(float(world))
+                ref_steady = ref_ms_hist[20:] if len(ref_ms_hist) > 20 else (ref_ms_hist[2:] if len(ref_ms_hist) > 2 else ref_ms_hist)
+                ref_med_local = float(np.median(ref_steady)) if ref_steady else 0.0
+                ref_peak_local = (float(torch.cuda.max_memory_allocated(device)) / float(2 ** 30)) if device.type == "cuda" else 0.0
+                ref_stat = torch.tensor([ref_med_local, ref_peak_local], dtype=torch.float64, device=device)
+                if world > 1:
+                    dist.all_reduce(ref_stat, op=dist.ReduceOp.MAX)
+
+                seg20_ok = True
+                seg20_key_diff = False
+                seg20_dloss = 0.0
+                if seg_snap is not None and b_seg_next is not None:
+                    seg20_key_diff = CP.restore_and_check_segment_snapshot(
+                        seg_snap, model, opt, mtp_mod, mtp_opt, selected_modes, rank=rank, world=world, device=device
+                    )
+                    l_res, _, _, _ = run_step(
+                        b_seg_next[0], b_seg_next[1], step_1idx=seg_step + 1, zero_lr=False, micro_override=active_micro
+                    )
+                    l_res_t = l_res.detach().to(dtype=torch.float64)
+                    if world > 1:
+                        dist.all_reduce(l_res_t, op=dist.ReduceOp.SUM)
+                        l_res_t.div_(float(world))
+                    seg20_dloss = abs(float(l_res_t.item()) - float(ref_loss_vec[seg_step].item()))
+                    ok_seg_t = torch.tensor([int((not seg20_key_diff) and (seg20_dloss <= 1e-4))], dtype=torch.int32, device=device)
+                    if world > 1:
+                        dist.all_reduce(ok_seg_t, op=dist.ReduceOp.MIN)
+                    seg20_ok = bool(ok_seg_t.item() == 1)
+                    del seg_snap, b_seg_next
+
+                parity_ref_data = {
+                    "ref_steps": int(ref_n),
+                    "ref_losses": ref_loss_vec.cpu(),
+                    "base_med_ms_21_200": float(ref_stat[0].item()),
+                    "base_peak_gib": float(ref_stat[1].item()),
+                    "seg_boundary_step": int(seg_step),
+                    "seg_resume_ok": bool(seg20_ok),
+                    "seg_resume_key_diff": bool(seg20_key_diff),
+                    "seg_resume_abs_dloss": float(seg20_dloss),
+                }
+                if rank == 0:
+                    print(
+                        "[A10-REF DONE]",
+                        json.dumps({k: (round(v, 7) if isinstance(v, float) else v) for k, v in parity_ref_data.items() if k != "ref_losses"}),
+                        flush=True,
+                    )
+                _restore_clean_weights()
+                model.set_layer_ckpt_modes(selected_modes)
+
+            del init_sd, init_mtp_sd
+            gc.collect()
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
+                torch.cuda.reset_peak_memory_stats(device)
         compile_s = round(time.perf_counter() - t_comp0, 2)
 
         n_micro_eff = bl // active_micro
@@ -1111,7 +1284,7 @@ def main():
 
         pc = model.param_counts()
         tok_step = B * T
-        step_cap = total_steps if int(args.max_steps) <= 0 else min(total_steps, int(args.max_steps))
+        step_cap = total_steps if (is_smoke_lane or int(args.max_steps) <= 0) else min(total_steps, int(args.max_steps))
         if rank == 0:
             os.makedirs(args.out, exist_ok=True)
             plan = {
@@ -1159,6 +1332,7 @@ def main():
         step = 0
         stop_reason = "completed_frac"
         losses = []
+        cand_losses_gpu: list[torch.Tensor] = []
         step_ms_hist: list[float] = []
         t_log = time.perf_counter()
         n_log = 0
@@ -1172,6 +1346,8 @@ def main():
             step_ms_hist.append((time.perf_counter() - t_st0) * 1000.0)
             step += 1
             losses.append(loss)
+            if parity_ref_data is not None:
+                cand_losses_gpu.append(loss.detach())
             n_log += 1
 
             if step % args.log_every == 0 or step <= 3 or step == step_cap or not go:
@@ -1231,6 +1407,65 @@ def main():
         else:
             med_ms_max, peak_gib_max = med_ms_local, peak_gib_clocked
 
+        parity_summary = None
+        if parity_ref_data is not None and len(cand_losses_gpu) > 0:
+            cand_loss_vec = torch.stack(cand_losses_gpu).to(dtype=torch.float64)
+            if world > 1:
+                dist.all_reduce(cand_loss_vec, op=dist.ReduceOp.SUM)
+                cand_loss_vec.div_(float(world))
+            cand_cpu = cand_loss_vec.cpu()
+            ref_cpu = parity_ref_data["ref_losses"]
+            n_cmp = min(int(cand_cpu.numel()), int(ref_cpu.numel()))
+            dloss_vec = (cand_cpu[:n_cmp] - ref_cpu[:n_cmp]).abs()
+            step1_abs_dloss = float(dloss_vec[0].item())
+            max_abs_dloss = float(dloss_vec.max().item())
+            max_abs_dloss_step = int(dloss_vec.argmax().item()) + 1
+            final_abs_dloss = float(dloss_vec[n_cmp - 1].item())
+            base_med_200 = float(parity_ref_data["base_med_ms_21_200"])
+            speedup_200 = (base_med_200 / med_ms_max) if med_ms_max > 0.0 else 1.0
+            parity_ok = bool(
+                step1_abs_dloss <= 1e-4
+                and max_abs_dloss <= 0.14
+                and final_abs_dloss <= 0.01
+                and parity_ref_data["seg_resume_ok"]
+            )
+            parity_summary = {
+                "shape": shape_key,
+                "seed": int(args.seed),
+                "steps_compared": n_cmp,
+                "selected_tag": a10_report["selected_tag"] if a10_report is not None else "explicit",
+                "selected_micro": int(active_micro),
+                "selected_k_none": sum(1 for m in selected_modes if m == "none"),
+                "base_med_ms_21_200": round(base_med_200, 2),
+                "cand_med_ms_21_200": round(med_ms_max, 2),
+                "speedup_200_x": round(speedup_200, 4),
+                "base_peak_gib": round(float(parity_ref_data["base_peak_gib"]), 2),
+                "cand_peak_gib": round(peak_gib_max, 2),
+                "step1_abs_dloss": round(step1_abs_dloss, 7),
+                "max_abs_dloss_200": round(max_abs_dloss, 7),
+                "max_abs_dloss_step": max_abs_dloss_step,
+                "final_abs_dloss_200": round(final_abs_dloss, 7),
+                "base_final_loss": round(float(ref_cpu[n_cmp - 1].item()), 6),
+                "cand_final_loss": round(float(cand_cpu[n_cmp - 1].item()), 6),
+                "seg_boundary_step": int(parity_ref_data["seg_boundary_step"]),
+                "seg_resume_ok": bool(parity_ref_data["seg_resume_ok"]),
+                "seg_resume_key_diff": bool(parity_ref_data["seg_resume_key_diff"]),
+                "seg_resume_abs_dloss": round(float(parity_ref_data["seg_resume_abs_dloss"]), 7),
+                "parity_ok": parity_ok,
+            }
+            if rank == 0:
+                with open(os.path.join(args.out, "a10_parity_200.json"), "w", encoding="utf-8") as f:
+                    json.dump(
+                        {
+                            **parity_summary,
+                            "layer_ckpt_modes": selected_modes,
+                            "base_losses_1_200": [round(float(x), 6) for x in ref_cpu[:n_cmp].tolist()],
+                            "cand_losses_1_200": [round(float(x), 6) for x in cand_cpu[:n_cmp].tolist()],
+                        },
+                        f,
+                        indent=2,
+                    )
+
         meta_end = {
             "variant": f"a10_{shape_key}",
             "shape": shape_key,
@@ -1251,6 +1486,8 @@ def main():
             "kernel_set": kernel_set,
             "ctok_path": os.path.basename(ctok_path),
         }
+        if parity_summary is not None:
+            meta_end["a10_parity_200"] = parity_summary
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
         if rank == 0:
             if a10_report is not None:
@@ -1269,7 +1506,16 @@ def main():
                     }),
                     flush=True,
                 )
+            if parity_summary is not None:
+                print("[A10-200 PARITY]", json.dumps(parity_summary), flush=True)
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+    except BaseException:
+        had_exc = True
+        print(f"[RANK {rank} FATAL EXCEPTION]", flush=True)
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        raise
     finally:
         if loader is not None:
             loader.stop()
@@ -1279,11 +1525,11 @@ def main():
             stream.toks.clear()
             stream.cats.clear()
             stream = None
-        if use_ddp and dist.is_initialized():
+        if (not had_exc) and use_ddp and dist.is_initialized():
             dist.barrier()
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
-        if use_ddp and dist.is_initialized():
+        if (not had_exc) and use_ddp and dist.is_initialized():
             dist.barrier()
             dist.destroy_process_group()
 

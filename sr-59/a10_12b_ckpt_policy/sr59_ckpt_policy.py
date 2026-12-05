@@ -45,22 +45,89 @@ LADDER_SHAPES["1.2b"] = LADDER_SHAPES["1_2b"]
 
 # Pluggable per-layer checkpoint mode registry (for Part B `"mlp_only"`, `"sac_mm"`, etc.)
 MODE_DISPATCH: dict[str, Callable] = {}
+_BOUND_INKLING_CKPT = None
+_BOUND_MODEL_MOD = None
+
+
+def _sync_layer_fn_to_ckpt(name: str, fn: Callable) -> None:
+    if _BOUND_INKLING_CKPT is not None and hasattr(_BOUND_INKLING_CKPT, "register_layer_fn"):
+        _BOUND_INKLING_CKPT.register_layer_fn(
+            str(name),
+            lambda _m, blk, h, nb, msg, mt, _f=fn: _f(blk, h, nb, msg, mt),
+        )
 
 
 def register_ckpt_mode(name: str, fn: Callable) -> None:
     """Register a custom per-layer checkpoint callable `fn(blk, hidden_states, normed_blocks, messages, meta)`."""
     MODE_DISPATCH[str(name)] = fn
+    _sync_layer_fn_to_ckpt(str(name), fn)
+
+
+def bind_inkling_ckpt(model_mod, inkling_ckpt_mod) -> None:
+    """Zero-`model.py`-diff binding onto Part A (`inkling_ckpt.py` `set_policy_fn` / `register_layer_fn`).
+
+    Attaches `model.set_layer_ckpt_modes(modes)` at runtime without modifying `model.py` on disk or changing
+    `state_dict` keys / `torch.inference_mode()` execution.
+    """
+    global _BOUND_INKLING_CKPT, _BOUND_MODEL_MOD
+    _BOUND_MODEL_MOD = model_mod
+    _BOUND_INKLING_CKPT = inkling_ckpt_mod
+    for k, fn in list(MODE_DISPATCH.items()):
+        _sync_layer_fn_to_ckpt(k, fn)
+
+    def _set_modes_method(self, modes: list[str] | tuple[str, ...]) -> None:
+        apply_ckpt_modes(self, modes, inkling_ckpt_mod=inkling_ckpt_mod)
+
+    model_mod.Inkling2Mini.set_layer_ckpt_modes = _set_modes_method
+
+
+def apply_ckpt_modes(model, modes: list[str] | tuple[str, ...], inkling_ckpt_mod=None) -> list[str]:
+    """Activate per-layer modes `modes[0..L-1]` on `model` via `inkling_ckpt.set_policy_fn`."""
+    L = len(model.layers)
+    if len(modes) != L:
+        raise ValueError(f"Expected {L} layer ckpt modes, got {len(modes)}")
+    norm_modes = [str(m) for m in modes]
+    model._a10_layer_ckpt_modes = list(norm_modes)
+    ic = inkling_ckpt_mod if inkling_ckpt_mod is not None else _BOUND_INKLING_CKPT
+    if ic is not None and hasattr(ic, "set_policy_fn"):
+        for k, fn in list(MODE_DISPATCH.items()):
+            _sync_layer_fn_to_ckpt(k, fn)
+        mapped = tuple(
+            "direct" if m in ("none", "off", "direct")
+            else ("fused_split" if m == "split" else m)
+            for m in norm_modes
+        )
+        ic.set_policy_fn(lambda _M, _blk, _h, _msgs, _L, _is_sl, _p=mapped: _p)
+    return norm_modes
 
 
 def try_autoload_part_b_modes(model_mod=None) -> tuple[str, ...]:
-    """Auto-discover optional Part B (`sr43_sac_ckpt`) modes if present in the tree."""
+    """Auto-discover optional Part B (`sr43_sac_ckpt`) modes if present in the tree.
+
+    Supports both `register_modes(...)` and `@sr-43`'s direct `mlp_only_block(M, blk, ...)` /
+    `sac_mm_block(M, blk, ...)` entrypoints (`#aad67c1`).
+    """
+    m_mod = model_mod if model_mod is not None else _BOUND_MODEL_MOD
     try:
         import sr43_sac_ckpt as _sac  # type: ignore
+        if hasattr(_sac, "register") and _BOUND_INKLING_CKPT is not None:
+            _sac.register(_BOUND_INKLING_CKPT)
         if hasattr(_sac, "register_modes"):
             try:
-                _sac.register_modes(register_ckpt_mode, model_mod)
+                _sac.register_modes(register_ckpt_mode, m_mod)
             except TypeError:
                 _sac.register_modes(register_ckpt_mode)
+        if m_mod is not None:
+            if "mlp_only" not in MODE_DISPATCH and hasattr(_sac, "mlp_only_block"):
+                register_ckpt_mode(
+                    "mlp_only",
+                    lambda blk, h, nb, msg, mt, _m=m_mod, _fn=_sac.mlp_only_block: _fn(_m, blk, h, nb, msg, mt),
+                )
+            if "sac_mm" not in MODE_DISPATCH and hasattr(_sac, "sac_mm_block"):
+                register_ckpt_mode(
+                    "sac_mm",
+                    lambda blk, h, nb, msg, mt, _m=m_mod, _fn=_sac.sac_mm_block: _fn(_m, blk, h, nb, msg, mt),
+                )
     except ImportError:
         pass
     base = ["none", "split"]
@@ -71,34 +138,32 @@ def try_autoload_part_b_modes(model_mod=None) -> tuple[str, ...]:
 
 
 def layer_unckpt_priority(mcfg: dict) -> list[int]:
-    """Order layers `0..L-1` by descending `ms_recomp_saved / GiB_extra`.
+    """Order layers `0..L-1` by descending `ms_recomp_saved / GiB_extra` and earliest backward free.
 
-    1. Full-attention layers (`(li - full_off) % full_every == 0`, e.g. `L3, L9, L15` at `1.2B`):
+    1. Full-attention layers (`(li % full_every) == full_off`, e.g. `L15, L9, L3` at `1.2B`):
        uncheckpointing eliminates eager `dyn_sconv` (`31.4 ms/step`) + 3-way `_ar_nq` (`15.25 ms/step`)
-       + `_MLP_POST` replay, giving ~2.4x higher `ms/GiB` than sliding layers. Later full layers go first
-       because reverse-mode autodiff frees their saved activations earliest.
-    2. `BlockAttnRes` boundary layers (`(li + 1) % ar_stride == 0 and li < L - 1`, e.g. `L14, L11, L8, L5, L2`),
-       ordered late-to-early.
-    3. Remaining sliding layers ordered late-to-early (`L17, L16, ..., L0`).
+       + MLP replay, giving ~2.4x higher `ms/GiB` than sliding layers.
+    2. Top layer `L - 1` (`L17` at `1.2B`), eliminating the backward-entry `_post` replay HBM spike
+       before any layer frees saved activations.
+    3. Remaining sliding layers ordered strictly late-to-early (`L16 -> L0`), freeing saved activations
+       earliest in reverse-mode autodiff and prioritizing deeper `BlockAttnRes` fan-in (`NB = li // 3`).
     """
     L = int(mcfg["layers"])
-    full_every = int(mcfg.get("full_attn_every", 6))
-    full_off = int(mcfg.get("full_attn_offset", 3))
-    ar_stride = int(mcfg.get("n_layers_per_attn_res_block", 3))
+    full_every = max(1, int(mcfg.get("full_attn_every", 6)))
+    full_off = int(mcfg.get("full_attn_offset", 3)) % full_every
 
     full_layers = []
-    boundary_layers = []
+    top_layer = []
     other_sliding = []
     for li in range(L - 1, -1, -1):
-        is_full = full_every > 0 and ((li - full_off) % full_every == 0)
-        is_boundary = ar_stride > 0 and ((li + 1) % ar_stride == 0) and (li < L - 1)
+        is_full = ((li % full_every) == full_off)
         if is_full:
             full_layers.append(li)
-        elif is_boundary:
-            boundary_layers.append(li)
+        elif li == L - 1:
+            top_layer.append(li)
         else:
             other_sliding.append(li)
-    return full_layers + boundary_layers + other_sliding
+    return full_layers + top_layer + other_sliding
 
 
 def build_k_unckpt_modes(mcfg: dict, k_none: int, fallback_mode: str = "split") -> list[str]:
@@ -367,6 +432,84 @@ def make_worst_case_32k_doc_batch(bl: int, T: int, vocab_size: int, eos_id: int,
     return ids.to(device), cats.to(device)
 
 
+def _capture_local_shared_opt_cpu(opt) -> dict:
+    """Capture replicated shared optimizer buffers directly to host RAM on every rank (zero 2.7 GiB NCCL pickle broadcast)."""
+    return {
+        "w_act_tot": {k: v.detach().cpu().clone() for k, v in opt.w_act_tot.items()},
+        "head_act_pad": opt.head_act_pad.detach().cpu().clone(),
+        "adam_state": _clone_to_cpu(opt.adam.state_dict()),
+        "swa_adam": None if opt.swa_adam is None else [x.detach().cpu().clone() for x in opt.swa_adam],
+        "swa_late_adam": None if opt.swa_late_adam is None else [x.detach().cpu().clone() for x in opt.swa_late_adam],
+        "ema_fast_adam": None if opt.ema_fast_adam is None else [x.detach().cpu().clone() for x in opt.ema_fast_adam],
+        "ema_slow_adam": None if opt.ema_slow_adam is None else [x.detach().cpu().clone() for x in opt.ema_slow_adam],
+    }
+
+
+def capture_segment_snapshot(model, opt, mtp_mod, mtp_opt, rank: int, device: torch.device) -> dict:
+    """Capture a full training segment-boundary checkpoint (`model`, `opt.rank_state_dict()`, `mtp_mod`, `mtp_opt`,
+    exported folded eval keys, and per-rank CPU/CUDA RNG state) in host memory.
+    """
+    shared_keys = (
+        "w_act_tot", "head_act_pad", "adam_state",
+        "swa_adam", "swa_late_adam", "ema_fast_adam", "ema_slow_adam",
+    )
+    opt_sd = _clone_to_cpu(opt.rank_state_dict())
+    shared_sd = {k: _clone_nested(opt_sd.get(k)) for k in shared_keys} if rank == 0 else _capture_local_shared_opt_cpu(opt)
+    folded = opt.export_folded_eval_state_dict(use_ema_slow=False)
+    folded_keys = sorted(folded.keys()) if (rank == 0 and folded is not None) else []
+    del folded
+    return {
+        "m": {k: v.detach().cpu().clone() for k, v in model.state_dict().items()},
+        "opt": opt_sd,
+        "shared_opt": shared_sd,
+        "mtp": {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()},
+        "mtp_opt": _clone_to_cpu(mtp_opt.state_dict()),
+        "folded_keys": folded_keys,
+        "cpu_rng": torch.get_rng_state().clone(),
+        "cuda_rng": torch.cuda.get_rng_state(device).clone() if device.type == "cuda" else None,
+    }
+
+
+def restore_and_check_segment_snapshot(
+    snap: dict,
+    model,
+    opt,
+    mtp_mod,
+    mtp_opt,
+    cand_modes: list[str],
+    rank: int,
+    world: int,
+    device: torch.device,
+) -> bool:
+    """Reload a segment-boundary snapshot across all ranks, switch live to `cand_modes`, and return `key_diff`."""
+    seg_opt = snap["opt"]
+    seg_shared = snap["shared_opt"]
+
+    model.load_state_dict({k: v.to(device) for k, v in snap["m"].items()}, strict=True)
+    opt.load_rank_state_dict(_clone_nested(seg_opt), _clone_nested(seg_shared))
+    mtp_mod.load_state_dict({k: v.to(device) for k, v in snap["mtp"].items()}, strict=True)
+    mtp_opt.load_state_dict(_clone_to_device(snap["mtp_opt"], device))
+    model.set_layer_ckpt_modes(cand_modes)
+
+    torch.set_rng_state(snap["cpu_rng"])
+    if device.type == "cuda" and snap["cuda_rng"] is not None:
+        torch.cuda.set_rng_state(snap["cuda_rng"], device)
+
+    cand_m_keys = sorted(model.state_dict().keys())
+    cand_opt_keys = sorted(opt.rank_state_dict().keys())
+    cand_mtp_keys = sorted(mtp_mod.state_dict().keys())
+    folded_cand = opt.export_folded_eval_state_dict(use_ema_slow=False)
+    folded_cand_keys = sorted(folded_cand.keys()) if (rank == 0 and folded_cand is not None) else []
+    del folded_cand
+
+    return bool(
+        (cand_m_keys != sorted(snap["m"].keys()))
+        or (cand_opt_keys != sorted(seg_opt.keys()))
+        or (cand_mtp_keys != sorted(snap["mtp"].keys()))
+        or (folded_cand_keys != snap["folded_keys"])
+    )
+
+
 def verify_segment_resume(
     model,
     opt,
@@ -383,16 +526,11 @@ def verify_segment_resume(
     world: int,
     device: torch.device,
 ) -> dict:
-    """End-to-end 10%-segment-boundary checkpoint save (`split` baseline) -> reload & resume under `(cand_modes, cand_micro)`.
-
-    Verifies:
-      1. `0` key/shape/dtype diffs across `model.state_dict()`, `opt.rank_state_dict()`, `mtp_mod.state_dict()`,
-         and `opt.export_folded_eval_state_dict()`.
-      2. Resuming step 2 from a baseline step-1 segment checkpoint under `(cand_modes, cand_micro)` matches
-         continuing under baseline `(["split"] * L, base_micro)` to `|dLoss_resume| <= 1e-4`.
-    """
+    """End-to-end 10%-segment-boundary checkpoint save (`legacy_split`/`split` baseline) -> reload & resume under `(cand_modes, cand_micro)`."""
     L = len(model.layers)
-    base_modes = ["split"] * L if bool(model.c.get("checkpoint_loop", True)) else ["none"] * L
+    has_legacy = (_BOUND_INKLING_CKPT is not None and hasattr(_BOUND_INKLING_CKPT, "legacy_split_block"))
+    base_tag = "legacy_split" if has_legacy else "split"
+    base_modes = [base_tag] * L if bool(model.c.get("checkpoint_loop", True)) else ["none"] * L
 
     def _seed_step(s: int):
         rs = 133700 + int(seed) * 100 + int(rank) + 10007 * int(s)
@@ -400,72 +538,37 @@ def verify_segment_resume(
         if device.type == "cuda":
             torch.cuda.manual_seed(rs)
 
-    # Snapshot initial clean state
-    init_m = {k: v.detach().clone() for k, v in model.state_dict().items()}
-    init_mtp = {k: v.detach().clone() for k, v in mtp_mod.state_dict().items()}
+    init_m = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+    init_mtp = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
 
-    # Step 1 under baseline `split`
+    # Step 1 under baseline
     model.set_layer_ckpt_modes(base_modes)
     _seed_step(1)
     loss1_base, _, _, _ = run_step_fn(b0[0], b0[1], step_1idx=1, zero_lr=False, micro_override=base_micro)
 
     # Save segment-boundary state dicts under baseline
-    seg_m = {k: v.detach().clone() for k, v in model.state_dict().items()}
-    seg_opt = _clone_nested(opt.rank_state_dict())
-    seg_mtp = {k: v.detach().clone() for k, v in mtp_mod.state_dict().items()}
-    seg_mtp_opt = _clone_nested(mtp_opt.state_dict())
-    folded_base = opt.export_folded_eval_state_dict(use_ema_slow=False)
-    folded_base_keys = sorted(folded_base.keys()) if (rank == 0 and folded_base is not None) else []
-
-    # Step 2 continuation under baseline `split`
     _seed_step(2)
+    snap = capture_segment_snapshot(model, opt, mtp_mod, mtp_opt, rank=rank, device=device)
+
+    # Step 2 continuation under baseline
     loss2_base, _, _, _ = run_step_fn(b1[0], b1[1], step_1idx=2, zero_lr=False, micro_override=base_micro)
     loss2_base_val = float(loss2_base.item())
 
-    # Reload segment-boundary checkpoint & switch live to `(cand_modes, cand_micro)` (exact 10% ladder switch!)
-    shared_keys = (
-        "w_act_tot", "head_act_pad", "adam_state",
-        "swa_adam", "swa_late_adam", "ema_fast_adam", "ema_slow_adam",
+    # Reload segment-boundary checkpoint & switch live to `(cand_modes, cand_micro)`
+    key_diff = restore_and_check_segment_snapshot(
+        snap, model, opt, mtp_mod, mtp_opt, cand_modes, rank=rank, world=world, device=device
     )
-    if world > 1 and dist.is_initialized():
-        shared_box = [_clone_nested({k: seg_opt.get(k) for k in shared_keys}) if rank == 0 else None]
-        dist.broadcast_object_list(shared_box, src=0)
-        seg_shared = shared_box[0]
-    else:
-        seg_shared = seg_opt
-
-    model.load_state_dict(seg_m, strict=True)
-    opt.load_rank_state_dict(_clone_nested(seg_opt), _clone_nested(seg_shared))
-    mtp_mod.load_state_dict(seg_mtp, strict=True)
-    mtp_opt.load_state_dict(_clone_nested(seg_mtp_opt))
-    model.set_layer_ckpt_modes(cand_modes)
-
-    # Verify 0 state_dict key diffs
-    cand_m_keys = sorted(model.state_dict().keys())
-    cand_opt_keys = sorted(opt.rank_state_dict().keys())
-    cand_mtp_keys = sorted(mtp_mod.state_dict().keys())
-    folded_cand = opt.export_folded_eval_state_dict(use_ema_slow=False)
-    folded_cand_keys = sorted(folded_cand.keys()) if (rank == 0 and folded_cand is not None) else []
-
-    key_diff = (
-        (cand_m_keys != sorted(seg_m.keys()))
-        or (cand_opt_keys != sorted(seg_opt.keys()))
-        or (cand_mtp_keys != sorted(seg_mtp.keys()))
-        or (folded_cand_keys != folded_base_keys)
-    )
-
-    _seed_step(2)
     loss2_cand, _, _, _ = run_step_fn(b1[0], b1[1], step_1idx=2, zero_lr=False, micro_override=cand_micro)
     loss2_cand_val = float(loss2_cand.item())
     dloss_resume = abs(loss2_cand_val - loss2_base_val)
 
     # Restore initial clean model & optimizer state
-    model.load_state_dict(init_m, strict=True)
-    mtp_mod.load_state_dict(init_mtp, strict=True)
+    model.load_state_dict({k: v.to(device) for k, v in init_m.items()}, strict=True)
+    mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp.items()}, strict=True)
     opt.reset_from_model()
     opt.zero_grads()
     mtp_opt.state.clear()
-    del init_m, init_mtp, seg_m, seg_opt, seg_mtp, seg_mtp_opt, folded_base, folded_cand
+    del init_m, init_mtp, snap
     if device.type == "cuda":
         gc.collect()
         torch.cuda.empty_cache()
@@ -484,6 +587,30 @@ def verify_segment_resume(
         "loss2_resumed_cand": round(loss2_cand_val, 6),
         "abs_dloss_resume": float(dloss_resume),
     }
+
+
+def _clone_to_cpu(obj):
+    if torch.is_tensor(obj):
+        return obj.detach().cpu().clone()
+    if isinstance(obj, dict):
+        return {k: _clone_to_cpu(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_clone_to_cpu(v) for v in obj]
+    if isinstance(obj, tuple):
+        return tuple(_clone_to_cpu(v) for v in obj)
+    return obj
+
+
+def _clone_to_device(obj, device: torch.device):
+    if torch.is_tensor(obj):
+        return obj.detach().to(device).clone()
+    if isinstance(obj, dict):
+        return {k: _clone_to_device(v, device) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_clone_to_device(v, device) for v in obj]
+    if isinstance(obj, tuple):
+        return tuple(_clone_to_device(v, device) for v in obj)
+    return obj
 
 
 def _clone_nested(obj):
