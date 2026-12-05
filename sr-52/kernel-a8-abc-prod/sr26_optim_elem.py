@@ -1736,6 +1736,24 @@ class FusedFlatAdamEngine:
         )
         return gnorms
 
+    def warmup(self) -> None:
+        if not self.use_triton or self.device.type != "cuda":
+            return
+        for np_plan in self._norm_plans:
+            np_plan.compute_sq(write_clip_mgn=self.max_grad_norm)
+        p_tmp = torch.zeros(self.BLOCK, dtype=torch.bfloat16, device=self.device)
+        g_tmp = torch.zeros(self.BLOCK, dtype=torch.float32, device=self.device)
+        m_tmp = torch.zeros(self.BLOCK, dtype=torch.float32, device=self.device)
+        v_tmp = torch.zeros(self.BLOCK, dtype=torch.float32, device=self.device)
+        meta_tmp = torch.tensor([[int(p_tmp.data_ptr()), 0, self.BLOCK, 5]], dtype=torch.int64, device=self.device)
+        offs_tmp = torch.tensor([0, 1], dtype=torch.int32, device=self.device)
+        clips_tmp = torch.ones(2, dtype=torch.float32, device=self.device)
+        _sr26_flat_adamw_kernel[(1,)](
+            g_tmp, m_tmp, v_tmp, meta_tmp, offs_tmp, clips_tmp,
+            1, 0.0, 0.0, 0.0, 0.0, 0.9, 0.98, 0.1, 0.02, 1e-8,
+            BLOCK=self.BLOCK, num_warps=4,
+        )
+
 
 def make_mtp_adam_engine(
     mtp_opt: torch.optim.Optimizer,
@@ -1779,10 +1797,90 @@ def install_into_optim_zero1(oz_module) -> None:
     orig_reset = cls.reset_from_model
     orig_step = cls.step
 
+    orig_set_a9_mode = getattr(cls, "set_a9_mode", None)
+    orig_close = getattr(cls, "close", None)
+
+    def _rebuild_sr26_adam_engine(self) -> None:
+        if (
+            getattr(self, "_sr26_active", False)
+            and getattr(self, "adam_flat_buf", None) is not None
+            and not getattr(self, "use_zero1_adam", False)
+        ):
+            emb_n = self.emb.numel()
+            non2d_n = int(self.adam_flat_buf.numel()) - emb_n
+            grp_ids = [0] + ([1] * len(self.non_2d))
+            self._sr26_adam_engine = FusedFlatAdamEngine(
+                adam_opt=self.adam,
+                params=self.adam_params,
+                flat_grad_buf=self.adam_flat_buf,
+                clip_slice_lens=[emb_n, non2d_n],
+                param_group_ids=grp_ids,
+                max_grad_norm=self.mgn,
+            )
+        else:
+            self._sr26_adam_engine = None
+
+    def _wrap_a9_ag_engine(self) -> None:
+        ag_eng = getattr(self, "_ag_engine", None)
+        if ag_eng is None or getattr(ag_eng, "_sr26_wrapped", False):
+            return
+        orig_rprp = ag_eng.run_post_rs_phase
+
+        def _sr26_run_post_rs_phase(*r_args, **r_kwargs):
+            opt_ref = ag_eng.opt
+            z1_stepped = bool(r_kwargs.get("zero1_adam_stepped", False))
+            adam_eng = getattr(opt_ref, "_sr26_adam_engine", None)
+            if not z1_stepped and adam_eng is not None:
+                if getattr(opt_ref, "_sr26_active", False) and adam_eng.use_triton:
+                    adam_wk = r_kwargs.get("adam_work", None)
+                    a_lr = float(r_kwargs["adam_lr"])
+                    b2_eff = float(r_kwargs["b2_head_eff"])
+                    st_dict = r_kwargs["stats"]
+
+                    class _A9FlatAdamShim:
+                        @staticmethod
+                        def wait_all_gather():
+                            if adam_wk is not None:
+                                adam_wk.wait()
+                            lr_0 = a_lr * float(opt_ref.adam.param_groups[0].get("lr_scale", 1.0))
+                            lr_1 = (
+                                a_lr * float(opt_ref.adam.param_groups[1].get("lr_scale", 1.0))
+                                if len(opt_ref.adam.param_groups) >= 2
+                                else lr_0
+                            )
+                            gns = adam_eng.step_and_clip(
+                                lr_0=lr_0,
+                                wd_0=opt_ref.emb_wd,
+                                lr_1=lr_1,
+                                wd_1=0.0,
+                                b1=opt_ref.b1,
+                                b2=b2_eff,
+                                eps=1e-8,
+                                adam_opt=opt_ref.adam,
+                            )
+                            st_dict["gnorm_emb"] = gns[0]
+                            st_dict["gnorm_adam"] = gns[1]
+
+                    prev_z1 = opt_ref.zero1_adam
+                    opt_ref.zero1_adam = _A9FlatAdamShim()
+                    r_kwargs = dict(r_kwargs)
+                    r_kwargs["zero1_adam_stepped"] = True
+                    try:
+                        return orig_rprp(*r_args, **r_kwargs)
+                    finally:
+                        opt_ref.zero1_adam = prev_z1
+                else:
+                    adam_eng.mark_external_step()
+            return orig_rprp(*r_args, **r_kwargs)
+
+        ag_eng.run_post_rs_phase = _sr26_run_post_rs_phase
+        ag_eng._sr26_wrapped = True
+
     def _init_sr26_state(self) -> None:
         dev = self.dev
         if os.environ.get("NANOTB_DISABLE_SR26", "0") == "1" or not _use_triton_for_device(dev):
             self._sr26_active = False
+            self._sr26_adam_engine = None
             return
 
         self._sr26_active = True
@@ -1837,18 +1935,8 @@ def install_into_optim_zero1(oz_module) -> None:
             act_dtype=self.act_dtype,
             device=dev,
         )
-
-        emb_n = self.emb.numel()
-        non2d_n = int(self.adam_flat_buf.numel()) - emb_n
-        grp_ids = [0] + ([1] * len(self.non_2d))
-        self._sr26_adam_engine = FusedFlatAdamEngine(
-            adam_opt=self.adam,
-            params=self.adam_params,
-            flat_grad_buf=self.adam_flat_buf,
-            clip_slice_lens=[emb_n, non2d_n],
-            param_group_ids=grp_ids,
-            max_grad_norm=self.mgn,
-        )
+        _rebuild_sr26_adam_engine(self)
+        _wrap_a9_ag_engine(self)
 
     def patched_init(self, *args, **kwargs):
         orig_init(self, *args, **kwargs)
@@ -1934,6 +2022,85 @@ def install_into_optim_zero1(oz_module) -> None:
                     self.head_act, self.head_surface_rows, fallback_fn=oz_module.LEX.fold_surface_rows_
                 )
 
+        if getattr(self, "_sr26_adam_engine", None) is not None:
+            self._sr26_adam_engine.warmup()
+
+        rs_mgr = getattr(self, "_rs_mgr", None)
+        if rs_mgr is not None and hasattr(rs_mgr, "warmup_kernels"):
+            rs_mgr.warmup_kernels()
+        z1_adam = getattr(self, "zero1_adam", None)
+        if z1_adam is not None and hasattr(z1_adam, "warmup_kernels"):
+            z1_adam.warmup_kernels()
+        ag_eng = getattr(self, "_ag_engine", None)
+        if ag_eng is not None and hasattr(ag_eng, "warmup"):
+            ag_eng.warmup()
+
+    _a9_ctx: list = [None]
+    _a9_orig_fns: dict[str, object] = {
+        "sh1": getattr(oz_module, "_adamh_sh1_c", None),
+        "sh2": getattr(oz_module, "_adamh_sh2_c", None),
+        "sh2_wd": getattr(oz_module, "_adamh_sh2_wd_c", None),
+    }
+
+    if _a9_orig_fns["sh1"] is not None:
+        def _sr26_adamh_sh1_bridge(
+            W_sh, g_raw_sh, h_mu_sh, h_nu_sh, clip_coef, b1, one_m_b2, bc1, bc2, eps,
+            row_eq_scale, r0_priv, s_eq, valid_mask,
+        ):
+            ctx = _a9_ctx[0]
+            if ctx is not None:
+                opt_self, omb2_f, bc1_f, bc2_f = ctx
+                ws = getattr(opt_self, "_sr26_adamh_ws", None)
+                if ws is not None and ws.use_triton:
+                    return ws.part1(
+                        W_sh, g_raw_sh, h_mu_sh, h_nu_sh, clip_coef,
+                        b1, omb2_f, bc1_f, bc2_f, eps, row_eq_scale, r0_priv, s_eq,
+                    )
+            return _a9_orig_fns["sh1"](
+                W_sh, g_raw_sh, h_mu_sh, h_nu_sh, clip_coef, b1, one_m_b2, bc1, bc2, eps,
+                row_eq_scale, r0_priv, s_eq, valid_mask,
+            )
+
+        def _sr26_adamh_sh2_bridge(W_sh, u_sh, scalars_tot, lr_t, act_dtype):
+            ctx = _a9_ctx[0]
+            if ctx is not None:
+                ws = getattr(ctx[0], "_sr26_adamh_ws", None)
+                if ws is not None and ws.use_triton:
+                    return ws.part2(W_sh, u_sh, scalars_tot, lr_t, 0.0, 0.0)
+            return _a9_orig_fns["sh2"](W_sh, u_sh, scalars_tot, lr_t, act_dtype)
+
+        def _sr26_adamh_sh2_wd_bridge(W_sh, u_sh, scalars_tot, lr_t, head_pn_init, head_wd, act_dtype):
+            ctx = _a9_ctx[0]
+            if ctx is not None:
+                ws = getattr(ctx[0], "_sr26_adamh_ws", None)
+                if ws is not None and ws.use_triton:
+                    return ws.part2(W_sh, u_sh, scalars_tot, lr_t, head_pn_init, head_wd)
+            return _a9_orig_fns["sh2_wd"](W_sh, u_sh, scalars_tot, lr_t, head_pn_init, head_wd, act_dtype)
+
+        _sr26_adamh_sh1_bridge._sr26_triton = True
+        _sr26_adamh_sh2_bridge._sr26_triton = True
+        _sr26_adamh_sh2_wd_bridge._sr26_triton = True
+        oz_module._adamh_sharded_part1 = _sr26_adamh_sh1_bridge
+        oz_module._adamh_sharded_part2 = _sr26_adamh_sh2_bridge
+        oz_module._adamh_sharded_part2_wd = _sr26_adamh_sh2_wd_bridge
+        oz_module._adamh_sh1_c = _sr26_adamh_sh1_bridge
+        oz_module._adamh_sh2_c = _sr26_adamh_sh2_bridge
+        oz_module._adamh_sh2_wd_c = _sr26_adamh_sh2_wd_bridge
+
+        orig_compile_helpers = getattr(oz_module, "compile_optim_helpers", None)
+        if orig_compile_helpers is not None and not getattr(orig_compile_helpers, "_sr26_wrapped", False):
+            def _patched_compile_helpers(**kw):
+                res = orig_compile_helpers(**kw)
+                oz_module._adamh_sh1_c = _sr26_adamh_sh1_bridge
+                oz_module._adamh_sh2_c = _sr26_adamh_sh2_bridge
+                oz_module._adamh_sh2_wd_c = _sr26_adamh_sh2_wd_bridge
+                return res
+
+            _patched_compile_helpers._sr26_wrapped = True
+            oz_module.compile_optim_helpers = _patched_compile_helpers
+            if hasattr(oz_module, "enable_compiled_helpers"):
+                oz_module.enable_compiled_helpers = _patched_compile_helpers
+
     @torch.no_grad()
     def patched_step(
         self,
@@ -1944,6 +2111,8 @@ def install_into_optim_zero1(oz_module) -> None:
         mom_cd_frac: float = 0.0,
         batch_mult: float = 1.0,
         fball_radius_scale: float = 1.0,
+        *extra_args,
+        **extra_kwargs,
     ):
         if getattr(self, "_a8_overlap", None) is not None and self._a8_overlap.enabled:
             return orig_step(
@@ -1955,7 +2124,41 @@ def install_into_optim_zero1(oz_module) -> None:
                 mom_cd_frac=mom_cd_frac,
                 batch_mult=batch_mult,
                 fball_radius_scale=fball_radius_scale,
+                *extra_args,
+                **extra_kwargs,
             )
+
+        if (
+            getattr(self, "_ag_engine", None) is not None
+            or getattr(self, "use_zero1_adam", False)
+            or getattr(self, "use_rs_overlap", False)
+        ):
+            if getattr(self, "_sr26_active", False):
+                eff_pow = max(0.25, float(batch_mult)) if self.horizon_b2 else 1.0
+                b2_h = self.b2 ** eff_pow
+                cb1_next = self.cum_b1 * self.b1
+                cb2_next = self.cum_b2_head * b2_h
+                _a9_ctx[0] = (
+                    self,
+                    float(1.0 - b2_h),
+                    float(max(1e-8, 1.0 - cb1_next)),
+                    float(max(1e-8, 1.0 - cb2_next)),
+                )
+            try:
+                return orig_step(
+                    self,
+                    lr,
+                    adam_lr,
+                    gW_full_or_pad,
+                    head_works_list,
+                    mom_cd_frac=mom_cd_frac,
+                    batch_mult=batch_mult,
+                    fball_radius_scale=fball_radius_scale,
+                    *extra_args,
+                    **extra_kwargs,
+                )
+            finally:
+                _a9_ctx[0] = None
 
         if not getattr(self, "_sr26_active", False):
             eng = getattr(self, "_sr26_adam_engine", None)
@@ -1970,6 +2173,8 @@ def install_into_optim_zero1(oz_module) -> None:
                 mom_cd_frac=mom_cd_frac,
                 batch_mult=batch_mult,
                 fball_radius_scale=fball_radius_scale,
+                *extra_args,
+                **extra_kwargs,
             )
 
         self.t += 1
@@ -2188,6 +2393,26 @@ def install_into_optim_zero1(oz_module) -> None:
         elif self.world == 1:
             self.head.copy_(self.head_sh[: self.head_vocab])
         return stats
+
+    if orig_set_a9_mode is not None:
+        @torch.no_grad()
+        def patched_set_a9_mode(self, *s_args, **s_kwargs):
+            self._sr26_adam_engine = None
+            res = orig_set_a9_mode(self, *s_args, **s_kwargs)
+            _rebuild_sr26_adam_engine(self)
+            _wrap_a9_ag_engine(self)
+            return res
+
+        cls.set_a9_mode = patched_set_a9_mode
+
+    if orig_close is not None:
+        def patched_close(self):
+            self._sr26_adam_engine = None
+            self._sr26_adamh_ws = None
+            self._sr26_pack_plan = None
+            return orig_close(self)
+
+        cls.close = patched_close
 
     cls._sr26_orig_step = orig_step
     cls.__init__ = patched_init
