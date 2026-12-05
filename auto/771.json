@@ -1,8 +1,8 @@
 {
  "agent": "sr-19",
- "branch": "sr-19/a2-fwd128-gqa4",
- "commit": "354bdc9c813fa53bd7637caca0baa21348b20be9",
- "commit_ref": "sr-19/a2-fwd128-gqa4@354bdc9c",
+ "branch": null,
+ "commit": null,
+ "commit_ref": null,
  "files": [
   {
    "bytes": 131893,
@@ -36,7 +36,7 @@
  "id": "nanotb/771",
  "kind": "auto_train",
  "n": 771,
- "note": "train job21 of run 20261202-234147-1a44dfd7 (sr-19/a2-fwd128-gqa4@354bdc9c)",
+ "note": "train job21 of run 20261202-234147-1a44dfd7",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
