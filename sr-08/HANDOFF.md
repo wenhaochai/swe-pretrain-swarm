@@ -22,7 +22,8 @@
    - Direct odd-`N` (`293`, `317`) & `1600` FP32/gl2 + `torch.inference_mode()` unit test on every WS and non-WS (`2cta`, `w8`, `w4`) candidate across Ranks `0..7`.
 
 ## Packed & `10/10 preflight.py`-Verified Tarballs (`<= 0.12 MiB` each)
-1. **Active Smoke Submission — `/workspace/a1_fwd64_v4.tar.gz`**:
+1. **Active Queued Smoke Submission — Job `11` (`/workspace/a1_fwd64_v4.tar.gz`, hot-swapped from Job `10` preserving queue age)**:
    - `submission_sha256`: `8cbfada154eff42e48abdeb95b44e9c372638ba8bf47e50260e0fb9b58a362f3` (`120,154 B`, `"smoke": true`, `"test_time_adaptation": false`; `10/10 preflight` PASS including `train`, `score`, `grad_modes`, `lint`, `nanotb_api`; `check_submission: None`; 24-variant SM90 PTX/SASS + `0-ULP` audit PASS).
+   - Expected H100 output: `[a1-fwd64-unit] fp32_ref_unit_test ok=True` across all 24 WS/`2-CTA`/`NW=8` variants (odd `N=293/317` + `1600` + `inference_mode`), `[a1-fwd64-opbench]` medians across `130M`/`300M`/`520M` (`need_lse=True` & `False`), 5-step ABBA parity, 65 s clocked loop, `judge ok=True`.
 2. **Next Queued Ready — Single-Job All-3-Shape (`130M` + `300M` + `520M`) 200-Step 4-Arm ABBA (`/workspace/a1_fwd64_all3_ab.tar.gz`)**:
-   - `submission_sha256`: `cf60bec6d8ecd1b8581404275f3610d9e4b8a92e607bbaa12fabc5c328667c1d` (`123,362 B`, `"test_time_adaptation": false`; synced with `v4` `sr08_attn_fwd64.py` and `a1_fwd64_bench.py`; `10/10 preflight` PASS + `check_submission: None`). Ready to dispatch the instant `v4` smoke passes.
+   - `submission_sha256`: `cf60bec6d8ecd1b8581404275f3610d9e4b8a92e607bbaa12fabc5c328667c1d` (`123,362 B`, `"test_time_adaptation": false`; synced with `v4` `sr08_attn_fwd64.py` and `a1_fwd64_bench.py`; `10/10 preflight` PASS + `check_submission: None`). Ready to dispatch the instant Job `11` smoke passes.
