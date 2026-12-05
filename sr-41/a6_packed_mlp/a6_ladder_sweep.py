@@ -15,6 +15,7 @@ import math
 import os
 import statistics
 import time
+import traceback
 
 import numpy as np
 import torch
@@ -45,6 +46,8 @@ def _run_one_shape(
     ce_chunk_arg: int,
     mtp_cap_arg: int,
     sweep_steps: int,
+    four_arm: bool = False,
+    out_dir: str = "",
     compile_enabled: bool,
     rank: int,
     world: int,
@@ -58,6 +61,8 @@ def _run_one_shape(
     out_lines: list[str] = []
     if compile_enabled and device.type == "cuda":
         torch._dynamo.reset()
+    if hasattr(M, "_SR40_BWD") and M._SR40_BWD is not None and hasattr(M._SR40_BWD, "reset_compiled_fallbacks"):
+        M._SR40_BWD.reset_compiled_fallbacks()
     if hasattr(inkling_attn_fused, "_BOUNDS_CACHE"):
         inkling_attn_fused._BOUNDS_CACHE.clear()
     if hasattr(inkling_attn_fused, "_BOUNDS_OWNER"):
@@ -474,45 +479,119 @@ def _run_one_shape(
             dist.all_reduce(gl_buf, op=dist.ReduceOp.AVG)
         return float(ms_buf[0].item()), float(gl_buf[0].item())
 
+    def _deep_cpu_clone(obj):
+        if torch.is_tensor(obj):
+            return obj.detach().cpu().clone()
+        if isinstance(obj, dict):
+            return {k: _deep_cpu_clone(v) for k, v in obj.items()}
+        if isinstance(obj, list):
+            return [_deep_cpu_clone(v) for v in obj]
+        if isinstance(obj, tuple):
+            return tuple(_deep_cpu_clone(v) for v in obj)
+        return obj
+
+    def _copy_np_rng(st):
+        return (st[0], st[1].copy(), st[2], st[3], st[4])
+
     n_run = min(max(2, int(sweep_steps)), total_steps)
-    ref_ms: list[float] = []
-    ref_gl: list[float] = []
-    M.set_a6_mlp_enabled(False)
-    ldr = InklingLoader(stream, B, rank, world, 42 + seed, start_step=0, pin=(device.type == "cuda"))
-    for s_i in range(1, n_run + 1):
-        ib, cb = ldr.next(device)
-        sm, gl = _timed(ib, cb, s_i)
-        ref_ms.append(sm)
-        ref_gl.append(gl)
-    ldr.stop()
+    resume_s = min(100, n_run - 1) if n_run >= 2 else 0
+    resume_snap = None
 
-    _reset_init()
-    if device.type == "cuda":
-        torch.cuda.empty_cache()
-        torch.cuda.reset_peak_memory_stats(device)
+    def _run_arm(arm_name: str, use_a6: bool, capture_resume: bool = False) -> tuple[list[float], list[float]]:
+        nonlocal resume_snap
+        _reset_init()
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
+            torch.cuda.reset_peak_memory_stats(device)
+        M.set_a6_mlp_enabled(use_a6)
+        model.mark_weights_dirty()
+        ldr = InklingLoader(stream, B, rank, world, 42 + seed, start_step=0, pin=(device.type == "cuda"))
+        arm_ms: list[float] = []
+        arm_gl: list[float] = []
+        for s_i in range(1, n_run + 1):
+            ib, cb = ldr.next(device)
+            sm, gl_v = _timed(ib, cb, s_i)
+            arm_ms.append(sm)
+            arm_gl.append(gl_v)
+            if capture_resume and resume_s > 0 and s_i == resume_s:
+                rsd_c = _deep_cpu_clone(opt.rank_state_dict())
+                shared_pt = os.path.join(out_dir or "/tmp", f"_a6_sweep_resume_{shape_name}_s{resume_s}.pt")
+                snap_err = [None]
+                if world > 1 and rank == 0:
+                    try:
+                        sh_keys = (
+                            "w_act_tot", "head_act_pad", "adam_state",
+                            "swa_adam", "swa_late_adam", "ema_fast_adam", "ema_slow_adam",
+                        )
+                        torch.save({k: rsd_c.get(k) for k in sh_keys}, shared_pt)
+                    except BaseException:
+                        snap_err[0] = traceback.format_exc()
+                if world > 1:
+                    dist.broadcast_object_list(snap_err, src=0)
+                    if snap_err[0] is not None:
+                        raise RuntimeError(f"sweep resume_snap save failed on {shape_name}:\n{snap_err[0]}")
+                    dist.barrier()
+                resume_snap = {
+                    "step": resume_s,
+                    "model_sd": _deep_cpu_clone(model.state_dict()),
+                    "mtp_sd": _deep_cpu_clone(mtp_mod.state_dict()),
+                    "mtp_opt_sd": _deep_cpu_clone(mtp_opt.state_dict()),
+                    "opt_rsd": rsd_c,
+                    "shared_pt": shared_pt,
+                    "cpu_rng": torch.get_rng_state().clone(),
+                    "cuda_rng": torch.cuda.get_rng_state(device).clone() if device.type == "cuda" else None,
+                    "np_rng": _copy_np_rng(np.random.get_state()),
+                }
+            if rank == 0 and (s_i <= 2 or s_i % 50 == 0 or s_i == n_run):
+                print(
+                    json.dumps({
+                        "sweep_shape": shape_name,
+                        "arm": arm_name,
+                        "step": s_i,
+                        "loss_global": round(gl_v, 6),
+                        "step_ms": round(sm, 2),
+                    }),
+                    flush=True,
+                )
+        ldr.stop()
+        return arm_ms, arm_gl
 
-    cnd_ms: list[float] = []
-    cnd_gl: list[float] = []
-    M.set_a6_mlp_enabled(True)
-    model.mark_weights_dirty()
-    ldr = InklingLoader(stream, B, rank, world, 42 + seed, start_step=0, pin=(device.type == "cuda"))
-    for s_i in range(1, n_run + 1):
-        ib, cb = ldr.next(device)
-        sm, gl = _timed(ib, cb, s_i)
-        cnd_ms.append(sm)
-        cnd_gl.append(gl)
-    ldr.stop()
+    if four_arm:
+        cnd1_ms, cnd1_gl = _run_arm("a6_1", True, capture_resume=False)
+        ref1_ms, ref1_gl = _run_arm("stock_1", False, capture_resume=True)
+        ref2_ms, ref2_gl = _run_arm("stock_2", False, capture_resume=False)
+        cnd2_ms, cnd2_gl = _run_arm("a6_2", True, capture_resume=False)
+        ref_gl = ref1_gl
+        cnd_gl = cnd2_gl
+    else:
+        ref1_ms, ref1_gl = _run_arm("stock", False, capture_resume=True)
+        cnd2_ms, cnd2_gl = _run_arm("a6", True, capture_resume=False)
+        cnd1_ms, cnd1_gl = cnd2_ms, cnd2_gl
+        ref2_ms, ref2_gl = ref1_ms, ref1_gl
+        ref_gl = ref1_gl
+        cnd_gl = cnd2_gl
 
+    w_skip = 20 if n_run > 20 else max(0, n_run // 2)
     if rank == 0:
-        w_skip = 20 if n_run > 20 else max(0, n_run // 2)
-        r_tail = ref_ms[w_skip:]
-        c_tail = cnd_ms[w_skip:]
-        s_med = statistics.median(r_tail)
-        c_med = statistics.median(c_tail)
+        r1_med = statistics.median(ref1_ms[w_skip:])
+        c2_med = statistics.median(cnd2_ms[w_skip:])
+        if four_arm:
+            c1_med = statistics.median(cnd1_ms[w_skip:])
+            r2_med = statistics.median(ref2_ms[w_skip:])
+            s_med = 0.5 * (r1_med + r2_med)
+            c_med = 0.5 * (c1_med + c2_med)
+            s_self = [abs(b - a) for a, b in zip(ref1_gl, ref2_gl)]
+            c_self = [abs(b - a) for a, b in zip(cnd1_gl, cnd2_gl)]
+        else:
+            s_med = r1_med
+            c_med = c2_med
+            s_self = []
+            c_self = []
         dg = [abs(c - r) for c, r in zip(cnd_gl, ref_gl)]
         mem_gb = (torch.cuda.max_memory_allocated(device) / (2 ** 30)) if device.type == "cuda" else 0.0
         rec = {
             "shape": shape_name,
+            "order": ("BAAB_4arm" if four_arm else "AB_2arm"),
             "kernel_set": kernel_set,
             "attn_set": ("gd_g1h128" if int(shape_cfg["head_dim"]) == 128 else "gd_g1"),
             "steps": n_run,
@@ -526,11 +605,82 @@ def _run_one_shape(
             "final_dloss_global": round(dg[-1], 6),
             "mem_gb": round(mem_gb, 2),
         }
+        if four_arm:
+            rec.update(
+                arm_med_ms={
+                    "a6_1": round(c1_med, 3),
+                    "stock_1": round(r1_med, 3),
+                    "stock_2": round(r2_med, 3),
+                    "a6_2": round(c2_med, 3),
+                },
+                stock_self_rerun_max_dloss=round(max(s_self), 6),
+                stock_self_rerun_final_dloss=round(s_self[-1], 6),
+                a6_self_rerun_max_dloss=round(max(c_self), 6),
+                a6_self_rerun_final_dloss=round(c_self[-1], 6),
+            )
         ln = "[a6_ladder_shape] " + json.dumps(rec)
         print(ln, flush=True)
         out_lines.append(ln)
 
-    del model, opt, mtp_mod, mtp_opt, ce_ws, mtp_ws, gW_acc
+    if resume_snap is not None:
+        r_step = int(resume_snap["step"])
+        keys_ok = (list(model.state_dict().keys()) == list(resume_snap["model_sd"].keys()))
+        if world > 1:
+            dist.barrier()
+            shared_sd = torch.load(resume_snap["shared_pt"], map_location="cpu", weights_only=False)
+        else:
+            shared_sd = resume_snap["opt_rsd"]
+        model.load_state_dict({k: v.to(device) for k, v in resume_snap["model_sd"].items()})
+        mtp_mod.load_state_dict({k: v.to(device) for k, v in resume_snap["mtp_sd"].items()})
+        mtp_opt = _make_mtp_opt()
+        mtp_opt.load_state_dict(resume_snap["mtp_opt_sd"])
+        for st_v in mtp_opt.state.values():
+            for k_s, v_s in list(st_v.items()):
+                if torch.is_tensor(v_s):
+                    st_v[k_s] = v_s.to(device)
+        mtp_flat_buf.zero_()
+        for fv, p in zip(mtp_flat_views, mtp_params):
+            p.grad = fv
+        opt.load_rank_state_dict(resume_snap["opt_rsd"], shared_sd)
+        opt.zero_grads()
+        model.mark_weights_dirty()
+        torch.set_rng_state(resume_snap["cpu_rng"])
+        if device.type == "cuda" and resume_snap["cuda_rng"] is not None:
+            torch.cuda.set_rng_state(resume_snap["cuda_rng"], device)
+        np.random.set_state(resume_snap["np_rng"])
+        M.set_a6_mlp_enabled(True)
+        r_ldr = InklingLoader(stream, B, rank, world, 42 + seed, start_step=r_step, pin=(device.type == "cuda"))
+        r_ids, r_cats = r_ldr.next(device)
+        r_ldr.stop()
+        r_lt = _run_step(r_ids, r_cats, step_1idx=r_step + 1, zero_lr=False)
+        r_gl = torch.tensor([float(r_lt.item())], dtype=torch.float64, device=device)
+        if world > 1:
+            dist.all_reduce(r_gl, op=dist.ReduceOp.AVG)
+        res_loss = float(r_gl[0].item())
+        ref_next_loss = float(ref_gl[r_step])
+        res_dloss = abs(res_loss - ref_next_loss)
+        if rank == 0:
+            if os.path.isfile(resume_snap["shared_pt"]):
+                os.remove(resume_snap["shared_pt"])
+            res_rec = {
+                "shape": shape_name,
+                "resume_from_step": r_step,
+                "verified_step": r_step + 1,
+                "checkpoint_keys_identical": bool(keys_ok),
+                "stock_loss_next": round(ref_next_loss, 6),
+                "resumed_a6_loss_next": round(res_loss, 6),
+                "resume_step1_dloss_global": round(res_dloss, 8),
+                "pass_resume_le_1e4": bool(keys_ok and res_dloss <= 1e-4),
+            }
+            ln_r = "[a6_resume] " + json.dumps(res_rec)
+            print(ln_r, flush=True)
+            out_lines.append(ln_r)
+        del resume_snap
+        resume_snap = None
+
+    _run_step = None
+    _make_mtp_opt = None
+    del model, opt, mtp_mod, mtp_opt, ce_ws, mtp_ws, gW_acc, mtp_flat_buf, mtp_flat_views, mtp_params
     gc.collect()
     if device.type == "cuda":
         torch.cuda.empty_cache()
@@ -539,12 +689,25 @@ def _run_one_shape(
     return out_lines
 
 
+def _shape_wall_need_s(sh: str, sweep_steps: int) -> tuple[float, float]:
+    scale = max(0.25, float(sweep_steps) / 200.0)
+    if sh == "1_2b":
+        return 3600.0 * scale + 350.0, 1900.0 * scale + 350.0
+    if sh == "520m":
+        return 1900.0 * scale + 300.0, 1050.0 * scale + 300.0
+    if sh == "300m":
+        return 520.0 * scale + 250.0, 340.0 * scale + 250.0
+    return 420.0 * scale + 250.0, 280.0 * scale + 250.0
+
+
 def run_other_ladder_shapes(
     *,
     primary_shape: str,
     ladder_shapes: dict[str, dict],
     shapes_order: tuple[str, ...] = ("130m", "300m", "520m", "1_2b"),
     sweep_steps: int = 45,
+    four_arm: bool = False,
+    out_dir: str = "",
     t_proc0: float,
     wall_stop_s: float,
     **kw,
@@ -556,22 +719,38 @@ def run_other_ladder_shapes(
     for sh in shapes_order:
         if sh == primary_shape or sh not in ladder_shapes:
             continue
-        stop_flag = torch.tensor(
-            [1 if (rank == 0 and (time.perf_counter() - t_proc0) >= (wall_stop_s - 600.0)) else 0],
-            dtype=torch.int32,
-            device=device,
-        )
+        need_4_s, need_2_s = _shape_wall_need_s(sh, sweep_steps)
+        rem_s = wall_stop_s - (time.perf_counter() - t_proc0)
+        mode_val = 0
+        if rank == 0:
+            if device.type != "cuda":
+                mode_val = 2 if four_arm else 1
+            elif four_arm and rem_s >= need_4_s:
+                mode_val = 2
+            elif rem_s >= need_2_s:
+                mode_val = 1
+            else:
+                mode_val = 0
+        mode_t = torch.tensor([mode_val], dtype=torch.int32, device=device)
         if world > 1:
-            dist.broadcast(stop_flag, src=0)
-        if bool(stop_flag.item()):
+            dist.broadcast(mode_t, src=0)
+        m_pick = int(mode_t.item())
+        if m_pick == 0:
             if rank == 0:
-                print(f"[a6_ladder_shape] skipping {sh} due to wall guard", flush=True)
-            break
+                print(f"[a6_ladder_shape] skipping {sh} due to wall guard (rem_s={rem_s:.1f})", flush=True)
+            continue
         cfg_sh = dict(ladder_shapes[sh])
         if device.type != "cuda" and os.environ.get("A6_CPU_MINI_SWEEP", "0") == "1":
             cfg_sh.update(layers=2, hidden=128, inter=192, heads=4, kv_heads=2, head_dim=32, batch=max(world, 2), micro=1)
         lines.extend(
-            _run_one_shape(sh, cfg_sh, sweep_steps=sweep_steps, **kw)
+            _run_one_shape(
+                sh,
+                cfg_sh,
+                sweep_steps=sweep_steps,
+                four_arm=(m_pick == 2),
+                out_dir=out_dir,
+                **kw,
+            )
         )
     M.configure_kernel_set("gd_joint_opt", size=primary_shape)
     M.set_a6_mlp_enabled(True)

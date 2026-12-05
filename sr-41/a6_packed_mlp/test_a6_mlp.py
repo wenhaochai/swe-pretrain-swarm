@@ -223,6 +223,32 @@ def check_compile_and_trunk_invariants() -> dict:
         A6._PTR_TO_PACKED.pop(pk_b, None)
     assert hit_calls[0] >= 2, f"Expected compiled fwd+bwd to hit _PTR_TO_PACKED >=2 times, got {hit_calls[0]}"
 
+    # 1c. Verify mlp_core_sac_mm (save_act=False) exact parity & zero-act saved-tensor footprint for A10
+    fn_sac_comp = torch.compile(A6.mlp_core_sac_mm, backend="aot_eager", fullgraph=True)
+    hs = h.detach().clone().requires_grad_(True)
+    wgs = torch.nn.Parameter(wg.detach().clone())
+    wus = torch.nn.Parameter(wu.detach().clone())
+    wds = torch.nn.Parameter(wd.detach().clone())
+    saved_non_param_bytes = [0]
+
+    def _pack_cnt(t_s: torch.Tensor):
+        if not isinstance(t_s, torch.nn.Parameter):
+            saved_non_param_bytes[0] += t_s.numel() * t_s.element_size()
+        return t_s
+
+    with torch.autograd.graph.saved_tensors_hooks(_pack_cnt, lambda x: x):
+        ys = fn_sac_comp(hs, wgs, wus, wds)
+    ys.backward(do)
+    expected_sac_bytes = (16 * 128 + 16 * 2 * 192) * 4
+    assert saved_non_param_bytes[0] == expected_sac_bytes, (
+        f"mlp_core_sac_mm saved {saved_non_param_bytes[0]} B vs expected {expected_sac_bytes} B"
+    )
+    assert float((ys - yr).abs().max().item()) <= 1e-5
+    assert float((hs.grad - h2.grad).abs().max().item()) <= 1e-5
+    assert float((wgs.grad - wg2.grad).abs().max().item()) <= 1e-5
+    assert float((wus.grad - wu2.grad).abs().max().item()) <= 1e-5
+    assert float((wds.grad - wd2.grad).abs().max().item()) <= 1e-5
+
     # 2. Inkling2Mini state_dict key invariance + uncheckpointed & inkling_ckpt parity + optimizer step
     for use_ckpt in (False, True):
         c = dict(M.CONFIG)

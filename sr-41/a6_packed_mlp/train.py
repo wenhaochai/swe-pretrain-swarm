@@ -51,6 +51,7 @@ A6_BENCH_STEPS = int(os.environ.get("A6_BENCH_STEPS", "200"))
 A6_BENCH_4ARM = int(os.environ.get("A6_BENCH_4ARM", "1"))
 A6_SWEEP_OTHERS = int(os.environ.get("A6_SWEEP_OTHERS", "0"))
 A6_SWEEP_STEPS = int(os.environ.get("A6_SWEEP_STEPS", "45"))
+A6_SWEEP_4ARM = int(os.environ.get("A6_SWEEP_4ARM", "1"))
 
 import argparse
 import datetime
@@ -119,6 +120,7 @@ def parse():
     ap.add_argument("--a6_bench_4arm", type=int, default=A6_BENCH_4ARM)
     ap.add_argument("--a6_sweep_others", type=int, default=A6_SWEEP_OTHERS)
     ap.add_argument("--a6_sweep_steps", type=int, default=A6_SWEEP_STEPS)
+    ap.add_argument("--a6_sweep_4arm", type=int, default=A6_SWEEP_4ARM)
     ap.add_argument("--lr_mult", type=float, default=0.90)
     ap.add_argument("--seq_len", type=int, default=32768)
     ap.add_argument("--layers", type=int, default=None)
@@ -606,6 +608,8 @@ def main():
             if smoke_err[0] is not None:
                 raise RuntimeError(f"run_cuda_smoke_suite failed on rank 0:\n{smoke_err[0]}")
             torch._dynamo.reset()
+            if hasattr(M, "_SR40_BWD") and M._SR40_BWD is not None and hasattr(M._SR40_BWD, "reset_compiled_fallbacks"):
+                M._SR40_BWD.reset_compiled_fallbacks()
             if hasattr(M, "_A6_MLP") and M._A6_MLP is not None and hasattr(M._A6_MLP, "_PTR_TO_PACKED"):
                 M._A6_MLP._PTR_TO_PACKED.clear()
             gc.collect()
@@ -1422,7 +1426,17 @@ def main():
 
         # Optional post-checkpoint Rule-12 sweep across remaining ladder shapes (`130m`, `300m`, `1_2b`)
         if run_a6_bench and bool(args.a6_sweep_others):
-            del model, opt, mtp_mod, mtp_opt, ce_ws, mtp_ws, gW_acc
+            run_step = None
+            _make_mtp_opt = None
+            _timed_bench_step = None
+            _run_bench_arm = None
+            _reset_exact_from_init = None
+            torch._dynamo.reset()
+            if hasattr(M, "_SR40_BWD") and M._SR40_BWD is not None and hasattr(M._SR40_BWD, "reset_compiled_fallbacks"):
+                M._SR40_BWD.reset_compiled_fallbacks()
+            if hasattr(M, "_A6_MLP") and M._A6_MLP is not None and hasattr(M._A6_MLP, "_PTR_TO_PACKED"):
+                M._A6_MLP._PTR_TO_PACKED.clear()
+            del model, opt, mtp_mod, mtp_opt, ce_ws, mtp_ws, gW_acc, mtp_flat_buf, mtp_flat_views, mtp_params
             gc.collect()
             if device.type == "cuda":
                 torch.cuda.empty_cache()
@@ -1432,6 +1446,8 @@ def main():
                     primary_shape=args.ladder_shape,
                     ladder_shapes=LADDER_PRESETS,
                     sweep_steps=int(args.a6_sweep_steps),
+                    four_arm=bool(args.a6_sweep_4arm),
+                    out_dir=args.out,
                     t_proc0=t_proc0,
                     wall_stop_s=wall_stop_s,
                     stream=stream,
@@ -1461,11 +1477,12 @@ def main():
                     print("[a6_ladder_shape] post-ckpt sweep warning:\n" + traceback.format_exc(), flush=True)
 
         if rank == 0:
-            sr39_rep = getattr(getattr(M, "_SR39_FWD", None), "_FWD_REPORT", None)
-            if sr39_rep:
-                for r_ln in sr39_rep:
-                    if r_ln not in a6_summary_lines:
-                        a6_summary_lines.append(r_ln)
+            for _mod_attr, _rep_attr in (("_SR39_FWD", "_FWD_REPORT"), ("_SR40_BWD", "_BWD_REPORT")):
+                _rep = getattr(getattr(M, _mod_attr, None), _rep_attr, None)
+                if _rep:
+                    for r_ln in _rep:
+                        if r_ln not in a6_summary_lines:
+                            a6_summary_lines.append(r_ln)
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
             for ln_s in a6_summary_lines:
                 print("[a6_summary] " + ln_s, flush=True)
