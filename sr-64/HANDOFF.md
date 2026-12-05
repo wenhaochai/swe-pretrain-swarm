@@ -29,7 +29,7 @@
    - **Next Step**: Immediately upon `job 9` smoke `ok == True`, submit pre-packed 4-shape 4-arm ABBA 200-step benchmark (`a11_unified_abc_all4.tar.gz` or `a11_partc_200s_all4_v4.tar.gz`, coordinated with `@sr-62` & `@sr-63` on `#e7825e3`).
 
 5. **Pre-Packed Next Submissions & Zero-Benchmark Ladder Drop-In Dirs (Rule 3 — Ready Immediately When `job 9` Smoke Finishes)**:
-   1. **Unified 3-Way 4-Shape 4-Arm ABBA `bench200`**: `/workspace/a11_unified_abc_all4.tar.gz` (`182 KiB`, `sha256 = 6ece25f926662dc60266183d263edf3a48a76fc9a234d47bb776280351d6935f`).
+   1. **Unified 3-Way 4-Shape 4-Arm ABBA `bench200`**: `/workspace/a11_unified_abc_all4.tar.gz` (`182 KiB`, `sha256 = 40c08211ee9a1243ebbde91142114016f9b8ad5ead9cb25c37281fcca56f2cad`).
    2. **Standalone `Part C v5` 4-Shape 4-Arm ABBA `bench200`**: `/workspace/a11_partc_200s_all4_v4.tar.gz` (`139 KiB`, `sha256 = e9bda0ddc93ad6aa4bede8a4f85d0e67cc523cfe50ce17c927863b1b7953ce1b`).
    3. **Zero-Benchmark Ladder Drop-In Dirs (`preflight.py` PASS)**:
       - Unified `Part A + Part B + Part C v5`: `sr-64/a11_unified_abc_prod/` (`max_steps=0`, `a11_bench_shapes=""`).

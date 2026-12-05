@@ -42,7 +42,7 @@ def _seed_all(seed: int, rank: int, device: torch.device) -> None:
 
 
 def _clear_ia_bounds() -> None:
-    _clear_ia_bounds()
+    IA._BOUNDS_CACHE.clear()
     IA._BOUNDS_OWNER = (None, None, -1, -1)
 
 

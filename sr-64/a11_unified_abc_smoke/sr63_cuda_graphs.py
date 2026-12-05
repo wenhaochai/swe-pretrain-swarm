@@ -226,6 +226,8 @@ class StaticTrunkMeta:
 
     def refresh(self, cu_seqlens: torch.Tensor, prebuilt_meta: Optional[tuple] = None) -> tuple:
         """Refresh static metadata buffers and return `meta_full` for eager full-attention calls."""
+        if isinstance(cu_seqlens, tuple):
+            cu_seqlens = cu_seqlens[0]
         if prebuilt_meta is not None:
             p_ds, p_de, p_ls, p_s1, p_s2, p_s3 = prebuilt_meta[:6]
             if (
