@@ -1,6 +1,7 @@
-"""Area A9 (Part A v3, sr-54): Backward-overlapped reverse-layer bucketed ZeRO-1 `reduce_scatter_tensor`
-with SM90 `64x64` multi-tile `128-bit v4.b32` + `L1::evict_first` Triton slab packing, tail-single-L0
-bucketing, cached `(ptrs, modes)` steady-state signatures, and 1-launch global norm reduction.
+"""Area A9 (Part A v3.1, sr-54): Backward-overlapped reverse-layer bucketed ZeRO-1 `reduce_scatter_tensor`
+with SM90 `64x64` multi-tile `128-bit v4.b32` + `L1::evict_first` Triton slab packing, SSA-isolated
+runtime alignment hints, tail-single-L0 bucketing, cached `(ptrs, modes)` steady-state signatures, and
+1-launch global norm reduction.
 
 Preserves 100% exact IEEE-754 FP32 gradient reduction (`ReduceOp.AVG`), exact canonical `(key, pos)` ZeRO-1 rank
 ownership in `ShardedInklingMuonH.P_sh` / `g_sh_buf`, unchanged `rank_state_dict()` / `load_rank_state_dict()`,
@@ -109,13 +110,13 @@ if _HAS_TRITON:
                     elem_base = local_tile.to(tl.int64) * (BLOCK * BLOCK)
                     dst_base = tl.multiple_of(slab_ptr + dst_off + elem_base, 16)
                     if is_bf16:
-                        src_base_bf16 = tl.multiple_of(g_addr.to(tl.pointer_type(tl.bfloat16)) + elem_base, 16)
+                        src_base_bf16 = tl.multiple_of((g_addr & ~15).to(tl.pointer_type(tl.bfloat16)) + elem_base, 16)
                         for sub in tl.static_range(0, BLOCK * BLOCK, 512):
                             offs_1d = sub + tl.arange(0, 512)
                             vec_bf16 = tl.load(src_base_bf16 + offs_1d, eviction_policy="evict_first")
                             tl.store(dst_base + offs_1d, vec_bf16.to(tl.float32))
                     else:
-                        src_base_f32 = tl.multiple_of(g_addr.to(tl.pointer_type(tl.float32)) + elem_base, 16)
+                        src_base_f32 = tl.multiple_of((g_addr & ~15).to(tl.pointer_type(tl.float32)) + elem_base, 16)
                         for sub in tl.static_range(0, BLOCK * BLOCK, 512):
                             offs_1d = sub + tl.arange(0, 512)
                             vec_f32 = tl.load(src_base_f32 + offs_1d, eviction_policy="evict_first")

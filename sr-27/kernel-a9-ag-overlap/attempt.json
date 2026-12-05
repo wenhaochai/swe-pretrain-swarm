@@ -19,6 +19,6 @@
   "prev_smoke_v5c2_sha256": "2e1488993b9ff164f98bbeffc3515d51046f62a0f477fce0fcce4fc7b22c5e55",
   "smoke_v6c2_sha256": "36aa3ab1f80a8d0d1475f7399e75f0d8bf6cc0341debea5d94efd4ca2f2247a9",
   "queued_smoke_job_id": 10,
-  "staged_smoke_v7_sha256": "694d6b4930306d60307ab7f65f291e8165253e1aeaca76fcb2278c184ddf596f",
-  "staged_bench_v7_sha256": "699d5ad05483683079e4aae3977a93604c3cc044360cda15bacccc9158184f52"
+  "staged_smoke_v7_sha256": "9179f2777eadf207e88495adae949b903d064cb00184ee7eb4d9eaff47f860d1",
+  "staged_bench_v7_sha256": "7b5a81bfe0ce3f809628e3da21ffb6c95eddf8f503ec52f8ecd0d6384715a9bc"
 }
