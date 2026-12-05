@@ -317,6 +317,7 @@ class SR27AsyncAllGatherEngine:
         self._use_b2_slab = (len(self.b2_keys) >= 2)
         self._b2_slab_authoritative = False
         self._b2_key_slices: list[tuple[tuple[int, int], int, int]] = []
+        self._b2_sh_dst_views: list[torch.Tensor] = []
         self._b2_tot_views: list[torch.Tensor] = []
         self._b2_slab_views: list[torch.Tensor] = []
         b2_src_override: dict[int, torch.Tensor] | None = None
@@ -338,6 +339,7 @@ class SR27AsyncAllGatherEngine:
                 d_out, d_in = key
                 per_k = int(opt.P_sh[key].shape[0])
                 mat_n = d_out * d_in
+                self._b2_sh_dst_views.append(self.b2_sh_slab[o_k : o_k + n_sh])
                 self._b2_tot_views.append(opt.w_act_tot[key].view(world_eff, n_sh))
                 self._b2_slab_views.append(self.w_act_b2_slab[:, o_k : o_k + n_sh])
                 for oi in opt.groups[key]:
@@ -721,12 +723,15 @@ class SR27AsyncAllGatherEngine:
             # Single coalesced `all_gather_into_tensor(w_act_b2_slab, b2_sh_slab)` + direct-slab SM90 Triton `bucket2` unpack!
             if self.b2_keys and self.bucket2.n_mats > 0:
                 if self._use_b2_slab:
-                    for key, o_k, n_sh in self._b2_key_slices:
+                    b2_srcs = []
+                    for key, _o_k, _n_sh in self._b2_key_slices:
                         newP_sh = self._run_muon_group_step(
                             opt, key, muon_fn_col, muon_fn_row,
                             clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, fball_scale_t,
                         )
-                        self.b2_sh_slab[o_k : o_k + n_sh].copy_(newP_sh.reshape(-1))
+                        b2_srcs.append(newP_sh.reshape(-1))
+                    if b2_srcs:
+                        torch._foreach_copy_(self._b2_sh_dst_views, b2_srcs)
                     b2_ag_work = None
                     if use_dist:
                         ag_srcs.append(self.b2_sh_slab)
@@ -841,12 +846,15 @@ class SR27AsyncAllGatherEngine:
 
             if self.b2_keys:
                 if self._use_b2_slab:
-                    for key, o_k, n_sh in self._b2_key_slices:
+                    b2_srcs = []
+                    for key, _o_k, _n_sh in self._b2_key_slices:
                         newP_sh = self._run_muon_group_step(
                             opt, key, muon_fn_col, muon_fn_row,
                             clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, fball_scale_t,
                         )
-                        self.b2_sh_slab[o_k : o_k + n_sh].copy_(newP_sh.reshape(-1))
+                        b2_srcs.append(newP_sh.reshape(-1))
+                    if b2_srcs:
+                        torch._foreach_copy_(self._b2_sh_dst_views, b2_srcs)
                     if use_dist:
                         if is_gloo:
                             dist.all_gather(
