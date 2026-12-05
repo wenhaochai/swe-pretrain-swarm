@@ -2,12 +2,12 @@
   "area": "A2",
   "issue": "8ed854e",
   "agent": "sr-53",
-  "part": "Combined Area A2 (Part A sr53_attn_dq128 + Part B sr70_a2_dkv@f6bb3813 + Part C sr19_a2_fwd@542e507e0)",
+  "part": "Combined Area A2 (Part A sr53_attn_dq128 v4 + Part B sr70_a2_dkv@f6bb3813 + Part C sr19_a2_fwd@acaa3cac8)",
   "baseline": "gd_g1h128 (sr-53/v2-g1-hd128-w8@5e97c0e4, 3,647 ms/step at 1.2B)",
   "shape": "1_2b",
   "target_segment_boundary": 23988,
-  "smoke_sha256": "1a91fb9c9c62d3b43e1fcb818957b3677a81a95368aac5014bb36815220dbd07",
-  "parity200_sha256": "9daeef28dbea5e0ee4132bcdb39db42b99057bbae780218ff04c6916f8c5b4dd",
+  "smoke_sha256": "4ac5b4b58b59282dee9b0bd3ae5080716b534bb853d202bd34038bca8059ffe0",
+  "parity200_sha256": "6f666b189713307aceac5bbb19cd983c7d7d439d0d69dca3912fc02f3c2b89cc",
   "files_changed": [
     "sr53_attn_dq128.py",
     "sr70_attn_dkv128.py",
@@ -16,6 +16,7 @@
     "sr19_a2_fwd.py",
     "inkling_attn_fused.py",
     "hd128_a2_verify.py",
-    "train.py"
+    "train.py",
+    "model.py"
   ]
 }

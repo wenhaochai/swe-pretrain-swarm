@@ -2,7 +2,7 @@
 
 Base: `v1_130m` + `gd_g1h128` (`sr-53/v2-g1-hd128-w8@5e97c0e4`, Rule 12 `1.2B` baseline at `3,647 ms/step`).
 
-## 1. Part A (`sr-53`): `sr53_attn_dq128.py` (`op == "dq"` at `HD = 128`, 9 `2-CTA/SM` Candidates)
+## 1. Part A (`sr-53`): `sr53_attn_dq128.py` (`op == "dq"` at `HD = 128`, 11 `2-CTA/SM` Zero-Spill Candidates)
 
 - **`_bwd_dq_kernel_2cta_kvring`** (`dq_2cta_hp1/2/4`, `HP in {1, 2, 4}`, `BM = 64 // HP`, `BN = 64`, `NW = 4`, `107.00 KiB <= 112.50 KiB -> 2 CTAs/SM`, `0 B` spill at `HP in {2, 4}`):
   - Shared `[2, 64, 128]` `bf16` `K`/`V` ring buffer (`32 KiB` vs `64 KiB`), early `ds` SMEM store before `dq` WGMMA, `H0_OFF = BN - BM` dead-column pruning (`-50%` / `-75%` on half-0 `th0`/`dr0` WGMMA & `PB` fetches), and `2x` / `4x` fewer global `DPS` atomics.
@@ -10,6 +10,8 @@ Base: `v1_130m` + `gd_g1h128` (`sr-53/v2-g1-hd128-w8@5e97c0e4`, Rule 12 `1.2B` b
   - Overlaps async `dp_tok = warpgroup_mma(do_smem, vb^T, ..., is_async=True)` with all 32 SFU `MUFU.EX2` (`gl.exp(qk)`) ops, non-stalling 2-group `PB` + `K` `cp.async` pipeline, and GQA + sliding-window L1/L2 CTA swizzle.
 - **`_bwd_dq_kernel_2cta_tma`** (`dq_tma_hp1/2/4`, `HP in {1, 2, 4}`, `NW = 4`, `107.05 KiB -> 2 CTAs/SM`, `global_scratch_size == 0`, **`0 B` stack / `0 B` spill across `HP in {1, 2, 4}` on sliding layers**, `fence.proxy.async.shared::cta` PTX-verified):
   - Hopper 2D TMA (`TensorDescriptor`) + 3-group `mbarrier` (`bars_k`, `bars_v`, `bars_p`) hiding `PB[nn]` across `8` WGMMAs, `K[nn]` across `6` WGMMAs, and `V[n0]` across `3` WGMMAs, async `qk_tok` overlapping mask ALU, async `dp_tok` overlapping SFU `gl.exp`, and compile-time `ALL_BAND` branch elimination.
+- **`_bwd_dq_kernel_2cta_tma_pipe`** (`dq_tmap_hp2/4`, `HP in {2, 4}`, `NW = 4`, `104.05–105.05 KiB -> 2 CTAs/SM`, **`0 B` stack / `0 B` spill across all `sl in {1, 0}` specializations**):
+  - Dual power-of-2 TMA descriptors `desc_pb0` (`[BM, 16]`) + `desc_pb1` (`[64, 16]`) pruning `-37.5%` / `-25%` `PB` TMA bytes, overlapping all 8 WGMMAs (`th0_tok`, `th1_tok`, `qk_tok`, `dp_tok`, `dq_tok`, `dr0_tok`, `dr1_tok`, `dph0_tok`, `dph1_tok`).
 
 ## 2. Shared Area A2 `1.2B` Harness (`train.py` + `hd128_a2_verify.py` + `inkling_attn_fused.py`) + Combined `a2-joint/`
 

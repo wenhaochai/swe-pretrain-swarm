@@ -5,13 +5,16 @@
   "part": "Part A (op == dq, head_dim 128) + Shared A2 1.2B 4-Arm ABBA Harness",
   "baseline": "gd_g1h128 (sr-53/v2-g1-hd128-w8@5e97c0e4, 3,647 ms/step at 1.2B)",
   "shape": "1_2b",
-  "active_smoke_job": 23,
-  "smoke_sha256": "4b93ae13fce6516cb464814abed37b5ce8192d2c103794b736192a4b411bf134",
-  "parity200_sha256": "e5ec81abfcb1a3162eb95a712e27b9cdc3085db51cabc3aba39b97b69cdae0e2",
+  "active_smoke_job": 24,
+  "smoke_sha256": "84e1e8c03d5c64992c493051dbba06f02ea82cea75fd40ea714dd62c6581ee91",
+  "parity200_sha256": "74a4e20bcb6f8c09919ffb8bd6ff7b149005cd14051e5ef8997bdd74afb972db",
+  "joint_smoke_sha256": "4ac5b4b58b59282dee9b0bd3ae5080716b534bb853d202bd34038bca8059ffe0",
+  "joint_parity200_sha256": "6f666b189713307aceac5bbb19cd983c7d7d439d0d69dca3912fc02f3c2b89cc",
   "files_changed": [
     "sr53_attn_dq128.py",
     "inkling_attn_fused.py",
     "hd128_a2_verify.py",
-    "train.py"
+    "train.py",
+    "model.py"
   ]
 }

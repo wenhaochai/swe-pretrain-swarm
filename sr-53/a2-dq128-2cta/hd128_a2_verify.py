@@ -155,10 +155,12 @@ def run_a2_verify(device: torch.device, bench_reps: int = 25) -> tuple[bool, lis
                 dq_list.append(("dq_2cta_hp2", IAF._dq_2cta_hp2))
                 dq_list.append(("dq_pipe_hp2", IAF._dq_pipe_hp2))
                 dq_list.append(("dq_tma_hp2", IAF._dq_tma_hp2))
+                dq_list.append(("dq_tmap_hp2", IAF._dq_tmap_hp2))
             if gqa_u % 4 == 0:
                 dq_list.append(("dq_2cta_hp4", IAF._dq_2cta_hp4))
                 dq_list.append(("dq_pipe_hp4", IAF._dq_pipe_hp4))
                 dq_list.append(("dq_tma_hp4", IAF._dq_tma_hp4))
+                dq_list.append(("dq_tmap_hp4", IAF._dq_tmap_hp4))
             for en, ef in IAF._A2_EXTRA_CANDS.get("dq", ()):
                 dq_list.append((en, ef))
 
@@ -321,6 +323,8 @@ def run_a2_verify(device: torch.device, bench_reps: int = 25) -> tuple[bool, lis
             ("dq_tma_hp1", IAF._dq_tma_hp1),
             ("dq_tma_hp2", IAF._dq_tma_hp2),
             ("dq_tma_hp4", IAF._dq_tma_hp4),
+            ("dq_tmap_hp2", IAF._dq_tmap_hp2),
+            ("dq_tmap_hp4", IAF._dq_tmap_hp4),
         ]
         for en, ef in IAF._A2_EXTRA_CANDS.get("dq", ()):
             dq_ops.append((en, ef))
