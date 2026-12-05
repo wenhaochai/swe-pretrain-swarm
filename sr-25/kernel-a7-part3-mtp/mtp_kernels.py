@@ -1154,12 +1154,17 @@ class StepMTPPrepWorkspace:
         micro: int,
         seq_len: int,
         mtp_cap_micro: int,
-        phi_arr_or_gpu: torch.Tensor,
-        conj_cat_lut: torch.Tensor,
-        mtp_cat_lut: torch.Tensor,
-        eos_id: int,
-        device: torch.device,
+        phi_arr_or_gpu: Optional[torch.Tensor] = None,
+        conj_cat_lut: Optional[torch.Tensor] = None,
+        mtp_cat_lut: Optional[torch.Tensor] = None,
+        eos_id: int = 3,
+        device: Optional[torch.device] = None,
+        *,
+        phi_lut_gpu: Optional[torch.Tensor] = None,
     ):
+        if phi_arr_or_gpu is None:
+            phi_arr_or_gpu = phi_lut_gpu
+        assert phi_arr_or_gpu is not None and conj_cat_lut is not None and mtp_cat_lut is not None and device is not None
         self.n_micro = int(n_micro)
         self.micro = int(micro)
         self.seq_len = int(seq_len)

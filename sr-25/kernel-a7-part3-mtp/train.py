@@ -501,11 +501,7 @@ def main():
             )
 
         mtp_opt = _make_mtp_opt()
-        fused_mtp_opt = (
-            MK.FusedMTPAdamW(mtp_mod, mtp_params, mtp_flat_buf, mtp_opt)
-            if device.type == "cuda"
-            else None
-        )
+        fused_mtp_opt = MK.FusedMTPAdamW(mtp_mod, mtp_params, mtp_flat_buf, mtp_opt)
         mtp_ws = CK.DenseBF16CEWorkspace(
             chunk=mtp_cap_micro, vocab=ctok.vocab_size, hidden=mcfg["hidden"], device=device, world=1, alloc_wgrad=False
         )
@@ -541,20 +537,16 @@ def main():
         conj_cat_lut = torch.tensor([True, False, True, True, False, False, False, False, True], dtype=torch.bool, device=device)
         phi_lut_gpu = torch.from_numpy(phi_arr).to(device=device, dtype=torch.long)
         has_conj_vocab = bool(np.sum(phi_arr >= 0) > 0)
-        mtp_prep_ws = (
-            MK.StepMTPPrepWorkspace(
-                n_micro=n_micro,
-                micro=micro,
-                seq_len=T,
-                mtp_cap_micro=mtp_cap_micro,
-                phi_lut_gpu=phi_lut_gpu,
-                conj_cat_lut=conj_cat_lut,
-                mtp_cat_lut=mtp_cat_lut,
-                eos_id=eos_id,
-                device=device,
-            )
-            if device.type == "cuda"
-            else None
+        mtp_prep_ws = MK.StepMTPPrepWorkspace(
+            n_micro=n_micro,
+            micro=micro,
+            seq_len=T,
+            mtp_cap_micro=mtp_cap_micro,
+            phi_arr_or_gpu=phi_lut_gpu,
+            conj_cat_lut=conj_cat_lut,
+            mtp_cat_lut=mtp_cat_lut,
+            eos_id=eos_id,
+            device=device,
         )
 
         def run_step(
@@ -564,7 +556,7 @@ def main():
             zero_lr: bool = False,
             use_a7_p3: bool = True,
         ):
-            a7_on = bool(use_a7_p3 and device.type == "cuda" and mtp_prep_ws is not None and fused_mtp_opt is not None)
+            a7_on = bool(use_a7_p3 and mtp_prep_ws is not None and fused_mtp_opt is not None)
             mtp_mod.head2._use_fused = a7_on
             mtp_mod.head3._use_fused = a7_on
 
@@ -842,21 +834,24 @@ def main():
         abba_blocks = max(0, int(args.a7_abba_blocks))
         ref_losses: list[float] = []
         ref_step_ms: list[float] = []
-        if parity_steps > 0 and device.type == "cuda":
+        if parity_steps > 0:
             snap_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
             snap_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
             torch.manual_seed(133700 + args.seed * 100 + rank)
             np.random.seed(133700 + args.seed * 100 + rank)
-            torch.cuda.manual_seed(133700 + args.seed * 100 + rank)
-            ref_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
+            if device.type == "cuda":
+                torch.cuda.manual_seed(133700 + args.seed * 100 + rank)
+            ref_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=(device.type == "cuda"))
             model.train()
             ms_buf = torch.zeros((), dtype=torch.float32, device=device)
             for s_ref in range(1, min(parity_steps, total_steps) + 1):
                 r_ids, r_cats = ref_loader.next(device)
-                torch.cuda.synchronize(device)
+                if device.type == "cuda":
+                    torch.cuda.synchronize(device)
                 t_r0 = time.perf_counter()
                 r_loss, _, _, _ = run_step(r_ids, r_cats, step_1idx=s_ref, zero_lr=False, use_a7_p3=False)
-                torch.cuda.synchronize(device)
+                if device.type == "cuda":
+                    torch.cuda.synchronize(device)
                 ms_buf.fill_((time.perf_counter() - t_r0) * 1000.0)
                 r_loss_g = r_loss.detach().clone()
                 if world > 1:
@@ -886,8 +881,9 @@ def main():
             opt.zero_grads()
             if world > 1:
                 dist.barrier()
-            torch.cuda.empty_cache()
-            torch.cuda.reset_peak_memory_stats(device)
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
+                torch.cuda.reset_peak_memory_stats(device)
 
         # Deterministic per-rank training RNG (`train_ot_ink.py` exact seed formula)
         torch.manual_seed(133700 + args.seed * 100 + rank)
@@ -955,13 +951,13 @@ def main():
         losses = []
         t_log = time.perf_counter()
         n_log = 0
-        bench_mode = (parity_steps > 0 or abba_blocks > 0) and (device.type == "cuda")
+        bench_mode = (parity_steps > 0 or abba_blocks > 0)
         cand_losses: list[float] = []
         cand_step_ms: list[float] = []
         abba_cand_ms: list[float] = []
         abba_stock_ms: list[float] = []
-        abba_block_len = 30
-        abba_drop = 5
+        abba_block_len = int(os.environ.get("A7_ABBA_BLOCK_LEN", "30"))
+        abba_drop = min(5, max(0, abba_block_len - 1))
         bench_stop_step = (parity_steps + abba_blocks * abba_block_len) if bench_mode else 0
         cur_mode_a7 = True
 
@@ -981,13 +977,15 @@ def main():
                     cur_mode_a7 = step_use_a7
 
             if bench_mode:
-                torch.cuda.synchronize(device)
+                if device.type == "cuda":
+                    torch.cuda.synchronize(device)
                 clock.start()
                 t_s0 = time.perf_counter()
                 loss, args_nll, lr_fac, st = run_step(
                     ids_bl, cats_bl, step_1idx=next_step, zero_lr=False, use_a7_p3=step_use_a7
                 )
-                torch.cuda.synchronize(device)
+                if device.type == "cuda":
+                    torch.cuda.synchronize(device)
                 dt_ms_local = (time.perf_counter() - t_s0) * 1000.0
                 go = clock.stop()
                 ms_t = torch.tensor(dt_ms_local, dtype=torch.float32, device=device)

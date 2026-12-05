@@ -2,11 +2,14 @@
   "agent": "sr-25",
   "slug": "kernel-a7-part3-mtp",
   "area": "A7",
-  "part": "Part 3 (mtp_kernels.py: StepMTPPrepWorkspace + MTPForkGather + FusedMTPHorizonOp + FusedMTPAdamW)",
+  "part": "Part 3 (mtp_kernels.py: StepMTPPrepWorkspace + MTPForkGather + FusedMTPHorizonOp + FusedMTPAdamW) + 3-way A7 merge prototype",
   "issue": "90c1a4b",
   "builds_on": "sr-72/wip@d31fe015b",
-  "smoke_tarball_sha256": "db4d7011f6fa98b68f94c1efe085a566ddd9198d3196c123e7320e459ce594a4",
-  "parity200_tarball_sha256": "571258a6d409a10f8a1acad007ab806c1dfa6bd53cd10b084da7e0c59a1930ca",
+  "smoke_tarball_sha256": "d73b23ba5a9962cd3f7458348ec3d1319b358e4ae9e723b08db3a426c87ccd9a",
+  "parity200_tarball_sha256": "b699f9e6c699be527b61dd823ffa291dc3da4d9b7481c6b71472f3f52eebe04a",
+  "parity200_520m_tarball_sha256": "12ea2159ae5725244c5ee174a5b2b607554ce7ecef6cfd82388dcc7b45be5519",
+  "merged_smoke_tarball_sha256": "f66be6715992faf26d4e2dddd0ea785b49c2564430ac65f4d51a4bd5a4f47551",
+  "merged_parity200_tarball_sha256": "5f7395c68a5443877339aaf8da4449b841531d78e0d0547b217e118ee680b53a",
   "seed": 0,
   "frac": 0.1
 }
