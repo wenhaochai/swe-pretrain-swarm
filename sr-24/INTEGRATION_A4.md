@@ -31,6 +31,12 @@
 - **`train.py`**:
   - All Area A4 selectors and runtime flags are gated inside `if kernel_set == "gd_joint_opt": ... else: ...` using rank-0 `try/except` + `dist.broadcast_object_list` before `M.compile_blocks()`, plus the `ANNOUNCEMENTS.md` distributed hang-prevention guards (`InklingLoader.stop()`, `save_err` broadcast, collectives outside `finally:`).
 
+### Additive Composition at Shared Wave-2 Sublayer Helpers (`A4 + A5 + A6`)
+When combining Unified Area A4 with Wave-2 `A5` (`sr38_qk_clip_norm`) and Wave-2 `A6` (`_A6_MLP`), all three areas compose additively in sequence:
+1. **`_sliding_attn_pre_kv` (`A4 Part C` -> `A5`)**: compute `k_conv_2d, v_conv_2d = static_sconv_kv(k_raw, v_raw, k_sconv_w, v_sconv_w, same1, same2, same3)` first, then pass `k_conv_2d.view(N, KV, hd), v_conv_2d.view(N, KV, hd)` into `sr38_qk_clip_norm.fused_qkv_rel_clip_norm(q_raw, q_scale, rel_raw, rel_scale, ..., qk_clip, rel_clip, eps)`.
+2. **`_full_attn_pre` (`A4 Part B` -> `A5`)**: compute `k_conv, v_conv = dynamic_sconv_kv_proj(...)` (or `dynamic_sconv_kv(...)`) first, then pass `k_conv.view(N, KV, hd), v_conv.view(N, KV, hd)` into `sr38_qk_clip_norm.fused_qkv_rel_clip_norm(..., log_scale)`.
+3. **`_mlp_normed_sconv_res_k` (`A6` -> `A4 Part A`)**: compute `out = _A6_MLP.mlp_core(h, wg, wu, wd, gate_cap, up_cap)` first, then pass `out` into `static_sconv_res(out, pm_sconv_w, same1, same2, same3, pm_scale, residual, out_dtype == torch.bfloat16, bwd2)`.
+
 ### Per-Part Runtime Switches (for Instant A/B Debugging)
 - **Part A (`inkling_static_sconv`)**: `M.G2_EPILOGUE` (`bool`), `M.G2_KERNEL` (`bool`), `M.G2_BWD2` (`0..3`), `M.G2_BOUNDARY` (`bool`)
 - **Part B (`inkling_sconv`)**: `inkling_sconv.set_mode(1)` (`0` = PyTorch ref, `1` = Triton), `inkling_sconv.USE_PAIRED_KV` (`bool`), `inkling_sconv.USE_PACKED_KV_PROJ` (`bool`)
