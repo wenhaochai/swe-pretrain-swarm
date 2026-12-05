@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "6e956030e1fc8f354050f6314c3470a5e25a21da169a2255257ea5638d79fb74",
+  "staged_parity200_sha256": "48a01d7c5a0bc487afc3c0af5bd1c1f8bef91159be836e3e60b1bdf88854fdde",
+  "dev_bpb": null,
+  "builds_on": [
+    "sr-53/v2-g1-hd128-w8@73f6591c2",
+    "sr-42/kernel-a10-selective-ckpt@93812ace4",
+    "sr-43/kernel-a10-sac-ckpt@0039b4e17"
+  ],
+  "notes": "[KERNEL][A10] Part C v6 (sr-59, #aad67c1): calibrated reverse-mode activation-lifespan HBM auto-planner + window-exact micro=2 frontier + zero-broadcast CPU segment resume (Job 6 8xH100 1.2B smoke)"
+}
