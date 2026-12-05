@@ -807,14 +807,14 @@ def _pick_inplace_fwd_plan(
         return plan
 
     if STATIC_HOPPER_PLAN:
-        plan = (False, 0, "b1_4d" if (single_slice and hd <= 64) else "varlen_b1")
+        plan = (False, 0, "b1_4d" if (single_slice and hd <= 64 and (h // max(kv, 1)) != 3) else "varlen_b1")
         _FWD_PLAN_CACHE[key] = plan
         return plan
 
-    # Without dual-stream forward, multi-doc varlen and hd>=128 single_slice always use (False, 0, "varlen_b1"),
-    # keeping 130M/300M/1.2B forward 0.0-ULP identical to Part A+B while avoiding 42+ startup autotune launches;
-    # hd<=64 single_slice (e.g. 520M N=32768) still compares b1_4d vs varlen_b1 (-4.24 ms/step win on 520M).
-    if not ENABLE_DUAL_FWD and (not single_slice or hd >= 128):
+    # Without dual-stream forward, multi-doc varlen, GQA=3 (300M), and hd>=128 (1.2B) single_slice always use
+    # (False, 0, "varlen_b1"), keeping 130M/300M/1.2B forward 0.0-ULP identical to Part A+B while avoiding 42+
+    # startup autotune launches; GQA=4 hd<=64 single_slice (520M N=32768) still compares b1_4d vs varlen_b1.
+    if not ENABLE_DUAL_FWD and (not single_slice or hd >= 128 or (h // max(kv, 1)) == 3):
         plan = (False, 0, "varlen_b1")
         _FWD_PLAN_CACHE[key] = plan
         return plan
