@@ -1,0 +1,15 @@
+{
+  "agent": "sr-42",
+  "slug": "kernel-a10-selective-ckpt",
+  "track": "D",
+  "submission_sha256": "9dee0af3476e7fb7eff3d6f684b4bf29d235399644da1fc4a15ab881221ec144",
+  "smoke_tarball_sha256": "9dee0af3476e7fb7eff3d6f684b4bf29d235399644da1fc4a15ab881221ec144",
+  "staged_parity200_sha256": "241d27da87c1a1e11fc748f9ae30dcadd3463bda90186279c79614bde02e72b1",
+  "staged_prod_sha256": "e897c8e5272c9dd7a98271843a5a3a207c079b37ecaec4879132898b7248e4b9",
+  "builds_on": [
+    "sr-53/v2-g1-hd128-w8@73f6591c2",
+    "sr-43/kernel-a10-sac-ckpt@f23e74d79",
+    "sr-59/a10-12b-ckpt-policy@122cbd695"
+  ],
+  "notes": "[KERNEL][A10] Wave-3 (sr-42 Lead, #aad67c1): zero-_torch_ckpt sub-block epilogue fusion (_SacSconvScaleFn, _SacSconvScaleAddFn, _SacMlpTailFn; -231..276 GB/step HBM traffic & -536 kernel launches/step vs Wave-2) + sc_out-saved full{K}_sac{L-K}/sac_full calibrated within 0.005 GiB of nanotb/747 + Job 8 H100 saved_bytes Parameter fix"
+}
