@@ -71,7 +71,18 @@ def run_shape_pair(
     eos_id = int(ctok.eos_id)
 
     torch._dynamo.reset()
+    try:
+        import inkling_attn_fused as _iaf_clean
+        _iaf_clean._GL_STATE.clear()
+        _iaf_clean._BOUNDS_CACHE.clear()
+    except Exception:
+        pass
     torch._dynamo.config.cache_size_limit = max(64, int(torch._dynamo.config.cache_size_limit))
+    try:
+        import torch._inductor.config as _ind_cfg
+        _ind_cfg.cpp_cache_precompile_headers = False
+    except Exception:
+        pass
 
     kernel_set = M.configure_kernel_set(args.kernel_set, size=shape_name)
     OZ.ShardedInklingMuonH.TAIL_ONLY_ZERO = (kernel_set == "gd_joint_opt")
@@ -401,13 +412,37 @@ def run_shape_pair(
     if args.compile:
         run_step(b_ids_warm, b_cats_warm, step_1idx=1, zero_lr=True)
         torch.cuda.synchronize()
+        if world > 1:
+            try:
+                import inkling_attn_fused as _ia_mod
+
+                _gl_st = getattr(_ia_mod, "_GL_STATE", None)
+                _gl_out = {}
+                if rank == 0 and isinstance(_gl_st, dict):
+                    for _gk, _gfn in list(_gl_st.items()):
+                        if _gfn is not None and hasattr(_gfn, "__name__"):
+                            _gl_out[_gk] = str(_gfn.__name__)
+                _gl_payload = [_gl_out if rank == 0 else None]
+                dist.broadcast_object_list(_gl_payload, src=0)
+                if rank != 0 and isinstance(_gl_payload[0], dict) and isinstance(_gl_st, dict):
+                    _fn_map = {}
+                    for _impls in getattr(_ia_mod, "_GL_IMPLS", {}).values():
+                        for _fn in _impls:
+                            if _fn is not None and hasattr(_fn, "__name__"):
+                                _fn_map[_fn.__name__] = _fn
+                    for _gk, _gname in _gl_payload[0].items():
+                        _fn = _fn_map.get(_gname) or getattr(_ia_mod, _gname, None)
+                        if callable(_fn):
+                            _gl_st[_gk] = _fn
+            except Exception:
+                pass
     del b_ids_warm, b_cats_warm
 
     def _run_arm(use_cuda_graphs: bool) -> dict:
         nonlocal mtp_opt
         CG.uninstall_graphed_trunk(model, opt)
-        model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
-        mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
+        model.load_state_dict(init_sd)
+        mtp_mod.load_state_dict(init_mtp_sd)
         mtp_opt = _make_mtp_opt()
         mtp_flat_buf.zero_()
         opt.reset_from_model()
@@ -562,8 +597,8 @@ def run_shape_pair(
     def _verify_live_resume_switch() -> float:
         nonlocal mtp_opt
         CG.uninstall_graphed_trunk(model, opt)
-        model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
-        mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
+        model.load_state_dict(init_sd)
+        mtp_mod.load_state_dict(init_mtp_sd)
         mtp_opt = _make_mtp_opt()
         mtp_flat_buf.zero_()
         opt.reset_from_model()
@@ -585,10 +620,21 @@ def run_shape_pair(
         run_step(ids_20, cats_20, step_1idx=20, zero_lr=False)
         torch.cuda.synchronize()
 
+        def _to_cpu_tree(obj):
+            if torch.is_tensor(obj):
+                return obj.detach().cpu().clone()
+            if isinstance(obj, dict):
+                return {k: _to_cpu_tree(v) for k, v in obj.items()}
+            if isinstance(obj, list):
+                return [_to_cpu_tree(v) for v in obj]
+            if isinstance(obj, tuple):
+                return tuple(_to_cpu_tree(v) for v in obj)
+            return obj
+
         saved_model_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
         saved_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
-        saved_mtp_opt_sd = copy.deepcopy(mtp_opt.state_dict())
-        saved_rank_sd = opt.rank_state_dict()
+        saved_mtp_opt_sd = _to_cpu_tree(mtp_opt.state_dict())
+        saved_rank_sd = _to_cpu_tree(opt.rank_state_dict())
         shared_keys = (
             "w_act_tot", "head_act_pad", "adam_state",
             "swa_adam", "swa_late_adam", "ema_fast_adam", "ema_slow_adam",
@@ -601,13 +647,13 @@ def run_shape_pair(
         losses_21 = []
         for resume_graphed in (False, True):
             CG.uninstall_graphed_trunk(model, opt)
-            model.load_state_dict({k: v.to(device) for k, v in saved_model_sd.items()})
-            mtp_mod.load_state_dict({k: v.to(device) for k, v in saved_mtp_sd.items()})
+            model.load_state_dict(saved_model_sd)
+            mtp_mod.load_state_dict(saved_mtp_sd)
             mtp_opt = _make_mtp_opt()
             mtp_opt.load_state_dict(copy.deepcopy(saved_mtp_opt_sd))
             mtp_flat_buf.zero_()
             opt.reset_from_model()
-            opt.load_rank_state_dict(saved_rank_sd, saved_shared_sd)
+            opt.load_rank_state_dict(copy.deepcopy(saved_rank_sd), copy.deepcopy(saved_shared_sd))
             opt.zero_grads()
             model.train()
             if resume_graphed:
@@ -623,6 +669,10 @@ def run_shape_pair(
             losses_21.append(float(l21_avg.item()))
             if resume_graphed:
                 CG.uninstall_graphed_trunk(model, opt)
+        del saved_model_sd, saved_mtp_sd, saved_mtp_opt_sd, saved_rank_sd, saved_shared_sd, shared_obj
+        del ids_20, cats_20, ids_21, cats_21
+        gc.collect()
+        torch.cuda.empty_cache()
         return abs(losses_21[0] - losses_21[1])
 
     resume_switch_abs_dloss = _verify_live_resume_switch()
