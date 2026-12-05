@@ -608,7 +608,7 @@ def run_preclock_suite(
 
         spec = LADDER_SPECS[size_name]
         modes = list(SUITE_MODES)
-        if size_name == "1_2b":
+        if size_name in ("300m", "520m", "1_2b"):
             modes.append(("g1_base_2", False, False, False, True))
         base_losses: list[float] | None = None
         base_summary: dict | None = None
@@ -661,9 +661,8 @@ def run_preclock_suite(
                 abba_summary = {
                     "med_ms": round(0.5 * (float(base_summary["med_ms"]) + float(summ["med_ms"])), 3)
                 }
-                abba_cmp_by_mode = {}
                 self_band = max(0.14, float(self_cmp["dloss_max"]))
-                for c_name, c_losses, c_summ in cand_trials:
+                for _c_name, c_losses, c_summ in cand_trials:
                     c_vs_abba = compare_against_ref(abba_losses, abba_summary, c_losses, c_summ)
                     c_vs_b2 = compare_against_ref(losses_avg, summ, c_losses, c_summ)
                     c_vs_abba["within_self_rerun_band"] = bool(
@@ -671,14 +670,9 @@ def run_preclock_suite(
                     )
                     c_summ["vs_g1_base_2"] = c_vs_b2
                     c_summ["vs_abba_mean"] = c_vs_abba
-                    abba_cmp_by_mode[c_name] = {
-                        "vs_abba_mean": c_vs_abba,
-                        "vs_g1_base_2": c_vs_b2,
-                    }
                 summ["abba_summary"] = {
                     "abba_base_med_ms": abba_summary["med_ms"],
                     "base_self_spread": self_cmp,
-                    "candidates": abba_cmp_by_mode,
                 }
             else:
                 assert base_losses is not None and base_summary is not None

@@ -19,5 +19,5 @@
 - **Immediate Next Step**: As soon as `Job 5` smoke returns `ok=True`, immediately submit pre-packed `/workspace/sr46_a3_abc_unified_200.tar.gz` (`d977b529...`).
 
 ## 3. Pre-Packed Next Tarball Ready on Disk (Rule 4) — Unified `Part A + Part B + Part C` 200-Step All-4-Shape Suite
-- **Tarball**: `/workspace/sr46_a3_abc_unified_200.tar.gz` (`sha256=d977b529615a03631b59948e18e9058469347d2257be6f83fadd436d523a7928`, `129K`, `budget.json`: `{"test_time_adaptation": false}`).
-- Runs 200-step `seed=0` DDP trials across `130m..520m` (`g1_base, part_ab, part_abc`) + `1_2b` (`g1_base, part_ab, part_abc, g1_base_2` `#8ed854e #13` `ABBA` with `qk_l2_clip = 16.0`), `/tmp` exec JIT override in both `train.py` & `model.py`, `_tok_bucket` `nanotb.score` fix, and pre-`TRAIN_DONE` `atexit` flush.
+- **Tarball**: `/workspace/sr46_a3_abc_unified_200.tar.gz` (`sha256=65fb0f62bfe9751ac11c6efaad01799a5017e4b4ef13eb3dce3946c0712207a5`, `129K`, `budget.json`: `{"test_time_adaptation": false}`).
+- Runs 200-step `seed=0` DDP trials across `130m` (`g1_base, part_ab, part_abc`) + `300m, 520m, 1_2b` (`g1_base, part_ab, part_abc, g1_base_2` `#8ed854e #13` `ABBA` self-rerun band with `qk_l2_clip = 16.0`), `/tmp` exec JIT override in both `train.py` & `model.py`, `_tok_bucket` `nanotb.score` fix, and pre-`TRAIN_DONE` `atexit` flush.
