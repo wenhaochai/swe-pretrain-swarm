@@ -262,12 +262,19 @@ def estimate_peak_hbm_gib(
     ce_eff = min(int(ce_chunk), int(N_micro))
     ce_bytes = ce_eff * V * 2.0 + V * D * 4.0 * (2.0 if n_micro > 1 else 1.0)
     mtp_bytes = (int(mtp_cap_micro) * V * 2.0 + 24.0 * D * D * 4.0) if mtp_active else 0.0
-    base_floor = static_bytes + ce_bytes + mtp_bytes + 11.08 * gib
+    a6_mod = getattr(_BOUND_MODEL_MOD, "_A6_MLP", None) if _BOUND_MODEL_MOD is not None else None
+    a6_active = bool(
+        a6_mod is not None
+        and getattr(_BOUND_MODEL_MOD, "USE_A6_MLP", True)
+        and getattr(_BOUND_MODEL_MOD, "ACTIVE_KERNEL_SET", "") != "v2_base"
+    )
+    # `refresh_model_mlp_cache` allocates `L * 3 * I * D * 2` bytes (`+1.17 GiB` at `1.2B`) of packed BF16 weights
+    a6_slab_bytes = (float(L) * 3.0 * float(I) * float(D) * 2.0) if a6_active else 0.0
+    base_floor = static_bytes + ce_bytes + mtp_bytes + a6_slab_bytes + 11.08 * gib
 
     # Net extra bytes per token OVER `split_b` (AOTAutograd min-cut + Wave-3 `_SacSconv*Fn`)
-    a6_mod = getattr(_BOUND_MODEL_MOD, "_A6_MLP", None) if _BOUND_MODEL_MOD is not None else None
     a6_saves_act = (
-        a6_mod is not None
+        a6_active
         and (not hasattr(a6_mod, "mlp_core_sac_mm"))
         and bool(getattr(a6_mod, "SAVES_ACT", True))
     )
@@ -407,12 +414,17 @@ def install(
         idx = 0 if hidden_states.device.index is None else int(hidden_states.device.index)
         total_gib = round(float(torch.cuda.get_device_properties(idx).total_memory) / float(2 ** 30), 2)
         a6_m = getattr(_M, "_A6_MLP", None)
-        a6_saves = bool(
+        a6_on = bool(
             a6_m is not None
+            and getattr(_M, "USE_A6_MLP", True)
+            and getattr(_M, "ACTIVE_KERNEL_SET", "") != "v2_base"
+        )
+        a6_saves = bool(
+            a6_on
             and (not hasattr(a6_m, "mlp_core_sac_mm"))
             and getattr(a6_m, "SAVES_ACT", True)
         )
-        key = (L, is_sl, D, I, H, KV, hd, N, world, total_gib, round(float(mem_cap_gib), 2), avail, a6_saves)
+        key = (L, is_sl, D, I, H, KV, hd, N, world, total_gib, round(float(mem_cap_gib), 2), avail, a6_on, a6_saves)
         cached = _AUTO_POLICY_CACHE.get(key)
         if cached is not None:
             return cached

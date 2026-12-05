@@ -1,10 +1,10 @@
 {
-  "submission_sha256": "6d535b1adc05b67aa656724a637520562804aee751b97e961232c7521b1d1f9e",
+  "submission_sha256": "8e144422ecb79cfef30bc0f0199c50c7b52fa9ebd02f04e7c924753a1a291c84",
   "dev_bpb": null,
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@73f6591c2",
-    "sr-42/kernel-a10-selective-ckpt@47a808f2f",
+    "sr-42/kernel-a10-selective-ckpt@f52a07db3",
     "sr-43/kernel-a10-sac-ckpt@9780e3469"
   ],
-  "notes": "[KERNEL][A10] Part C v10 all-4-ladder verification (sr-59, #aad67c1, pre-packed for Job 12): Wave-3 zero-hooks sr43_sac_ckpt + Phase-2 A6 (mlp_core_sac_mm zero-extra-HBM + SAVES_ACT guard) / A9 (_sr27_pre_mlp_cb) / A11 (full_block_post_sac) hooks + pure-FP32 (0.0 ULP) & BF16 H100 unit suite + 4-arm BAAB across ALL 4 Rule 12 ladder shapes (130M, 300M, 520M, 1.2B 200-step seed=0 parity & segment resume)."
+  "notes": "[KERNEL][A10] Part C v10.1 all-4-ladder verification (sr-59, #aad67c1, pre-packed for Job 12): Wave-3 zero-hooks sr43_sac_ckpt + Phase-2 A6 (mlp_core_sac_mm + +1.17 GiB persistent BF16 slab + USE_A6_MLP/v2_base + SAVES_ACT guard) / A9 (_sr27_pre_mlp_cb) / A11 (full_block_post_sac) hooks + pure-FP32 (0.0 ULP) & BF16 H100 unit suite + 4-arm BAAB across ALL 4 Rule 12 ladder shapes."
 }

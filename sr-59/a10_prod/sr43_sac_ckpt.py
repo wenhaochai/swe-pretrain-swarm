@@ -359,10 +359,15 @@ def sac_mm_linear_swiglu(
         cb()
     # Phase-2 A6 (`sr41_mlp_packed` / `sr-39`) custom fused MLP dispatch hook (prefers zero-extra-HBM `mlp_core_sac_mm`)
     a6 = getattr(model_mod, "_A6_MLP", None) if model_mod is not None else None
-    if a6 is not None:
+    if (
+        a6 is not None
+        and bool(getattr(model_mod, "USE_A6_MLP", True))
+        and getattr(model_mod, "ACTIVE_KERNEL_SET", "") != "v2_base"
+    ):
         if hasattr(a6, "mlp_core_sac_mm"):
             return a6.mlp_core_sac_mm(h, wg, wu, wd, float(gate_cap), float(up_cap))
-        return a6.mlp_core(h, wg, wu, wd, float(gate_cap), float(up_cap))
+        if hasattr(a6, "mlp_core"):
+            return a6.mlp_core(h, wg, wu, wd, float(gate_cap), float(up_cap))
     if not torch.is_grad_enabled():
         dt = h.dtype
         gate_dt = F.linear(h, wg.to(dt))

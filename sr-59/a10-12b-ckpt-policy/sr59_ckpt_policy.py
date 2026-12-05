@@ -123,7 +123,7 @@ def try_autoload_part_b_modes(model_mod=None, compile_cuda: bool = True) -> tupl
                 _sac.register_modes(register_ckpt_mode)
         if m_mod is not None:
             for m_name, attr in (
-                ("sac_full", "sac_mm_ns_block"),
+                ("sac_full", "sac_full_block"),
                 ("sac_mm_ns", "sac_mm_ns_block"),
                 ("sac_mm", "sac_mm_block"),
                 ("sac_post", "sac_post_block"),
@@ -262,14 +262,28 @@ def estimate_peak_hbm_gib(
     ce_eff = min(int(ce_chunk), int(N_micro))
     ce_bytes = ce_eff * V * 2.0 + V * D * 4.0 * (2.0 if n_micro > 1 else 1.0)
     mtp_bytes = (int(mtp_cap_micro) * V * 2.0 + 24.0 * D * D * 4.0) if mtp_active else 0.0
-    base_floor = static_bytes + ce_bytes + mtp_bytes + 11.08 * gib
+    a6_mod = getattr(_BOUND_MODEL_MOD, "_A6_MLP", None) if _BOUND_MODEL_MOD is not None else None
+    a6_active = bool(
+        a6_mod is not None
+        and getattr(_BOUND_MODEL_MOD, "USE_A6_MLP", True)
+        and getattr(_BOUND_MODEL_MOD, "ACTIVE_KERNEL_SET", "") != "v2_base"
+    )
+    # `refresh_model_mlp_cache` allocates `L * 3 * I * D * 2` bytes (`+1.17 GiB` at `1.2B`) of packed BF16 weights
+    a6_slab_bytes = (float(L) * 3.0 * float(I) * float(D) * 2.0) if a6_active else 0.0
+    base_floor = static_bytes + ce_bytes + mtp_bytes + a6_slab_bytes + 11.08 * gib
 
-    # Net extra bytes per token OVER `split_b` (AOTAutograd min-cut + `_ckpt_sconv_and_scale` checkpointing `pa_sconv`/`pm_sconv`)
+    # Net extra bytes per token OVER `split_b` (AOTAutograd min-cut + Wave-3 `_SacSconv*Fn`)
+    a6_saves_act = (
+        a6_active
+        and (not hasattr(a6_mod, "mlp_core_sac_mm"))
+        and bool(getattr(a6_mod, "SAVES_ACT", True))
+    )
+    a6_extra_bpt = (2.0 * I) if a6_saves_act else 0.0
     bpt_pre_sl = 4.0 * D + 2.0 * kv_dim + 128.0
     bpt_pre_fl = 10.0 * D + 20.0 * kv_dim + 128.0
     bpt_sac_attn_res = 4.0 * D
     bpt_mlp_only = 2.0 * D
-    bpt_sac_mm_mlp = 4.0 * D + 4.0 * I
+    bpt_sac_mm_mlp = 4.0 * D + 4.0 * I + a6_extra_bpt
     # AOTAutograd `_MLP_POST_NORMED` saves 3x FP32 `[N, I]` (`12*I`) + BF16 `act` (`2*I`) + `m_h/out/sconv` (`6*D`)
     bpt_direct_mlp = 10.0 * D + 14.0 * I
 
@@ -337,8 +351,9 @@ def plan_layer_modes(
     avail = set(available_modes)
     # 1. Zero-GEMM-replay knapsack (`sac_mm_ns` -> `sac_mm` -> `sac_post` -> `mlp_only` -> `split`) when Part B is loaded
     tier_pairs: list[tuple[str, str]] = []
-    if "sac_mm_ns" in avail and "sac_mm" in avail:
-        tier_pairs.append(("sac_mm_ns", "sac_mm"))
+    top_ns = "sac_mm_ns" if "sac_mm_ns" in avail else ("sac_full" if "sac_full" in avail else None)
+    if top_ns is not None and "sac_mm" in avail:
+        tier_pairs.append((top_ns, "sac_mm"))
     if "sac_mm" in avail and "sac_post" in avail:
         tier_pairs.append(("sac_mm", "sac_post"))
     if "sac_mm" in avail and "mlp_only" in avail:
@@ -398,7 +413,18 @@ def install(
         world = dist.get_world_size() if (dist.is_available() and dist.is_initialized()) else 8
         idx = 0 if hidden_states.device.index is None else int(hidden_states.device.index)
         total_gib = round(float(torch.cuda.get_device_properties(idx).total_memory) / float(2 ** 30), 2)
-        key = (L, is_sl, D, I, H, KV, hd, N, world, total_gib, round(float(mem_cap_gib), 2), avail)
+        a6_m = getattr(_M, "_A6_MLP", None)
+        a6_on = bool(
+            a6_m is not None
+            and getattr(_M, "USE_A6_MLP", True)
+            and getattr(_M, "ACTIVE_KERNEL_SET", "") != "v2_base"
+        )
+        a6_saves = bool(
+            a6_on
+            and (not hasattr(a6_m, "mlp_core_sac_mm"))
+            and getattr(a6_m, "SAVES_ACT", True)
+        )
+        key = (L, is_sl, D, I, H, KV, hd, N, world, total_gib, round(float(mem_cap_gib), 2), avail, a6_on, a6_saves)
         cached = _AUTO_POLICY_CACHE.get(key)
         if cached is not None:
             return cached
