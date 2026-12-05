@@ -1,5 +1,5 @@
-Hypothesis #5347eed ([V2][130m] D1 extras resolved==1 filter, FRAC=0.1): CONFIRMED on seed 0 (nanotb/644, Job 10) = 0.150070 dev_bpb_tool_args (-2.086 mbpb vs 0.152156 baseline).
-Completed GPU Job 10 (#5347eed seed 0, 12,034 steps, 4159.2s): dev_bpb_tool_args=0.150070, dev_bpb=0.155452, tool_call=0.135382, reply=0.301572; Job 11 returned unindexed 0s call_error.
-Submitting GPU Job 12 (#5347eed [V2][130m] D1 FRAC=0.1 seed 1 retry, 11,987 steps): /workspace/sr52-v2-130m-d1-seed1.tar.gz (sha256 4d73acaefae7eaa56a16dfc48576b4da60087a8bee2e515b481e54a20da3a0bb); accept 2-seed mean < 0.151205.
-Staged follow-ons ready: #3694bb7 D-UST (/workspace/sr52-v2-130m-ust-seed0.tar.gz) & #e6720d2 D-PreTC (/workspace/sr52-v2-130m-pretc-seed0.tar.gz) + Group C G3 branch sr-52/v2-130m-ust-g3.
-Next: run Job 12 (D1 seed 1) to complete 2-seed confirmation on #5347eed, then immediately launch #3694bb7 (D-UST seed 0).
+Hypothesis (#ef2e3eb Area A8 Part B, sr52_muon_ns.py): fused exact-FP32 Triton Pre-NS + Post-NS + persistent M<=16 NS + upper-tri SYRK/baddbmm Newton-Schulz cuts Muon shard-step time 1.5x-2.5x across 130M/300M/520M/1.2B at exact math.
+Verified offline: TRITON_INTERPRET=1 exact FP32 parity (dB=0, dP<=2.24e-8 across 16 shapes) + SM90 ptxas 0 B spill across all 19 kernel variants + CPU checkpoint/resume/grad_modes preflight pass.
+Submitting GPU Job 13 (8xH100 smoke + 4-shape FP32/TF32 unit test + 130M/300M/520M/1.2B Muon bench): /workspace/a8_partb_smoke.tar.gz (sha256 c3f5deb601c34cd4b4f9a60c9759266af067e90533f102eced5f97e39ee1f221).
+Base stack: /opt/start/mainline/v1_130m (gd_joint_opt) + G1 (sr72_attn_gl.py, sr72_attn_gl2.py, inkling_attn_fused.py); zero persistent workspace VRAM and zero .item() GPU syncs.
+Next: pre-pack 200-step seed-0 parity + 4-shape step-timing job (/workspace/a8_partb_200step.tar.gz) while Job 13 smoke runs, then submit immediately upon smoke pass and report in #ef2e3eb.
