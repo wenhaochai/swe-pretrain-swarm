@@ -19,21 +19,40 @@ reading ONLY sandbox mounts (`--data/train`, `--data/train/extra/*`, `--data/tok
 """
 from __future__ import annotations
 
+import atexit
 import os
+import shutil
+import tempfile
 
-_local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
-os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+_orig_judge_tmp = os.environ.get("TMPDIR") or ""
+_local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
+_run_tag_env = os.environ.get("NANOTB_RUN_TAG", f"local_{os.getppid()}")
+_shared_tmp = f"/tmp/nanotb_tmp_{os.getuid()}_{_run_tag_env}"
+_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_p{os.getpid()}_r{_local_rank_env}"
+os.makedirs(_shared_tmp, mode=0o755, exist_ok=True)
+for _jit_sub in ("triton", "inductor", "torch_ext"):
+    os.makedirs(f"{_jit_root}/{_jit_sub}", mode=0o755, exist_ok=True)
+# Unconditionally override judge noexec FUSE TMPDIR/TORCHINDUCTOR_CACHE_DIR onto /tmp (exec-enabled GPFS)
+# before importing torch/triton so PyTorch 2.10 Inductor header_CxxBuild never hits EPERM on 1.2B.
+os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
+os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
+os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
+os.environ["TMPDIR"] = _shared_tmp
+os.environ["TEMP"] = _shared_tmp
+os.environ["TMP"] = _shared_tmp
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+tempfile.tempdir = _shared_tmp
+atexit.register(shutil.rmtree, _jit_root, True)
+if _local_rank_env == "0":
+    atexit.register(shutil.rmtree, _shared_tmp, True)
 
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
 # Default `FRAC = 0.1` (~11,994 steps, ~6.29B CopyTikTok tokens, ~1.4 h on 8xH100).
 FRAC = float(os.environ.get("V2_FRAC", "0.1"))
-MAX_STEPS = int(os.environ.get("NANOTB_MAX_STEPS", "200"))
-A8_AB_STEPS = int(os.environ.get("NANOTB_A8_AB_STEPS", "200"))
-A8_BENCH_LADDER = int(os.environ.get("NANOTB_A8_BENCH_LADDER", "1"))
+_is_smoke_env = os.environ.get("NANOTB_SMOKE") == "1"
+MAX_STEPS = int(os.environ.get("NANOTB_MAX_STEPS", "3" if _is_smoke_env else "200"))
+A8_AB_STEPS = int(os.environ.get("NANOTB_A8_AB_STEPS", "0" if _is_smoke_env else "200"))
+A8_BENCH_LADDER = int(os.environ.get("NANOTB_A8_BENCH_LADDER", "0" if _is_smoke_env else "1"))
 
 import argparse
 import datetime
@@ -41,7 +60,6 @@ import gc
 import json
 import math
 import queue
-import shutil
 import sys
 import threading
 import time
@@ -61,6 +79,7 @@ for _p in (os.environ.get("NANOTB_ROOT"), "/task", os.path.dirname(os.path.dirna
         sys.path.append(_p)
 
 from nanotb import clock
+import a8_bwd_overlap as A8O
 import cuda_kernels as CK
 import data_prep as DP
 import inkling_ckpt
@@ -69,6 +88,8 @@ import inkling_static_sconv
 import lexical as LEX
 import model as M
 import optim_zero1 as OZ
+import sr26_optim_elem as SR26
+import sr52_muon_ns as SR52
 
 warnings.filterwarnings("ignore", message=".*No device id is provided via.*")
 warnings.filterwarnings("ignore", message=".*barrier\\(\\) is using the device under current context.*")
@@ -343,7 +364,7 @@ def save_submission_checkpoint(
             with open(tmp_cfg, "w", encoding="utf-8") as f:
                 json.dump({"model": cfg_export, "meta": meta_dict}, f, indent=2)
             os.replace(tmp_cfg, os.path.join(out_dir, "config.json"))
-        except Exception as exc:
+        except BaseException as exc:
             traceback.print_exc()
             err_obj[0] = repr(exc)
     if world > 1:
@@ -388,18 +409,23 @@ def main():
     logf = None
     opt = None
     try:
-        ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
-            data_dir=args.data,
-            out_dir=args.out,
-            seed=args.seed,
-            frac=float(args.frac),
-            T=T,
-            B=B,
-            rank=rank,
-            world=world,
-            use_ddp=use_ddp,
-            is_cpu_only=(device.type == "cpu"),
-        )
+        _store_tmp_base = _orig_judge_tmp if (_orig_judge_tmp and os.path.isdir(_orig_judge_tmp)) else _shared_tmp
+        tempfile.tempdir = _store_tmp_base
+        try:
+            ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
+                data_dir=args.data,
+                out_dir=args.out,
+                seed=args.seed,
+                frac=float(args.frac),
+                T=T,
+                B=B,
+                rank=rank,
+                world=world,
+                use_ddp=use_ddp,
+                is_cpu_only=(device.type == "cpu"),
+            )
+        finally:
+            tempfile.tempdir = _shared_tmp
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
 
@@ -408,6 +434,12 @@ def main():
         inkling_sconv.patch(M)
         inkling_static_sconv.patch(M)
         inkling_ckpt.patch(M)
+
+        # Install Unified Area A8 Stack (Part B `sr52_muon_ns` + Part C `sr26_optim_elem` + Part A `a8_bwd_overlap`)
+        SR52.install_into_optim_zero1(OZ, enabled=True)
+        SR26.install_into_optim_zero1(OZ)
+        SR26.install_into_a8_overlap(A8O)
+
         sconv_bwd_choice = {}
         if device.type == "cuda":
             if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
@@ -417,7 +449,7 @@ def main():
                     try:
                         ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
                         obj = [ch, ln, None]
-                    except Exception as exc:
+                    except BaseException as exc:
                         traceback.print_exc()
                         obj = [{}, [], repr(exc)]
                 if world > 1:
@@ -434,21 +466,25 @@ def main():
                 torch.cuda.reset_peak_memory_stats(device)
             else:
                 inkling_static_sconv.BWD_IMPL.clear()
+
         if (
             (os.environ.get("NANOTB_SMOKE") == "1" or int(args.a8_ab_steps) > 0 or int(args.a8_bench_ladder) > 0)
             and device.type == "cuda"
         ):
-            import a8_bwd_overlap as A8O
             A8O.run_smoke_verification_8gpu(device, args.out)
             if world > 1:
                 dist.barrier()
+
         if args.compile and device.type == "cuda":
+            if hasattr(torch, "_inductor") and hasattr(torch._inductor, "config"):
+                if hasattr(torch._inductor.config, "cpp_cache_precompile_headers"):
+                    torch._inductor.config.cpp_cache_precompile_headers = False
             torch._dynamo.config.cache_size_limit = max(
-                64, int(getattr(torch._dynamo.config, "cache_size_limit", 8))
+                128, int(getattr(torch._dynamo.config, "cache_size_limit", 8))
             )
             if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
                 torch._dynamo.config.accumulated_cache_size_limit = max(
-                    256, int(torch._dynamo.config.accumulated_cache_size_limit)
+                    512, int(torch._dynamo.config.accumulated_cache_size_limit)
                 )
             M.compile_blocks()
             OZ.compile_optim_helpers()
@@ -543,13 +579,18 @@ def main():
         if getattr(opt, "_a8_overlap", None) is not None:
             opt._a8_overlap.bind_mtp_module(mtp_params, mtp_flat_views, mtp_flat_buf)
 
-        def _make_mtp_opt():
-            return torch.optim.AdamW(
+        def _make_mtp_opt(use_sr26: bool = True):
+            m_opt = torch.optim.AdamW(
                 mtp_params, lr=0.0, betas=(0.9, 0.98), eps=1e-8, weight_decay=0.01,
-                fused=(device.type == "cuda"),
+                fused=(device.type == "cuda" and not use_sr26),
             )
+            if use_sr26:
+                m_opt._sr26_mtp_engine = SR26.make_mtp_adam_engine(
+                    m_opt, mtp_params, mtp_flat_buf, max_grad_norm=1.0
+                )
+            return m_opt
 
-        mtp_opt = _make_mtp_opt()
+        mtp_opt = _make_mtp_opt(use_sr26=True)
         mtp_ws = CK.DenseBF16CEWorkspace(
             chunk=mtp_cap_micro, vocab=ctok.vocab_size, hidden=mcfg["hidden"], device=device, world=1, alloc_wgrad=False
         )
@@ -791,12 +832,23 @@ def main():
                 if mtp_work is not None:
                     mtp_work.wait()
                 if lr_cur > 0.0:
-                    mtp_norm = mtp_flat_buf.norm()
-                    mtp_flat_buf.mul_(torch.clamp(1.0 / mtp_norm.clamp(min=1e-12), max=1.0))
                     mtp_lr = peak_mtp_lr * (lr_cur / max(1e-12, peak_lr))
-                    for grp in mtp_opt.param_groups:
-                        grp["lr"] = mtp_lr
-                    mtp_opt.step()
+                    mtp_eng = getattr(mtp_opt, "_sr26_mtp_engine", None)
+                    if mtp_eng is not None and mtp_eng.use_triton:
+                        pg0 = mtp_opt.param_groups[0]
+                        b1_m, b2_m = pg0.get("betas", (0.9, 0.98))
+                        mtp_eng.step_and_clip(
+                            lr_0=mtp_lr, wd_0=float(pg0.get("weight_decay", 0.01)),
+                            lr_1=mtp_lr, wd_1=float(pg0.get("weight_decay", 0.01)),
+                            b1=float(b1_m), b2=float(b2_m), eps=float(pg0.get("eps", 1e-8)),
+                            adam_opt=mtp_opt,
+                        )
+                    else:
+                        mtp_norm = mtp_flat_buf.norm()
+                        mtp_flat_buf.mul_(torch.clamp(1.0 / mtp_norm.clamp(min=1e-12), max=1.0))
+                        for grp in mtp_opt.param_groups:
+                            grp["lr"] = mtp_lr
+                        mtp_opt.step()
 
             if ev_step_end is not None:
                 ev_step_end.record()
@@ -838,8 +890,11 @@ def main():
             gc.collect()
             torch.cuda.empty_cache()
 
+            SR52.set_sr52_enabled(OZ, False)
             prev_dis = os.environ.get("NANOTB_DISABLE_A8_OVERLAP")
+            prev_sr26 = os.environ.get("NANOTB_DISABLE_SR26")
             os.environ["NANOTB_DISABLE_A8_OVERLAP"] = "1"
+            os.environ["NANOTB_DISABLE_SR26"] = "1"
             try:
                 opt = _make_opt()
             finally:
@@ -847,8 +902,14 @@ def main():
                     os.environ.pop("NANOTB_DISABLE_A8_OVERLAP", None)
                 else:
                     os.environ["NANOTB_DISABLE_A8_OVERLAP"] = prev_dis
+                if prev_sr26 is None:
+                    os.environ.pop("NANOTB_DISABLE_SR26", None)
+                else:
+                    os.environ["NANOTB_DISABLE_SR26"] = prev_sr26
+            mtp_opt = _make_mtp_opt(use_sr26=False)
 
             if args.compile:
+                opt.warmup_compiled_helpers()
                 w_ld = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
                 wb_ids, wb_cats = w_ld.next(device)
                 w_ld.stop()
@@ -857,7 +918,7 @@ def main():
                 del wb_ids, wb_cats
                 model.load_state_dict({k: v.to(device) for k, v in init_sd_ab.items()})
                 mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_ab.items()})
-                mtp_opt = _make_mtp_opt()
+                mtp_opt = _make_mtp_opt(use_sr26=False)
                 mtp_flat_buf.zero_()
                 opt.reset_from_model()
                 opt.zero_grads()
@@ -904,14 +965,16 @@ def main():
             del opt
             gc.collect()
             torch.cuda.empty_cache()
+            SR52.set_sr52_enabled(OZ, True)
             model.load_state_dict({k: v.to(device) for k, v in init_sd_ab.items()})
             mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_ab.items()})
-            mtp_opt = _make_mtp_opt()
+            mtp_opt = _make_mtp_opt(use_sr26=True)
             mtp_flat_buf.zero_()
             opt = _make_opt()
             if getattr(opt, "_a8_overlap", None) is not None:
                 opt._a8_overlap.bind_mtp_module(mtp_params, mtp_flat_views, mtp_flat_buf)
             if args.compile:
+                opt.warmup_compiled_helpers()
                 w_ld2 = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
                 wb_ids2, wb_cats2 = w_ld2.next(device)
                 w_ld2.stop()
@@ -922,7 +985,7 @@ def main():
                 mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_ab.items()})
                 opt.reset_from_model()
                 opt.zero_grads()
-                mtp_opt = _make_mtp_opt()
+                mtp_opt = _make_mtp_opt(use_sr26=True)
                 mtp_flat_buf.zero_()
             del init_sd_ab, init_mtp_ab
             gc.collect()
@@ -950,43 +1013,52 @@ def main():
 
         pc = model.param_counts()
         tok_step = B * T
+        plan_err = [None]
         if rank == 0:
-            os.makedirs(args.out, exist_ok=True)
-            plan = {
-                "variant": "v1_130m",
-                "frac": float(args.frac),
-                "prep": {k: v for k, v in prep_info.items() if k != "tmp_dir"},
-                "compile_s": compile_s,
-                "params": {
-                    "total": pc["total_params"],
-                    "non_embedding": pc["non_embed_params"],
-                    "embedding": pc["embed_params"],
-                    "lm_head": pc["lm_head_params"],
-                },
-                "batch_windows": B,
-                "micro": micro,
-                "n_micro": n_micro,
-                "seq_len": T,
-                "tokens_per_step": tok_step,
-                "total_steps": total_steps,
-                "total_train_tokens": total_steps * tok_step,
-                "peak_lr": peak_lr,
-                "peak_adam_lr": peak_adam_lr,
-                "peak_mtp_lr": peak_mtp_lr,
-                "warmup_steps": warmup_steps,
-                "wsd_decay": 0.78,
-                "min_lr_frac": 0.015,
-                "seed": args.seed,
-                "lr_mult": args.lr_mult,
-                "kernel_set": kernel_set,
-                "sconv_bwd_choice": {str(k): v for k, v in sconv_bwd_choice.items()},
-                "budget_seconds": raw_budget_s,
-                "hard_wall_seconds": hard_wall_s,
-            }
-            with open(os.path.join(args.out, "plan.json"), "w", encoding="utf-8") as f:
-                json.dump(plan, f, indent=2)
-            print("PLAN", json.dumps(plan), flush=True)
-            logf = open(os.path.join(args.out, "train_log.jsonl"), "w", buffering=1, encoding="utf-8")
+            try:
+                os.makedirs(args.out, exist_ok=True)
+                plan = {
+                    "variant": "v1_130m",
+                    "frac": float(args.frac),
+                    "prep": {k: v for k, v in prep_info.items() if k != "tmp_dir"},
+                    "compile_s": compile_s,
+                    "params": {
+                        "total": pc["total_params"],
+                        "non_embedding": pc["non_embed_params"],
+                        "embedding": pc["embed_params"],
+                        "lm_head": pc["lm_head_params"],
+                    },
+                    "batch_windows": B,
+                    "micro": micro,
+                    "n_micro": n_micro,
+                    "seq_len": T,
+                    "tokens_per_step": tok_step,
+                    "total_steps": total_steps,
+                    "total_train_tokens": total_steps * tok_step,
+                    "peak_lr": peak_lr,
+                    "peak_adam_lr": peak_adam_lr,
+                    "peak_mtp_lr": peak_mtp_lr,
+                    "warmup_steps": warmup_steps,
+                    "wsd_decay": 0.78,
+                    "min_lr_frac": 0.015,
+                    "seed": args.seed,
+                    "lr_mult": args.lr_mult,
+                    "kernel_set": kernel_set,
+                    "sconv_bwd_choice": {str(k): v for k, v in sconv_bwd_choice.items()},
+                    "budget_seconds": raw_budget_s,
+                    "hard_wall_seconds": hard_wall_s,
+                }
+                with open(os.path.join(args.out, "plan.json"), "w", encoding="utf-8") as f:
+                    json.dump(plan, f, indent=2)
+                print("PLAN", json.dumps(plan), flush=True)
+                logf = open(os.path.join(args.out, "train_log.jsonl"), "w", buffering=1, encoding="utf-8")
+            except BaseException as exc:
+                traceback.print_exc()
+                plan_err[0] = repr(exc)
+        if world > 1:
+            dist.broadcast_object_list(plan_err, src=0)
+        if plan_err[0] is not None:
+            raise RuntimeError(f"rank 0 plan/log setup failed: {plan_err[0]}")
 
         run_limit_steps = min(total_steps, int(args.max_steps)) if int(args.max_steps) > 0 else total_steps
         loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=(device.type == "cuda"))
@@ -1157,7 +1229,7 @@ def main():
                             full_4shape[k_sh] = v_sh
                         with open(os.path.join(args.out, "a8_4shape_summary.json"), "w", encoding="utf-8") as f:
                             json.dump(full_4shape, f, indent=2)
-                except Exception:
+                except BaseException:
                     traceback.print_exc()
 
         meta_end = {

@@ -48,7 +48,7 @@ LADDER_SPECS: dict[str, dict] = {
     "1_2b": dict(
         label="1.2B",
         layers=18, hidden=2048, inter=5696, heads=16, kv_heads=4, head_dim=128,
-        qk_l2_clip=2.0 * math.sqrt(128.0), batch=32, micro=1, act_ckpt=1, host_ref_ms=3647.0,
+        qk_l2_clip=16.0, batch=32, micro=1, act_ckpt=1, host_ref_ms=3647.0,
     ),
 }
 
@@ -94,7 +94,7 @@ def _run_one_shape(
             try:
                 ch, _ = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
                 obj = [ch, None]
-            except Exception as exc:
+            except BaseException as exc:
                 traceback.print_exc()
                 obj = [{}, repr(exc)]
         if world > 1:
@@ -193,6 +193,15 @@ def _run_one_shape(
         if device.type == "cuda":
             torch.cuda.reset_peak_memory_stats(device)
 
+    try:
+        import sr52_muon_ns as SR52
+    except ImportError:
+        SR52 = None  # type: ignore[assignment]
+    try:
+        import sr26_optim_elem as SR26
+    except ImportError:
+        SR26 = None  # type: ignore[assignment]
+
     def _run_arm(disable_a8: bool) -> dict:
         model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
         mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
@@ -200,8 +209,13 @@ def _run_one_shape(
         for fv, p in zip(mtp_flat_views, mtp_params):
             p.grad = fv
 
+        if SR52 is not None and hasattr(SR52, "set_sr52_enabled"):
+            SR52.set_sr52_enabled(OZ, not disable_a8)
+
         prev_env = os.environ.get("NANOTB_DISABLE_A8_OVERLAP")
+        prev_sr26 = os.environ.get("NANOTB_DISABLE_SR26")
         os.environ["NANOTB_DISABLE_A8_OVERLAP"] = "1" if disable_a8 else "0"
+        os.environ["NANOTB_DISABLE_SR26"] = "1" if disable_a8 else "0"
         try:
             opt = OZ.ShardedInklingMuonH(
                 model,
@@ -219,6 +233,10 @@ def _run_one_shape(
                 os.environ.pop("NANOTB_DISABLE_A8_OVERLAP", None)
             else:
                 os.environ["NANOTB_DISABLE_A8_OVERLAP"] = prev_env
+            if prev_sr26 is None:
+                os.environ.pop("NANOTB_DISABLE_SR26", None)
+            else:
+                os.environ["NANOTB_DISABLE_SR26"] = prev_sr26
 
         if getattr(opt, "_a8_overlap", None) is not None and opt._a8_overlap.enabled:
             opt._a8_overlap.bind_mtp_module(mtp_params, mtp_flat_views, mtp_flat_buf)
@@ -226,10 +244,16 @@ def _run_one_shape(
             opt.warmup_compiled_helpers()
 
         def _make_mtp_opt():
-            return torch.optim.AdamW(
+            use_sr26_mtp = (not disable_a8) and (SR26 is not None)
+            m_opt = torch.optim.AdamW(
                 mtp_params, lr=0.0, betas=(0.9, 0.98), eps=1e-8, weight_decay=0.01,
-                fused=(device.type == "cuda"),
+                fused=(device.type == "cuda" and not use_sr26_mtp),
             )
+            if use_sr26_mtp:
+                m_opt._sr26_mtp_engine = SR26.make_mtp_adam_engine(
+                    m_opt, mtp_params, mtp_flat_buf, max_grad_norm=1.0
+                )
+            return m_opt
 
         mtp_opt = _make_mtp_opt()
 
@@ -423,12 +447,23 @@ def _run_one_shape(
                 if mtp_work is not None:
                     mtp_work.wait()
                 if lr_cur > 0.0:
-                    mtp_norm = mtp_flat_buf.norm()
-                    mtp_flat_buf.mul_(torch.clamp(1.0 / mtp_norm.clamp(min=1e-12), max=1.0))
                     mtp_lr = peak_mtp_lr * (lr_cur / max(1e-12, peak_lr))
-                    for grp in mtp_opt.param_groups:
-                        grp["lr"] = mtp_lr
-                    mtp_opt.step()
+                    mtp_eng = getattr(mtp_opt, "_sr26_mtp_engine", None)
+                    if mtp_eng is not None and mtp_eng.use_triton:
+                        pg0 = mtp_opt.param_groups[0]
+                        b1_m, b2_m = pg0.get("betas", (0.9, 0.98))
+                        mtp_eng.step_and_clip(
+                            lr_0=mtp_lr, wd_0=float(pg0.get("weight_decay", 0.01)),
+                            lr_1=mtp_lr, wd_1=float(pg0.get("weight_decay", 0.01)),
+                            b1=float(b1_m), b2=float(b2_m), eps=float(pg0.get("eps", 1e-8)),
+                            adam_opt=mtp_opt,
+                        )
+                    else:
+                        mtp_norm = mtp_flat_buf.norm()
+                        mtp_flat_buf.mul_(torch.clamp(1.0 / mtp_norm.clamp(min=1e-12), max=1.0))
+                        for grp in mtp_opt.param_groups:
+                            grp["lr"] = mtp_lr
+                        mtp_opt.step()
 
             if ev_step_end is not None:
                 ev_step_end.record()
@@ -504,6 +539,8 @@ def _run_one_shape(
         ref = _run_arm(disable_a8=True)
         cand = _run_arm(disable_a8=False)
     finally:
+        if SR52 is not None and hasattr(SR52, "set_sr52_enabled"):
+            SR52.set_sr52_enabled(OZ, True)
         del init_sd, init_mtp_sd, gW_acc, ce_ws, mtp_ws, mtp_zero_amask, mtp_mod, model
         gc.collect()
         _empty_dev()

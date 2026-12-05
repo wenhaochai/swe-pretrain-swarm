@@ -1,0 +1,33 @@
+{
+  "agent": "sr-50",
+  "branch": "sr-50/kernel-a8-unified",
+  "area": "A8",
+  "plan_issue": "ef2e3eb",
+  "team": {
+    "lead": "sr-50",
+    "part_a_overlap": "sr-50 (a8_bwd_overlap.py)",
+    "part_b_muon_ns": "sr-52 (sr52_muon_ns.py @ 88a60425d)",
+    "part_c_optim_elem": "sr-26 (sr26_optim_elem.py @ 593c0edcb)"
+  },
+  "status": "Unified Area A8 (Parts A + B + C) verified locally across 4-rank Triton-interpret and 8-rank Gloo + preflight; 8xH100 smoke & 200-step 4-shape benchmark tarballs staged",
+  "base_stack": {
+    "recipe": "/opt/start/mainline/v1_130m",
+    "attention_stack": "gd_g1h128 (origin/sr-53/v2-g1-hd128-w8)",
+    "host_ladder_baselines_ms": {
+      "130M": 199,
+      "300M": 335,
+      "520M": 1839,
+      "1.2B": 3647
+    }
+  },
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "median_ms_after20_max_rank": null,
+  "local_verification": {
+    "rule6_no_sys_modules_dunder_name": "PASS (0 occurrences across 22 .py files)",
+    "a8_abc_verify_4rank_gloo_triton_interpret": "PASS (unit kernels + 4-shape E2E + 6-step FP32/BF16 closed-loop hooks + rank_state_dict resume + live ABC<->STOCK toggle)",
+    "a8_smoke_verify_8rank_gloo": "PASS (step0 max_P_sh_diff=1.79e-7, head=0.0, emb=0.0, mtp=0.0; 5-step max_dloss=6.64e-5)",
+    "preflight_checks": "PASS (files 0.17 MiB, budget_json, budget_stop, lint, paths, nanotb_api, model_import, 2-rank train, direct nanotb.score roundtrip/offsets/causal/stateless=True, grad_modes inference_mode diff=0.0)",
+    "announcements_0148_utc_audit": "PASS (zero collectives inside finally blocks; all rank-0 blocks wrapped in try/except BaseException with traceback + synchronized error broadcast; CPU-tree rank_state_dict broadcast)"
+  }
+}

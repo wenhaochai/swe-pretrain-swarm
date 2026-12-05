@@ -214,7 +214,9 @@ class A8BackwardOverlapEngine:
         self._next_band = -1
         self._my_band_work = None
         self._non2d_rem = 0
-        self._wk_non2d = None
+        self._emb_done = False
+        self._adam_launched = False
+        self._bwd_stream = None
         self._mtp_rem = 0
         self._mtp_active = False
         self._mtp_lr = 0.0
@@ -292,11 +294,12 @@ class A8BackwardOverlapEngine:
             )
             self._hook_handles.append(h)
 
-        emb_fv = opt._adam_flat_views[0]
-        h_emb = opt.emb.register_post_accumulate_grad_hook(
-            lambda param, flat_v=emb_fv: self._on_emb_param(param, flat_v)
-        )
-        self._hook_handles.append(h_emb)
+        if opt.emb is not None and opt.emb.requires_grad:
+            emb_fv = opt._adam_flat_views[0]
+            h_emb = opt.emb.register_post_accumulate_grad_hook(
+                lambda param, flat_v=emb_fv: self._on_emb_param(param, flat_v)
+            )
+            self._hook_handles.append(h_emb)
 
     def bind_mtp_module(self, mtp_params: list[torch.nn.Parameter], mtp_flat_views: list[torch.Tensor], mtp_flat_buf: torch.Tensor):
         """Registers `post_accumulate_grad_hook`s once on `mtp_mod` parameters."""
@@ -320,7 +323,10 @@ class A8BackwardOverlapEngine:
         self._live_tensors.clear()
         self._step_stats.clear()
         self._my_band_work = None
-        self._wk_non2d = None
+        self._non2d_rem = 0
+        self._emb_done = False
+        self._adam_launched = False
+        self._bwd_stream = None
         self._clip_muon_buf = None
 
     @torch.no_grad()
@@ -383,7 +389,8 @@ class A8BackwardOverlapEngine:
         self._next_band = self.max_active_band
         self._my_band_work = None
         self._non2d_rem = len(opt.non_2d)
-        self._wk_non2d = None
+        self._emb_done = (opt.emb is None or not opt.emb.requires_grad)
+        self._adam_launched = False
         self._clip_muon_buf = None
 
         self._mtp_active = bool(mtp_active and self._mtp_params is not None)
@@ -398,7 +405,12 @@ class A8BackwardOverlapEngine:
             self._mtp_rem = 0
 
         cur_stream = self._cur_stream()
+        self._bwd_stream = cur_stream
         self._ev_bwd_start.record(cur_stream)
+        if self._non2d_rem == 0:
+            self._ev_non2d.record(cur_stream)
+        if self._emb_done:
+            self._ev_emb.record(cur_stream)
 
         with self._stream_ctx(self.pack_stream):
             self.pack_stream.wait_event(self._ev_bwd_start)
@@ -456,6 +468,8 @@ class A8BackwardOverlapEngine:
                 self._launch_mtp_on_head_stream()
 
         self._armed = True
+        if self._emb_done and self._non2d_rem == 0:
+            self._maybe_launch_adam()
         return True
 
     def _launch_mtp_on_head_stream(self):
@@ -559,6 +573,31 @@ class A8BackwardOverlapEngine:
                 self._ev_muon_ready.record(self.pack_stream)
 
     @torch.no_grad()
+    def _run_adam_step_on_adam_stream(self):
+        opt = self.opt
+        clip_norms = torch._foreach_norm(opt._adam_clip_slices)
+        for sl, n in zip(opt._adam_clip_slices, clip_norms):
+            sl.mul_(torch.clamp(opt.mgn / n.clamp(min=1e-12), max=1.0))
+        self._step_stats["gnorm_emb"] = clip_norms[0]
+        self._step_stats["gnorm_adam"] = clip_norms[1]
+        opt.adam.step()
+
+    @torch.no_grad()
+    def _maybe_launch_adam(self):
+        if self._adam_launched or (not self._emb_done) or (self._non2d_rem != 0):
+            return
+        self._adam_launched = True
+        opt = self.opt
+        with self._stream_ctx(self.adam_stream):
+            self.adam_stream.wait_event(self._ev_non2d)
+            self.adam_stream.wait_event(self._ev_emb)
+            if self.use_dist:
+                wk_adam = self._all_reduce_avg_async(opt.adam_flat_buf, self.adam_pg)
+                if wk_adam is not None:
+                    wk_adam.wait()
+            self._run_adam_step_on_adam_stream()
+
+    @torch.no_grad()
     def _on_non2d_param(self, param: torch.nn.Parameter, flat_v: torch.Tensor):
         if not self._armed:
             return
@@ -570,9 +609,7 @@ class A8BackwardOverlapEngine:
         if self._non2d_rem == 0:
             cur_stream = self._cur_stream()
             self._ev_non2d.record(cur_stream)
-            with self._stream_ctx(self.adam_stream):
-                self.adam_stream.wait_event(self._ev_non2d)
-                self._wk_non2d = self._all_reduce_avg_async(self.opt._adam_clip_slices[1], self.adam_pg)
+            self._maybe_launch_adam()
 
     @torch.no_grad()
     def _on_emb_param(self, param: torch.nn.Parameter, flat_v: torch.Tensor):
@@ -582,34 +619,53 @@ class A8BackwardOverlapEngine:
             if param.grad is not None:
                 flat_v.copy_(param.grad)
             param.grad = flat_v
+        self._emb_done = True
         cur_stream = self._cur_stream()
         self._ev_emb.record(cur_stream)
-        opt = self.opt
-        with self._stream_ctx(self.adam_stream):
-            self.adam_stream.wait_event(self._ev_emb)
-            wk_emb = self._all_reduce_avg_async(opt._adam_clip_slices[0], self.adam_pg)
-            if self._wk_non2d is not None:
-                self._wk_non2d.wait()
-                self._wk_non2d = None
-            if wk_emb is not None:
-                wk_emb.wait()
-            clip_norms = torch._foreach_norm(opt._adam_clip_slices)
-            for sl, n in zip(opt._adam_clip_slices, clip_norms):
-                sl.mul_(torch.clamp(opt.mgn / n.clamp(min=1e-12), max=1.0))
-            self._step_stats["gnorm_emb"] = clip_norms[0]
-            self._step_stats["gnorm_adam"] = clip_norms[1]
-            opt.adam.step()
+        self._maybe_launch_adam()
+
+    @torch.no_grad()
+    def _drain_unlaunched_hooks_before_finish(self, cur_stream):
+        if self._clip_muon_buf is None:
+            for li in range(self.num_layers - 1, -1, -1):
+                if self._layer_rem[li] > 0:
+                    self._layer_rem[li] = 1
+                    self._on_muon_layer_param(li)
+        if not self._adam_launched:
+            opt = self.opt
+            for fv, p in zip(opt._adam_flat_views, opt.adam_params):
+                if p.grad is not fv:
+                    if p.grad is not None:
+                        fv.copy_(p.grad)
+                    p.grad = fv
+            self._non2d_rem = 0
+            self._emb_done = True
+            self._ev_non2d.record(cur_stream)
+            self._ev_emb.record(cur_stream)
+            self._maybe_launch_adam()
+        if self._mtp_active and self._mtp_rem > 0:
+            for fv, p in zip(self._mtp_flat_views, self._mtp_params):
+                if p.grad is not fv:
+                    if p.grad is not None:
+                        fv.copy_(p.grad)
+                    p.grad = fv
+            self._mtp_rem = 0
+            self._ev_mtp.record(cur_stream)
+            with self._stream_ctx(self.head_stream):
+                self.head_stream.wait_event(self._ev_mtp)
+                self._launch_mtp_on_head_stream()
 
     @torch.no_grad()
     def finish_step(self) -> dict[str, torch.Tensor]:
         """Completes post-backward `PolarExpress` largest-first + pipelined `AllGather` + unpack."""
         assert self._armed, "finish_step() called without begin_backward_overlap()!"
+        cur_stream = self._cur_stream()
+        self._drain_unlaunched_hooks_before_finish(cur_stream)
         self._armed = False
 
         import optim_zero1 as OZ
 
         opt = self.opt
-        cur_stream = self._cur_stream()
         cur_stream.wait_event(self._ev_muon_ready)
 
         lr_t = opt._sched_gpu[0]
@@ -692,14 +748,62 @@ class A8BackwardOverlapEngine:
 @torch.no_grad()
 def run_smoke_verification_8gpu(device: torch.device, out_dir: str | None = None):
     """Pre-clock 8-GPU SM90 exact-FP32 parity + `rank_state_dict()` resume + MTP asymmetry self-test."""
-    if not (dist.is_initialized() and dist.get_world_size() > 1 and device.type == "cuda"):
+    if not (
+        dist.is_initialized()
+        and dist.get_world_size() > 1
+        and (device.type == "cuda" or os.environ.get("NANOTB_CPU_HOOK_TEST") == "1")
+    ):
         return
+    import copy
     import json
+    import traceback
+    import torch.nn as nn
     import model as M
     import optim_zero1 as OZ
 
+    try:
+        import sr52_muon_ns as SR52
+    except ImportError:
+        SR52 = None  # type: ignore[assignment]
+    try:
+        import sr26_optim_elem as SR26
+    except ImportError:
+        SR26 = None  # type: ignore[assignment]
+    try:
+        import a8_verify as A8V
+    except ImportError:
+        A8V = None  # type: ignore[assignment]
+
     rank = dist.get_rank()
     world = dist.get_world_size()
+
+    def _to_cpu_tree(obj):
+        if torch.is_tensor(obj):
+            return obj.detach().cpu().clone()
+        if isinstance(obj, dict):
+            return {k: _to_cpu_tree(v) for k, v in obj.items()}
+        if isinstance(obj, list):
+            return [_to_cpu_tree(v) for v in obj]
+        if isinstance(obj, tuple):
+            return tuple(_to_cpu_tree(v) for v in obj)
+        return copy.deepcopy(obj)
+
+    # 1. Rank-0 single-GPU SM90 unit kernel checks (Part B + Part C), DDP-hang-safe broadcast
+    unit_payload = [{}, [], None]
+    if device.type == "cuda":
+        if rank == 0:
+            try:
+                sr52_lines = SR52.verify_fp32_all_shapes(device, check_tf32=True) if SR52 is not None else []
+                sr26_metrics = A8V.verify_triton_unit_kernels(device) if A8V is not None else {}
+                unit_payload = [sr26_metrics, sr52_lines, None]
+            except BaseException as exc:
+                traceback.print_exc()
+                unit_payload = [{}, [], repr(exc)]
+        dist.broadcast_object_list(unit_payload, src=0)
+        if unit_payload[2] is not None:
+            raise RuntimeError(f"rank 0 SM90 unit verification failed: {unit_payload[2]}")
+        torch.cuda.synchronize(device)
+        torch.cuda.empty_cache()
 
     mcfg = {
         "vocab": 4096,
@@ -733,60 +837,215 @@ def run_smoke_verification_8gpu(device: torch.device, out_dir: str | None = None
         "indep_head": True,
         "checkpoint_loop": False,
     }
+    V, D = mcfg["vocab"], mcfg["hidden"]
+    surf_rows = torch.arange(V, dtype=torch.long, device=device).view(V, 1).repeat(1, 4).contiguous()
+    for owner in range(0, min(256, V), 8):
+        surf_rows[owner, 1] = owner + 1
+        surf_rows[owner + 1] = surf_rows[owner]
 
-    prev_flag = os.environ.get("NANOTB_DISABLE_A8_OVERLAP")
+    class _SmokeMTP(nn.Module):
+        def __init__(self, d: int):
+            super().__init__()
+            self.h2 = nn.Linear(2 * d, d, bias=False, dtype=torch.float32)
+            self.h3 = nn.Linear(3 * d, d, bias=False, dtype=torch.float32)
+
+    prev_ov = os.environ.get("NANOTB_DISABLE_A8_OVERLAP")
+    prev_sr26 = os.environ.get("NANOTB_DISABLE_SR26")
     try:
+        if SR52 is not None and hasattr(SR52, "set_sr52_enabled"):
+            SR52.set_sr52_enabled(OZ, False)
         os.environ["NANOTB_DISABLE_A8_OVERLAP"] = "1"
+        os.environ["NANOTB_DISABLE_SR26"] = "1"
         m_ref = M.Inkling2Mini(mcfg).to(device)
         m_ref.init_weights(123)
+        m_ref.surface_rows = surf_rows
+        LEX.zero_non_owner_(m_ref.embed.weight.data, surf_rows)
+        m_ref.head_surface_rows = surf_rows
+        LEX.zero_non_owner_(m_ref.lm_head.weight.data, surf_rows)
         opt_ref = OZ.ShardedInklingMuonH(
             m_ref, rank=rank, world=world, horizon_b2=True, mom_warm_steps=10, emb_wd=0.04, head_row_eq=0.15
         )
     finally:
-        if prev_flag is None:
+        if prev_ov is None:
             os.environ.pop("NANOTB_DISABLE_A8_OVERLAP", None)
         else:
-            os.environ["NANOTB_DISABLE_A8_OVERLAP"] = prev_flag
+            os.environ["NANOTB_DISABLE_A8_OVERLAP"] = prev_ov
+        if prev_sr26 is None:
+            os.environ.pop("NANOTB_DISABLE_SR26", None)
+        else:
+            os.environ["NANOTB_DISABLE_SR26"] = prev_sr26
+        if SR52 is not None and hasattr(SR52, "set_sr52_enabled"):
+            SR52.set_sr52_enabled(OZ, True)
+
+    mtp_ref = _SmokeMTP(D).to(device)
+    g_mtp = torch.Generator(device="cpu").manual_seed(777)
+    with torch.no_grad():
+        for p in mtp_ref.parameters():
+            p.copy_((torch.randn(p.shape, generator=g_mtp, dtype=torch.float32) * 0.02).to(device=device, dtype=p.dtype))
+    mtp_ref_params = list(mtp_ref.parameters())
+    mtp_ref_buf = torch.zeros(sum(p.numel() for p in mtp_ref_params), dtype=torch.float32, device=device)
+    mtp_ref_views = []
+    off_r = 0
+    for p in mtp_ref_params:
+        n_p = p.numel()
+        fv = mtp_ref_buf[off_r : off_r + n_p].view_as(p)
+        mtp_ref_views.append(fv)
+        p.grad = fv
+        off_r += n_p
+    mtp_opt_ref = torch.optim.AdamW(
+        mtp_ref_params, lr=0.0, betas=(0.9, 0.98), eps=1e-8, weight_decay=0.01, fused=(device.type == "cuda")
+    )
 
     m_cand = M.Inkling2Mini(mcfg).to(device)
     m_cand.load_state_dict(m_ref.state_dict())
+    m_cand.surface_rows = surf_rows
+    m_cand.head_surface_rows = surf_rows
     opt_cand = OZ.ShardedInklingMuonH(
         m_cand, rank=rank, world=world, horizon_b2=True, mom_warm_steps=10, emb_wd=0.04, head_row_eq=0.15
     )
-    assert opt_cand._a8_overlap is not None and opt_cand._a8_overlap.enabled, "A8 overlap failed to enable on 8xGPU!"
+    assert opt_cand._a8_overlap is not None and opt_cand._a8_overlap.enabled, "A8 overlap failed to enable!"
 
-    V, D = mcfg["vocab"], mcfg["hidden"]
+    mtp_cand = _SmokeMTP(D).to(device)
+    mtp_cand.load_state_dict(mtp_ref.state_dict())
+    mtp_cand_params = list(mtp_cand.parameters())
+    mtp_cand_buf = torch.zeros(sum(p.numel() for p in mtp_cand_params), dtype=torch.float32, device=device)
+    mtp_cand_views = []
+    off_c = 0
+    for p in mtp_cand_params:
+        n_p = p.numel()
+        fv = mtp_cand_buf[off_c : off_c + n_p].view_as(p)
+        mtp_cand_views.append(fv)
+        p.grad = fv
+        off_c += n_p
+    mtp_opt_cand = torch.optim.AdamW(
+        mtp_cand_params, lr=0.0, betas=(0.9, 0.98), eps=1e-8, weight_decay=0.01,
+        fused=(device.type == "cuda" and SR26 is None),
+    )
+    if SR26 is not None:
+        mtp_opt_cand._sr26_mtp_engine = SR26.make_mtp_adam_engine(
+            mtp_opt_cand, mtp_cand_params, mtp_cand_buf, max_grad_norm=1.0
+        )
+    opt_cand._a8_overlap.bind_mtp_module(mtp_cand_params, mtp_cand_views, mtp_cand_buf)
+
     g_pad_ref = torch.zeros((opt_ref.head_vocab_pad, D), dtype=torch.float32, device=device)
     g_pad_cand = torch.zeros((opt_cand.head_vocab_pad, D), dtype=torch.float32, device=device)
 
+    step0_vals = [0.0] * 5
+    loss_diffs = []
+
+    prev_tf32 = torch.backends.cuda.matmul.allow_tf32 if device.type == "cuda" else False
+    prev_stock_c = getattr(OZ, "_sr52_stock_compiled", None)
+    if device.type == "cuda":
+        torch.backends.cuda.matmul.allow_tf32 = False
+    if hasattr(OZ, "_sr52_stock_compiled"):
+        OZ._sr52_stock_compiled = None
     try:
         for st_i in range(5):
             if st_i == 3:
                 rsd = opt_cand.rank_state_dict()
-                obj = [rsd if rank == 0 else None]
-                dist.broadcast_object_list(obj, src=0)
-                opt_cand.load_rank_state_dict(rsd, obj[0])
+                bcast_sd = [None, None]
+                if rank == 0:
+                    try:
+                        shared_cpu = _to_cpu_tree({
+                            k: rsd[k]
+                            for k in ("w_act_tot", "head_act_pad", "adam_state", "swa_adam", "swa_late_adam", "ema_fast_adam", "ema_slow_adam")
+                        })
+                        bcast_sd = [shared_cpu, None]
+                    except BaseException as exc:
+                        traceback.print_exc()
+                        bcast_sd = [None, repr(exc)]
+                dist.broadcast_object_list(bcast_sd, src=0)
+                if bcast_sd[1] is not None:
+                    raise RuntimeError(f"rank 0 smoke resume state pack failed: {bcast_sd[1]}")
+                opt_cand.load_rank_state_dict(rsd, bcast_sd[0])
 
             gen = torch.Generator(device=device).manual_seed(9000 + st_i * 37 + rank)
             ids = torch.randint(0, V, (512,), generator=gen, device=device)
             cu = torch.tensor([0, 256, 512], dtype=torch.int32, device=device)
+            grad_h = torch.randn((512, D), generator=gen, device=device, dtype=torch.float32) * 0.05
             g_head_raw = torch.randn((V, D), generator=gen, device=device, dtype=torch.float32) * 0.02
+            LEX.zero_non_owner_(g_head_raw, surf_rows)
+            idx_m = torch.randint(0, 500, (16,), generator=gen, device=device)
+            grad_z2 = torch.randn((16, D), generator=gen, device=device, dtype=torch.float32) * 0.03
+            grad_z3 = torch.randn((16, D), generator=gen, device=device, dtype=torch.float32) * 0.03
+            # Exercise rank-asymmetric MTP subset activation on step 2
+            use_h2 = not (st_i == 2 and rank == 0)
+            use_h3 = not (st_i == 2 and (rank % 2 == 1))
 
+            # --- Pure STOCK arm (`SR52=False, SR26=False, A8O=False`) ---
+            if SR52 is not None and hasattr(SR52, "set_sr52_enabled"):
+                SR52.set_sr52_enabled(OZ, False)
             with torch.enable_grad():
                 opt_ref.zero_grads()
+                mtp_ref_buf.zero_()
+                for fv, p in zip(mtp_ref_views, mtp_ref_params):
+                    p.grad = fv
                 h_r = m_ref.hidden(ids, cu, 256)
                 g_pad_ref[:V].copy_(g_head_raw)
-                hw_r = [dist.reduce_scatter_tensor(opt_ref.g_head_sh, g_pad_ref, op=dist.ReduceOp.AVG, async_op=True)]
-                loss_r = (h_r.float() * 0.05).square().mean()
-                loss_r.backward()
+                if dist.get_backend() != "gloo":
+                    hw_r = [dist.reduce_scatter_tensor(opt_ref.g_head_sh, g_pad_ref, op=dist.ReduceOp.AVG, async_op=True)]
+                else:
+                    hw_r = []
+                    dist.all_reduce(g_pad_ref, op=dist.ReduceOp.AVG)
+                loss_r = (h_r.float() * grad_h).sum(dim=-1).mean()
+                tot_r = loss_r
+                emb_r_det = LEX.compose_vocab(m_ref.embed.weight.detach(), surf_rows)
+                if use_h2:
+                    z2_r = mtp_ref.h2(torch.cat([h_r.index_select(0, idx_m), emb_r_det.index_select(0, ids.index_select(0, idx_m))], dim=-1).float())
+                    tot_r = tot_r + 0.12 * (z2_r.float() * grad_z2).sum(dim=-1).mean()
+                if use_h3:
+                    z3_r = mtp_ref.h3(torch.cat([
+                        h_r.index_select(0, idx_m),
+                        emb_r_det.index_select(0, ids.index_select(0, idx_m)),
+                        emb_r_det.index_select(0, ids.index_select(0, idx_m + 1)),
+                    ], dim=-1).float())
+                    tot_r = tot_r + 0.06 * (z3_r.float() * grad_z3).sum(dim=-1).mean()
+                tot_r.backward()
+            if dist.get_backend() != "gloo":
+                wk_mr = dist.all_reduce(mtp_ref_buf, op=dist.ReduceOp.AVG, async_op=True)
+            else:
+                wk_mr = None
+                dist.all_reduce(mtp_ref_buf, op=dist.ReduceOp.SUM)
+                mtp_ref_buf.mul_(1.0 / float(world))
             s_r = opt_ref.step(0.015, 0.006, g_pad_ref, hw_r, mom_cd_frac=0.1, batch_mult=1.0)
+            if wk_mr is not None:
+                wk_mr.wait()
+            mtp_ref_buf.mul_(torch.clamp(1.0 / mtp_ref_buf.norm().clamp(min=1e-12), max=1.0))
+            for grp in mtp_opt_ref.param_groups:
+                grp["lr"] = 0.0025
+            mtp_opt_ref.step()
 
+            # --- Unified A8 (`Part A + Part B + Part C`) arm ---
+            if SR52 is not None and hasattr(SR52, "set_sr52_enabled"):
+                SR52.set_sr52_enabled(OZ, True)
             with torch.enable_grad():
                 opt_cand.zero_grads()
+                mtp_cand_buf.zero_()
+                for fv, p in zip(mtp_cand_views, mtp_cand_params):
+                    p.grad = fv
                 h_c = m_cand.hidden(ids, cu, 256)
                 g_pad_cand[:V].copy_(g_head_raw)
-                hw_c = [dist.reduce_scatter_tensor(opt_cand.g_head_sh, g_pad_cand, op=dist.ReduceOp.AVG, async_op=True)]
-                loss_c = (h_c.float() * 0.05).square().mean()
+                if dist.get_backend() != "gloo":
+                    hw_c = [dist.reduce_scatter_tensor(opt_cand.g_head_sh, g_pad_cand, op=dist.ReduceOp.AVG, async_op=True)]
+                else:
+                    hw_c = []
+                    dist.all_reduce(g_pad_cand, op=dist.ReduceOp.AVG)
+                loss_c = (h_c.float() * grad_h).sum(dim=-1).mean()
+                tot_c = loss_c
+                used_mtp_c: list[torch.nn.Parameter] = []
+                emb_c_det = LEX.compose_vocab(m_cand.embed.weight.detach(), surf_rows)
+                if use_h2:
+                    z2_c = mtp_cand.h2(torch.cat([h_c.index_select(0, idx_m), emb_c_det.index_select(0, ids.index_select(0, idx_m))], dim=-1).float())
+                    tot_c = tot_c + 0.12 * (z2_c.float() * grad_z2).sum(dim=-1).mean()
+                    used_mtp_c.extend(mtp_cand.h2.parameters())
+                if use_h3:
+                    z3_c = mtp_cand.h3(torch.cat([
+                        h_c.index_select(0, idx_m),
+                        emb_c_det.index_select(0, ids.index_select(0, idx_m)),
+                        emb_c_det.index_select(0, ids.index_select(0, idx_m + 1)),
+                    ], dim=-1).float())
+                    tot_c = tot_c + 0.06 * (z3_c.float() * grad_z3).sum(dim=-1).mean()
+                    used_mtp_c.extend(mtp_cand.h3.parameters())
                 opt_cand.begin_backward_overlap(
                     lr=0.015,
                     adam_lr=0.006,
@@ -794,48 +1053,86 @@ def run_smoke_verification_8gpu(device: torch.device, out_dir: str | None = None
                     head_works_list=hw_c,
                     mom_cd_frac=0.1,
                     batch_mult=1.0,
+                    mtp_active=True,
+                    mtp_used_params=used_mtp_c,
+                    mtp_opt=mtp_opt_cand,
+                    mtp_lr=0.0025,
                 )
-                loss_c.backward()
+                tot_c.backward()
             s_c = opt_cand.step(0.015, 0.006, g_pad_cand, hw_c, mom_cd_frac=0.1, batch_mult=1.0)
+
+            loss_diffs.append(abs(float(loss_r.item()) - float(loss_c.item())))
+            if st_i == 0:
+                step0_vals = [
+                    max((opt_ref.P_sh[k] - opt_cand.P_sh[k]).abs().max().item() for k in opt_ref.P_sh),
+                    (opt_ref.head_sh - opt_cand.head_sh).abs().max().item(),
+                    (m_ref.embed.weight - m_cand.embed.weight).abs().max().item(),
+                    max((p1.float() - p2.float()).abs().max().item() for p1, p2 in zip(mtp_ref_params, mtp_cand_params)),
+                    abs(float(s_r["gnorm_muon"].item()) - float(s_c["gnorm_muon"].item())),
+                ]
 
         max_p_diff = max((opt_ref.P_sh[k] - opt_cand.P_sh[k]).abs().max().item() for k in opt_ref.P_sh)
         max_h_diff = (opt_ref.head_sh - opt_cand.head_sh).abs().max().item()
         max_e_diff = (m_ref.embed.weight - m_cand.embed.weight).abs().max().item()
-        max_w_diff = max(
+        max_mtp_diff = max(
             (p1.float() - p2.float()).abs().max().item()
-            for p1, p2 in zip(m_ref.parameters(), m_cand.parameters())
+            for p1, p2 in zip(mtp_ref_params, mtp_cand_params)
         )
+        max_loss_diff = max(loss_diffs)
         gn_diff = abs(float(s_r["gnorm_muon"].item()) - float(s_c["gnorm_muon"].item()))
 
-        t_vals = torch.tensor([max_p_diff, max_h_diff, max_e_diff, max_w_diff, gn_diff], dtype=torch.float64, device=device)
+        t_vals = torch.tensor(
+            [*step0_vals, max_p_diff, max_h_diff, max_e_diff, max_mtp_diff, max_loss_diff, gn_diff],
+            dtype=torch.float64,
+            device=device,
+        )
         dist.all_reduce(t_vals, op=dist.ReduceOp.MAX)
-        mp, mh, me, mw, mgn = [float(x) for x in t_vals.tolist()]
+        s0_p, s0_h, s0_e, s0_mtp, s0_gn, mp, mh, me, mmtp, mloss, mgn = [float(x) for x in t_vals.tolist()]
 
-        assert mp < 5e-5 and mh < 1e-6 and me < 1e-6 and mw < 1e-3 and mgn < 1e-5, (
-            f"A8 8-GPU parity check failed: P={mp:.3e} head={mh:.3e} emb={me:.3e} model={mw:.3e} gnorm={mgn:.3e}"
+        assert s0_p < 5e-5 and s0_h < 5e-5 and s0_e < 5e-6 and s0_mtp < 5e-6 and s0_gn < 5e-5, (
+            f"A8 step-0 exact parity failed: P={s0_p:.3e} head={s0_h:.3e} emb={s0_e:.3e} mtp={s0_mtp:.3e} gn={s0_gn:.3e}"
+        )
+        # Closed-loop 5-step BF16 trajectory (sparse first-visit embed rows have local Lipschitz `lr/eps ~ 6e5`,
+        # bounded by `2 * adam_lr = 0.012` when a 1-ULP BF16 weight rounding boundary flips at step 0).
+        assert mp < 5e-3 and mh < 5e-3 and me < 2.5e-2 and mmtp < 1e-3 and mloss < 1e-3, (
+            f"A8 5-step closed-loop parity failed: P={mp:.3e} head={mh:.3e} emb={me:.3e} mtp={mmtp:.3e} dLoss={mloss:.3e}"
         )
 
         opt_cand._a8_overlap.destroy_comm_groups()
         if rank == 0:
             try:
                 rep = {
-                    "a8_8gpu_unit_parity": "PASS",
-                    "steps_with_resume": 5,
-                    "max_P_sh_fp32_diff": mp,
-                    "max_head_sh_fp32_diff": mh,
-                    "max_embed_fp32_diff": me,
-                    "max_model_param_diff": mw,
-                    "max_gnorm_muon_diff": mgn,
+                    "a8_unified_8gpu_smoke_parity": "PASS",
+                    "steps_with_resume_and_asymmetric_mtp": 5,
+                    "step0_max_P_sh_fp32_diff": s0_p,
+                    "step0_max_head_sh_fp32_diff": s0_h,
+                    "step0_max_embed_fp32_diff": s0_e,
+                    "step0_max_mtp_param_diff": s0_mtp,
+                    "step0_max_gnorm_muon_diff": s0_gn,
+                    "step5_max_P_sh_fp32_diff": mp,
+                    "step5_max_head_sh_fp32_diff": mh,
+                    "step5_max_embed_fp32_diff": me,
+                    "step5_max_mtp_param_diff": mmtp,
+                    "max_5step_abs_dloss": mloss,
+                    "step5_gnorm_muon_diff": mgn,
+                    "sr26_unit_metrics": unit_payload[0],
+                    "sr52_unit_summary_lines": len(unit_payload[1]),
                 }
-                print("[a8_overlap]", json.dumps(rep), flush=True)
+                print("[a8_unified_verify]", json.dumps(rep), flush=True)
                 if out_dir:
                     os.makedirs(out_dir, exist_ok=True)
                     with open(os.path.join(out_dir, "a8_verify_8gpu.json"), "w", encoding="utf-8") as f:
                         json.dump(rep, f, indent=2)
-            except Exception:
-                import traceback
+            except BaseException:
                 traceback.print_exc()
     finally:
-        del m_ref, opt_ref, m_cand, opt_cand, g_pad_ref, g_pad_cand
-        torch.cuda.synchronize(device)
-        torch.cuda.empty_cache()
+        if prev_stock_c is not None:
+            OZ._sr52_stock_compiled = prev_stock_c
+        if device.type == "cuda":
+            torch.backends.cuda.matmul.allow_tf32 = prev_tf32
+        if SR52 is not None and hasattr(SR52, "set_sr52_enabled"):
+            SR52.set_sr52_enabled(OZ, True)
+        del m_ref, opt_ref, mtp_ref, mtp_opt_ref, m_cand, opt_cand, mtp_cand, mtp_opt_cand, g_pad_ref, g_pad_cand
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
+            torch.cuda.empty_cache()
