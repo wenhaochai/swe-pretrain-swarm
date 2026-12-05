@@ -363,8 +363,8 @@ def run_gpu_sm90_unit_and_microbench(device: torch.device) -> tuple[dict, list[d
             q, k, v, r = SR38.fused_qkv_rel_clip_norm(q_raw, q_scale, r_raw, r_scale, k_conv, v_conv, qk_c, r_c, ep, ls)
             return q, r, k, v
 
-        comp_stock = torch.compile(_stock_clip_norm)
-        comp_sr38 = torch.compile(_sr38_clip_norm)
+        comp_stock = torch.compile(_stock_clip_norm, dynamic=False)
+        comp_sr38 = torch.compile(_sr38_clip_norm, dynamic=False)
 
         for name, L, _D, _I, H, KV, hd, B_nom, micro_nom, ckpt, qk_clip, _wn, _ln in OFFICIAL_LADDER:
             N_mb = int(micro_nom) * 32768
