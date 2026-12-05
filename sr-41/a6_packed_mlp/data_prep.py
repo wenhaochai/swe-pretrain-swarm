@@ -976,6 +976,14 @@ def build_sandbox_frac_store(
     tok_json = resolve_tokenizer_json(data_dir)
     ctok_out_path = os.path.join(out_dir, "custom_tok.json")
     is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
+    if not is_smoke_lane and os.environ.get("NANOTB_PREFLIGHT_STEPS") is None:
+        _bpath = os.path.join(os.path.dirname(os.path.abspath(__file__)), "budget.json")
+        if os.path.isfile(_bpath):
+            try:
+                with open(_bpath, encoding="utf-8") as _bf:
+                    is_smoke_lane = bool(json.load(_bf).get("smoke", False))
+            except Exception:
+                pass
 
     if rank == 0:
         os.makedirs(out_dir, exist_ok=True)

@@ -60,6 +60,10 @@ def _run_one_shape(
         torch._dynamo.reset()
     if hasattr(inkling_attn_fused, "_BOUNDS_CACHE"):
         inkling_attn_fused._BOUNDS_CACHE.clear()
+    if hasattr(inkling_attn_fused, "_BOUNDS_OWNER"):
+        inkling_attn_fused._BOUNDS_OWNER = (None, None, -1, -1)
+    if hasattr(inkling_attn_fused, "_GL_STATE"):
+        inkling_attn_fused._GL_STATE.clear()
     if hasattr(M, "_A6_MLP") and M._A6_MLP is not None and hasattr(M._A6_MLP, "_PTR_TO_PACKED"):
         M._A6_MLP._PTR_TO_PACKED.clear()
     if device.type == "cuda":

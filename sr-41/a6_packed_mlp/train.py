@@ -508,6 +508,14 @@ def main():
             else:
                 inkling_static_sconv.BWD_IMPL.clear()
             _is_smoke_env = os.environ.get("NANOTB_SMOKE") == "1"
+            if not _is_smoke_env and os.environ.get("NANOTB_PREFLIGHT_STEPS") is None:
+                _bpath = os.path.join(HERE, "budget.json")
+                if os.path.isfile(_bpath):
+                    try:
+                        with open(_bpath, encoding="utf-8") as _bf:
+                            _is_smoke_env = bool(json.load(_bf).get("smoke", False))
+                    except Exception:
+                        pass
             sr39_mod = getattr(M, "_SR39_FWD", None)
             if sr39_mod is not None and _is_smoke_env:
                 sr39_mod.PICK_REPS = 6
@@ -570,7 +578,16 @@ def main():
                         a6_summary_lines.append(line)
                 torch.cuda.empty_cache()
                 torch.cuda.reset_peak_memory_stats(device)
-        if os.environ.get("NANOTB_SMOKE") == "1" and device.type == "cuda":
+        _is_smoke_run = os.environ.get("NANOTB_SMOKE") == "1"
+        if not _is_smoke_run and os.environ.get("NANOTB_PREFLIGHT_STEPS") is None:
+            _bpath = os.path.join(HERE, "budget.json")
+            if os.path.isfile(_bpath):
+                try:
+                    with open(_bpath, encoding="utf-8") as _bf:
+                        _is_smoke_run = bool(json.load(_bf).get("smoke", False))
+                except Exception:
+                    pass
+        if _is_smoke_run and device.type == "cuda":
             smoke_err = [None]
             if rank == 0:
                 try:
@@ -880,7 +897,7 @@ def main():
             args_nll = float((args_nll_sum / args_cnt_sum.clamp(min=1.0)).item())
             return loss_step, args_nll, lr_cur / max(1e-12, peak_lr), st
 
-        is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
+        is_smoke_lane = _is_smoke_run
         is_preflight = os.environ.get("NANOTB_PREFLIGHT_STEPS") is not None
         force_cpu_bench = os.environ.get("A6_FORCE_CPU_BENCH") == "1"
         run_a6_bench = (
