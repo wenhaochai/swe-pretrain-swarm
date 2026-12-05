@@ -9,7 +9,7 @@
     "part_b_muon_ns": "sr-52",
     "part_c_optim_elem": "sr-26"
   },
-  "status": "Job 2 (60s 8xH100 smoke, sub_a8_elem_smoke.tar.gz) running on 8xH100; Job 3 (200-step seed=0 parity + 4-shape ABBA timing, sub_a8_elem_parity200.tar.gz) hardened (collective-free finally + rank-0 try/except) & pre-packed; sr26_optim_elem.py upgraded with install_into_a8_overlap(A8O) + 4-rank Gloo Part A+B+C parity verified",
+  "status": "Job 3 (60s 8xH100 smoke v2, sub_a8_elem_smoke.tar.gz) queued after fixing SM90 tl.sqrt_rn/tl.div_rn IEEE-754 PTX + judge noexec TMPDIR + 1.2B per-shape dynamo.reset(); Job 4 (200-step seed=0 parity + 4-shape ABBA timing, sub_a8_elem_parity200.tar.gz) pre-packed; unified Part A+B+C 4-rank Gloo verified",
   "base_stack": {
     "recipe": "/opt/start/mainline/v1_130m",
     "attention_stack": "gd_g1h128 (origin/sr-53/v2-g1-hd128-w8@5e97c0e45)",
@@ -20,26 +20,29 @@
       "1.2B": 3647
     }
   },
+  "prev_job_2_diagnosis": "Job 2 failed at a8_verify.py:225 (adamh part1 u diff = 6.103515625e-5 = 2^-14) because Triton 3.6 compiles default fp32 tl.sqrt to sqrt.approx.ftz.f32 and fp32 / to div.full.f32; fixed with tl.sqrt_rn and tl.div_rn across all 14 SM90 kernel specializations (ALL_14_SM90_SPECIALIZATIONS_IEEE_CLEAN_PASS).",
   "smoke_archive": "/workspace/sub_a8_elem_smoke.tar.gz",
-  "smoke_archive_bytes": 135414,
-  "smoke_submission_sha256": "3b36ed988bfbb7d8c606574d54e97090a6b962b3c6362b22bba65fb3b4ec1990",
+  "smoke_archive_bytes": 141468,
+  "smoke_submission_sha256": "838db7befc0390794b3e93eb6b9df53e745732ce8953cd40428f420211788de4",
   "parity200_archive": "/workspace/sub_a8_elem_parity200.tar.gz",
-  "parity200_archive_bytes": 140768,
-  "submission_sha256": "9b76524afa1852b1af039ad3a253662e69a21381410bd04843e8e46d13e3b2e0",
-  "job": 2,
+  "parity200_archive_bytes": 141406,
+  "submission_sha256": "f07c2b0d89a016004b67d4f11bff28620b6d72fb3d25eac46162c0ea304a7b68",
+  "job": 3,
   "dev_bpb": null,
   "dev_bpb_tool_args": null,
   "median_ms_after20_max_rank": null,
   "local_verification": {
-    "preflight_9of9_submission_checks": "PASS on both sub_a8_elem_smoke and sub_a8_elem_parity200 (files, budget_json, budget_stop, lint on 19 .py files, paths, nanotb_api, model_import, 2-rank CPU DDP train, grad_modes inference_mode max_diff=0.0)",
-    "triton_interpret_unit_and_4shape_e2e": {
+    "sm90_aot_ptx_audit": "ALL_14_SM90_SPECIALIZATIONS_IEEE_CLEAN_PASS (zero approx, zero .ftz, zero div.full)",
+    "preflight": "PASS on both sub_a8_elem_smoke and sub_a8_elem_parity200 (plus 2-rank CPU DDP train + grad_modes inference_mode max_diff=0.0 verified)",
+    "triton_interpret_unit_and_4shape_e2e_and_4rank_gloo": {
       "fold_surface_max_diff": 0.0,
       "adamh_u_max_diff": 9.537e-7,
+      "adamh_u_max_rel_diff": 3.099e-7,
       "adamh_sc_max_diff": 7.096e-7,
       "adamh_w_max_diff": 7.451e-9,
       "flat_adamw_max_diff": 1.192e-7,
-      "four_shape_e2e_and_rank_state_dict_resume": "PASS across 130M, 300M, 520M, 1.2B (resume diff = 0.0)"
+      "four_shape_e2e_and_4rank_gloo_resume": "PASS across 130M, 300M, 520M, 1.2B + unified Part A+B+C"
     }
   },
-  "notes": "Area A8 Part C (sr26_optim_elem.py + a8_verify.py + a8_ladder_e2e.py): fused SM90 Triton multi-matrix Muon pack/unpack (full-slab + per-bucket for Part A), fused post-RS IEEE-FP32 valid-mask sq_muon & head sq_norm reductions, row-tiled FP64-scalar RowEq-AdamH part1/part2 (wd=0 & wd>0), single-pass idempotent in-place fold_surface_rows_inplace_ (0.0 diff, -400+ MB HBM traffic/step at 1.2B), and FusedFlatAdamEngine for both trunk (embed, non_2d) and mtp_opt (preserving rank_state_dict schema 100% unchanged)."
+  "notes": "Area A8 Part C v2 (sr26_optim_elem.py + a8_verify.py + a8_ladder_e2e.py): IEEE-754 round-to-nearest SM90 Triton kernels (tl.sqrt_rn / tl.div_rn), install_into_a8_overlap(A8O) + set_a8_abc_mode for unified Part A+B+C composition, judge noexec TMPDIR override + per-shape dynamo.reset(), and collective-free finally: blocks."
 }

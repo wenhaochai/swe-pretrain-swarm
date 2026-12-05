@@ -19,13 +19,26 @@ reading ONLY sandbox mounts (`--data/train`, `--data/train/extra/*`, `--data/tok
 """
 from __future__ import annotations
 
+import atexit
 import os
+import shutil
+import tempfile
+import traceback
 
-_local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
-os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+_local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
+_shared_tmp = f"/tmp/nanotb_tmp_{os.getuid()}"
+_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_{os.getpid()}_r{_local_rank_env}"
+os.makedirs(_shared_tmp, mode=0o755, exist_ok=True)
+for _jit_sub in ("triton", "inductor", "torch_ext"):
+    os.makedirs(f"{_jit_root}/{_jit_sub}", mode=0o755, exist_ok=True)
+atexit.register(shutil.rmtree, _jit_root, True)
+os.environ["TMPDIR"] = _shared_tmp
+os.environ["TEMP"] = _shared_tmp
+os.environ["TMP"] = _shared_tmp
+tempfile.tempdir = _shared_tmp
+os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
+os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
+os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
@@ -39,7 +52,6 @@ import gc
 import json
 import math
 import queue
-import shutil
 import statistics
 import sys
 import threading
@@ -48,8 +60,12 @@ import warnings
 
 import numpy as np
 import torch
+import torch._inductor.config as _inductor_cfg
 import torch.distributed as dist
 import torch.nn.functional as F
+
+if hasattr(_inductor_cfg, "cpp_cache_precompile_headers"):
+    _inductor_cfg.cpp_cache_precompile_headers = False
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -323,22 +339,29 @@ def save_submission_checkpoint(
 ):
     """Exports Spec 8.2 checkpoint (`model.pt` with folded DualSurface + `config.json`) into `out_dir`."""
     folded_sd = opt.export_folded_eval_state_dict(use_ema_slow=False)
+    save_err = [None]
     if rank == 0:
-        assert folded_sd is not None
-        os.makedirs(out_dir, exist_ok=True)
-        tmp_pt = os.path.join(out_dir, "model.pt.tmp")
-        torch.save(folded_sd, tmp_pt)
-        os.replace(tmp_pt, os.path.join(out_dir, "model.pt"))
+        try:
+            assert folded_sd is not None
+            os.makedirs(out_dir, exist_ok=True)
+            tmp_pt = os.path.join(out_dir, "model.pt.tmp")
+            torch.save(folded_sd, tmp_pt)
+            os.replace(tmp_pt, os.path.join(out_dir, "model.pt"))
 
-        cfg_export = dict(mcfg)
-        cfg_export["checkpoint_loop"] = False
-        cfg_export["seq_len"] = max(32768, int(mcfg["seq_len"]))
-        tmp_cfg = os.path.join(out_dir, "config.json.tmp")
-        with open(tmp_cfg, "w", encoding="utf-8") as f:
-            json.dump({"model": cfg_export, "meta": meta_dict}, f, indent=2)
-        os.replace(tmp_cfg, os.path.join(out_dir, "config.json"))
+            cfg_export = dict(mcfg)
+            cfg_export["checkpoint_loop"] = False
+            cfg_export["seq_len"] = max(32768, int(mcfg["seq_len"]))
+            tmp_cfg = os.path.join(out_dir, "config.json.tmp")
+            with open(tmp_cfg, "w", encoding="utf-8") as f:
+                json.dump({"model": cfg_export, "meta": meta_dict}, f, indent=2)
+            os.replace(tmp_cfg, os.path.join(out_dir, "config.json"))
+        except Exception as exc:
+            traceback.print_exc()
+            save_err[0] = repr(exc)
     if world > 1:
-        dist.barrier()
+        dist.broadcast_object_list(save_err, src=0)
+    if save_err[0] is not None:
+        raise RuntimeError(f"save_submission_checkpoint rank-0 failure: {save_err[0]}")
 
 
 def main():
@@ -400,12 +423,18 @@ def main():
         if device.type == "cuda":
             if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
                 cs_list = sorted({int(args.hidden), int(args.kv_heads) * int(args.head_dim)})
-                obj = [None, []]
+                obj = [{}, [], None]
                 if rank == 0:
-                    ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
-                    obj = [ch, ln]
+                    try:
+                        ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
+                        obj = [ch, ln, None]
+                    except Exception as exc:
+                        traceback.print_exc()
+                        obj[2] = repr(exc)
                 if world > 1:
                     dist.broadcast_object_list(obj, src=0)
+                if obj[2] is not None:
+                    raise RuntimeError(f"select_bwd_impl rank-0 failure: {obj[2]}")
                 sconv_bwd_choice, sconv_bwd_lines = obj[0], obj[1]
                 inkling_static_sconv.BWD_IMPL.clear()
                 inkling_static_sconv.BWD_IMPL.update(sconv_bwd_choice)
@@ -1004,13 +1033,16 @@ def main():
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
 
         if is_smoke_lane and rank == 0:
-            smoke_summary = {
-                "130m_median_maxrank_ms": round(statistics.median(smoke_step_ms), 2) if smoke_step_ms else None,
-                "n_timed_steps": len(smoke_step_ms),
-                "optim_abba_ms": a8_preclock_res["optim_abba_ms"] if a8_preclock_res else None,
-                "unit": a8_preclock_res["unit"] if a8_preclock_res else None,
-            }
-            print("A8_SMOKE_SUMMARY", json.dumps(smoke_summary), flush=True)
+            try:
+                smoke_summary = {
+                    "130m_median_maxrank_ms": round(statistics.median(smoke_step_ms), 2) if smoke_step_ms else None,
+                    "n_timed_steps": len(smoke_step_ms),
+                    "optim_abba_ms": a8_preclock_res["optim_abba_ms"] if a8_preclock_res else None,
+                    "unit": a8_preclock_res["unit"] if a8_preclock_res else None,
+                }
+                print("A8_SMOKE_SUMMARY", json.dumps(smoke_summary), flush=True)
+            except Exception:
+                traceback.print_exc()
 
         if run_parity200:
             peak_130m_gb = round(torch.cuda.max_memory_allocated(device) / (2 ** 30), 2)

@@ -60,8 +60,6 @@ def run_ladder_e2e_bench(
             setattr(torch._dynamo.config, _dk, 256)
 
     SR26.install_into_optim_zero1(OZ)
-    M.compile_blocks()
-    OZ.compile_optim_helpers()
 
     eos_id = int(ctok.eos_id)
     w_dead_lut = torch.tensor([0.11, 0.0, 0.0, 0.20, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=torch.float32, device=device)
@@ -75,6 +73,9 @@ def run_ladder_e2e_bench(
     results: dict[str, dict] = {}
 
     for shape_name, L, D, I, H, KV, hd, B_nom, micro_nom, ckpt, n_rounds in LADDER_E2E_SHAPES:
+        torch._dynamo.reset()
+        M.compile_blocks()
+        OZ.compile_optim_helpers()
         gc.collect()
         torch.cuda.empty_cache()
         torch.cuda.reset_peak_memory_stats(device)
@@ -93,12 +94,19 @@ def run_ladder_e2e_bench(
         # Auto-select static_sconv bwd kernel for this shape's (D, KV*hd, N_micro)
         if hasattr(inkling_static_sconv, "select_bwd_impl"):
             cs_list = sorted({int(D), int(KV) * int(hd)})
-            obj = [None]
+            obj = [{}, None]
             if rank == 0:
-                ch, _ = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=12)
-                obj = [ch]
+                try:
+                    ch, _ = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=12)
+                    obj = [ch, None]
+                except Exception as exc:
+                    import traceback
+                    traceback.print_exc()
+                    obj[1] = repr(exc)
             if world > 1:
                 dist.broadcast_object_list(obj, src=0)
+            if obj[1] is not None:
+                raise RuntimeError(f"select_bwd_impl ({shape_name}) rank-0 failure: {obj[1]}")
             inkling_static_sconv.BWD_IMPL.clear()
             inkling_static_sconv.BWD_IMPL.update(obj[0])
 

@@ -292,8 +292,9 @@ if _HAS_TRITON:
             tot = tot + tl.load(SQ_OUT_ptr)
         tl.store(SQ_OUT_ptr, tot)
         if WRITE_CLIP:
-            gn = tl.sqrt(tot)
-            cl = tl.minimum(mgn / tl.maximum(gn, 1e-12), 1.0)
+            zero_f = tl.full([], 0.0, dtype=tl.float32)
+            gn = tl.sqrt_rn(tot)
+            cl = tl.minimum(tl.div_rn(zero_f + mgn, tl.maximum(gn, 1e-12)), 1.0)
             tl.store(GNORM_OUT_ptr, gn)
             tl.store(CLIP_OUT_ptr, cl)
 
@@ -304,9 +305,10 @@ if _HAS_TRITON:
         CLIP_OUT_ptr,    # *fp32 [1]
         mgn,             # fp32
     ):
+        zero_f = tl.full([], 0.0, dtype=tl.float32)
         sq = tl.load(SQ_IN_ptr)
-        gn = tl.sqrt(sq)
-        cl = tl.minimum(mgn / tl.maximum(gn, 1e-12), 1.0)
+        gn = tl.sqrt_rn(sq)
+        cl = tl.minimum(tl.div_rn(zero_f + mgn, tl.maximum(gn, 1e-12)), 1.0)
         tl.store(GNORM_OUT_ptr, gn)
         tl.store(CLIP_OUT_ptr, cl)
 
@@ -348,6 +350,12 @@ if _HAS_TRITON:
         clip = tl.load(CLIP_ptr)
         row_valid = (row < valid_rows) if HAS_PAD else True
 
+        zero_f = tl.full([], 0.0, dtype=tl.float32)
+        one_f = tl.full([], 1.0, dtype=tl.float32)
+        bc1_f = zero_f + bc1
+        bc2_f = zero_f + bc2
+        r0_f = zero_f + r0_priv
+
         if SINGLE_PASS:
             cols = tl.arange(0, BLOCK_D)
             mask = cols < D
@@ -363,13 +371,13 @@ if _HAS_TRITON:
             tl.store(MU_ptr + offs, mu_new, mask=mask)
             tl.store(NU_ptr + offs, nu_new, mask=mask)
 
-            u = (mu_new / bc1) / (tl.sqrt(nu_new / bc2) + eps)
+            u = tl.div_rn(tl.div_rn(mu_new, bc1_f), tl.sqrt_rn(tl.div_rn(nu_new, bc2_f)) + eps)
 
             if DO_ROW_EQ:
                 eq_mask = cols < s_eq
                 w_priv = tl.where(eq_mask, w, 0.0)
-                r_row = tl.maximum(tl.sqrt(tl.sum(w_priv * w_priv, axis=0)), 1e-12)
-                coef = row_eq_scale * (1.0 - (r0_priv / r_row))
+                r_row = tl.maximum(tl.sqrt_rn(tl.sum(w_priv * w_priv, axis=0)), 1e-12)
+                coef = row_eq_scale * (one_f - tl.div_rn(r0_f, r_row))
                 if HAS_PAD:
                     coef = tl.where(row_valid, coef, 0.0)
                 u = tl.where(eq_mask, u + w * coef, u)
@@ -391,8 +399,8 @@ if _HAS_TRITON:
                     m_eq = cols < s_eq
                     w_chunk = tl.load(W_ptr + row_base + cols.to(tl.int64), mask=m_eq, other=0.0)
                     r_sq_acc += w_chunk * w_chunk
-                r_row = tl.maximum(tl.sqrt(tl.sum(r_sq_acc, axis=0)), 1e-12)
-                coef = row_eq_scale * (1.0 - (r0_priv / r_row))
+                r_row = tl.maximum(tl.sqrt_rn(tl.sum(r_sq_acc, axis=0)), 1e-12)
+                coef = row_eq_scale * (one_f - tl.div_rn(r0_f, r_row))
                 if HAS_PAD:
                     coef = tl.where(row_valid, coef, 0.0)
             else:
@@ -416,7 +424,7 @@ if _HAS_TRITON:
                 tl.store(MU_ptr + offs, mu_new, mask=mask)
                 tl.store(NU_ptr + offs, nu_new, mask=mask)
 
-                u = (mu_new / bc1) / (tl.sqrt(nu_new / bc2) + eps)
+                u = tl.div_rn(tl.div_rn(mu_new, bc1_f), tl.sqrt_rn(tl.div_rn(nu_new, bc2_f)) + eps)
                 if DO_ROW_EQ:
                     u = tl.where(cols < s_eq, u + w * coef, u)
 
@@ -631,21 +639,27 @@ if _HAS_TRITON:
         tl.store(EXP_AVG_ptr + slab_offs, m_new, mask=mask)
         tl.store(EXP_AVG_SQ_ptr + slab_offs, v_new, mask=mask)
 
-        step_size = lr / bc1
-        inv_bc2_sqrt = 1.0 / tl.sqrt(bc2)
-        denom = tl.sqrt(v_new) * inv_bc2_sqrt + eps
-        decay_factor = 1.0 - lr * wd
+        zero_f = tl.full([], 0.0, dtype=tl.float32)
+        one_f = tl.full([], 1.0, dtype=tl.float32)
+        lr_f = zero_f + (lr_1 if is_grp1 else lr_0)
+        wd_f = zero_f + (wd_1 if is_grp1 else wd_0)
+        bc1_f = zero_f + bc1
+        bc2_f = zero_f + bc2
+        step_size = tl.div_rn(lr_f, bc1_f)
+        inv_bc2_sqrt = tl.div_rn(one_f, tl.sqrt_rn(bc2_f))
+        denom = tl.sqrt_rn(v_new) * inv_bc2_sqrt + eps
+        decay_factor = one_f - lr_f * wd_f
 
         is_bf16 = (flags & 1) != 0
         if is_bf16:
             p_bf = p_ptr_i64.to(tl.pointer_type(tl.bfloat16))
             p_val = tl.load(p_bf + local_offs, mask=mask, other=0.0).to(tl.float32)
-            p_new = p_val * decay_factor - step_size * (m_new / denom)
+            p_new = p_val * decay_factor - step_size * tl.div_rn(m_new, denom)
             tl.store(p_bf + local_offs, p_new.to(tl.bfloat16), mask=mask)
         else:
             p_fp = p_ptr_i64.to(tl.pointer_type(tl.float32))
             p_val = tl.load(p_fp + local_offs, mask=mask, other=0.0)
-            p_new = p_val * decay_factor - step_size * (m_new / denom)
+            p_new = p_val * decay_factor - step_size * tl.div_rn(m_new, denom)
             tl.store(p_fp + local_offs, p_new, mask=mask)
 
 

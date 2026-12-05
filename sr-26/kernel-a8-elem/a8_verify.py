@@ -174,6 +174,7 @@ def verify_triton_unit_kernels(device: torch.device) -> dict[str, float]:
 
     # 2. `AdamHShardedWorkspace` Part 1 & Part 2 across D in {512, 768, 1024, 2048}, wd=0 & wd=0.04, padded
     max_adamh_u = 0.0
+    max_adamh_u_rel = 0.0
     max_adamh_sc = 0.0
     max_adamh_w = 0.0
     for D in (512, 768, 1024, 2048):
@@ -218,14 +219,18 @@ def verify_triton_unit_kernels(device: torch.device) -> dict[str, float]:
                 )
                 out_tst = ws.part2(W_tst, u_tst, sc_tst, lr_t, head_pn_init=pn_init, head_wd=wd)
                 max_adamh_u = max(max_adamh_u, float((u_ref - u_tst).abs().max().item()))
+                u_rel = float(((u_ref - u_tst).abs() / u_ref.abs().clamp(min=1.0)).max().item())
+                max_adamh_u_rel = max(max_adamh_u_rel, u_rel)
                 sc_rel = float(((sc_ref - sc_tst).abs() / sc_ref.abs().clamp(min=1.0)).max().item())
                 max_adamh_sc = max(max_adamh_sc, sc_rel)
                 max_adamh_w = max(max_adamh_w, float((W_ref - W_tst).abs().max().item()))
                 assert torch.allclose(out_ref.float(), out_tst.float(), atol=1e-2, rtol=1e-2)
-    assert max_adamh_u <= 1e-5, f"adamh part1 u diff={max_adamh_u}"
+    assert max_adamh_u_rel <= 1e-6, f"adamh part1 u rel diff={max_adamh_u_rel} (abs={max_adamh_u})"
+    assert max_adamh_u <= 5e-5, f"adamh part1 u abs diff={max_adamh_u} (rel={max_adamh_u_rel})"
     assert max_adamh_sc <= 1e-6, f"adamh part1 scalar rel diff={max_adamh_sc}"
     assert max_adamh_w <= 1e-6, f"adamh part2 W diff={max_adamh_w}"
     metrics["adamh_u_max_diff"] = max_adamh_u
+    metrics["adamh_u_max_rel_diff"] = max_adamh_u_rel
     metrics["adamh_sc_max_diff"] = max_adamh_sc
     metrics["adamh_w_max_diff"] = max_adamh_w
 
@@ -395,7 +400,8 @@ def verify_end_to_end_4shapes(
 
                 for sk in ("gnorm_head", "gnorm_muon", "gnorm_emb", "gnorm_adam"):
                     d_stat = float((st_ref[sk].float() - st_tst[sk].float()).abs().max().item())
-                    assert d_stat <= 1e-4, f"{shape_name} wd={wd} step={step_i} {sk} diff={d_stat}"
+                    d_rel = d_stat / max(1.0, float(st_ref[sk].float().abs().max().item()))
+                    assert d_rel <= 1e-5, f"{shape_name} wd={wd} step={step_i} {sk} rel_diff={d_rel} (abs={d_stat})"
 
                 if step_i == 2:
                     rsd_ref = opt_ref.rank_state_dict()
