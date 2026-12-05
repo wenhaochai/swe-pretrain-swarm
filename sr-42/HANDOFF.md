@@ -27,8 +27,9 @@
 ## Next Steps
 1. Poll `sandboxctl status` and `/shared/alerts/sr-42.md` at `>= 5`-minute intervals.
 2. As soon as `Job 5` (`a10_smoke_v4.tar.gz`) finishes, inspect empirical `step_ms_med` and `alloc_gb` across `legacy_split, fused_split, k14, k12, k10, k9` and submit `/workspace/a10_1_2b_parity200.tar.gz` (`sha256=0f942d372622a40ddc2d2fbf107173c7d86f515a6e4d721c4f2f20976d2bb0f3`) immediately.
-3. **Wave-2 Unified Area A10 (`Part A + Part B sr43_sac_ckpt` + `G2` Phase 5 boundary hook) Pre-Packed & Preflight-Verified**:
-   - `/workspace/a10_wave2_smoke.tar.gz` (`135 KiB`, `sha256=424b6f8723d4a59b77d70833bef651e393e8214784ffdcd5b26e6d2cf1db5b22`, `"smoke": true`)
-   - `/workspace/a10_wave2_parity200.tar.gz` (`141 KiB`, `sha256=4221c6ee88537704d7a425f56be2cf255bdabbee7c3ac8c2e1380f528968d711`, 4-arm `BAAB` x 200-step `seed=0`)
-   - Calibrates and times `legacy_split, fused_split, k10, mlp_only, sac_post, sac12_post6, sac15_post3, sac_mm, dir1_sac17, dir2_sac16` (`18/18` zero-sub-block-replay `sac_mm` = `68.11 GiB` projected), selecting `argmin(med3_ms)` with `alloc <= 69.0 GiB`, `reserved <= 76.0 GiB`, and `|dLoss_1| <= 1e-4`.
+3. **Wave-2 Unified Area A10 (`Part A + Part B sr43_sac_ckpt` + `G2` Phase 5 boundary hook + `-4.50 GiB` `_sconv_and_scale` micro-checkpointing) Pre-Packed & Preflight-Verified**:
+   - `/workspace/a10_wave2_smoke.tar.gz` (`136 KiB`, `sha256=dbd8c2acb6ff634465f9026de05b5d1d6dddc55bd61812d076f69dc7c51edc6e`, `"smoke": true`)
+   - `/workspace/a10_wave2_parity200.tar.gz` (`142 KiB`, `sha256=3546e52453f261c5304a43e3fa41c662d53df9f65e894127fdd031bc81aa198b`, 4-arm `BAAB` x 200-step `seed=0`)
+   - Wraps `_sconv_and_scale` (`static_sconv` + `_POST_ATTN_SCALE`/`_POST_MLP_TAIL`, keeping residual add outside `checkpoint`) in `sr43_sac_ckpt.py` to cut `4.50 GiB` of saved `pa_sconv`/`pm_sconv` tensors across 18 layers (`0.0` max diff, `< 3.2 ms/step` Triton `sconv` replay), dropping `18/18` zero-GEMM-replay `sac_mm` to **`63.43 GiB`** (`dir1_sac17 = 65.83 GiB`, `dir2_sac16 = 68.24 GiB`).
+   - Calibrates and times `legacy_split, fused_split, k10, mlp_only, sac_post, sac12_post6, sac15_post3, sac_mm, dir1_sac17, dir2_sac16`, selecting `argmin(med3_ms)` with `alloc <= 69.0 GiB`, `reserved <= 76.0 GiB`, and `|dLoss_1| <= 1e-4`.
 4. Post standalone Part A + unified Part A+B Rule 12 results in `#aad67c1`.

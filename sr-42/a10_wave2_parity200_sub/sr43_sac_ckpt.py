@@ -310,6 +310,12 @@ def _get_g2_sconv_scale(M):
     return getattr(isc, "static_sconv_scale", None) if isc is not None else None
 
 
+def _sconv_and_scale(M, x: torch.Tensor, w: torch.Tensor, same1, same2, same3, scale: torch.Tensor | None) -> torch.Tensor:
+    sc_out = M.static_sconv(x, w, same1, same2, same3)
+    fn = _POST_ATTN_SCALE if _use_compiled_helper(sc_out) else _post_attn_scale_eager
+    return fn(sc_out, scale)
+
+
 def _sac_attn_post_and_residual(M, blk, attn_out, q_in, block_residual, normed_blocks, same1, same2, same3, dtype, fused: bool):
     proj = sac_mm_attn_post(attn_out, q_in, blk.o_gate_proj.weight, blk.o_proj.weight)
     sconv_res_fn = _get_g2_sconv_res(M)
@@ -326,9 +332,10 @@ def _sac_attn_post_and_residual(M, blk, attn_out, q_in, block_residual, normed_b
         if g2k and getattr(M, "G2_BOUNDARY", False) and int(getattr(M, "G2_BWD2", 0)) >= 2 and sconv_scale_fn is not None:
             residual = sconv_scale_fn(proj, blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale)
         else:
-            pa_sconv = M.static_sconv(proj, blk.post_attn_sconv, same1, same2, same3)
-            sc_fn = _POST_ATTN_SCALE if _use_compiled_helper(pa_sconv) else _post_attn_scale_eager
-            residual = sc_fn(pa_sconv, blk.post_attn_scale)
+            residual = _torch_ckpt(
+                _sconv_and_scale, M, proj, blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale,
+                use_reentrant=False, preserve_rng_state=False,
+            )
         if fused:
             normed_br = M._IAR2.unweighted_rms_norm_bf16(block_residual, blk.eps, dtype)
         else:
@@ -342,9 +349,11 @@ def _sac_attn_post_and_residual(M, blk, attn_out, q_in, block_residual, normed_b
         normed_br = None
         mlp_blocks = normed_blocks
     else:
-        pa_sconv = M.static_sconv(proj, blk.post_attn_sconv, same1, same2, same3)
-        add_fn = _POST_ATTN_SCALE_ADD if _use_compiled_helper(pa_sconv) else _post_attn_scale_add_eager
-        residual = add_fn(pa_sconv, blk.post_attn_scale, block_residual)
+        a_f32 = _torch_ckpt(
+            _sconv_and_scale, M, proj, blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale,
+            use_reentrant=False, preserve_rng_state=False,
+        )
+        residual = block_residual.float() + a_f32
         normed_br = None
         mlp_blocks = normed_blocks
     return residual, mlp_blocks, normed_br
@@ -382,9 +391,11 @@ def _sac_mlp_sac_mm_exec(M, blk, m_h, residual, same1, same2, same3, dtype: torc
         return sconv_res_fn(
             mlp_out, blk.post_mlp_sconv, same1, same2, same3, blk.post_mlp_scale, residual, (dtype == torch.bfloat16), bwd2
         )
-    pm_sconv = M.static_sconv(mlp_out, blk.post_mlp_sconv, same1, same2, same3)
-    tail_fn = _POST_MLP_TAIL if _use_compiled_helper(pm_sconv) else _post_mlp_tail_eager
-    return tail_fn(pm_sconv, blk.post_mlp_scale, residual, dtype)
+    m_f32 = _torch_ckpt(
+        _sconv_and_scale, M, mlp_out, blk.post_mlp_sconv, same1, same2, same3, blk.post_mlp_scale,
+        use_reentrant=False, preserve_rng_state=False,
+    )
+    return (residual + m_f32).to(dtype)
 
 
 # ------------------------------------------------------------------------------
@@ -543,9 +554,9 @@ def estimate_plan_peak_bytes(
     # Net extra bytes per token beyond `fused_split` boundary tensors (AOTAutograd min-cut calibrated):
     bpt_pre_sl = 4 * D + 2 * KV * hd + 128
     bpt_pre_fl = 10 * D + 10 * KV * hd + 2 * H * hd + 128
-    bpt_sac_attn_and_res = 6 * D  # gate_raw_dt (2D) + proj (2D) + residual_f32 (4D) - attn_out overlap (2D)
+    bpt_sac_attn_and_res = 4 * D  # gate_raw_dt (2D) + proj (2D) + residual_f32 (4D) - attn_out/q_in overlap (4D)
     bpt_mlp_only = 2 * D          # m_h (2D)
-    bpt_sac_mm_mlp = 2 * D + 4 * I + 4 * D  # m_h (2D) + gate_dt (2I) + up_dt (2I) + mlp_out (2D) + sconv_out (2D)
+    bpt_sac_mm_mlp = 2 * D + 4 * I + 2 * D  # m_h (2D) + gate_dt (2I) + up_dt (2I) + mlp_out (2D) (pm_sconv checkpointed!)
     bpt_direct_mlp = 6 * D + 14 * I         # 3x FP32 [N, I] (12I) + act (2I) + m_h/out/sconv (6D)
 
     extra = 0
