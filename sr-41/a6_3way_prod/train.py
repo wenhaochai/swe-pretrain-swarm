@@ -86,6 +86,18 @@ for _p in (os.environ.get("NANOTB_ROOT"), "/task", os.path.dirname(os.path.dirna
     if _p and os.path.isdir(os.path.join(_p, "nanotb")) and _p not in sys.path:
         sys.path.append(_p)
 
+_FINAL_HEADLINE_LINES: list[str] = []
+
+
+def _emit_final_headlines() -> None:
+    if _FINAL_HEADLINE_LINES:
+        for _ln in _FINAL_HEADLINE_LINES:
+            print("[a6_headline] " + _ln, flush=True)
+
+
+# Registered BEFORE `import model as M` so LIFO `atexit` runs AFTER any module-level `atexit` summaries (`[gl summary]`)
+atexit.register(_emit_final_headlines)
+
 from nanotb import clock
 import cuda_kernels as CK
 import data_prep as DP
@@ -608,8 +620,12 @@ def main():
             if smoke_err[0] is not None:
                 raise RuntimeError(f"run_cuda_smoke_suite failed on rank 0:\n{smoke_err[0]}")
             torch._dynamo.reset()
-            if hasattr(M, "_SR40_BWD") and M._SR40_BWD is not None and hasattr(M._SR40_BWD, "reset_compiled_fallbacks"):
-                M._SR40_BWD.reset_compiled_fallbacks()
+            if hasattr(M, "_SR40_BWD") and M._SR40_BWD is not None:
+                if hasattr(M._SR40_BWD, "reset_compiled_fallbacks"):
+                    M._SR40_BWD.reset_compiled_fallbacks()
+                else:
+                    M._SR40_BWD._COMPILED_SWIGLU_SPLIT_TO_PACKED = None
+                    M._SR40_BWD._COMPILED_SWIGLU_PACKED = None
             if hasattr(M, "_A6_MLP") and M._A6_MLP is not None and hasattr(M._A6_MLP, "_PTR_TO_PACKED"):
                 M._A6_MLP._PTR_TO_PACKED.clear()
             gc.collect()
@@ -1432,8 +1448,12 @@ def main():
             _run_bench_arm = None
             _reset_exact_from_init = None
             torch._dynamo.reset()
-            if hasattr(M, "_SR40_BWD") and M._SR40_BWD is not None and hasattr(M._SR40_BWD, "reset_compiled_fallbacks"):
-                M._SR40_BWD.reset_compiled_fallbacks()
+            if hasattr(M, "_SR40_BWD") and M._SR40_BWD is not None:
+                if hasattr(M._SR40_BWD, "reset_compiled_fallbacks"):
+                    M._SR40_BWD.reset_compiled_fallbacks()
+                else:
+                    M._SR40_BWD._COMPILED_SWIGLU_SPLIT_TO_PACKED = None
+                    M._SR40_BWD._COMPILED_SWIGLU_PACKED = None
             if hasattr(M, "_A6_MLP") and M._A6_MLP is not None and hasattr(M._A6_MLP, "_PTR_TO_PACKED"):
                 M._A6_MLP._PTR_TO_PACKED.clear()
             del model, opt, mtp_mod, mtp_opt, ce_ws, mtp_ws, gW_acc, mtp_flat_buf, mtp_flat_views, mtp_params
@@ -1483,8 +1503,20 @@ def main():
                     for r_ln in _rep:
                         if r_ln not in a6_summary_lines:
                             a6_summary_lines.append(r_ln)
+            _hl_prefixes = (
+                "[a6_bench]",
+                "[a6_abba]",
+                "[a6_ladder_shape]",
+                "[a6_resume]",
+                "[a6_unit_fp32]",
+                "[a6_microbench]",
+            )
+            _detail_lines = [ln for ln in a6_summary_lines if not ln.startswith(_hl_prefixes)]
+            _head_lines = [ln for ln in a6_summary_lines if ln.startswith(_hl_prefixes)]
+            _FINAL_HEADLINE_LINES.clear()
+            _FINAL_HEADLINE_LINES.extend(_head_lines)
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
-            for ln_s in a6_summary_lines:
+            for ln_s in _detail_lines + _head_lines:
                 print("[a6_summary] " + ln_s, flush=True)
         if loader is not None:
             loader.stop()

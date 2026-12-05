@@ -41,6 +41,32 @@ except Exception:
     TensorDescriptor = None
     _HAS_TMA_DESC = False
 
+try:
+    from triton.experimental import gluon
+    from triton.experimental.gluon import language as gl
+    from triton.experimental.gluon.language.nvidia.hopper import (
+        fence_async_shared as _gl_fence_async_shared,
+        mbarrier as _gl_mbarrier,
+        tma as _gl_tma,
+        warpgroup_mma as _gl_warpgroup_mma,
+        warpgroup_mma_wait as _gl_warpgroup_mma_wait,
+    )
+    from triton.experimental.gluon.nvidia.hopper import TensorDescriptor as GluonTensorDescriptor
+    from triton.language.extra import libdevice as _gl_libdevice
+
+    _HAS_GLUON = True
+except Exception:
+    gluon = None
+    gl = None
+    _gl_fence_async_shared = None
+    _gl_mbarrier = None
+    _gl_tma = None
+    _gl_warpgroup_mma = None
+    _gl_warpgroup_mma_wait = None
+    GluonTensorDescriptor = None
+    _gl_libdevice = None
+    _HAS_GLUON = False
+
 ENABLED: bool = True
 PICK_REPS: int = 20
 FORCE_BACKEND: str = ""  # optional override for unit testing ("", "cublas_act", or candidate name)
@@ -49,6 +75,35 @@ _FWD_STATE: dict[tuple, tuple[str, object]] = {}
 _FWD_REPORT: list[str] = []
 FWD_IMPL: dict[tuple[int, int, int, bool, bool], str] = {}
 _EXT_SWICAP_PACKED_FWD = None  # optional `sr41_mlp_packed.softcap_swiglu_fwd` (`v4.b32` 128-bit PTX)
+_GL_LAYOUT_CACHE: dict[tuple[int, int], object] = {}
+
+# Zero-repack SM90 Hopper Gluon Dual-TMA-Slice + Single Full-Width `wgmma.m64n128k16` / `wgmma.m64n256k16`
+# All-TMA forward candidates (`0 B` spill, `90 regs` [2-3 CTAs/SM] at BN_HALF=64, `154 regs` [1-2 CTAs/SM] at BN_HALF=128):
+# Loads `wg` and `wu` via TMA directly into `w_smem[s, :BN_HALF]` and `w_smem[s, BN_HALF:]` on one mbarrier,
+# executes ONE full-width `m64n128k16` or `m64n256k16` `warpgroup_mma`, dispatches `gu` TMA bulk stores
+# concurrently with SUB-tiled IEEE-754 FP32 `tanh`/`exp` compute, and dispatches `act` via TMA bulk store.
+# Tuple layout: (name, BM, BN_HALF, BK, NW, STAGES, SUB, GROUP_M)
+_GL_CANDIDATES: tuple[tuple[str, int, int, int, int, int, int, int], ...] = (
+    ("gl_128x64_s3_w8", 128, 64, 64, 8, 3, 2, 8),
+    ("gl_128x64_s4_w8", 128, 64, 64, 8, 4, 2, 8),
+    ("gl_64x64_s3_w4", 64, 64, 64, 4, 3, 2, 8),
+    ("gl_128x128_s4_w8", 128, 128, 64, 8, 4, 4, 8),
+    ("gl_128x128_s3_w8", 128, 128, 64, 8, 3, 4, 8),
+    ("gl_128x128_s2_w8", 128, 128, 64, 8, 2, 4, 8),
+    ("gl_64x128_s3_w4", 64, 128, 64, 4, 3, 4, 8),
+    ("gl_64x128_s2_w4", 64, 128, 64, 4, 2, 4, 8),
+)
+
+# Persistent SM90 Hopper Gluon Dual-TMA-Slice + Full-Width Async `wgmma` + All-TMA Epilogue candidates:
+# `gl_pers2x_128x64_s3_w8` uses `97` regs & `96.02 KiB` SMEM (`0 B` spill) -> `2 * NUM_SMS = 264` co-resident
+# persistent CTAs (`2 CTAs/SM` = `16 warps/SM`), overlapping CTA A's `tanh`/`exp` + TMA store epilogue with
+# CTA B's Tensor Core `wgmma.m64n128k16` on the same SM while eliminating wave quantization!
+# Tuple layout: (name, BM, BN_HALF, BK, NW, STAGES, SUB, GROUP_M, occ_mult)
+_GL_PERS_CANDIDATES: tuple[tuple[str, int, int, int, int, int, int, int, int], ...] = (
+    ("gl_pers2x_128x64_s3_w8", 128, 64, 64, 8, 3, 2, 8, 2),
+    ("gl_pers1x_128x64_s4_w8", 128, 64, 64, 8, 4, 2, 8, 1),
+    ("gl_pers1x_128x128_s3_w8", 128, 128, 64, 8, 3, 4, 8, 1),
+)
 
 # All 7 SM90 TMA + wgmma candidates verified offline with `ptxas --gpu-name sm_90a -v`:
 # 0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads, 0 serialization warnings.
@@ -279,6 +334,319 @@ if _HAS_TRITON:
         tl.store(act_ptr + base_act + cols, act, mask=m)
 
 
+if _HAS_GLUON:
+
+    @gluon.jit
+    def _gl_dual_tma_fwd_kernel(
+        h_desc,
+        wg_desc,
+        wu_desc,
+        act_desc,
+        g_out_desc,
+        u_out_desc,
+        N,
+        D: gl.constexpr,
+        I: gl.constexpr,
+        gate_cap,
+        inv_gate_cap,
+        up_cap,
+        inv_up_cap,
+        BM: gl.constexpr,
+        BN_HALF: gl.constexpr,
+        BK: gl.constexpr,
+        STAGES: gl.constexpr,
+        SUB: gl.constexpr,
+        NW: gl.constexpr,
+        GROUP_M: gl.constexpr,
+        SAVE_GU: gl.constexpr,
+    ):
+        BN2: gl.constexpr = 2 * BN_HALF
+        mma: gl.constexpr = gl.NVMMADistributedLayout(
+            version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, BN2, 16]
+        )
+        ep_ld: gl.constexpr = gl.BlockedLayout(
+            [1, 8], [32 // (BN_HALF // 8), BN_HALF // 8], [NW, 1], [1, 0]
+        )
+        a_sl: gl.constexpr = gl.NVMMASharedLayout.get_default_for([BM, BK], gl.bfloat16)
+        w_sl: gl.constexpr = gl.NVMMASharedLayout.get_default_for([BN2, BK], gl.bfloat16)
+        out_sl: gl.constexpr = gl.NVMMASharedLayout.get_default_for([BM, BN_HALF], gl.bfloat16)
+
+        a_smem = gl.allocate_shared_memory(gl.bfloat16, [STAGES, BM, BK], a_sl)
+        w_smem = gl.allocate_shared_memory(gl.bfloat16, [STAGES, BN2, BK], w_sl)
+        bars = gl.allocate_shared_memory(gl.int64, [STAGES, 1], _gl_mbarrier.MBarrierLayout())
+
+        for s in gl.static_range(STAGES):
+            _gl_mbarrier.init(bars.index(s), count=1)
+        _gl_fence_async_shared()
+        gl.thread_barrier()
+
+        pid = gl.program_id(0)
+        num_pid_m = gl.cdiv(N, BM)
+        num_pid_n = gl.cdiv(I, BN_HALF)
+        num_pid_in_group = GROUP_M * num_pid_n
+        group_id = pid // num_pid_in_group
+        first_pid_m = group_id * GROUP_M
+        group_size_m = gl.minimum(num_pid_m - first_pid_m, GROUP_M)
+        pid_m = first_pid_m + ((pid % num_pid_in_group) % group_size_m)
+        pid_n = (pid % num_pid_in_group) // group_size_m
+
+        m0 = pid_m * BM
+        n0 = pid_n * BN_HALF
+        tx_bytes: gl.constexpr = (BM * BK + BN2 * BK) * 2
+        n_tiles: gl.constexpr = D // BK
+
+        # Prefetch all STAGES K-tiles up front (`D >= STAGES * BK` enforced by candidate filter)
+        for s in gl.static_range(STAGES):
+            _gl_mbarrier.expect(bars.index(s), tx_bytes)
+            _gl_tma.async_copy_global_to_shared(h_desc, [m0, s * BK], bars.index(s), a_smem.index(s))
+            _gl_tma.async_copy_global_to_shared(
+                wg_desc, [n0, s * BK], bars.index(s), w_smem.index(s).slice(0, BN_HALF, dim=0)
+            )
+            _gl_tma.async_copy_global_to_shared(
+                wu_desc, [n0, s * BK], bars.index(s), w_smem.index(s).slice(BN_HALF, BN_HALF, dim=0)
+            )
+
+        acc = gl.zeros([BM, BN2], gl.float32, mma)
+
+        # Launch K-tile 0 asynchronously with `use_acc=False` (scale-D = 0) and leave 1 group in flight
+        _gl_mbarrier.wait(bars.index(0), phase=0, deps=(a_smem.index(0), w_smem.index(0)))
+        acc = _gl_warpgroup_mma(
+            a_smem.index(0), w_smem.index(0).permute([1, 0]), acc, use_acc=False, is_async=True
+        )
+        acc = _gl_warpgroup_mma_wait(num_outstanding=1, deps=(acc,))
+
+        # Steady-state back-to-back async wgmma pipeline: queue cur_buf -> wait_group(1) -> refill prev_buf
+        for kt in range(1, n_tiles - STAGES + 1):
+            cur_buf = kt % STAGES
+            cur_phase = (kt // STAGES) & 1
+            prev_buf = (kt - 1) % STAGES
+            k_load = (kt + STAGES - 1) * BK
+
+            _gl_mbarrier.wait(
+                bars.index(cur_buf), phase=cur_phase, deps=(a_smem.index(cur_buf), w_smem.index(cur_buf))
+            )
+            acc = _gl_warpgroup_mma(
+                a_smem.index(cur_buf), w_smem.index(cur_buf).permute([1, 0]), acc, is_async=True
+            )
+            acc = _gl_warpgroup_mma_wait(num_outstanding=1, deps=(acc,))
+            gl.thread_barrier()
+
+            _gl_mbarrier.expect(bars.index(prev_buf), tx_bytes)
+            _gl_tma.async_copy_global_to_shared(h_desc, [m0, k_load], bars.index(prev_buf), a_smem.index(prev_buf))
+            _gl_tma.async_copy_global_to_shared(
+                wg_desc, [n0, k_load], bars.index(prev_buf), w_smem.index(prev_buf).slice(0, BN_HALF, dim=0)
+            )
+            _gl_tma.async_copy_global_to_shared(
+                wu_desc, [n0, k_load], bars.index(prev_buf), w_smem.index(prev_buf).slice(BN_HALF, BN_HALF, dim=0)
+            )
+
+        # Drain remaining `STAGES - 1` prefetched K-tiles back-to-back
+        for rem in gl.static_range(STAGES - 1):
+            kt_rem = n_tiles - STAGES + 1 + rem
+            buf = kt_rem % STAGES
+            phase = (kt_rem // STAGES) & 1
+            _gl_mbarrier.wait(bars.index(buf), phase=phase, deps=(a_smem.index(buf), w_smem.index(buf)))
+            acc = _gl_warpgroup_mma(
+                a_smem.index(buf), w_smem.index(buf).permute([1, 0]), acc, is_async=True
+            )
+            acc = _gl_warpgroup_mma_wait(num_outstanding=1, deps=(acc,))
+
+        acc = _gl_warpgroup_mma_wait(num_outstanding=0, deps=(acc,))
+        gl.thread_barrier()
+
+        for s in gl.static_range(STAGES):
+            _gl_mbarrier.invalidate(bars.index(s))
+        _gl_fence_async_shared()
+
+        # Reinterpret dead `w_smem` for `[BM, 2*BN_HALF]` BF16 `[gate_b, up_b]` and dead `a_smem` for `[BM, BN_HALF]` `act`
+        c_full = w_smem._reinterpret(
+            gl.bfloat16, [BM, BN2], gl.NVMMASharedLayout.get_default_for([BM, BN2], gl.bfloat16)
+        )
+        c_act = a_smem._reinterpret(gl.bfloat16, [BM, BN_HALF], out_sl)
+        c_full.store(acc.to(gl.bfloat16))
+        _gl_fence_async_shared()
+        gl.thread_barrier()
+
+        c_g = c_full.slice(0, BN_HALF, dim=1)
+        c_u = c_full.slice(BN_HALF, BN_HALF, dim=1)
+        if SAVE_GU:
+            _gl_tma.async_copy_shared_to_global(g_out_desc, [m0, n0], c_g)
+            _gl_tma.async_copy_shared_to_global(u_out_desc, [m0, n0], c_u)
+
+        SUB_M: gl.constexpr = BM // SUB
+        for s in gl.static_range(SUB):
+            g = c_g.slice(s * SUB_M, SUB_M, dim=0).load(ep_ld).to(gl.float32)
+            u = c_u.slice(s * SUB_M, SUB_M, dim=0).load(ep_ld).to(gl.float32)
+            sc_g = gate_cap * _gl_libdevice.tanh(g * inv_gate_cap)
+            sc_u = up_cap * _gl_libdevice.tanh(u * inv_up_cap)
+            act_bf16 = ((sc_g / (1.0 + gl.exp(-g))) * sc_u).to(gl.bfloat16)
+            c_act.slice(s * SUB_M, SUB_M, dim=0).store(act_bf16)
+
+        _gl_fence_async_shared()
+        gl.thread_barrier()
+        _gl_tma.async_copy_shared_to_global(act_desc, [m0, n0], c_act)
+        _gl_tma.store_wait(0)
+
+    @gluon.jit
+    def _gl_pers_dual_tma_fwd_kernel(
+        h_desc,
+        wg_desc,
+        wu_desc,
+        act_desc,
+        g_out_desc,
+        u_out_desc,
+        N,
+        D: gl.constexpr,
+        I: gl.constexpr,
+        gate_cap,
+        inv_gate_cap,
+        up_cap,
+        inv_up_cap,
+        BM: gl.constexpr,
+        BN_HALF: gl.constexpr,
+        BK: gl.constexpr,
+        STAGES: gl.constexpr,
+        SUB: gl.constexpr,
+        NW: gl.constexpr,
+        GROUP_M: gl.constexpr,
+        SAVE_GU: gl.constexpr,
+    ):
+        BN2: gl.constexpr = 2 * BN_HALF
+        mma: gl.constexpr = gl.NVMMADistributedLayout(
+            version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, BN2, 16]
+        )
+        ep_ld: gl.constexpr = gl.BlockedLayout(
+            [1, 8], [32 // (BN_HALF // 8), BN_HALF // 8], [NW, 1], [1, 0]
+        )
+        a_sl: gl.constexpr = gl.NVMMASharedLayout.get_default_for([BM, BK], gl.bfloat16)
+        w_sl: gl.constexpr = gl.NVMMASharedLayout.get_default_for([BN2, BK], gl.bfloat16)
+        out_sl: gl.constexpr = gl.NVMMASharedLayout.get_default_for([BM, BN_HALF], gl.bfloat16)
+        full_sl: gl.constexpr = gl.NVMMASharedLayout.get_default_for([BM, BN2], gl.bfloat16)
+
+        a_smem = gl.allocate_shared_memory(gl.bfloat16, [STAGES, BM, BK], a_sl)
+        w_smem = gl.allocate_shared_memory(gl.bfloat16, [STAGES, BN2, BK], w_sl)
+        bars = gl.allocate_shared_memory(gl.int64, [STAGES, 1], _gl_mbarrier.MBarrierLayout())
+
+        num_pid_m = gl.cdiv(N, BM)
+        num_pid_n: gl.constexpr = (I + BN_HALF - 1) // BN_HALF
+        num_tiles = num_pid_m * num_pid_n
+        num_pid_in_group: gl.constexpr = GROUP_M * num_pid_n
+        tx_bytes: gl.constexpr = (BM * BK + BN2 * BK) * 2
+        n_tiles: gl.constexpr = D // BK
+        SUB_M: gl.constexpr = BM // SUB
+        stride_pid = gl.num_programs(0)
+
+        for tile_id in range(gl.program_id(0), num_tiles, stride_pid):
+            for s in gl.static_range(STAGES):
+                _gl_mbarrier.init(bars.index(s), count=1)
+            _gl_fence_async_shared()
+            gl.thread_barrier()
+
+            group_id = tile_id // num_pid_in_group
+            first_pid_m = group_id * GROUP_M
+            group_size_m = gl.minimum(num_pid_m - first_pid_m, GROUP_M)
+            pid_m = first_pid_m + ((tile_id % num_pid_in_group) % group_size_m)
+            pid_n = (tile_id % num_pid_in_group) // group_size_m
+
+            m0 = pid_m * BM
+            n0 = pid_n * BN_HALF
+
+            for s in gl.static_range(STAGES):
+                _gl_mbarrier.expect(bars.index(s), tx_bytes)
+                _gl_tma.async_copy_global_to_shared(h_desc, [m0, s * BK], bars.index(s), a_smem.index(s))
+                _gl_tma.async_copy_global_to_shared(
+                    wg_desc, [n0, s * BK], bars.index(s), w_smem.index(s).slice(0, BN_HALF, dim=0)
+                )
+                _gl_tma.async_copy_global_to_shared(
+                    wu_desc, [n0, s * BK], bars.index(s), w_smem.index(s).slice(BN_HALF, BN_HALF, dim=0)
+                )
+
+            acc = gl.zeros([BM, BN2], gl.float32, mma)
+
+            _gl_mbarrier.wait(bars.index(0), phase=0, deps=(a_smem.index(0), w_smem.index(0)))
+            acc = _gl_warpgroup_mma(
+                a_smem.index(0), w_smem.index(0).permute([1, 0]), acc, use_acc=False, is_async=True
+            )
+            acc = _gl_warpgroup_mma_wait(num_outstanding=1, deps=(acc,))
+
+            for kt in range(1, n_tiles - STAGES + 1):
+                cur_buf = kt % STAGES
+                cur_phase = (kt // STAGES) & 1
+                prev_buf = (kt - 1) % STAGES
+                k_load = (kt + STAGES - 1) * BK
+
+                _gl_mbarrier.wait(
+                    bars.index(cur_buf), phase=cur_phase, deps=(a_smem.index(cur_buf), w_smem.index(cur_buf))
+                )
+                acc = _gl_warpgroup_mma(
+                    a_smem.index(cur_buf), w_smem.index(cur_buf).permute([1, 0]), acc, is_async=True
+                )
+                acc = _gl_warpgroup_mma_wait(num_outstanding=1, deps=(acc,))
+                gl.thread_barrier()
+
+                _gl_mbarrier.expect(bars.index(prev_buf), tx_bytes)
+                _gl_tma.async_copy_global_to_shared(h_desc, [m0, k_load], bars.index(prev_buf), a_smem.index(prev_buf))
+                _gl_tma.async_copy_global_to_shared(
+                    wg_desc, [n0, k_load], bars.index(prev_buf), w_smem.index(prev_buf).slice(0, BN_HALF, dim=0)
+                )
+                _gl_tma.async_copy_global_to_shared(
+                    wu_desc, [n0, k_load], bars.index(prev_buf), w_smem.index(prev_buf).slice(BN_HALF, BN_HALF, dim=0)
+                )
+
+            for rem in gl.static_range(STAGES - 1):
+                kt_rem = n_tiles - STAGES + 1 + rem
+                buf = kt_rem % STAGES
+                phase = (kt_rem // STAGES) & 1
+                _gl_mbarrier.wait(bars.index(buf), phase=phase, deps=(a_smem.index(buf), w_smem.index(buf)))
+                acc = _gl_warpgroup_mma(
+                    a_smem.index(buf), w_smem.index(buf).permute([1, 0]), acc, is_async=True
+                )
+                acc = _gl_warpgroup_mma_wait(num_outstanding=1, deps=(acc,))
+
+            acc = _gl_warpgroup_mma_wait(num_outstanding=0, deps=(acc,))
+            gl.thread_barrier()
+
+            for s in gl.static_range(STAGES):
+                _gl_mbarrier.invalidate(bars.index(s))
+            _gl_fence_async_shared()
+
+            c_full = w_smem._reinterpret(gl.bfloat16, [BM, BN2], full_sl)
+            c_act = a_smem._reinterpret(gl.bfloat16, [BM, BN_HALF], out_sl)
+            c_full.store(acc.to(gl.bfloat16))
+            _gl_fence_async_shared()
+            gl.thread_barrier()
+
+            c_g = c_full.slice(0, BN_HALF, dim=1)
+            c_u = c_full.slice(BN_HALF, BN_HALF, dim=1)
+            if SAVE_GU:
+                _gl_tma.async_copy_shared_to_global(g_out_desc, [m0, n0], c_g)
+                _gl_tma.async_copy_shared_to_global(u_out_desc, [m0, n0], c_u)
+
+            for s in gl.static_range(SUB):
+                g = c_g.slice(s * SUB_M, SUB_M, dim=0).load(ep_ld).to(gl.float32)
+                u = c_u.slice(s * SUB_M, SUB_M, dim=0).load(ep_ld).to(gl.float32)
+                sc_g = gate_cap * _gl_libdevice.tanh(g * inv_gate_cap)
+                sc_u = up_cap * _gl_libdevice.tanh(u * inv_up_cap)
+                act_bf16 = ((sc_g / (1.0 + gl.exp(-g))) * sc_u).to(gl.bfloat16)
+                c_act.slice(s * SUB_M, SUB_M, dim=0).store(act_bf16)
+
+            _gl_fence_async_shared()
+            gl.thread_barrier()
+            _gl_tma.async_copy_shared_to_global(act_desc, [m0, n0], c_act)
+            _gl_tma.store_wait(0)
+            gl.thread_barrier()
+
+
+def _get_gl_nvmma_bf16_layout(rows: int, cols: int):
+    key = (rows, cols)
+    lay = _GL_LAYOUT_CACHE.get(key)
+    if lay is None:
+        fn = getattr(gl.NVMMASharedLayout.get_default_for, "fn", gl.NVMMASharedLayout.get_default_for)
+        lay = fn([rows, cols], gl.bfloat16)
+        _GL_LAYOUT_CACHE[key] = lay
+    return lay
+
+
 def _is_sm90(dev: torch.device) -> bool:
     if dev.type != "cuda":
         return False
@@ -419,6 +787,134 @@ def _run_pers_candidate(
     return act, gu
 
 
+def _run_gl_candidate(
+    cfg: tuple[str, int, int, int, int, int, int, int],
+    h: torch.Tensor,
+    wg: torch.Tensor,
+    wu: torch.Tensor,
+    gate_cap: float,
+    up_cap: float,
+    save_gu: bool,
+) -> tuple[torch.Tensor, torch.Tensor | None]:
+    _, bm, bn_half, bk, nw, stg, sub, gm = cfg
+    N, D = h.shape
+    I = wg.shape[0]
+    act = torch.empty((N, I), dtype=torch.bfloat16, device=h.device)
+    a_sl = _get_gl_nvmma_bf16_layout(bm, bk)
+    wh_sl = _get_gl_nvmma_bf16_layout(bn_half, bk)
+    out_sl = _get_gl_nvmma_bf16_layout(bm, bn_half)
+    h_desc = GluonTensorDescriptor(h, shape=[N, D], strides=[h.stride(0), 1], block_shape=[bm, bk], layout=a_sl)
+    wg_desc = GluonTensorDescriptor(wg, shape=[I, D], strides=[wg.stride(0), 1], block_shape=[bn_half, bk], layout=wh_sl)
+    wu_desc = GluonTensorDescriptor(wu, shape=[I, D], strides=[wu.stride(0), 1], block_shape=[bn_half, bk], layout=wh_sl)
+    act_desc = GluonTensorDescriptor(
+        act, shape=[N, I], strides=[act.stride(0), 1], block_shape=[bm, bn_half], layout=out_sl
+    )
+    if save_gu:
+        gu = torch.empty((N, 2 * I), dtype=torch.bfloat16, device=h.device)
+        g_desc = GluonTensorDescriptor(
+            gu[:, :I], shape=[N, I], strides=[gu.stride(0), 1], block_shape=[bm, bn_half], layout=out_sl
+        )
+        u_desc = GluonTensorDescriptor(
+            gu[:, I:], shape=[N, I], strides=[gu.stride(0), 1], block_shape=[bm, bn_half], layout=out_sl
+        )
+    else:
+        gu = None
+        g_desc = act_desc
+        u_desc = act_desc
+
+    grid = (triton.cdiv(N, bm) * triton.cdiv(I, bn_half),)
+    _gl_dual_tma_fwd_kernel[grid](
+        h_desc,
+        wg_desc,
+        wu_desc,
+        act_desc,
+        g_desc,
+        u_desc,
+        N,
+        D=D,
+        I=I,
+        gate_cap=float(gate_cap),
+        inv_gate_cap=float(1.0 / gate_cap),
+        up_cap=float(up_cap),
+        inv_up_cap=float(1.0 / up_cap),
+        BM=bm,
+        BN_HALF=bn_half,
+        BK=bk,
+        STAGES=stg,
+        SUB=sub,
+        NW=nw,
+        GROUP_M=gm,
+        SAVE_GU=save_gu,
+        num_warps=nw,
+    )
+    return act, gu
+
+
+def _run_gl_pers_candidate(
+    cfg: tuple[str, int, int, int, int, int, int, int, int],
+    h: torch.Tensor,
+    wg: torch.Tensor,
+    wu: torch.Tensor,
+    gate_cap: float,
+    up_cap: float,
+    save_gu: bool,
+) -> tuple[torch.Tensor, torch.Tensor | None]:
+    _, bm, bn_half, bk, nw, stg, sub, gm, occ_mult = cfg
+    N, D = h.shape
+    I = wg.shape[0]
+    act = torch.empty((N, I), dtype=torch.bfloat16, device=h.device)
+    a_sl = _get_gl_nvmma_bf16_layout(bm, bk)
+    wh_sl = _get_gl_nvmma_bf16_layout(bn_half, bk)
+    out_sl = _get_gl_nvmma_bf16_layout(bm, bn_half)
+    h_desc = GluonTensorDescriptor(h, shape=[N, D], strides=[h.stride(0), 1], block_shape=[bm, bk], layout=a_sl)
+    wg_desc = GluonTensorDescriptor(wg, shape=[I, D], strides=[wg.stride(0), 1], block_shape=[bn_half, bk], layout=wh_sl)
+    wu_desc = GluonTensorDescriptor(wu, shape=[I, D], strides=[wu.stride(0), 1], block_shape=[bn_half, bk], layout=wh_sl)
+    act_desc = GluonTensorDescriptor(
+        act, shape=[N, I], strides=[act.stride(0), 1], block_shape=[bm, bn_half], layout=out_sl
+    )
+    if save_gu:
+        gu = torch.empty((N, 2 * I), dtype=torch.bfloat16, device=h.device)
+        g_desc = GluonTensorDescriptor(
+            gu[:, :I], shape=[N, I], strides=[gu.stride(0), 1], block_shape=[bm, bn_half], layout=out_sl
+        )
+        u_desc = GluonTensorDescriptor(
+            gu[:, I:], shape=[N, I], strides=[gu.stride(0), 1], block_shape=[bm, bn_half], layout=out_sl
+        )
+    else:
+        gu = None
+        g_desc = act_desc
+        u_desc = act_desc
+
+    n_sms = _get_num_sms(h.device)
+    num_tiles = triton.cdiv(N, bm) * triton.cdiv(I, bn_half)
+    grid = (min(occ_mult * n_sms, num_tiles),)
+    _gl_pers_dual_tma_fwd_kernel[grid](
+        h_desc,
+        wg_desc,
+        wu_desc,
+        act_desc,
+        g_desc,
+        u_desc,
+        N,
+        D=D,
+        I=I,
+        gate_cap=float(gate_cap),
+        inv_gate_cap=float(1.0 / gate_cap),
+        up_cap=float(up_cap),
+        inv_up_cap=float(1.0 / up_cap),
+        BM=bm,
+        BN_HALF=bn_half,
+        BK=bk,
+        STAGES=stg,
+        SUB=sub,
+        NW=nw,
+        GROUP_M=gm,
+        SAVE_GU=save_gu,
+        num_warps=nw,
+    )
+    return act, gu
+
+
 def _run_cublas_act(
     h: torch.Tensor,
     wg: torch.Tensor,
@@ -539,6 +1035,17 @@ def _make_cand_fn(cname: str):
         return lambda hh, wgg, wuu, gc, uc, sgu, wgu: _run_cublas_act(hh, wgg, wuu, gc, uc, sgu, wgu)
     if cname in ("cublas_split_act", "cublas_act"):
         return lambda hh, wgg, wuu, gc, uc, sgu, _wgu: _run_cublas_act(hh, wgg, wuu, gc, uc, sgu, None)
+    if _HAS_GLUON:
+        for cfg in _GL_CANDIDATES:
+            if cfg[0] == cname:
+                return lambda hh, wgg, wuu, gc, uc, sgu, wgu, _c=cfg: _run_gl_candidate(
+                    _c, hh, wgg, wuu, gc, uc, sgu
+                )
+        for cfg in _GL_PERS_CANDIDATES:
+            if cfg[0] == cname:
+                return lambda hh, wgg, wuu, gc, uc, sgu, wgu, _c=cfg: _run_gl_pers_candidate(
+                    _c, hh, wgg, wuu, gc, uc, sgu
+                )
     for cfg in _TMA_CANDIDATES:
         if cfg[0] == cname:
             return lambda hh, wgg, wuu, gc, uc, sgu, wgu, _c=cfg: _run_tma_candidate(_c, hh, wgg, wuu, gc, uc, sgu)
@@ -569,7 +1076,7 @@ def select_fwd_impl(
         return chosen, lines
 
     bench_reps = PICK_REPS if reps is None else int(reps)
-    with torch.cuda.device(device), torch.no_grad():
+    with torch.cuda.device(device), torch.inference_mode(False), torch.no_grad(), torch.random.fork_rng(devices=[device]):
         for N, D, I in shapes:
             if N < 512 or D < 64 or I < 64 or (D % 64) != 0 or (I % 64) != 0:
                 continue
@@ -587,18 +1094,30 @@ def select_fwd_impl(
                         cands.append(("cublas_split_act", _make_cand_fn("cublas_split_act")))
                     else:
                         cands.append(("cublas_act", _make_cand_fn("cublas_act")))
-                    for cfg in _TMA_CANDIDATES:
-                        cname, bm, _bn, bk, _, _, _ = cfg
-                        if D % bk != 0:
-                            continue
-                        if N < bm and cname != "tma_64x64x64_w4_s4":
-                            continue
-                        cands.append((cname, _make_cand_fn(cname)))
-                    for cfg in _PERS_CANDIDATES:
-                        cname, bm, _bn, bk, _, _, _ = cfg
-                        if D % bk != 0 or N < bm:
-                            continue
-                        cands.append((cname, _make_cand_fn(cname)))
+                    if _HAS_GLUON:
+                        for cfg in _GL_CANDIDATES:
+                            cname, bm, _bn_h, bk, _nw, stg, _sub, _gm = cfg
+                            if D % bk != 0 or D < stg * bk or N < bm:
+                                continue
+                            cands.append((cname, _make_cand_fn(cname)))
+                        for cfg in _GL_PERS_CANDIDATES:
+                            cname, bm, _bn_h, bk, _nw, stg, _sub, _gm, _occ = cfg
+                            if D % bk != 0 or D < stg * bk or N < bm:
+                                continue
+                            cands.append((cname, _make_cand_fn(cname)))
+                    if not _HAS_GLUON:
+                        for cfg in _TMA_CANDIDATES:
+                            cname, bm, _bn, bk, _, _, _ = cfg
+                            if D % bk != 0:
+                                continue
+                            if N < bm and cname != "tma_64x64x64_w4_s4":
+                                continue
+                            cands.append((cname, _make_cand_fn(cname)))
+                        for cfg in _PERS_CANDIDATES:
+                            cname, bm, _bn, bk, _, _, _ = cfg
+                            if D % bk != 0 or N < bm:
+                                continue
+                            cands.append((cname, _make_cand_fn(cname)))
                     timings: list[str] = []
                     best_name = cands[0][0]
                     best_ms = 1e9
@@ -671,7 +1190,18 @@ def _pick_fwd(
                 _FWD_STATE[key] = (pre_name, pre_fn)
                 return (pre_name, pre_fn)
 
-    with torch.inference_mode(False), torch.no_grad():
+    # CUDA Graph capture safety (Area A11 `GraphedTrunkEngine.capture`): never synchronize inside capture
+    if torch.cuda.is_current_stream_capturing():
+        cname = FORCE_BACKEND or (
+            "gl_128x64_s3_w8" if _HAS_GLUON else ("cublas_packed_act" if has_packed else "cublas_act")
+        )
+        cfn = _make_cand_fn(cname)
+        if cfn is not None:
+            return (cname, cfn)
+        fn = lambda hh, wgg, wuu, gc, uc, sgu, wgu: _run_cublas_act(hh, wgg, wuu, gc, uc, sgu, wgu)  # noqa: E731
+        return ("cublas_act", fn)
+
+    with torch.inference_mode(False), torch.no_grad(), torch.random.fork_rng(devices=[h.device]):
         # Fresh non-inference buffers at representative power-of-2 bucket size (<= 7 buckets across dev scoring)
         h_b = torch.randn((n_bkt, D), device=h.device, dtype=h.dtype) * 0.25
         wg_b = torch.empty(wg.shape, device=wg.device, dtype=wg.dtype).copy_(wg)
@@ -689,28 +1219,60 @@ def _pick_fwd(
             cands.append(("cublas_split_act", _make_cand_fn("cublas_split_act")))
         else:
             cands.append(("cublas_act", _make_cand_fn("cublas_act")))
-        for cfg in _TMA_CANDIDATES:
-            cname, bm, bn, bk, _, _, _ = cfg
-            if D % bk != 0:
-                continue
-            if n_bkt < bm and cname != "tma_64x64x64_w4_s4":
-                continue
-            cands.append(
-                (
-                    cname,
-                    lambda hh, wgg, wuu, gc, uc, sgu, wgu, _c=cfg: _run_tma_candidate(_c, hh, wgg, wuu, gc, uc, sgu),
+        if _HAS_GLUON:
+            for cfg in _GL_CANDIDATES:
+                cname, bm, _bn_h, bk, _nw, stg, _sub, _gm = cfg
+                if D % bk != 0 or D < stg * bk:
+                    continue
+                if n_bkt < bm and cname != "gl_64x64_s3_w4":
+                    continue
+                cands.append(
+                    (
+                        cname,
+                        lambda hh, wgg, wuu, gc, uc, sgu, wgu, _c=cfg: _run_gl_candidate(
+                            _c, hh, wgg, wuu, gc, uc, sgu
+                        ),
+                    )
                 )
-            )
-        for cfg in _PERS_CANDIDATES:
-            cname, bm, bn, bk, _, _, _ = cfg
-            if D % bk != 0 or n_bkt < bm:
-                continue
-            cands.append(
-                (
-                    cname,
-                    lambda hh, wgg, wuu, gc, uc, sgu, wgu, _c=cfg: _run_pers_candidate(_c, hh, wgg, wuu, gc, uc, sgu),
+            for cfg in _GL_PERS_CANDIDATES:
+                cname, bm, _bn_h, bk, _nw, stg, _sub, _gm, _occ = cfg
+                if D % bk != 0 or D < stg * bk or n_bkt < bm:
+                    continue
+                cands.append(
+                    (
+                        cname,
+                        lambda hh, wgg, wuu, gc, uc, sgu, wgu, _c=cfg: _run_gl_pers_candidate(
+                            _c, hh, wgg, wuu, gc, uc, sgu
+                        ),
+                    )
                 )
-            )
+        if (not _HAS_GLUON) or FORCE_BACKEND.startswith(("tma_", "pers_")):
+            for cfg in _TMA_CANDIDATES:
+                cname, bm, bn, bk, _, _, _ = cfg
+                if D % bk != 0:
+                    continue
+                if n_bkt < bm and cname != "tma_64x64x64_w4_s4":
+                    continue
+                cands.append(
+                    (
+                        cname,
+                        lambda hh, wgg, wuu, gc, uc, sgu, wgu, _c=cfg: _run_tma_candidate(
+                            _c, hh, wgg, wuu, gc, uc, sgu
+                        ),
+                    )
+                )
+            for cfg in _PERS_CANDIDATES:
+                cname, bm, bn, bk, _, _, _ = cfg
+                if D % bk != 0 or n_bkt < bm:
+                    continue
+                cands.append(
+                    (
+                        cname,
+                        lambda hh, wgg, wuu, gc, uc, sgu, wgu, _c=cfg: _run_pers_candidate(
+                            _c, hh, wgg, wuu, gc, uc, sgu
+                        ),
+                    )
+                )
 
         if FORCE_BACKEND:
             forced = [c for c in cands if c[0] == FORCE_BACKEND]

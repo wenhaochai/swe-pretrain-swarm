@@ -61,8 +61,12 @@ def _run_one_shape(
     out_lines: list[str] = []
     if compile_enabled and device.type == "cuda":
         torch._dynamo.reset()
-    if hasattr(M, "_SR40_BWD") and M._SR40_BWD is not None and hasattr(M._SR40_BWD, "reset_compiled_fallbacks"):
-        M._SR40_BWD.reset_compiled_fallbacks()
+    if hasattr(M, "_SR40_BWD") and M._SR40_BWD is not None:
+        if hasattr(M._SR40_BWD, "reset_compiled_fallbacks"):
+            M._SR40_BWD.reset_compiled_fallbacks()
+        else:
+            M._SR40_BWD._COMPILED_SWIGLU_SPLIT_TO_PACKED = None
+            M._SR40_BWD._COMPILED_SWIGLU_PACKED = None
     if hasattr(inkling_attn_fused, "_BOUNDS_CACHE"):
         inkling_attn_fused._BOUNDS_CACHE.clear()
     if hasattr(inkling_attn_fused, "_BOUNDS_OWNER"):
@@ -127,6 +131,8 @@ def _run_one_shape(
             dist.broadcast_object_list(fwd39_obj, src=0)
         if fwd39_obj[2] is not None:
             raise RuntimeError(f"sr39 select_fwd_impl failed on {shape_name}: {fwd39_obj[2]}")
+        if hasattr(sr39_mod, "_FWD_STATE"):
+            sr39_mod._FWD_STATE.clear()
         sr39_mod.FWD_IMPL.clear()
         sr39_mod.FWD_IMPL.update(fwd39_obj[0])
         if rank == 0:
@@ -152,6 +158,8 @@ def _run_one_shape(
             dist.broadcast_object_list(bwd40_obj, src=0)
         if bwd40_obj[2] is not None:
             raise RuntimeError(f"sr40 select_bwd_impl failed on {shape_name}: {bwd40_obj[2]}")
+        if hasattr(sr40_mod, "_BWD_STATE"):
+            sr40_mod._BWD_STATE.clear()
         sr40_mod.BWD_IMPL.clear()
         sr40_mod.BWD_IMPL.update(bwd40_obj[0])
         if rank == 0:

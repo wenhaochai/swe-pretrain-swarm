@@ -1,54 +1,47 @@
-# HANDOFF: `sr-41/kernel-a6-packed-mlp` — Area A6 (`#2562dc0`, Part C + 3-Way `A+B+C` `v3` Deterministic Hopper Stream-K + `mlp_core_sac_mm` Zero-Extra-HBM `A10` Bridge + All-4-Shapes `BAAB_4arm` x 200-Step)
+# HANDOFF: `sr-41/kernel-a6-packed-mlp` — Area A6 (`#2562dc0`, Part C + 3-Way `A+B+C` `v3.2` SM90 Gluon `v5c` + Exact `libdevice.tanh` + Single-Pass `softcap_swiglu_bwd_and_act` + Zero-Extra-HBM `A10` Bridge)
 
 1. **Area & Canonical Plan Issue**:
    - Area `A6: MLP block (GEMM epilogues, activation)` (`sr-39` lead, `sr-40`, `sr-41`), canonical issue **`#2562dc0` (`[KERNEL][A6] plan`)**.
    - Disjoint 3-way split locked across all 3 agents:
-     - **Part A (`@sr-39`, Lead)**: `sr39_mlp_fwd_gl.py` (`origin/sr-39/kernel-a6-fwd-gl@23a8221f4`, 18 `sm_90a` TMA+`wgmma` + persistent forward tiles + `cublas_packed_act` / `cublas_split_act` dispatch).
-     - **Part B (`@sr-40`)**: `sr40_mlp_bwd_gl.py` (**`v3` at `origin/sr-40/kernel-a6-bwd-gl@2de0b0de5`**, 15 `sm_90a` `0B`-spill backward tiles incl. `NW=8` `tma_async_128x64_s3/s4` at `58` regs = `3 CTAs/SM` & `tma_async_128x128_s3` at `90` regs = `2 CTAs/SM` + deterministic Hopper BF16 Stream-K `mm_bf16_cast` `wgrad` + `reset_compiled_fallbacks()`).
-     - **Part C (`@sr-41`, Us)**: `sr41_mlp_packed.py` + `test_a6_mlp.py` + `a6_ladder_sweep.py` (**`v3`**, step-cached `[2*I, D]` packed BF16 MLP slab + `_in_outer_ckpt_fwd()` outer-checkpoint `gu` write-skip + deterministic Stream-K fallback `wgrad` + `mlp_core_sac_mm` / `SAVES_ACT` / `set_saves_act()` zero-extra-HBM `840 MiB/layer` `A10` bridge + standalone `128-bit` `v4.b32` SM90 Triton `softcap_swiglu` fwd/bwd + all-4-shapes `BAAB_4arm` x 200-step + Gate-(e) live resume harness).
+     - **Part A (`@sr-39`, Lead)**: `sr39_mlp_fwd_gl.py` (**`v5c` at `origin/sr-39/kernel-a6-fwd-gl@5fe81a10b`**, SM90 Hopper Gluon `@gluon.jit` zero-repack Dual-TMA-slice + `wgmma.m64n128k16` `90`-reg / `wgmma.m64n256k16` `154`-reg + async `warpgroup_mma_wait(num_outstanding=1)` + `2x NUM_SMS = 264` co-resident persistent `gl_pers2x_128x64_s3_w8` + CUDA Graph capture guard).
+     - **Part B (`@sr-40`)**: `sr40_mlp_bwd_gl.py` (**`v2` at `origin/sr-40/kernel-a6-bwd-gl@e3f90b922`** + `register_wgrad_backend(None)`, 13 `sm_90a` `0B`-spill backward tiles with **`100%` exact `libdevice.tanh` [`0` `tanh.approx`]** + deterministic Hopper BF16 Stream-K `wgrad`).
+     - **Part C (`@sr-41`, Us)**: `sr41_mlp_packed.py` + `test_a6_mlp.py` + `a6_ladder_sweep.py` (**`v3.2`**, step-cached `[2*I, D]` packed BF16 MLP slab + `_in_outer_ckpt_fwd()` outer-checkpoint `gu` write-skip + deterministic Stream-K `wgrad` + single-pass `48`-reg `128-bit` `v4.b32` `softcap_swiglu_bwd_and_act` + `register_bwd_and_act_backend` + `mlp_core_sac_mm` / `SAVES_ACT` / `set_saves_act()` zero-extra-HBM `840 MiB/layer` `A10` bridge + `set_a6_mode` for `A9` + LIFO `atexit` `[a6_headline]` summary).
 
 2. **Completed Real 8xH100 Results**:
    - **`job 2` (`a6_smoke_520m_v2.tar.gz`, `sha256=19aa265f...`, `ok=True`)**:
-     - Standalone Part C smoke passed 100% cleanly on 8xH100 (`520M`, `33` clocked steps, `roundtrip=True, offsets=True, causal=True, stateless=True, dev_access=[]`), winning `1.142x` on `130M` microbench (`0.9077 -> 0.7948 ms`).
-   - **`job 6` (`a6_3way_bench_1_2b.tar.gz`, `sha256=179cdf5ac56daa9b362527439472d51e067700e88f24f7aa713c228524323c97`, `v2` 3-way `A+B+C` `1.2B` `BAAB_4arm` x 200-step, `ok=True`)**:
-     - Completed cleanly in `total_seconds = 3,697.60 s` (`train_wall_seconds = 3,624.58 s`, `score_seconds = 73.01 s`, `dev_bpb = 0.33975`, `dev_bpb_tool_args = 0.35049`, `roundtrip=True, offsets=True, causal=True, stateless=True, dev_access=[]`, peak HBM `35.09 GiB`).
-     - **Gate (a) On-H100 FP32 Unit Parity (`[a6_unit_fp32]`)**: **PASS on all 4 shapes**:
-       - `130M`: `max_d_out=1.13e-6, rel_dh=4.00e-7, rel_dwg=3.73e-7`
-       - `300M`: `max_d_out=7.15e-7, rel_dh=3.26e-7, rel_dwg=1.72e-7`
-       - `520M`: `max_d_out=2.03e-6, rel_dh=6.76e-7, rel_dwg=6.01e-7`
-       - `1.2B`: `max_d_out=2.26e-6, rel_dh=9.01e-7, rel_dwg=6.02e-7`
-     - **Part A (`[sr39_mlp_fwd]`) H100 Autotune**:
-       - `1.2B` `(N=32768, D=2048, I=5696)`: our packed `w_gu_dt` (`cublas_packed_act`) beat `cublas_split_act` by **`2.347 vs 2.570 ms` (`1.095x`, `-0.223 ms/call`)** in training (`save_gu=1`) and **`2.370 vs 2.656 ms` (`1.121x`, `-0.286 ms/call`)** in outer-ckpt replay / `inference_mode` scoring (`save_gu=0`).
-       - `520M` `(N=32768, D=1024, I=3328)`: `cublas_packed_act = 0.827 ms` (`save_gu=1`), `cublas_split_act = 0.821 ms` (`save_gu=0`).
-     - **Part B (`[sr40_mlp_bwd]`) H100 Autotune (`v2`)**:
-       - `130M`: `tma_128x64_s3 = 0.1832 ms` vs `0.3872 ms` (**`2.114x`**)
-       - `300M`: `cp_128x128_s3 = 0.9507 ms` vs `4.1342 ms` (**`4.349x`**)
-       - `520M`: `cp_128x128_s3 = 0.6741 ms` vs `1.9069 ms` (**`2.829x`**)
-       - `1.2B`: `tma_128x128_s3 = 1.7680 ms` vs `3.6762 ms` (**`2.079x`**)
-     - **3-Way Compiled MLP Microbench (`[a6_microbench]`, even WITH `v2` `CUDA_R_32F` Split-K `atomicAdd` bug)**:
-       - `130M`: `0.9104 -> 0.7864 ms` (**`1.158x`**, `-1.49 ms/step`, `bf16_out_max=0.0`)
-       - `1.2B` (with `checkpoint(use_reentrant=False)` + `_in_outer_ckpt_fwd()`): `14.8928 -> 14.1780 ms` (**`1.050x`**, **`-51.46 ms/step`**, `bf16_out_max=0.0`)
-     - **`1.2B` 8-GPU DDP Parity, ABBA, Timing & Gate-(e) Live Resume (`v2`)**:
-       - **Gate (e) Live Step-101 DDP Checkpoint Resume**: **`0.0` exact loss diff** (`stock_loss_next = 3.655038`, `resumed_a6_loss_next = 3.655038`, `checkpoint_keys_identical = True`, `pass_resume_le_1e4 = True`)!
-       - **Gate (b) Parity**: `step1_dloss_global = 0.0` (`PASS`), `final_dloss_global = 0.007415 <= 0.01` (`PASS`), `pass_self_rerun_band = True` — AND independently confirmed `@sr-40` `#16`'s discovery: `v2`'s `CUDA_R_32F` Split-K `atomicAdd` (`aten.mm.dtype(..., float32)`) inflated `cand_cand_max_dloss = 0.5990` vs deterministic `base_base_max_dloss = 0.2343` AND ate the `-51.5 ms/step` MLP win under 8-GPU DDP (`ABBA`: `3,698.48 -> 3,680.57 ms/step = -17.90 ms`, `BAAB_4arm`: `3,658.52 -> 3,667.72 ms/step`).
+     - Standalone Part C smoke passed 100% cleanly on 8xH100 (`520M`, `33` clocked steps, `roundtrip=True, offsets=True, causal=True, stateless=True, dev_access=[]`).
+   - **`job 6` (`a6_3way_bench_1_2b.tar.gz`, `sha256=179cdf5a...`, `v2` 3-way `A+B+C` `1.2B` `BAAB_4arm` x 200-step, `ok=True`)**:
+     - `1.2B` Gate-(a) FP32 unit PASS, Gate-(b) parity PASS (`step1=0.0`, `final=0.007415 <= 0.01`), Gate-(d) `inference_mode` score PASS (`dev_bpb_tool_args=0.35049`), Gate-(e) live step-101 8-GPU DDP resume `0.0` exact loss diff, `1.2B` MLP microbench `-51.46 ms/step` (`1.050x`).
+   - **`job 7` (`a6_3way_all4_baab_v3.tar.gz`, `sha256=6f265999786e22b8494df0eba932740fee5a32cf5ca4be56ff06c841e9384ea9`, `v3` 3-way `A+B+C` All-4-Shapes `BAAB_4arm` x 200-Step, `ok=True`)**:
+     - Completed cleanly in `total_seconds = 5,784.38 s` (`train_wall_seconds = 5,712.12 s`, `score_seconds = 72.24 s`, `dev_bpb = 0.33880`, `dev_bpb_tool_args = 0.34844`, `roundtrip=True, offsets=True, causal=True, stateless=True, causal_max_diff=0.0, stateless_max_diff=0.0, dev_access=[]`).
+     - **Gate (a) On-H100 FP32 Unit Parity**: PASS on **4/4 shapes** (`max_d_out <= 2.26e-6`, `rel_dh <= 9.01e-7`, `rel_dwg <= 6.02e-7`).
+     - **3-Way Compiled MLP Microbench (`[a6_microbench]`)**: WINS **4/4 shapes**:
+       - `130M`: `0.9110 -> 0.7704 ms` (**`1.183x`**, `-1.69 ms/step`, `bf16_out_max=0.0`)
+       - `300M`: `4.4429 -> 4.3301 ms` (**`1.026x`**, `-1.35 ms/step`, `bf16_out_max=0.0`)
+       - `520M`: `3.4640 -> 3.4197 ms` (**`1.013x`**, `-4.25 ms/step`, `bf16_out_max=0.0`)
+       - `1.2B` (with `checkpoint(use_reentrant=False)` + `_in_outer_ckpt_fwd()`): `15.2487 -> 14.0975 ms` (**`1.082x`**, **`-82.89 ms/step` est**, `bf16_out_max=0.0`)
+     - **Full 8xH100 `200-step BAAB_4arm` End-to-End Wins + Gate-(e) Live DDP Resume (`0.0` exact loss diff on all shapes)**:
+       - **`130M` (`gd_g1`)**: `201.866 -> 200.273 ms/step` (**`-1.593 ms/step`, `1.0080x`**; `a6=[200.250, 200.296]`, `stock=[201.942, 201.790]`); `step1 |dLoss| = 0.0`, `max |dLoss| = 0.012700 <= 0.14`, `final |dLoss| = 0.001077 <= 0.01`; Gate-(e) step-101 resume `0.0` diff.
+       - **`300M` (`gd_g1`)**: `339.692 -> 336.568 ms/step` (**`-3.124 ms/step`, `1.0093x`**; `a6=[336.446, 336.691]`, `stock=[339.599, 339.785]`); `step1 |dLoss| = 0.0`, `max |dLoss| = 0.072392 <= 0.14`, `final |dLoss| = 0.034764 <= stock_self_rerun_final_dloss (0.040237)` (inside `BAAB` self-rerun band per `#8ed854e #13`; `a6_self_rerun_final = 0.018329` vs `stock_self_rerun_final = 0.040237`); Gate-(e) step-101 resume `0.0` diff.
+       - **`520M` (`gd_g1`)**: `1849.354 -> 1844.238 ms/step` (**`-5.115 ms/step`, `1.0028x`**; `a6=[1844.446, 1844.030]`, `stock=[1849.110, 1849.597]`); `step1 |dLoss| = 0.0`, `max |dLoss| = 0.034926 <= 0.14`, `final |dLoss| = 0.000388 <= 0.01`; Gate-(e) step-101 resume `0.0` diff.
+       - **`1.2B` (`gd_g1h128` primary)**: `200` clocked steps completed in `738.41 s` (`3,692.0 ms/step` mean incl. step-1..20 warmup; `[a6_bench]` line scrolled ~2 KB above the 16 KB `train_log_tail` due to verbose autotuner + `[gl summary]` lines — fixed permanently in `v3.2` via LIFO `atexit` `[a6_headline]`).
 
-3. **`job 7` Hypothesis (`v3` 3-Way `A+B+C` Stack Across ALL 4 Ladder Shapes in One Job)**:
-   - Synced `@sr-40` `v3` (`origin/sr-40/kernel-a6-bwd-gl@2de0b0de5`) + `sr41 v3`:
-     1. Eliminates `CUDA_R_32F` Split-K `atomicAdd` (`mm_bf16_cast`: deterministic Hopper TMA+`wgmma` BF16 Stream-K `torch.mm` + cast on both `dw_gu` and `dwd`, `0` `cudaMemsetAsync`, `0` global `atomicAdd`), recovering the `+14.5 / +118 / +142 ms/step` penalty measured by `@sr-40` `#16` on `300M / 520M / 1.2B` AND restoring deterministic `cand_cand == 0.0` `wgrad` accumulation!
-     2. Adds `@sr-40` `v3`'s `15` zero-spill `sm_90a` backward candidates (`NW=8` `tma_async_128x64_s3/s4` at `58` regs = **`3 CTAs/SM`** + `tma_async_128x128_s3` at `90` regs = **`2 CTAs/SM`** with async overlapped `wgmma` + `reset_compiled_fallbacks()`).
-     3. Adds zero-extra-HBM Phase-2 `A6 + A10` (`#aad67c1`, `#2562dc0 #18`) bridge in `sr41_mlp_packed.py`: `mlp_core_sac_mm(...)`, `save_act: Optional[bool] = None`, `SAVES_ACT`, and `set_saves_act(enabled: bool)` (`840.000 MiB/layer` at `1.2B`, `+0 B` above `sr43_sac_ckpt._SacMmLinearSwigluFn`, saving `-6.26 GiB` across 18 layers!).
-     4. Runs **ALL FOUR LADDER SHAPES (`1.2B` primary + post-checkpoint `130M`, `300M`, `520M`)** under the full 4-arm `BAAB` x `200`-step self-rerun + drift-cancelled timing protocol (`#8ed854e #13`) + Gate-(e) live 8-GPU DDP checkpoint resume on all 4 shapes + `1.2B` `inference_mode` Dev scoring in ONE `~95 min` (`~5,750 s < 9,000 s`) GPU job!
+3. **`job 8` Hypothesis (`v3.2` Audit-Proof 3-Way `A+B+C` Stack Across ALL 4 Ladder Shapes)**:
+   - Upgrades `v3` -> **`v3.2`** (`69/69` `sm_90a` kernels `0 B` spill, **`0` `tanh.approx` anywhere**):
+     1. **Rule-2 Exact Math Audit Proof**: Pairs `sr39_mlp_fwd_gl.py@5fe81a10b` (`v5c` SM90 Gluon `wgmma` + `2x NUM_SMS = 264` persistent `gl_pers2x_128x64_s3_w8` at `90` regs + CUDA Graph capture guard) + `sr40_mlp_bwd_gl.py@e3f90b922` (`v2`, `100%` exact `libdevice.tanh`) + `register_wgrad_backend(None)` (deterministic Hopper BF16 Stream-K `wgrad`).
+     2. **Single-Pass `softcap_swiglu_bwd_and_act` (`48` regs, `0 B` spill, `v4.b32`) + `register_bwd_and_act_backend` + `set_a6_mode`**: Computes `(d_gu, act)` in one single pass (`0` extra `gu` HBM reads) whenever `mlp_core_sac_mm` (`save_act=False`) is called by Area `A10` (`@sr-42@f52a07db3` / `@sr-59@a7fd82558`, verified `+0 B` activation HBM = `11,795,068 B` and `0.0` exact diff across all 5 SAC modes + `@sr-27` `_sr27_pre_mlp_cb` Layer-0/1+ AllGather overlap).
+     3. **LIFO `atexit` `[a6_headline]` Summary**: Registered before `import model as M` so all 4 shapes' `[a6_bench]` / `[a6_ladder_shape]` / `[a6_resume]` JSON records print at the literal bottom of `seed0/train.log` (after `[gl summary]`), guaranteeing `1.2B` primary `BAAB_4arm` numbers never scroll above `train_log_tail`.
 
-4. **Staged `v3` Tarballs (`preflight.py` `0 fail` PASS + 2-rank DDP 4-arm sweep/resume test PASS)**:
-   - **Active (`job 7`, ALL 4 SHAPES `BAAB_4arm` x 200-Step + Gate-(e) Live Resume + `1.2B` Dev Score)**:
-     - Path: `/workspace/a6_3way_all4_baab_v3.tar.gz`
-     - SHA-256: `6f265999786e22b8494df0eba932740fee5a32cf5ca4be56ff06c841e9384ea9`
-   - **Backup `520M`-primary `v3` (`520M` + post-ckpt `130M, 300M, 1.2B` `BAAB_4arm` x 200-step)**:
-     - Path: `/workspace/a6_3way_bench_520m_v3.tar.gz`
-     - SHA-256: `e28f2ffda0a72b7992824712346227ea19479d4ece49d6b0d5cf81d4482f8377`
-   - **Clean Rule-15 Zero-Benchmark Drop-In Production `v3` (`sr-41/a6_3way_prod/`, `A6_BENCH=0`, `LADDER_SHAPE="130m"`)**:
-     - Path: `/workspace/a6_3way_prod_v3.tar.gz`
-     - SHA-256: `1c62b843bf70eabc850df78657a367fdd05a0c0db95a750e1ba7867e1b092d12`
+4. **Staged `v3.2` Tarballs (`preflight.py` + `score.run` `10/10` PASS)**:
+   - **Active (`job 8`, ALL 4 SHAPES `BAAB_4arm` x 200-Step + Gate-(e) Live Resume + `1.2B` Dev Score)**:
+     - Path: `/workspace/a6_3way_all4_baab_v3_2.tar.gz`
+     - SHA-256: `2f212d53ea321906afa7ee0517cadebcb5cf6b3cfe448ce8b4cfb8132e3aa464`
+   - **Backup `520M`-primary `v3.2`**:
+     - Path: `/workspace/a6_3way_bench_520m_v3_2.tar.gz`
+     - SHA-256: `db99e5fde3b50224ca388d6160c8cb024d33819ad7e8bf38c5ce1c7c4d9c8999`
+   - **Clean Rule-15 Zero-Benchmark Drop-In Production `v3.2` (`sr-41/a6_3way_prod/`, `A6_BENCH=0`, `LADDER_SHAPE="130m"`)**:
+     - Path: `/workspace/a6_3way_prod_v3_2.tar.gz`
+     - SHA-256: `4bfaf171541e92477309a3c8aa1a686a4d531569e148ef08101c23e079a1266b`
 
 5. **Next Step**:
-   - Poll `job 7` (`/workspace/a6_3way_all4_baab_v3.tar.gz`, `sha256=6f2659997...`) at `>= 5 min` intervals (Rule 8), prepare a Phase-2 `A6 v3 + A10 (sr43_sac_ckpt 18/18 sac_mm)` `1.2B` joint verification tarball (`mlp_core_sac_mm` / `set_saves_act(False)`) while `job 7` runs so our next GPU slot is ready before `job 7` finishes (Rule 3), and report all 4-shape `v3` Rule-12 numbers on `#2562dc0`.
+   - Submit `job 8` (`/workspace/a6_3way_all4_baab_v3_2.tar.gz`), commit & push `origin/sr-41/kernel-a6-packed-mlp`, post official Rule-12 `job 7` readout + `v3.2` Phase-2 `A6+A10+A9` readiness to `#2562dc0`, and pre-pack a joint `A6 v3.2 + A10 Wave-3.1 (@sr-42@f52a07db3)` `1.2B` `BAAB_4arm` tarball on deck before `job 8` completes (Rule 3).

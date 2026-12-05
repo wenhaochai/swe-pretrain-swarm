@@ -34,6 +34,7 @@ import atexit
 import contextlib
 import os
 import shutil
+import sys
 import tempfile
 import weakref
 from typing import Callable, Optional
@@ -55,12 +56,15 @@ import torch
 import torch.nn.functional as F
 
 TRITON_INTERPRET = os.environ.get("TRITON_INTERPRET") == "1"
-ALLOW_ATOMIC_FP32_WGRAD = os.environ.get("SR41_ALLOW_ATOMIC_FP32_WGRAD") == "1"
-SAVES_ACT: bool = os.environ.get("SR41_SAVE_ACT", "1") == "1"
+ALLOW_ATOMIC_FP32_WGRAD = (
+    os.environ.get("SR41_ALLOW_ATOMIC_FP32_WGRAD") == "1"
+    or os.environ.get("SR40_ALLOW_ATOMIC_FP32_WGRAD") == "1"
+)
+SAVES_ACT: bool = os.environ.get("SR41_SAVE_ACT", "1") != "0"
 
 
 def set_saves_act(enabled: bool) -> None:
-    """Toggle default ``save_act`` for ``mlp_core`` (set ``False`` under Area A10 ``sac_mm`` to save ``6.26 GiB`` at ``1.2B``)."""
+    """Toggle default ``save_act`` for ``mlp_core`` (``False`` saves `-6.26 GiB` across 18 layers at `1.2B`)."""
     global SAVES_ACT
     SAVES_ACT = bool(enabled)
 
@@ -84,6 +88,7 @@ _FWD_BACKEND: Optional[Callable] = None
 _FWD_HAS_SAVE_GU_KW: bool = False
 _FWD_HAS_W_GU_KW: bool = False
 _BWD_BACKEND: Optional[Callable] = None
+_BWD_AND_ACT_BACKEND: Optional[Callable] = None
 _WGRAD_BACKEND: Optional[Callable] = None
 _WGRAD_BACKEND_NARGS: int = 6
 _TEST_EXT_ON_CPU: bool = os.environ.get("A6_TEST_EXT_ON_CPU", "0") == "1"
@@ -118,9 +123,19 @@ def register_fwd_backend(*args) -> None:
 
 def register_bwd_backend(*args) -> None:
     """Register Part B (@sr-40) fused dact+swiglu_bwd backend (accepts ``(fn,)`` or ``(name, fn)``):
-    ``fn(dout_2d, wd_dt, gu, gate_cap, up_cap) -> d_gu``."""
-    global _BWD_BACKEND
-    _BWD_BACKEND = _unpack_backend_arg(args)
+    ``fn(dout_2d, wd_dt, gu, gate_cap, up_cap) -> d_gu | (d_gu, act)``."""
+    global _BWD_BACKEND, _BWD_AND_ACT_BACKEND
+    fn = _unpack_backend_arg(args)
+    _BWD_BACKEND = fn
+    if fn is None:
+        _BWD_AND_ACT_BACKEND = None
+
+
+def register_bwd_and_act_backend(*args) -> None:
+    """Register Part B (@sr-40) single-pass ``(d_gu, act)`` SAC backward backend:
+    ``fn(dout_2d, wd_dt, gu, gate_cap, up_cap) -> (d_gu, act)``."""
+    global _BWD_AND_ACT_BACKEND
+    _BWD_AND_ACT_BACKEND = _unpack_backend_arg(args)
 
 
 def register_wgrad_backend(*args) -> None:
@@ -321,6 +336,26 @@ def _ref_softcap_swiglu_bwd(
     return torch.cat([dg, du], dim=-1)
 
 
+def _ref_softcap_swiglu_bwd_and_act(
+    dact: torch.Tensor, gu: torch.Tensor, gate_cap: float, up_cap: float
+) -> tuple[torch.Tensor, torch.Tensor]:
+    dt = gu.dtype
+    I = dact.shape[-1]
+    da = dact.float()
+    g = gu[:, :I].float()
+    u = gu[:, I:].float()
+    tg = torch.tanh(g / gate_cap)
+    sg = torch.sigmoid(g)
+    tu = torch.tanh(u / up_cap)
+    cg = tg * gate_cap
+    cu = tu * up_cap
+    cgsg = cg * sg
+    act = (cgsg * cu).to(dt)
+    du = (da * cgsg * (1.0 - tu * tu)).to(dt)
+    dg = (da * (cu * sg) * ((1.0 - tg * tg) + cg * (1.0 - sg))).to(dt)
+    return torch.cat([dg, du], dim=-1), act
+
+
 if _HAS_TRITON:
 
     @triton.jit
@@ -468,6 +503,96 @@ if _HAS_TRITON:
                 row_dgu = DGU + rows[:, None].to(tl.int64) * stride_dgum + cols[None, :]
                 tl.store(row_dgu, dg, mask=mask)
                 tl.store(row_dgu + I, du, mask=mask)
+
+    @triton.jit
+    def _softcap_swiglu_bwd_act_2d_kernel(
+        DACT,
+        GU,
+        DGU,
+        ACT,
+        stride_dam,
+        stride_gum,
+        stride_dgum,
+        stride_actm,
+        N,
+        I: tl.constexpr,
+        INV_GC: tl.constexpr,
+        GC: tl.constexpr,
+        INV_UC: tl.constexpr,
+        UC: tl.constexpr,
+        BM: tl.constexpr,
+        BI: tl.constexpr,
+        EVEN_I: tl.constexpr,
+        USE_LIBDEVICE: tl.constexpr,
+        RLOOP: tl.constexpr = 1,
+    ):
+        pid_m = tl.program_id(0)
+        pid_i = tl.program_id(1)
+        cols = pid_i * BI + tl.arange(0, BI)
+        if RLOOP == 1:
+            rows = pid_m * BM + tl.arange(0, BM)
+            mask_m = rows < N
+            mask = mask_m[:, None] if EVEN_I else (mask_m[:, None] & (cols[None, :] < I))
+            da = tl.load(
+                DACT + rows[:, None].to(tl.int64) * stride_dam + cols[None, :], mask=mask, other=0.0
+            ).to(tl.float32)
+            row_gu = GU + rows[:, None].to(tl.int64) * stride_gum + cols[None, :]
+            g = tl.load(row_gu, mask=mask, other=0.0).to(tl.float32)
+            u = tl.load(row_gu + I, mask=mask, other=0.0).to(tl.float32)
+            xg = g * INV_GC
+            xu = u * INV_UC
+            if USE_LIBDEVICE:
+                tg = libdevice.tanh(xg)
+                tu = libdevice.tanh(xu)
+            else:
+                eg = tl.exp(-2.0 * tl.abs(xg))
+                tg = tl.where(xg >= 0.0, 1.0, -1.0) * (1.0 - eg) / (1.0 + eg)
+                eu = tl.exp(-2.0 * tl.abs(xu))
+                tu = tl.where(xu >= 0.0, 1.0, -1.0) * (1.0 - eu) / (1.0 + eu)
+            sg = tl.sigmoid(g)
+            cg = tg * GC
+            cu = tu * UC
+            cgsg = cg * sg
+            act_v = (cgsg * cu).to(GU.dtype.element_ty)
+            du = (da * cgsg * (1.0 - tu * tu)).to(GU.dtype.element_ty)
+            dg = (da * (cu * sg) * ((1.0 - tg * tg) + cg * (1.0 - sg))).to(GU.dtype.element_ty)
+            row_dgu = DGU + rows[:, None].to(tl.int64) * stride_dgum + cols[None, :]
+            tl.store(row_dgu, dg, mask=mask)
+            tl.store(row_dgu + I, du, mask=mask)
+            tl.store(ACT + rows[:, None].to(tl.int64) * stride_actm + cols[None, :], act_v, mask=mask)
+        else:
+            base_m = pid_m * (BM * RLOOP)
+            for r in range(RLOOP):
+                rows = base_m + r * BM + tl.arange(0, BM)
+                mask_m = rows < N
+                mask = mask_m[:, None] if EVEN_I else (mask_m[:, None] & (cols[None, :] < I))
+                da = tl.load(
+                    DACT + rows[:, None].to(tl.int64) * stride_dam + cols[None, :], mask=mask, other=0.0
+                ).to(tl.float32)
+                row_gu = GU + rows[:, None].to(tl.int64) * stride_gum + cols[None, :]
+                g = tl.load(row_gu, mask=mask, other=0.0).to(tl.float32)
+                u = tl.load(row_gu + I, mask=mask, other=0.0).to(tl.float32)
+                xg = g * INV_GC
+                xu = u * INV_UC
+                if USE_LIBDEVICE:
+                    tg = libdevice.tanh(xg)
+                    tu = libdevice.tanh(xu)
+                else:
+                    eg = tl.exp(-2.0 * tl.abs(xg))
+                    tg = tl.where(xg >= 0.0, 1.0, -1.0) * (1.0 - eg) / (1.0 + eg)
+                    eu = tl.exp(-2.0 * tl.abs(xu))
+                    tu = tl.where(xu >= 0.0, 1.0, -1.0) * (1.0 - eu) / (1.0 + eu)
+                sg = tl.sigmoid(g)
+                cg = tg * GC
+                cu = tu * UC
+                cgsg = cg * sg
+                act_v = (cgsg * cu).to(GU.dtype.element_ty)
+                du = (da * cgsg * (1.0 - tu * tu)).to(GU.dtype.element_ty)
+                dg = (da * (cu * sg) * ((1.0 - tg * tg) + cg * (1.0 - sg))).to(GU.dtype.element_ty)
+                row_dgu = DGU + rows[:, None].to(tl.int64) * stride_dgum + cols[None, :]
+                tl.store(row_dgu, dg, mask=mask)
+                tl.store(row_dgu + I, du, mask=mask)
+                tl.store(ACT + rows[:, None].to(tl.int64) * stride_actm + cols[None, :], act_v, mask=mask)
 
 
 def _select_tile_2d(I: int) -> tuple[int, int, int]:
@@ -677,6 +802,48 @@ def softcap_swiglu_bwd(
     return dgu
 
 
+def softcap_swiglu_bwd_and_act(
+    dact: torch.Tensor, gu: torch.Tensor, gate_cap: float = 4.0, up_cap: float = 25.0
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Single-pass ``(d_gu [N, 2*I], act [N, I])`` for ``save_act=False`` (`mlp_core_sac_mm`), avoiding a second ``gu`` HBM read."""
+    N, I = dact.shape
+    if N == 0 or I == 0:
+        return (
+            torch.empty((N, 2 * I), dtype=gu.dtype, device=gu.device),
+            torch.empty((N, I), dtype=gu.dtype, device=gu.device),
+        )
+    use_triton = _HAS_TRITON and (gu.is_cuda or TRITON_INTERPRET)
+    if not use_triton:
+        return _ref_softcap_swiglu_bwd_and_act(dact, gu, gate_cap, up_cap)
+    dgu = torch.empty((N, 2 * I), dtype=gu.dtype, device=gu.device)
+    act = torch.empty((N, I), dtype=gu.dtype, device=gu.device)
+    bm, bi, nw, rloop = _pick_bwd_cfg(dact, gu, dgu, gate_cap, up_cap)
+    grid = (triton.cdiv(N, bm * rloop), triton.cdiv(I, bi))
+    _softcap_swiglu_bwd_act_2d_kernel[grid](
+        dact,
+        gu,
+        dgu,
+        act,
+        dact.stride(0),
+        gu.stride(0),
+        dgu.stride(0),
+        act.stride(0),
+        N,
+        I=I,
+        INV_GC=1.0 / float(gate_cap),
+        GC=float(gate_cap),
+        INV_UC=1.0 / float(up_cap),
+        UC=float(up_cap),
+        BM=bm,
+        BI=bi,
+        EVEN_I=(I % bi == 0),
+        USE_LIBDEVICE=(gu.is_cuda and not TRITON_INTERPRET),
+        RLOOP=rloop,
+        num_warps=nw,
+    )
+    return dgu, act
+
+
 # ==============================================================================
 # 4. torch.library Custom Op (compile_blocks & torch.inference_mode Safe)
 # ==============================================================================
@@ -819,7 +986,15 @@ def _mlp_core_bwd_op(
         bwd_act = None
         need_gu_grad = need_dh or need_dw_gu
         if need_gu_grad:
-            if _BWD_BACKEND is not None and dout_c.is_cuda and dt == torch.bfloat16:
+            if (
+                need_dwd
+                and act.numel() == 0
+                and _BWD_AND_ACT_BACKEND is not None
+                and dout_c.is_cuda
+                and dt == torch.bfloat16
+            ):
+                d_gu, bwd_act = _BWD_AND_ACT_BACKEND(dout_c, wd_dt, gu, gate_cap, up_cap)
+            elif _BWD_BACKEND is not None and dout_c.is_cuda and dt == torch.bfloat16:
                 bwd_ret = _BWD_BACKEND(dout_c, wd_dt, gu, gate_cap, up_cap)
                 if isinstance(bwd_ret, tuple):
                     d_gu, bwd_act = bwd_ret
@@ -827,7 +1002,10 @@ def _mlp_core_bwd_op(
                     d_gu = bwd_ret
             else:
                 dact = torch.mm(dout_c, wd_dt)
-                d_gu = softcap_swiglu_bwd(dact, gu, gate_cap, up_cap)
+                if need_dwd and act.numel() == 0:
+                    d_gu, bwd_act = softcap_swiglu_bwd_and_act(dact, gu, gate_cap, up_cap)
+                else:
+                    d_gu = softcap_swiglu_bwd(dact, gu, gate_cap, up_cap)
         else:
             d_gu = None
 

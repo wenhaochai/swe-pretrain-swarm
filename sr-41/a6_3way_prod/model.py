@@ -19,18 +19,24 @@ import shutil
 import sys
 import tempfile
 
-# Guard standalone model.py import during judge scoring against noexec TMPDIR
-if os.path.isdir("/tmp") and not os.environ.get("TMPDIR", "").startswith("/tmp"):
+# Guard standalone model.py import during judge scoring against noexec TMPDIR (preserving /tmp and /dev/shm)
+if os.path.isdir("/tmp") and not os.environ.get("TMPDIR", "").startswith(("/tmp", "/dev/shm")):
+    _orig_mdl_tmp = os.environ.get("TMPDIR", "")
+    if _orig_mdl_tmp and os.path.isdir(_orig_mdl_tmp):
+        os.environ.setdefault("NANOTB_DATA_TMPDIR", _orig_mdl_tmp)
     _mdl_jit = f"/tmp/nanotb_mdl_{os.getuid()}_{os.getpid()}_r{os.environ.get('LOCAL_RANK', '0')}"
     os.makedirs(f"{_mdl_jit}/tmp", mode=0o755, exist_ok=True)
     os.makedirs(f"{_mdl_jit}/triton", mode=0o755, exist_ok=True)
+    os.makedirs(f"{_mdl_jit}/inductor", mode=0o755, exist_ok=True)
     atexit.register(shutil.rmtree, _mdl_jit, True)
     os.environ["TMPDIR"] = f"{_mdl_jit}/tmp"
     os.environ["TEMP"] = f"{_mdl_jit}/tmp"
     os.environ["TMP"] = f"{_mdl_jit}/tmp"
     tempfile.tempdir = f"{_mdl_jit}/tmp"
-    if not os.environ.get("TRITON_CACHE_DIR", "").startswith("/tmp"):
+    if not os.environ.get("TRITON_CACHE_DIR", "").startswith(("/tmp", "/dev/shm")):
         os.environ["TRITON_CACHE_DIR"] = f"{_mdl_jit}/triton"
+    if not os.environ.get("TORCHINDUCTOR_CACHE_DIR", "").startswith(("/tmp", "/dev/shm")):
+        os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_mdl_jit}/inductor"
 
 import numpy as np
 import torch
@@ -79,6 +85,8 @@ try:
 except ImportError:
     _A6_MLP = None
 
+_SR39_FWD = None
+_SR40_BWD = None
 if _A6_MLP is not None:
     if os.environ.get("A6_ENABLE_PART_A", "1") != "0":
         try:
@@ -90,10 +98,13 @@ if _A6_MLP is not None:
         try:
             import sr40_mlp_bwd_gl as _SR40_BWD
             _SR40_BWD.register_into(_A6_MLP)
+            if os.environ.get("SR40_ALLOW_ATOMIC_FP32_WGRAD") != "1":
+                _A6_MLP.register_wgrad_backend(None)
         except ImportError:
             _SR40_BWD = None
 
 USE_A6_MLP = True
+A6_MODE = 3
 
 _INKLING_SB = None   # v1's separate split-band module is replaced by SPLIT_FAR inside inkling_attn_fused
 
@@ -1064,10 +1075,32 @@ _MLP_POST_NORMED = _MLP_POST_NORMED_A6
 
 
 def set_a6_mlp_enabled(enabled: bool) -> None:
-    global USE_A6_MLP, _MLP_POST, _MLP_POST_NORMED
+    global USE_A6_MLP, A6_MODE, _MLP_POST, _MLP_POST_NORMED
     USE_A6_MLP = bool(enabled)
+    A6_MODE = 3 if USE_A6_MLP else 0
     _MLP_POST = _MLP_POST_A6 if USE_A6_MLP else _MLP_POST_STOCK
     _MLP_POST_NORMED = _MLP_POST_NORMED_A6 if USE_A6_MLP else _MLP_POST_NORMED_STOCK
+
+
+def set_a6_mode(mode: int) -> None:
+    """Set A6 mode: 0 = stock, 1 = Part A, 2 = Part A + C, 3 = Full A + B + C."""
+    global A6_MODE
+    m = int(mode)
+    if m <= 0:
+        set_a6_mlp_enabled(False)
+        return
+    set_a6_mlp_enabled(True)
+    A6_MODE = m
+    if _A6_MLP is not None:
+        if _SR39_FWD is not None:
+            _SR39_FWD.register_into(_A6_MLP)
+        if m >= 3 and _SR40_BWD is not None:
+            _SR40_BWD.register_into(_A6_MLP)
+            if os.environ.get("SR40_ALLOW_ATOMIC_FP32_WGRAD") != "1":
+                _A6_MLP.register_wgrad_backend(None)
+        else:
+            _A6_MLP.register_bwd_backend(None)
+            _A6_MLP.register_wgrad_backend(None)
 
 
 def compile_blocks(also_stock: bool = False, **kw):

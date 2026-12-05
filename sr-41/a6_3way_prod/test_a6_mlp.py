@@ -335,15 +335,20 @@ def check_compile_and_trunk_invariants() -> dict:
         dw_gu_s = (d_gu_s.t() @ h2).float()
         return dw_gu_s[:I_loc], dw_gu_s[I_loc:], (dout2.t() @ act_s).float()
 
+    def _dummy_bwd_and_act(dout2, wd_d, gu_s, gc, uc):
+        return A6.softcap_swiglu_bwd_and_act(dout2 @ wd_d, gu_s, gc, uc)
+
     A6.register_fwd_backend("sr39_tma_wgmma", _dummy_fwd)
     A6.register_bwd_backend("sr40_dact_bwd", _dummy_bwd)
+    A6.register_bwd_and_act_backend("sr40_dact_bwd_act", _dummy_bwd_and_act)
     A6.register_wgrad_backend("sr40_wgrad_fp32", _dummy_wgrad4)
     assert A6._FWD_BACKEND is _dummy_fwd and A6._BWD_BACKEND is _dummy_bwd
+    assert A6._BWD_AND_ACT_BACKEND is _dummy_bwd_and_act
     assert A6._WGRAD_BACKEND is _dummy_wgrad4 and A6._WGRAD_BACKEND_NARGS == 4
     A6.register_fwd_backend(None)
     A6.register_bwd_backend(None)
     A6.register_wgrad_backend(None)
-    assert A6._FWD_BACKEND is None and A6._BWD_BACKEND is None and A6._WGRAD_BACKEND is None
+    assert A6._FWD_BACKEND is None and A6._BWD_BACKEND is None and A6._BWD_AND_ACT_BACKEND is None and A6._WGRAD_BACKEND is None
 
     return {"aot_eager_err": compile_err, "aot_eager_grad_err": compile_gerr, "norm_ver_delta": ver_norm_2 - ver_norm_0}
 
@@ -361,7 +366,7 @@ def check_offline_sm90_ptx() -> list[dict]:
 
     out = []
     for name, _L, _D, I, _Nm, _nm, _ck in LADDER_MLP_SHAPES:
-        entry = {"shape": name, "I": I, "fwd": [], "bwd": []}
+        entry = {"shape": name, "I": I, "fwd": [], "bwd": [], "bwd_act": []}
         for tag, fn, sig, cands in (
             (
                 "fwd",
@@ -373,6 +378,12 @@ def check_offline_sm90_ptx() -> list[dict]:
                 "bwd",
                 A6._softcap_swiglu_bwd_2d_kernel,
                 dict(DACT="*bf16", GU="*bf16", DGU="*bf16", stride_dam="i32", stride_gum="i32", stride_dgum="i32", N="i32"),
+                A6._bwd_candidates_2d(I),
+            ),
+            (
+                "bwd_act",
+                A6._softcap_swiglu_bwd_act_2d_kernel,
+                dict(DACT="*bf16", GU="*bf16", DGU="*bf16", ACT="*bf16", stride_dam="i32", stride_gum="i32", stride_dgum="i32", stride_actm="i32", N="i32"),
                 A6._bwd_candidates_2d(I),
             ),
         ):
@@ -403,6 +414,7 @@ def check_offline_sm90_ptx() -> list[dict]:
                 sp = re.findall(r"(\d+) bytes spill stores", txt)
                 spill_b = int(sp[-1]) if sp else 0
                 assert spill_b == 0, f"Non-zero register spill on {name} {tag}: {spill_b} B"
+                assert "tanh.approx" not in ptx, f"Unexpected tanh.approx in {name} {tag}"
                 loads = sorted(set(re.findall(r"ld\.global[^\s]*", ptx)))
                 stores = sorted(set(re.findall(r"st\.global[^\s]*", ptx)))
                 assert any("v4" in s for s in loads) and any("v4" in s for s in stores), (
