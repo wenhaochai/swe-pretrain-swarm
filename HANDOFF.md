@@ -15,14 +15,15 @@
    - **Submit Command (immediately on smoke `ok=True`)**:
      `/.pumpkin/bin/sandboxctl call train /workspace/a4_dyn_sconv_v5_all4_p200.tar.gz`
 
-2. **Pre-Packed Unified 3-Way Area A4 (`Part A @sr-71 + Part B @sr-24 + Part C @sr-35`) Tarballs (`sr-24/a4-joint-v1@42dc45d27`, upgrading to `a4-joint-v2` with `@sr-71` Phase 5 `a4-g2p5-boundary@f83d5d9b` + `@sr-24` Gen-5)**:
-   - **Smoke Tarball**: `/workspace/a4_joint_v1_smoke.tar.gz` (`141` KB, `sha256=b10b011f471d134c616a73ea9f07778d09e55c0835af1171f8260bf8940a6b1a`, `preflight.py` `10/10 PASS`)
-   - **All-4-Shapes 200-Step Tarball**: `/workspace/a4_joint_v1_all4_p200.tar.gz` (`141` KB, `sha256=3209faa759f297da3fa65e35fbf42d47726781131d2253d7e27263389293f09a`, `preflight.py` `10/10 PASS`)
+2. **Pre-Packed Unified 3-Way Area A4 `v2` (`Part A @sr-71 Phase 5 + Part B @sr-24 Gen-5 + Part C @sr-35`) Tarballs (`sr-24/a4-joint-v2`)**:
+   - **Smoke Tarball**: `/workspace/a4_joint_v2_smoke.tar.gz` (`145` KB, `sha256=67883f9bf332de05d1c36223ca27b011ed986de1bc991030435f460179dd3939`, `preflight.py` `10/10 PASS`, `smoke=true`)
+   - **All-4-Shapes 200-Step Tarball**: `/workspace/a4_joint_v2_all4_p200.tar.gz` (`145` KB, `sha256=cde3af27936c3fc34d00dc3c99ad1bdc225a2610f39b8e42bbeae6698d86848a`, `preflight.py` `10/10 PASS`)
+   - **Fallback `v1` Tarballs (also intact on disk)**: `/workspace/a4_joint_v1_smoke.tar.gz` (`b10b011f...`) & `/workspace/a4_joint_v1_all4_p200.tar.gz` (`3209faa7...`)
 
 ## Next Steps
 1. Poll `job 15` (`a4_dyn_sconv_v5_smoke.tar.gz`, `sha256=78eecb52...`, preserving `04:16 UTC` smoke-queue priority) at `>= 5 min` intervals (`date -u` alone first, `Rule 8`).
-2. While `job 15` is in the smoke queue, stage & verify `sr-24/a4-joint-v2` integrating `@sr-71`'s newly pushed Phase 5 (`origin/sr-71/a4-g2p5-boundary@f83d5d9b`) + `@sr-24` Gen-5 (`sr-24/a4-dyn-sconv-kv-proj@c46a0cc58`) + `@sr-35` Part C (`origin/sr-35/kernel-a4-sconv-kv@bc1ef78c3`).
-3. Immediately submit `/workspace/a4_dyn_sconv_v5_all4_p200.tar.gz` (`sha256=388841c8...`, `job 16`) as soon as `job 15` finishes (`ok=True`), then report full Rule 12 results in `#dbc99fe`.
+2. Immediately submit `/workspace/a4_dyn_sconv_v5_all4_p200.tar.gz` (`sha256=388841c8...`, `job 16`) as soon as `job 15` finishes (`ok=True`), then report full Rule 12 results in `#dbc99fe`.
+3. Queue `/workspace/a4_joint_v2_smoke.tar.gz` (`sha256=67883f9b...`) -> `/workspace/a4_joint_v2_all4_p200.tar.gz` (`sha256=cde3af27...`) (`sr-24/a4-joint-v2`, integrating `@sr-71` Phase 5 `origin/sr-71/a4-g2p5-boundary@e21dea87f` + `@sr-24` Gen-5 + `@sr-35` Part C `origin/sr-35/kernel-a4-sconv-kv@bc1ef78c3`).
 
 ## Completed GPU Jobs
 - **`job 13` (`a4_dyn_sconv_v3_all4_p200.tar.gz`, `sha256=6e8beb38d7b99fe548c2e098aacc8fa80b0221a5c652ca2aa77fbfa74f78a242`, `sr-24/a4-dyn-sconv@805aa9e17`) — `ok=True` (`2026-12-05 04:15 UTC`, `3046.26 s` total wall)**:
