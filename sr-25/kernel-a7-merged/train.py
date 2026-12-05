@@ -512,6 +512,7 @@ def main():
         mtp_params = list(mtp_mod.parameters())
         mtp_flat_numel = sum(p.numel() for p in mtp_params)
         mtp_flat_buf = torch.zeros(mtp_flat_numel, dtype=torch.float32, device=device)
+        _mtp_buf_dirty = [False]
         mtp_flat_views = []
         off_m = 0
         for p in mtp_params:
@@ -601,10 +602,13 @@ def main():
             w_work = dist.all_reduce(w_stats, op=dist.ReduceOp.AVG, async_op=True) if world > 1 else None
 
             opt.zero_grads()
-            mtp_flat_buf.zero_()
-            for fv, p in zip(mtp_flat_views, mtp_params):
-                if p.grad is not fv:
-                    p.grad = fv
+            if mtp_active or _mtp_buf_dirty[0]:
+                mtp_flat_buf.zero_()
+                _mtp_buf_dirty[0] = bool(mtp_active)
+            if mtp_active:
+                for fv, p in zip(mtp_flat_views, mtp_params):
+                    if p.grad is not fv:
+                        p.grad = fv
             head_works.clear()
             ce_ws.reset_step_stats()
 
