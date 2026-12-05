@@ -20,6 +20,7 @@ reading ONLY sandbox mounts (`--data/train`, `--data/train/extra/*`, `--data/tok
 from __future__ import annotations
 
 import atexit
+import multiprocessing as _mp
 import os
 import shutil
 import tempfile
@@ -28,20 +29,21 @@ _orig_judge_tmp = os.environ.get("TMPDIR") or os.environ.get("TEMP") or os.envir
 _local_rank_env = os.environ.get("LOCAL_RANK", "0")
 _jit_root = f"/tmp/nanotb_jit_{os.getuid()}_{os.getpid()}_r{_local_rank_env}"
 _shared_tmp = f"/tmp/nanotb_tmp_{os.getuid()}"
-os.makedirs(_jit_root, exist_ok=True)
-os.makedirs(_shared_tmp, exist_ok=True)
-# Unconditionally override TMPDIR/TEMP/TMP to `/tmp` (exec-mounted tmpfs) so TorchInductor/Triton
-# C++ compilation never hits a `noexec`-mounted judge output directory (`PermissionError` on `1.2B`).
-os.environ["TMPDIR"] = _shared_tmp
-os.environ["TEMP"] = _shared_tmp
-os.environ["TMP"] = _shared_tmp
-tempfile.tempdir = _shared_tmp
-os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
-os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
-os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
+if _mp.parent_process() is None:
+    os.makedirs(_jit_root, exist_ok=True)
+    os.makedirs(_shared_tmp, exist_ok=True)
+    # Unconditionally override TMPDIR/TEMP/TMP to `/tmp` (exec-mounted tmpfs) so TorchInductor/Triton
+    # C++ compilation never hits a `noexec`-mounted judge output directory (`PermissionError` on `1.2B`).
+    os.environ["TMPDIR"] = _shared_tmp
+    os.environ["TEMP"] = _shared_tmp
+    os.environ["TMP"] = _shared_tmp
+    tempfile.tempdir = _shared_tmp
+    os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
+    os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
+    os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
+    atexit.register(shutil.rmtree, _jit_root, True)
 os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
-atexit.register(shutil.rmtree, _jit_root, True)
 
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
 # Default `FRAC = 0.1` (~11,994 steps, ~6.29B CopyTikTok tokens, ~1.4 h on 8xH100).
@@ -831,7 +833,15 @@ def main():
         clock.init(args.out)
         raw_budget_s = float(clock.budget_seconds())
         declared_budget = os.environ.get("NANOTB_BUDGET_DECLARED") == "1"
-        is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
+        _bjson_p = os.path.join(HERE, "budget.json")
+        _bjson_smoke = False
+        if os.path.isfile(_bjson_p):
+            try:
+                with open(_bjson_p, "r", encoding="utf-8") as _bf:
+                    _bjson_smoke = bool(json.load(_bf).get("smoke", False))
+            except Exception:
+                _bjson_smoke = False
+        is_smoke_lane = (os.environ.get("NANOTB_SMOKE") == "1") or _bjson_smoke
         if is_smoke_lane:
             hard_wall_s = 420.0
         elif declared_budget:
