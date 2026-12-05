@@ -525,6 +525,14 @@ def main():
                 os.makedirs(args.out, exist_ok=True)
                 with open(os.path.join(args.out, "sr63_a11_bench.json"), "w", encoding="utf-8") as f:
                     json.dump(bench_records, f, indent=2)
+            torch._dynamo.reset()
+            try:
+                import inkling_attn_fused as _iaf_clean
+                _iaf_clean._GL_STATE.clear()
+                _iaf_clean._BOUNDS_CACHE.clear()
+                _iaf_clean._BOUNDS_DOC = None
+            except Exception:
+                pass
 
         A11.ENABLED = bool(args.a11_pipeline and device.type == "cuda")
         size_key = args.shape if args.shape else "130m"

@@ -184,6 +184,15 @@ def verify_cu_and_bounds(device: torch.device):
                         assert np.array_equal(qh_np, qh_ref.cpu().numpy()), (
                             f"q_hi mismatch ({B},{T},{mode},sl={is_sl},w={win},{BM}x{BN})"
                         )
+                    if is_sl:
+                        cu_ps = cu_ref.clone()
+                        A11.attach_preseed_from_cu_np(cu_np, cu_ps, N, window=win, rel_ext=win)
+                        for BM, BN in A11.ACTIVE_BAND_TILES:
+                            IAF._BOUNDS_CACHE.clear()
+                            kv_ref, qh_ref = IAF._block_bounds(ds_ref, de_ref, N, True, win, BM, BN)
+                            kv_ps, qh_ps = cu_ps._a11_preseed["bounds"][(N, True, win, BM, BN)]
+                            assert torch.equal(kv_ps, kv_ref), f"preseed kv_lo mismatch ({BM}x{BN},w={win})"
+                            assert torch.equal(qh_ps, qh_ref), f"preseed q_hi mismatch ({BM}x{BN},w={win})"
 
             for rel_ext in (1024, 64):
                 IAF._BOUNDS_CACHE.clear()
@@ -457,7 +466,10 @@ def verify_loader_bit_exact(device: torch.device):
 
 def verify_abc_static_meta_preseed(device: torch.device):
     """Verifies Part A `FastInklingLoader` + Part B `StaticTrunkMeta.refresh` preseeds 0-miss bounds & far_index."""
-    import sr63_cuda_graphs as CG
+    try:
+        import sr63_cuda_graphs as CG
+    except ImportError:
+        return
 
     st = _MockStream(n_win=12, T=256, eos_id=7, seed=101)
     fast_ld = A11.FastInklingLoader(
@@ -472,11 +484,22 @@ def verify_abc_static_meta_preseed(device: torch.device):
             assert ("far", 64) in IAF._BOUNDS_CACHE
             for k in IAF.CACHE_STATS:
                 IAF.CACHE_STATS[k] = 0
-            _ = IAF._block_bounds(mt[0], mt[1], 512, True, 64, 64, 64)
+            kv64, qh64 = IAF._block_bounds(mt[0], mt[1], 512, True, 64, 64, 64)
+            kv32, qh32 = IAF._block_bounds(mt[0], mt[1], 512, True, 64, 32, 32)
+            kv32_64, qh32_64 = IAF._block_bounds(mt[0], mt[1], 512, True, 64, 32, 64)
             _ = IAF._block_bounds(mt[0], mt[1], 512, False, 64, 32, 64)
             _ = IAF._far_index(mt[0], mt[1], 64)
             assert IAF.CACHE_STATS["bounds_misses"] == 0 and IAF.CACHE_STATS["far_misses"] == 0
-            assert IAF.CACHE_STATS["bounds_hits"] == 2 and IAF.CACHE_STATS["far_hits"] == 1
+            assert IAF.CACHE_STATS["bounds_hits"] == 4 and IAF.CACHE_STATS["far_hits"] == 1
+            # Verify 0.0-ULP bit-identity of all 3 sliding tiles including `(32, 64)` `kv32 & -64`
+            IAF._BOUNDS_CACHE.clear()
+            IAF._BOUNDS_OWNER = (None, None, -1, -1)
+            r_kv64, r_qh64 = IAF._block_bounds(mt[0], mt[1], 512, True, 64, 64, 64)
+            r_kv32, r_qh32 = IAF._block_bounds(mt[0], mt[1], 512, True, 64, 32, 32)
+            r_kv32_64, r_qh32_64 = IAF._block_bounds(mt[0], mt[1], 512, True, 64, 32, 64)
+            assert torch.equal(kv64, r_kv64) and torch.equal(qh64, r_qh64)
+            assert torch.equal(kv32, r_kv32) and torch.equal(qh32, r_qh32)
+            assert torch.equal(kv32_64, r_kv32_64) and torch.equal(qh32_64, r_qh32_64)
     finally:
         fast_ld.stop()
 
@@ -495,8 +518,9 @@ def verify_gpu_quick(device: torch.device):
             IAF._GL_STATE.clear()
             IAF._GL_STATE.update(saved_gl)
         IAF._BOUNDS_CACHE.clear()
-        IAF._BOUNDS_DOC = None
-    return {"status": "ok"}
+        IAF._BOUNDS_OWNER = (None, None, -1, -1)
+        if hasattr(IAF, "_BOUNDS_DOC"):
+            IAF._BOUNDS_DOC = None
 
 
 def main():
@@ -510,6 +534,8 @@ def main():
     print("[test_a11_fp32] PASS model fwd+bwd + inference_mode + cache hits", flush=True)
     verify_loader_bit_exact(dev)
     print("[test_a11_fp32] PASS FastInklingLoader bit-exactness", flush=True)
+    verify_abc_static_meta_preseed(dev)
+    print("[test_a11_fp32] PASS Part A+B StaticTrunkMeta zero-miss preseed", flush=True)
 
 
 if __name__ == "__main__":

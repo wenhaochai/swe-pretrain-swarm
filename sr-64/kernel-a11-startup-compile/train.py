@@ -449,6 +449,14 @@ def main():
                 os.makedirs(args.out, exist_ok=True)
                 with open(os.path.join(args.out, "a11_partc_all4.json"), "w", encoding="utf-8") as bf:
                     json.dump(all4_records, bf, indent=2)
+            torch._dynamo.reset()
+            try:
+                import inkling_attn_fused as _iaf_clean
+                _iaf_clean._GL_STATE.clear()
+                _iaf_clean._BOUNDS_CACHE.clear()
+                _iaf_clean._BOUNDS_DOC = None
+            except Exception:
+                pass
 
         size_key = (args.shape or "130m").lower().replace(".", "_")
         kernel_set = M.configure_kernel_set(args.kernel_set, size=size_key)

@@ -361,6 +361,7 @@ def attach_preseed_from_cu_np(
     t_qh64 = torch.from_numpy(qh64).to(device=dev, non_blocking=False)
     t_kv32 = torch.from_numpy(kv32).to(device=dev, non_blocking=False)
     t_qh32 = torch.from_numpy(qh32).to(device=dev, non_blocking=False)
+    t_kv32_64 = torch.from_numpy(np.bitwise_and(kv32, np.int32(-64))).to(device=dev, non_blocking=False)
     t_cu_u = cu_gpu if np.array_equal(cu_u, cu_np) else torch.from_numpy(cu_u).to(device=dev, non_blocking=False)
     t_cu_f = torch.from_numpy(cu_f).to(device=dev, non_blocking=False)
 
@@ -371,7 +372,7 @@ def attach_preseed_from_cu_np(
         "bounds": {
             (n_tokens, True, int(window), 64, 64): (t_kv64, t_qh64),
             (n_tokens, True, int(window), 32, 32): (t_kv32, t_qh32),
-            (n_tokens, True, int(window), 32, 64): (torch.bitwise_and(t_kv32, -64), t_qh64),
+            (n_tokens, True, int(window), 32, 64): (t_kv32_64, t_qh64),
         },
         "cu_u": t_cu_u,
         "cu_f": t_cu_f,
@@ -431,7 +432,7 @@ class _CpuPinnedSlab:
         off = _align64(off + self.ids_nbytes)
 
         self.bounds_off = off
-        self.per_micro_bounds_i32 = 2 * self.nb64 + 2 * self.nb32
+        self.per_micro_bounds_i32 = 2 * self.nb64 + 3 * self.nb32
         self.bounds_nbytes = self.n_micro * self.per_micro_bounds_i32 * 4
         off = _align64(off + self.bounds_nbytes)
 
@@ -577,6 +578,8 @@ class FastInklingLoader:
             row[p0 : p0 + nb32] = kv32
             p0 += nb32
             row[p0 : p0 + nb32] = qh32
+            p0 += nb32
+            row[p0 : p0 + nb32] = np.bitwise_and(kv32, np.int32(-64))
 
             cu_len = int(cu_np.shape[0])
             cu_off = var_cursor
@@ -674,6 +677,7 @@ class FastInklingLoader:
             t_qh64 = row[nb64 : 2 * nb64]
             t_kv32 = row[2 * nb64 : 2 * nb64 + nb32]
             t_qh32 = row[2 * nb64 + nb32 : 2 * nb64 + 2 * nb32]
+            t_kv32_64 = row[2 * nb64 + 2 * nb32 : 2 * nb64 + 3 * nb32]
 
             cu_gpu = var_i32_gpu[m["cu_off"] : m["cu_off"] + m["cu_len"]]
             cu_u_gpu = (
@@ -690,7 +694,7 @@ class FastInklingLoader:
                 "bounds": {
                     (N_micro, True, self.window, 64, 64): (t_kv64, t_qh64),
                     (N_micro, True, self.window, 32, 32): (t_kv32, t_qh32),
-                    (N_micro, True, self.window, 32, 64): (torch.bitwise_and(t_kv32, -64), t_qh64),
+                    (N_micro, True, self.window, 32, 64): (t_kv32_64, t_qh64),
                 },
                 "cu_u": cu_u_gpu,
                 "cu_f": cu_f_gpu,
