@@ -39,8 +39,18 @@ import tempfile
 import weakref
 from typing import Callable, Optional
 
-# Guard standalone imports (e.g. judge scorer loading model.py directly) against noexec TMPDIR
-if os.path.isdir("/tmp") and not os.environ.get("TMPDIR", "").startswith("/tmp"):
+# Guard standalone imports (e.g. judge scorer loading model.py directly) ONLY when TMPDIR is mounted noexec;
+# leaves /tmp, /dev/shm (A11 persistent cache), and host ladder environments 100% untouched at import.
+def _is_dir_noexec(d: str) -> bool:
+    if not d or not os.path.isdir(d):
+        return False
+    try:
+        return bool(os.statvfs(d).f_flag & getattr(os, "ST_NOEXEC", 0))
+    except OSError:
+        return False
+
+
+if os.path.isdir("/tmp") and _is_dir_noexec(os.environ.get("TMPDIR", "")):
     _sr41_jit = f"/tmp/nanotb_sr41_{os.getuid()}_{os.getpid()}_r{os.environ.get('LOCAL_RANK', '0')}"
     os.makedirs(f"{_sr41_jit}/tmp", mode=0o755, exist_ok=True)
     os.makedirs(f"{_sr41_jit}/triton", mode=0o755, exist_ok=True)
@@ -49,7 +59,7 @@ if os.path.isdir("/tmp") and not os.environ.get("TMPDIR", "").startswith("/tmp")
     os.environ["TEMP"] = f"{_sr41_jit}/tmp"
     os.environ["TMP"] = f"{_sr41_jit}/tmp"
     tempfile.tempdir = f"{_sr41_jit}/tmp"
-    if not os.environ.get("TRITON_CACHE_DIR", "").startswith("/tmp"):
+    if _is_dir_noexec(os.environ.get("TRITON_CACHE_DIR", "")) or not os.environ.get("TRITON_CACHE_DIR", ""):
         os.environ["TRITON_CACHE_DIR"] = f"{_sr41_jit}/triton"
 
 import torch
@@ -288,6 +298,21 @@ def refresh_model_mlp_cache(model) -> None:
     cache["ptr_keys"] = new_keys
     cache["sig"] = state_sig
     model._ws_dirty = False
+
+
+def clear_model_mlp_cache(model) -> None:
+    """Free the step-cached BF16 MLP slab (`1.17 GiB` at `1.2B`) when switching to a non-A6 arm."""
+    cache = getattr(model, "_a6_mlp_cache", None)
+    if cache is not None:
+        if cache.get("finalizer") is not None:
+            try:
+                cache["finalizer"].detach()
+            except Exception:
+                pass
+        if cache.get("ptr_keys"):
+            _evict_ptr_keys(cache["ptr_keys"])
+        object.__setattr__(model, "_a6_mlp_cache", None)
+    model._ws_dirty = True
 
 
 def _get_packed_weights(
@@ -1167,3 +1192,328 @@ def mlp_core_sac_mm(
     """Zero-extra-HBM drop-in replacement for Area A10 ``sac_mm_linear_swiglu`` (`840 MiB/layer` at `1.2B`):
     saves only ``(h_2d, gu)`` and recomputes ``act = softcap_swiglu_fwd(gu)`` via vectorized SM90 Triton in backward."""
     return mlp_core(h, wg, wu, wd, gate_cap, up_cap, save_act=False)
+
+
+LEGACY_KERNEL_SETS: set[str] = {"v2_base"}
+ACTIVE_KERNEL_SET: Optional[str] = None
+_USER_SET_LEGACY_KS: bool = False
+_PATCHED_MODEL_MODS: list = []
+
+
+def set_kernel_set(resolved: str, legacy_sets=None, model_mod=None) -> None:
+    """Mirror ``inkling_attn_fused.set_kernel_set`` / ``inkling_ckpt.set_kernel_set``:
+    when ``legacy_sets`` is supplied (e.g. ``{"v2_base", "gd_joint_opt", "gd_g1h128", "gd_a2", "gd_a10"}``),
+    automatically disable A6 on legacy sets and enable A6 on newer sets."""
+    global ACTIVE_KERNEL_SET, LEGACY_KERNEL_SETS, _USER_SET_LEGACY_KS
+    if legacy_sets is not None:
+        LEGACY_KERNEL_SETS = set(legacy_sets)
+        _USER_SET_LEGACY_KS = True
+    ACTIVE_KERNEL_SET = str(resolved)
+    enable = ACTIVE_KERNEL_SET not in LEGACY_KERNEL_SETS
+    mods = [model_mod] if model_mod is not None else list(_PATCHED_MODEL_MODS)
+    for mod in mods:
+        if mod is not None and hasattr(mod, "set_a6_mlp_enabled"):
+            mod.set_a6_mlp_enabled(enable)
+
+
+def patch(
+    M,
+    enable_part_a: Optional[bool] = None,
+    enable_part_b: Optional[bool] = None,
+):
+    """Idempotently patch stock ``model.py`` (``M``) with the 3-way Area A6 MLP stack
+    (``sr39_mlp_fwd_gl`` + ``sr40_mlp_bwd_gl`` + ``sr41_mlp_packed``) without modifying ``model.py`` on disk.
+    """
+    if getattr(M, "_sr41_a6_patched", False):
+        return M
+
+    import sr41_mlp_packed as _a6_mod
+
+    use_a = (os.environ.get("A6_ENABLE_PART_A", "1") != "0") if enable_part_a is None else bool(enable_part_a)
+    use_b = (os.environ.get("A6_ENABLE_PART_B", "1") != "0") if enable_part_b is None else bool(enable_part_b)
+
+    _sr39_mod = getattr(M, "_SR39_FWD", None)
+    if use_a and _sr39_mod is None:
+        try:
+            import sr39_mlp_fwd_gl as _sr39_mod
+            _sr39_mod.register_into(_a6_mod)
+        except ImportError:
+            _sr39_mod = None
+    elif not use_a:
+        _a6_mod.register_fwd_backend(None)
+        _sr39_mod = None
+
+    _sr40_mod = getattr(M, "_SR40_BWD", None)
+    if use_b and _sr40_mod is None:
+        try:
+            import sr40_mlp_bwd_gl as _sr40_mod
+            _sr40_mod.register_into(_a6_mod)
+            if (
+                not hasattr(_sr40_mod, "_wgrad_fp32_tma_op")
+                and os.environ.get("SR40_ALLOW_ATOMIC_FP32_WGRAD") != "1"
+            ):
+                _a6_mod.register_wgrad_backend(None)
+        except ImportError:
+            _sr40_mod = None
+    elif not use_b:
+        _a6_mod.register_bwd_backend(None)
+        _a6_mod.register_bwd_and_act_backend(None)
+        _a6_mod.register_wgrad_backend(None)
+        _sr40_mod = None
+
+    M._A6_MLP = _a6_mod
+    M._SR39_FWD = _sr39_mod
+    M._SR40_BWD = _sr40_mod
+    M.USE_A6_MLP = True
+    M.A6_MODE = 3 if _sr40_mod is not None else 2
+    if M not in _PATCHED_MODEL_MODS:
+        _PATCHED_MODEL_MODS.append(M)
+
+    orig_configure_ks = getattr(M, "configure_kernel_set", None)
+    if callable(orig_configure_ks) and not getattr(orig_configure_ks, "_sr41_a6_wrapped", False):
+        def _configure_kernel_set_a6(ks: str = "auto", size: Optional[str] = None):
+            ks_req = ks
+            ksets = getattr(M, "KERNEL_SETS", ())
+            if ks not in ("auto", None, "") and ks not in ksets and ks in ("gd_g1", "gd_g1h128", "gd_a2"):
+                ks = "gd_joint_opt"
+            res = orig_configure_ks(ks, size=size)
+            if _USER_SET_LEGACY_KS and ks_req not in ("auto", None, ""):
+                set_kernel_set(ks_req, model_mod=M)
+            return res
+
+        _configure_kernel_set_a6._sr41_a6_wrapped = True
+        M.configure_kernel_set = _configure_kernel_set_a6
+
+    # If model.py was NOT pre-patched on disk, install _MLP_POST / _MLP_POST_NORMED / compile_blocks / Inkling2Mini hooks
+    if not hasattr(M, "_MLP_POST_STOCK"):
+        orig_mlp_post = M._mlp_and_sconv
+        orig_mlp_post_normed = M._mlp_normed_and_sconv
+        orig_compile_blocks = M.compile_blocks
+
+        def _mlp_and_sconv_a6(
+            mlp_in_f32: torch.Tensor,
+            ln_w: torch.Tensor,
+            wg: torch.Tensor,
+            wu: torch.Tensor,
+            wd: torch.Tensor,
+            pm_sconv_w: torch.Tensor,
+            same1: torch.Tensor,
+            same2: torch.Tensor,
+            same3: torch.Tensor,
+            gate_cap: float,
+            up_cap: float,
+            eps: float,
+            pm_scale: torch.Tensor = None,
+        ):
+            if M.ACTIVE_KERNEL_SET == "v2_base":
+                return orig_mlp_post(
+                    mlp_in_f32, ln_w, wg, wu, wd, pm_sconv_w, same1, same2, same3, gate_cap, up_cap, eps, pm_scale
+                )
+            dt = torch.bfloat16 if mlp_in_f32.is_cuda else torch.float32
+            h = M.rms_norm_f32(mlp_in_f32, ln_w, eps).to(dt)
+            out = _a6_mod.mlp_core(h, wg, wu, wd, gate_cap, up_cap)
+            res = M.static_sconv(out, pm_sconv_w, same1, same2, same3).float()
+            return res * pm_scale.float() if pm_scale is not None else res
+
+        def _mlp_normed_and_sconv_a6(
+            h: torch.Tensor,
+            wg: torch.Tensor,
+            wu: torch.Tensor,
+            wd: torch.Tensor,
+            pm_sconv_w: torch.Tensor,
+            same1: torch.Tensor,
+            same2: torch.Tensor,
+            same3: torch.Tensor,
+            gate_cap: float,
+            up_cap: float,
+            pm_scale: torch.Tensor = None,
+        ):
+            if M.ACTIVE_KERNEL_SET == "v2_base":
+                return orig_mlp_post_normed(
+                    h, wg, wu, wd, pm_sconv_w, same1, same2, same3, gate_cap, up_cap, pm_scale
+                )
+            out = _a6_mod.mlp_core(h, wg, wu, wd, gate_cap, up_cap)
+            res = M.static_sconv(out, pm_sconv_w, same1, same2, same3).float()
+            return res * pm_scale.float() if pm_scale is not None else res
+
+        M._mlp_and_sconv_stock = orig_mlp_post
+        M._mlp_normed_and_sconv_stock = orig_mlp_post_normed
+        M._mlp_and_sconv = _mlp_and_sconv_a6
+        M._mlp_normed_and_sconv = _mlp_normed_and_sconv_a6
+        M._MLP_POST_STOCK = orig_mlp_post
+        M._MLP_POST_NORMED_STOCK = orig_mlp_post_normed
+        M._MLP_POST_A6 = _mlp_and_sconv_a6
+        M._MLP_POST_NORMED_A6 = _mlp_normed_and_sconv_a6
+        M._MLP_POST = _mlp_and_sconv_a6
+        M._MLP_POST_NORMED = _mlp_normed_and_sconv_a6
+
+        def _set_a6_mlp_enabled(enabled: bool) -> None:
+            M.USE_A6_MLP = bool(enabled)
+            M.A6_MODE = 3 if M.USE_A6_MLP else 0
+            M._MLP_POST = M._MLP_POST_A6 if M.USE_A6_MLP else M._MLP_POST_STOCK
+            M._MLP_POST_NORMED = M._MLP_POST_NORMED_A6 if M.USE_A6_MLP else M._MLP_POST_NORMED_STOCK
+
+        def _set_a6_mode(mode: int) -> None:
+            m = int(mode)
+            if m <= 0:
+                _set_a6_mlp_enabled(False)
+                return
+            _set_a6_mlp_enabled(True)
+            M.A6_MODE = m
+            sr39_m = getattr(M, "_SR39_FWD", None)
+            sr40_m = getattr(M, "_SR40_BWD", None)
+            if sr39_m is not None:
+                sr39_m.register_into(_a6_mod)
+            if m >= 3 and sr40_m is not None:
+                sr40_m.register_into(_a6_mod)
+                if (
+                    not hasattr(sr40_m, "_wgrad_fp32_tma_op")
+                    and os.environ.get("SR40_ALLOW_ATOMIC_FP32_WGRAD") != "1"
+                ):
+                    _a6_mod.register_wgrad_backend(None)
+            else:
+                _a6_mod.register_bwd_backend(None)
+                _a6_mod.register_bwd_and_act_backend(None)
+                _a6_mod.register_wgrad_backend(None)
+
+        def _compile_blocks_a6(also_stock: bool = False, **kw):
+            try:
+                torch._dynamo.config.cache_size_limit = max(
+                    64, int(getattr(torch._dynamo.config, "cache_size_limit", 8))
+                )
+            except Exception:
+                pass
+            orig_compile_blocks(**kw)
+            M._MLP_POST_A6 = M._MLP_POST
+            M._MLP_POST_NORMED_A6 = M._MLP_POST_NORMED
+            if also_stock:
+                M._MLP_POST_NORMED_STOCK = torch.compile(orig_mlp_post_normed, **kw)
+                M._MLP_POST_STOCK = torch.compile(orig_mlp_post, **kw)
+            _set_a6_mlp_enabled(M.USE_A6_MLP)
+
+        M.set_a6_mlp_enabled = _set_a6_mlp_enabled
+        M.set_a6_mode = _set_a6_mode
+        M.compile_blocks = _compile_blocks_a6
+
+        cls_mdl = getattr(M, "Inkling2Mini", None)
+        if cls_mdl is not None and not getattr(cls_mdl, "_sr41_a6_hooked", False):
+            orig_init = cls_mdl.__init__
+            orig_init_weights = cls_mdl.init_weights
+            orig_hidden = cls_mdl.hidden
+
+            def _a6_mdl_init(self, *args, **kwargs):
+                orig_init(self, *args, **kwargs)
+                self._ws_dirty = True
+                self.register_load_state_dict_post_hook(lambda mod, _ik: mod.mark_weights_dirty())
+
+            @torch.no_grad()
+            def _a6_init_weights(self, *args, **kwargs):
+                res = orig_init_weights(self, *args, **kwargs)
+                self._ws_dirty = True
+                return res
+
+            def _a6_hidden(self, ids: torch.Tensor, cu_seqlens: torch.Tensor, max_seqlen: int = 0, num_passes=None):
+                a6_m = getattr(M, "_A6_MLP", None)
+                if (
+                    ids.is_cuda
+                    and a6_m is not None
+                    and getattr(M, "USE_A6_MLP", True)
+                    and getattr(M, "ACTIVE_KERNEL_SET", "") != "v2_base"
+                ):
+                    a6_m.refresh_model_mlp_cache(self)
+                elif a6_m is not None and getattr(self, "_a6_mlp_cache", None) is not None and (
+                    not getattr(M, "USE_A6_MLP", True) or getattr(M, "ACTIVE_KERNEL_SET", "") == "v2_base"
+                ):
+                    a6_m.clear_model_mlp_cache(self)
+                return orig_hidden(self, ids, cu_seqlens, max_seqlen, num_passes)
+
+            cls_mdl.__init__ = _a6_mdl_init
+            cls_mdl.init_weights = _a6_init_weights
+            cls_mdl.hidden = _a6_hidden
+            cls_mdl._sr41_a6_hooked = True
+
+    M._sr41_a6_patched = True
+    return M
+
+
+install_a6_into_model = patch
+
+
+def autotune_and_broadcast(
+    M,
+    device: torch.device,
+    shapes: list[tuple[int, int, int]],
+    rank: int = 0,
+    world: int = 1,
+    is_smoke: bool = False,
+    print_rank0: bool = True,
+) -> list[str]:
+    """Rank-0 SM90 autotune + ``dist.broadcast_object_list`` for Part A (``sr39``) & Part B (``sr40``).
+    Safe on CPU / single-GPU / 8-GPU DDP (`sr-48` collective-safe error propagation).
+    """
+    import traceback
+    import torch.distributed as dist
+
+    all_lines: list[str] = []
+    if device.type != "cuda" or getattr(M, "ACTIVE_KERNEL_SET", "") == "v2_base":
+        return all_lines
+
+    sr39_mod = getattr(M, "_SR39_FWD", None)
+    if sr39_mod is not None and hasattr(sr39_mod, "select_fwd_impl"):
+        if is_smoke:
+            sr39_mod.PICK_REPS = 6
+        fwd_obj = [None, [], None]
+        if rank == 0:
+            try:
+                ch39, ln39 = sr39_mod.select_fwd_impl(
+                    device,
+                    shapes,
+                    save_gu_modes=(True, False),
+                    has_packed_modes=(True,),
+                    reps=(6 if is_smoke else 24),
+                )
+                fwd_obj = [ch39, ln39, None]
+            except BaseException:
+                fwd_obj = [None, [], traceback.format_exc()]
+        if world > 1 and dist.is_available() and dist.is_initialized():
+            dist.broadcast_object_list(fwd_obj, src=0)
+        if fwd_obj[2] is not None:
+            raise RuntimeError(f"sr39 select_fwd_impl failed on rank 0:\n{fwd_obj[2]}")
+        sr39_mod.FWD_IMPL.clear()
+        sr39_mod.FWD_IMPL.update(fwd_obj[0])
+        for line in fwd_obj[1]:
+            all_lines.append(line)
+            if rank == 0 and print_rank0:
+                print(line, flush=True)
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats(device)
+
+    sr40_mod = getattr(M, "_SR40_BWD", None)
+    if sr40_mod is not None and hasattr(sr40_mod, "select_bwd_impl"):
+        bwd_obj = [None, [], None]
+        if rank == 0:
+            try:
+                ch40, ln40 = sr40_mod.select_bwd_impl(
+                    device,
+                    shapes,
+                    packed_modes=(True,),
+                    iters=(6 if is_smoke else 20),
+                )
+                bwd_obj = [ch40, ln40, None]
+            except BaseException:
+                bwd_obj = [None, [], traceback.format_exc()]
+        if world > 1 and dist.is_available() and dist.is_initialized():
+            dist.broadcast_object_list(bwd_obj, src=0)
+        if bwd_obj[2] is not None:
+            raise RuntimeError(f"sr40 select_bwd_impl failed on rank 0:\n{bwd_obj[2]}")
+        sr40_mod.BWD_IMPL.clear()
+        sr40_mod.BWD_IMPL.update(bwd_obj[0])
+        for line in bwd_obj[1]:
+            all_lines.append(line)
+            if rank == 0 and print_rank0:
+                print(line, flush=True)
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats(device)
+
+    return all_lines
+

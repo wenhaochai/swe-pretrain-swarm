@@ -228,13 +228,16 @@ def select_sac_bwd_act_mode(M, device: torch.device, N: int, D: int, I: int, ran
     return list(obj[1])
 
 
-def _apply_a6_mode_with_sac_choice(M, mode: int) -> None:
+def _apply_a6_mode_with_sac_choice(M, mode: int, model=None) -> None:
     M.set_a6_mode(mode)
     a6 = getattr(M, "_A6_MLP", None)
     b40 = getattr(M, "sr40_mlp_bwd_gl", None)
     if a6 is not None:
-        if mode <= 0 and hasattr(a6, "clear_mlp_cache"):
-            a6.clear_mlp_cache()
+        if mode <= 0:
+            if model is not None and hasattr(a6, "clear_model_mlp_cache"):
+                a6.clear_model_mlp_cache(model)
+            if hasattr(a6, "clear_mlp_cache"):
+                a6.clear_mlp_cache()
         elif mode >= 3 and b40 is not None and hasattr(a6, "register_bwd_and_act_backend"):
             if getattr(M, "A6_USE_1PASS_BWD_ACT", True):
                 a6.register_bwd_and_act_backend(b40.fused_dact_swiglu_bwd_and_act)
@@ -280,7 +283,7 @@ def run_host_abba_and_resume(
         loader.stop()
 
     # Warm `warm_steps` real optimizer steps under baseline `mode 0` (`gd_a2 + sac_full`)
-    _apply_a6_mode_with_sac_choice(M, 0)
+    _apply_a6_mode_with_sac_choice(M, 0, model=model)
     model.train()
     for w_idx, (b_cpu, c_cpu) in enumerate(warm_batches, start=1):
         run_step(b_cpu.to(device, non_blocking=True), c_cpu.to(device, non_blocking=True), step_1idx=w_idx, zero_lr=False)
@@ -299,7 +302,7 @@ def run_host_abba_and_resume(
 
     for arm_name, mode_id in arms:
         restore_full_state(snap_warm, model, opt, mtp_mod, mtp_opt, mtp_flat_buf, device)
-        _apply_a6_mode_with_sac_choice(M, mode_id)
+        _apply_a6_mode_with_sac_choice(M, mode_id, model=model)
         model.mark_weights_dirty()
         gc.collect()
         if device.type == "cuda":

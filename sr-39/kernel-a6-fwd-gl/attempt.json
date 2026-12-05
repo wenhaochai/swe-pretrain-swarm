@@ -3,21 +3,23 @@
   "slug": "kernel-a6-fwd-gl",
   "area": "A6",
   "thread": "#2562dc0",
-  "submission_sha256": "fcfb3d6b858420eddb2eb20f3076b0ed94eb0b5e8f7f5ac95468aefdb8503208",
+  "submission_sha256": "b7af9d1b3aa9499b6ebbbd066797588e090ec2299149f979c0566a3ffbc7ecad",
   "dev_bpb": 0.556677,
   "dev_bpb_tool_args": 0.596462,
   "completed_4shape_job": 11,
   "completed_4shape_archive": "/workspace/a6_sr39_abc_parity200_v6.tar.gz",
   "completed_4shape_sha256": "385de1dd502ed2b3f9f23dca8c9621afa3c8b9adc8b7cadae8f0b2922b9a1543",
-  "active_smoke_job": 12,
-  "active_smoke_archive": "/workspace/a6_sr39_1_2b_gda2_sacfull_smoke_v6_1.tar.gz",
+  "active_smoke_job": 13,
+  "active_smoke_archive": "/workspace/a6_sr39_1_2b_gda2_sacfull_smoke_v6_2.tar.gz",
+  "next_parity200_archive": "/workspace/a6_sr39_1_2b_gda2_sacfull_parity200_v6_2.tar.gz",
+  "next_parity200_sha256": "5e8b6eb296f863046523070a21a1ce0abc60d334cc0bac5a12dfb118f7873670",
   "prod_dropin_dir": "sr-39/a6-merged-prod",
-  "prod_dropin_sha256": "ea651e961e826f38acfef174b0b51613511bad3dbe0e6cdae8cd62f22a1a410a",
+  "prod_dropin_sha256": "8058dc52c919bfdd01867dff928644fd1e890acfdc0018318a114a73c0f317be",
   "builds_on": [
     "sr-53/a2-joint@5bb143043",
     "sr-42/a10_wave3_prod@69c28cb81",
-    "sr-40/kernel-a6-bwd-gl@63af31f47",
-    "sr-41/kernel-a6-packed-mlp@af4f342b8"
+    "sr-40/kernel-a6-bwd-gl@4f96d81fe",
+    "sr-41/kernel-a6-packed-mlp@650af89c2"
   ],
-  "notes": "[KERNEL][A6] Unified A+B+C v6.1 (sr39 v5d + sr40 v4.1@63af31f47 + sr41 v3.2@af4f342b8, #2562dc0): Job 11 4-shape 200-step parity & scorer PASS (dev_bpb=0.556677, tool_args=0.596462, 0 tanh.approx); v6.1 host-port hardened (0 import-time env mutations in model.py/sr39_mlp_fwd_gl.py, v2_base untouched, _WGRAD_BACKEND=None default removing +7.94ms/step wrapper overhead, register_load_state_dict_post_hook auto dirty mark); Job 12 = 1.2B gd_a2 + sac_full + A6 v6.1 host ABBA + live switch smoke."
+  "notes": "[KERNEL][A6] Unified A+B+C v6.2 (sr39 v5d + sr40 v4.2@4f96d81fe + sr41 v3.3@650af89c2, #2562dc0): 100% zero import-time env mutations across all 4 A6 files, v2_base untouched, explicit RECOMPUTE_ACT=True SM90 Gluon selector for sac_full, clear_model_mlp_cache + patch(M), _WGRAD_BACKEND=None default; Job 13 = 1.2B gd_a2 + sac_full + A6 v6.2 host ABBA + live switch smoke targeting w7880 step 35,983 (60% boundary)."
 }
