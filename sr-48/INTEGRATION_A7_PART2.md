@@ -15,11 +15,14 @@
 1. **Zero-edit drop-in**: Copy `a7_p2_lex/lexical.py` over `lexical.py`. Every public entry point (`embed`, `compose_vocab`, `fold_surface_rows_`, `zero_non_owner_`, `scatter_surface_grad_`, `gather_mtp`) preserves exact stock signatures, dtypes, shapes, `torch.inference_mode()` safety, and `0.0 ULP` FP32/BF16 numerical parity across all 4 ladder shapes (`D in {512, 768, 1024, 2048}`).
 2. **Optional 2-line `train.py` hook (eliminates `256 MiB` FP32 `dweight` allocation + `768 MiB` `AccumulateGrad` HBM traffic at `1.2B` and runs `scatter_surface_grad_` once per step instead of `n_micro` times)**:
    ```python
-   # Right after opt.zero_grads() at start of step:
-   LEX.begin_step_embed_grad(model.embed.weight, model.surface_rows)
+   # Right after opt.zero_grads() at start of step (skip when A11 GraphedTrunkEngine is active,
+   # since seg_0.bwd_graph captures embed backward + scatter_surface_grad_ + _foreach_add_ directly):
+   if gt_engine is None:
+       LEX.begin_step_embed_grad(model.embed.weight, model.surface_rows)
    # ... microbatch loop (tot_m.backward()) ...
    # Right after microbatch loop, before opt.step(...):
-   LEX.finish_step_embed_grad()
+   if gt_engine is None:
+       LEX.finish_step_embed_grad()
    ```
 3. **Instant runtime A/B fallback**: `LEX._FORCE_EAGER = True` (or env `NANOTB_LEX_EAGER=1`) reverts all operations to exact PyTorch eager stock math in-place (`LEX._FORCE_EAGER = False` re-enables SM90 Gen-5 Triton).
 
