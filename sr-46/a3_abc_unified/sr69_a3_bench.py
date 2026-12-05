@@ -1,0 +1,302 @@
+"""A3 Part A + Part B 4-shape benchmark & unit verification (`sr-69` + `sr-46`).
+
+Runs across all 4 ladder shapes x 2 document layouts (8 pairs distributed 1 per rank across 8xH100):
+  1. `fp32_unit`: IEEE FP32 unit test of `InklingAttnFused` (Part A + Part B) vs exact dense PyTorch reference
+     (fwd + 6 grads `dq, dk, dv, dr, dP, dsinks` + `inference_mode`).
+  2. Full-32K/65K attention op 3-way comparison (`is_sliding=False, window=1024, rel_ext=1024`):
+     - `packed` (`FAR_INPLACE=False, A3_PARTB_FUSED=False` — `G1` / `G1h128` baseline)
+     - `inplace` (`FAR_INPLACE=True, A3_PARTB_FUSED=False` — `sr-69` Part A)
+     - `inplace_pb` (`FAR_INPLACE=True, A3_PARTB_FUSED=True` — `sr-69` Part A + `sr-46` Part B)
+     plus `max_seqlen` tightening (`inplace_mxs` vs `inplace_pb_mxs`) and `bwd_empty_bitwise` verification.
+  3. Sliding-1024 attention op comparison (`sliding_base` vs `sliding_pb`) measuring `bwd_prep_do_delta_dsinks`
+     speedup on the 10/15/20 sliding layers per step.
+"""
+from __future__ import annotations
+
+import json
+import statistics
+
+import torch
+import torch.distributed as dist
+
+import inkling_attn_fused as F
+import sr20_full_attn_bwd as _SR20
+
+SHAPES = [
+    ("130m", 8, 2, 64, 65536),
+    ("300m", 12, 4, 64, 65536),
+    ("520m", 16, 4, 64, 32768),
+    ("1_2b", 16, 4, 128, 32768),
+]
+LAYOUTS = {"single": [32768], "multi": [21000, 7000, 700, 300, 2500, 1268]}   # per 32K window
+REL = 1024
+
+
+def _cu(N: int, lens: list[int], device: torch.device) -> torch.Tensor:
+    per = [0]
+    for _ in range(N // 32768):
+        for L in lens:
+            per.append(per[-1] + L)
+    return torch.tensor(per, dtype=torch.int32, device=device)
+
+
+def _ms(fn, reps: int = 10, warm: int = 3) -> float:
+    for _ in range(warm):
+        fn()
+    torch.cuda.synchronize()
+    ts = []
+    for _ in range(reps):
+        a, b = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+        a.record()
+        fn()
+        b.record()
+        torch.cuda.synchronize()
+        ts.append(a.elapsed_time(b))
+    return round(statistics.median(ts), 3)
+
+
+def _dense_ref_fp32(q, k, v, r, P, s, ds, de, is_sl: bool, win: int, rel: int):
+    N, H, HD = q.shape
+    rep = H // k.shape[1]
+    idx = torch.arange(N, device=q.device)
+    dist_m = idx[:, None] - idx[None, :]
+    valid = (idx[None, :] >= ds[:, None]) & (idx[None, :] < de[:, None]) & (dist_m >= 0)
+    if is_sl:
+        valid = valid & (dist_m < win)
+    rl = torch.einsum("nhc,tc->hnt", r, P)
+    lag_c = dist_m.clamp(0, rel - 1)
+    outs = []
+    for h in range(H):
+        kvh = h // rep
+        sc = (q[:, h] @ k[:, kvh].t()) * (HD ** -0.5)
+        b = rl[h, idx[:, None], lag_c]
+        sc = sc + torch.where(dist_m < rel, b, torch.zeros_like(b))
+        sc = sc.masked_fill(~valid, float("-inf"))
+        sc_all = torch.cat([s[:, h : h + 1], sc], dim=-1)
+        p = torch.softmax(sc_all, dim=-1)[:, 1:]
+        outs.append(p @ v[:, kvh])
+    return torch.stack(outs, dim=1)
+
+
+def _fp32_unit_check(H: int, KV: int, HD: int, device: torch.device) -> dict:
+    """Rule 12(a): IEEE FP32 unit check of `InklingAttnFused` (Part B enabled) vs exact dense PyTorch reference."""
+    prev_tf32 = torch.backends.cuda.matmul.allow_tf32
+    A = F.InklingAttnFused
+    prev_cfg = (A.FAR_BACKEND, A.FAR_INPLACE, A.A3_PARTB_FUSED, A.A3_PARTC_BWD, A.A3_BWD_EMPTY, _SR20.ENABLE_SR20_A3)
+    try:
+        torch.backends.cuda.matmul.allow_tf32 = False
+        A.FAR_BACKEND = "torch"
+        A.FAR_INPLACE = True
+        A.A3_PARTB_FUSED = True
+        A.A3_PARTC_BWD = False
+        _SR20.ENABLE_SR20_A3 = False
+        N, UREL = 384, 64
+        lens = [160, 32, 64, 128]
+        cu = torch.tensor([0, 160, 192, 256, 384], dtype=torch.int32, device=device)
+        seg = torch.searchsorted(cu[1:], torch.arange(N, device=device, dtype=torch.int32), right=True)
+        ds, de = cu[seg], cu[seg + 1]
+        g = torch.Generator(device=device).manual_seed(17)
+        q = torch.randn(N, H, HD, device=device, generator=g, dtype=torch.float32) * 0.5
+        k = torch.randn(N, KV, HD, device=device, generator=g, dtype=torch.float32) * 0.5
+        v = torch.randn(N, KV, HD, device=device, generator=g, dtype=torch.float32)
+        r = torch.randn(N, H, 16, device=device, generator=g, dtype=torch.float32) * 0.3
+        P = torch.randn(UREL, 16, device=device, generator=g, dtype=torch.float32) * 0.1
+        s = torch.randn(N, H, device=device, generator=g, dtype=torch.float32)
+        go = torch.randn(N, H, HD, device=device, generator=g, dtype=torch.float32)
+
+        xr = [t.clone().detach().requires_grad_(True) for t in (q, k, v, r, P, s)]
+        o_ref = _dense_ref_fp32(*xr, ds, de, False, UREL, UREL)
+        o_ref.backward(go)
+        ref_all = [o_ref.detach()] + [t.grad.detach() for t in xr]
+
+        F._BOUNDS_CACHE.clear()
+        F._BOUNDS_OWNER = (None, None, -1, -1)
+        xt = [t.clone().detach().requires_grad_(True) for t in (q, k, v, r, P, s)]
+        o_tri = A.apply(*xt, ds, de, False, UREL, UREL, cu, max(lens))
+        o_tri.backward(go)
+        tri_all = [o_tri.detach()] + [t.grad.detach() for t in xt]
+
+        with torch.inference_mode():
+            F._BOUNDS_CACHE.clear()
+            F._BOUNDS_OWNER = (None, None, -1, -1)
+            o_inf = F.inkling_attn_fused(q, k, v, r, P, s, ds, de, False, UREL, UREL, cu, max(lens))
+
+        diffs = [float("%.3g" % (a - b).abs().max().item()) for a, b in zip(ref_all, tri_all)]
+        inf_diff = float("%.3g" % (o_ref.detach() - o_inf).abs().max().item())
+        ok = max(diffs) < 5e-4 and inf_diff < 1e-4
+        return {"ok": bool(ok), "maxdiff": diffs, "inf_diff": inf_diff}
+    finally:
+        torch.backends.cuda.matmul.allow_tf32 = prev_tf32
+        A.FAR_BACKEND, A.FAR_INPLACE, A.A3_PARTB_FUSED, A.A3_PARTC_BWD, A.A3_BWD_EMPTY, _SR20.ENABLE_SR20_A3 = prev_cfg
+        F._BOUNDS_CACHE.clear()
+        F._BOUNDS_OWNER = (None, None, -1, -1)
+        F._GL_STATE.clear()
+
+
+def _one(shape, layout: str, device: torch.device) -> dict:
+    name, H, KV, HD, N = shape
+    fp32_u = _fp32_unit_check(H, KV, HD, device) if layout == "single" else None
+    g = torch.Generator(device=device).manual_seed(0)
+    bf = torch.bfloat16
+    q = (torch.randn(N, H, HD, device=device, generator=g) * 0.5).to(bf)
+    k = (torch.randn(N, KV, HD, device=device, generator=g) * 0.5).to(bf)
+    v = torch.randn(N, KV, HD, device=device, generator=g).to(bf)
+    r = (torch.randn(N, H, 16, device=device, generator=g) * 0.3).to(bf)
+    P = torch.randn(REL, 16, device=device, generator=g) * 0.1
+    s = torch.randn(N, H, device=device, generator=g).to(bf)
+    go = torch.randn(N, H, HD, device=device, generator=g).to(bf)
+    cu = _cu(N, LAYOUTS[layout], device)
+    seg = torch.searchsorted(cu[1:], torch.arange(N, device=device, dtype=torch.int32), right=True)
+    ds, de = cu[seg], cu[seg + 1]
+    A = F.InklingAttnFused
+    res = {"shape": name, "layout": layout, "docs": int(cu.numel() - 1)}
+    if fp32_u is not None:
+        res["fp32_unit"] = fp32_u
+
+    def run(inplace: bool, pb: bool, bwd: bool, cold: bool = True, mxs=None, is_sl: bool = False, pc: bool = False):
+        if cold:
+            F._BOUNDS_CACHE.clear()
+            F._BOUNDS_OWNER = (None, None, -1, -1)
+            _SR20._FWD_PLAN_CACHE.clear()
+            _SR20._BWD_PLAN_CACHE.clear()
+        A.FAR_INPLACE = inplace
+        A.A3_PARTB_FUSED = pb
+        A.A3_PARTC_BWD = pc
+        _SR20.ENABLE_SR20_A3 = pc
+        qq, kk, vv, rr, PP, ss = (t.detach().requires_grad_() for t in (q, k, v, r, P, s))
+        o = A.apply(qq, kk, vv, rr, PP, ss, ds, de, is_sl, REL, REL, cu if inplace else None, mxs)
+        if bwd:
+            o.backward(go)
+            return o.detach(), qq.grad, kk.grad, vv.grad, rr.grad, PP.grad, ss.grad
+        return (o.detach(),)
+
+    def infer(inplace: bool, pb: bool, mxs=None, pc: bool = False):
+        F._BOUNDS_CACHE.clear()
+        F._BOUNDS_OWNER = (None, None, -1, -1)
+        _SR20._FWD_PLAN_CACHE.clear()
+        A.FAR_INPLACE = inplace
+        A.A3_PARTB_FUSED = pb
+        A.A3_PARTC_BWD = pc
+        _SR20.ENABLE_SR20_A3 = pc
+        with torch.inference_mode():
+            return F.inkling_attn_fused(q, k, v, r, P, s, ds, de, False, REL, REL, cu if inplace else None, mxs)
+
+    # Warm _gl_pick once before timing so autotune runs don't pollute measurements
+    _ = run(False, False, True, is_sl=False)
+    _ = run(False, False, True, is_sl=True)
+
+    mxl = max(LAYOUTS[layout])
+    ref_pk = run(False, False, True)
+    ref_ip = run(True, False, True)
+    A.A3_BWD_EMPTY = False
+    pb_zero = run(True, True, True)
+    A.A3_BWD_EMPTY = True
+    pb_emp = run(True, True, True)
+    pbc_emp = run(True, True, True, mxs=mxl, pc=True)
+
+    res["bwd_empty_bitwise"] = [bool(torch.equal(a, b)) for a, b in zip(pb_zero, pb_emp)]
+    res["bitwise_ip_vs_pk"] = [bool(torch.equal(a, b)) for a, b in zip(ref_pk[:4], ref_ip[:4])]
+    res["bitwise_pb_vs_ip"] = [bool(torch.equal(a, b)) for a, b in zip(ref_ip, pb_emp)]
+    res["maxdiff_pb_vs_pk"] = [float("%.3g" % (a.float() - b.float()).abs().max().item()) for a, b in zip(ref_pk, pb_emp)]
+    res["maxdiff_pbc_vs_pk"] = [float("%.3g" % (a.float() - b.float()).abs().max().item()) for a, b in zip(ref_pk, pbc_emp)]
+    res["maxdiff_pbc_vs_pb"] = [float("%.3g" % (a.float() - b.float()).abs().max().item()) for a, b in zip(pb_emp, pbc_emp)]
+    res["nan"] = any(bool(torch.isnan(t).any()) for t in pbc_emp)
+    inf_pk, inf_pb, inf_pbc = infer(False, False), infer(True, True, mxs=mxl), infer(True, True, mxs=mxl, pc=True)
+    res["inf_nan"] = bool(torch.isnan(inf_pbc).any())
+    res["inf_maxdiff_pbc_vs_pk"] = float("%.3g" % (inf_pk.float() - inf_pbc.float()).abs().max().item())
+
+    for tag, ip, pb, pc, mxs in (
+        ("packed", False, False, False, None),
+        ("inplace", True, False, False, None),
+        ("inplace_pb_mxs", True, True, False, mxl),
+        ("inplace_pc_mxs", True, False, True, mxl),
+        ("inplace_pbc_mxs", True, True, True, mxl),
+    ):
+        res[tag] = {
+            "fwd": _ms(lambda ip=ip, pb=pb, pc=pc, mxs=mxs: run(ip, pb, False, mxs=mxs, pc=pc)),
+            "fwdbwd": _ms(lambda ip=ip, pb=pb, pc=pc, mxs=mxs: run(ip, pb, True, mxs=mxs, pc=pc)),
+            "fwdbwd_warm": _ms(lambda ip=ip, pb=pb, pc=pc, mxs=mxs: run(ip, pb, True, cold=False, mxs=mxs, pc=pc)),
+            "infer": _ms(lambda ip=ip, pb=pb, pc=pc, mxs=mxs: infer(ip, pb, mxs=mxs, pc=pc)),
+        }
+
+    # Sliding-1024 layer comparison (isolates bwd_prep_do_delta_dsinks speedup on sliding layers)
+    sl_ref, sl_pb = run(True, False, True, is_sl=True), run(True, True, True, is_sl=True)
+    res["sliding_maxdiff"] = [float("%.3g" % (a.float() - b.float()).abs().max().item()) for a, b in zip(sl_ref, sl_pb)]
+    res["sliding_fwdbwd_warm"] = {
+        "base": _ms(lambda: run(True, False, True, cold=False, is_sl=True)),
+        "pb": _ms(lambda: run(True, True, True, cold=False, is_sl=True)),
+    }
+
+    res["speedup"] = {
+        "pbc_mxs_vs_packed_cold": round(res["packed"]["fwdbwd"] / max(1e-6, res["inplace_pbc_mxs"]["fwdbwd"]), 3),
+        "pbc_mxs_vs_packed_warm": round(res["packed"]["fwdbwd_warm"] / max(1e-6, res["inplace_pbc_mxs"]["fwdbwd_warm"]), 3),
+        "pbc_vs_pb_warm": round(
+            res["inplace_pb_mxs"]["fwdbwd_warm"] / max(1e-6, res["inplace_pbc_mxs"]["fwdbwd_warm"]), 3
+        ),
+        "pbc_vs_pc_warm": round(
+            res["inplace_pc_mxs"]["fwdbwd_warm"] / max(1e-6, res["inplace_pbc_mxs"]["fwdbwd_warm"]), 3
+        ),
+        "pbc_mxs_vs_packed_infer": round(res["packed"]["infer"] / max(1e-6, res["inplace_pbc_mxs"]["infer"]), 3),
+        "sliding_pb_vs_base": round(
+            res["sliding_fwdbwd_warm"]["base"] / max(1e-6, res["sliding_fwdbwd_warm"]["pb"]), 3
+        ),
+    }
+
+    A.FAR_PACK_GQA = None
+    A.FAR_INPLACE = True
+    A.A3_PARTB_FUSED = True
+    A.A3_PARTC_BWD = True
+    A.A3_BWD_EMPTY = True
+    _SR20.ENABLE_SR20_A3 = True
+    _SR20.ENABLE_FULL_QSR_FUSE = True
+    F._BOUNDS_CACHE.clear()
+    F._BOUNDS_OWNER = (None, None, -1, -1)
+    F._GL_STATE.clear()
+    F._GL_REPORT.clear()
+    _SR20._FWD_PLAN_CACHE.clear()
+    _SR20._BWD_PLAN_CACHE.clear()
+    _SR20._BWD_SCRATCH.clear()
+    return res
+
+
+def run_bench(rank: int, world: int, device: torch.device) -> list[dict]:
+    pairs = [(sh, lay) for sh in SHAPES for lay in LAYOUTS]
+    mine = []
+    try:
+        for i in range(rank, len(pairs), world):
+            sh, lay = pairs[i]
+            try:
+                mine.append(_one(sh, lay, device))
+            except Exception as e:  # noqa: BLE001
+                mine.append({"shape": sh[0], "layout": lay, "error": repr(e)[:400]})
+            torch.cuda.empty_cache()
+    finally:
+        F.InklingAttnFused.FAR_INPLACE = True
+        F.InklingAttnFused.A3_PARTB_FUSED = True
+        F.InklingAttnFused.A3_PARTC_BWD = True
+        F.InklingAttnFused.A3_BWD_EMPTY = True
+        _SR20.ENABLE_SR20_A3 = True
+        _SR20.ENABLE_FULL_QSR_FUSE = True
+        F._BOUNDS_CACHE.clear()
+        F._BOUNDS_OWNER = (None, None, -1, -1)
+        F._GL_STATE.clear()
+        F._GL_REPORT.clear()
+        _SR20._FWD_PLAN_CACHE.clear()
+        _SR20._BWD_PLAN_CACHE.clear()
+        _SR20._BWD_SCRATCH.clear()
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats(device)
+    if world > 1:
+        allr = [None] * world
+        dist.all_gather_object(allr, mine)
+        ordered = []
+        by_key = {(x.get("shape"), x.get("layout")): x for part in allr for x in part}
+        for sh, lay in pairs:
+            if (sh[0], lay) in by_key:
+                ordered.append(by_key[(sh[0], lay)])
+        mine = ordered
+    return mine
+
+
+def lines(results: list[dict]) -> list[str]:
+    return ["A3BENCH " + json.dumps(x, separators=(",", ":")) for x in results]
