@@ -160,6 +160,8 @@ def run_a2_verify(device: torch.device, bench_reps: int = 25, is_smoke: bool = F
                 try:
                     dq_c, dr_c, dP_c = cfn(*bwd_args)
                 except ValueError as exc:
+                    if gqa_u % 2 != 0 and "even GQA" in str(exc):
+                        continue
                     if (gqa_u != 4 or not sl_u) and cname == "dq_w6_ws12":
                         continue
                     if "disabled by child probe" in str(exc):
@@ -339,6 +341,16 @@ def run_a2_verify(device: torch.device, bench_reps: int = 25, is_smoke: bool = F
         lines.append(f"[A2 BENCH N={N_b} dkv_ms] " + " ".join(f"{k}={v:.3f}" for k, v in k_ms.items()))
 
         if N_b == 32768:
+            out_bf, lse_bf = IAF._band_fwd_v3(q_b, k_b, v_b, r_b, P_b, sk_b, ds_b, de_b, False, 32768, 1024)
+            dl_bf = (do_b.float() * out_bf.float()).sum(-1).contiguous()
+            ba_bf = (do_b, q_b, k_b, v_b, r_b, P_b, lse_bf, dl_bf, ds_b, de_b, False, 32768, 1024)
+            qf_ms = {
+                nm: round(_bench_ms(lambda f=fn: f(*ba_bf), reps=max(10, bench_reps // 2)), 3)
+                for nm, fn in dq_ops
+                if nm in ("dq_tmap_hp4", "dq_w6_qshfl_k2v1", "dq_w8_qshfl_ss_k2v2")
+            }
+            metrics[b_key]["dq_full_ms"] = qf_ms
+            lines.append(f"[A2 BENCH N={N_b} dq_full] " + " ".join(f"{k}={v:.3f}" for k, v in qf_ms.items()))
             # End-to-end InklingAttnFused (fwd + bwd) at N=32,768 for sliding (1024) and full (32768 + FA3)
             for mode_nm in ("gd_joint_opt", "gd_g1h128", "a2"):
                 IAF.set_a2_attn_mode(mode_nm)

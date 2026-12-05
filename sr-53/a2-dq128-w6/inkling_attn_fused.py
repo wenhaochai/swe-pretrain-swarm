@@ -875,8 +875,9 @@ _GL_IMPLS = {"fwd": (_band_fwd_v3, _band_fwd_gl, _band_fwd_gl2, _band_fwd_gl2p, 
 def _gl_pick(op, args):
     """The fastest of the enabled Gluon versions that match v3 on this band config (v3 if none)."""
     q = args[1] if op != "fwd" else args[0]
+    k = args[2] if op != "fwd" else args[1]
     is_sliding, window, rel_ext = args[-3:]
-    key = (op, bool(is_sliding), int(window), int(rel_ext), tuple(q.shape[1:]))
+    key = (op, bool(is_sliding), int(window), int(rel_ext), tuple(q.shape[1:]), int(k.shape[1]))
     fn = _GL_STATE.get(key)
     if fn is None:
         fn = _GL_STATE[key] = _gl_check(op, args)
