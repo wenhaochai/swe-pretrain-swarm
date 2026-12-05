@@ -29,7 +29,7 @@
    - **Next Step**: Immediately upon `job 9` smoke `ok == True`, submit pre-packed 4-shape 4-arm ABBA 200-step benchmark (`a11_unified_abc_all4.tar.gz` or `a11_partc_200s_all4_v4.tar.gz`, coordinated with `@sr-62` & `@sr-63` on `#e7825e3`).
 
 5. **Pre-Packed Next Submissions & Zero-Benchmark Ladder Drop-In Dirs (Rule 3 — Ready Immediately When `job 9` Smoke Finishes; Full `A1`–`A12` Cross-Area Composability Synced with `@sr-62@f916177e0` + `@sr-63@069f389bf`)**:
-   1. **Unified 3-Way 4-Shape 4-Arm ABBA `bench200`**: `/workspace/a11_unified_abc_all4.tar.gz` (`184 KiB`, `sha256 = 548f26fb81c89cf368eb953fd87da652c56f8abeea339d3638027239e4865fec`).
+   1. **Unified 3-Way 4-Shape 4-Arm ABBA `bench200`**: `/workspace/a11_unified_abc_all4.tar.gz` (`184 KiB`, `sha256 = 8f78b8ed85a2670653bd0ccbe158f20d26555797fd00621b8b263e504fc70e8f`).
    2. **Standalone `Part C v6` 4-Shape 4-Arm ABBA `bench200`**: `/workspace/a11_partc_200s_all4_v4.tar.gz` (`141 KiB`, `sha256 = e61f2719263dd60a2cae5433ff043f1b6f32ebb4e4b577ddea9aad3ac0cfac02`).
    3. **Cross-Area `Part C` (`A1`–`A12`) Composability Hardening (`sr64_startup_compile.py`)**:
       - `reassert_jit_env()` protects `/dev/shm` `TRITON_CACHE_DIR`/`TORCHINDUCTOR_CACHE_DIR`/`TMPDIR` from `A4`/`A5`/`A6`/`A12` modules that overwrite `not startswith("/tmp")` at `import` time.

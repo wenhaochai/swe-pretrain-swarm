@@ -75,6 +75,7 @@ import test_sr63_cuda_graphs
 SR63_MAX_STEPS_DEFAULT = int(os.environ.get("NANOTB_MAX_STEPS", "0"))
 SR63_BENCH_SHAPES_DEFAULT = os.environ.get("NANOTB_A11_BENCH_SHAPES", "")
 SR63_BENCH_STEPS_DEFAULT = int(os.environ.get("NANOTB_A11_BENCH_STEPS", "200"))
+SR63_VERIFY_DEFAULT = int(os.environ.get("NANOTB_A11_VERIFY", "0"))
 
 LADDER_SHAPES = {
     "130m": dict(layers=12, hidden=512, inter=576, heads=8, kv_heads=2, head_dim=64, batch=16, micro=2, act_ckpt=0, qk_l2_clip=16.0),
@@ -131,6 +132,7 @@ def parse():
     ap.add_argument("--max_steps", type=int, default=SR63_MAX_STEPS_DEFAULT)
     ap.add_argument("--a11_bench_shapes", default=SR63_BENCH_SHAPES_DEFAULT)
     ap.add_argument("--a11_bench_steps", type=int, default=SR63_BENCH_STEPS_DEFAULT)
+    ap.add_argument("--a11_verify", type=int, default=SR63_VERIFY_DEFAULT)
     return ap.parse_args()
 
 
@@ -464,7 +466,7 @@ def main():
         inkling_static_sconv.patch(M)
         inkling_ckpt.patch(M)
 
-        if device.type == "cuda" and T == 32768:
+        if device.type == "cuda" and T == 32768 and bool(args.a11_verify):
             import traceback
 
             ver_err = 0

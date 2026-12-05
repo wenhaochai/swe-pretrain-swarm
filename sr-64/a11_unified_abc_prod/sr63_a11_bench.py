@@ -445,23 +445,26 @@ def run_shape_pair(
                     gl_names = SC.preselect_gl_state_rank0(
                         IA, model, M, sample_ids_2d.contiguous(), mcfg, device
                     )
+                    aux_state = SC.export_aux_selector_state(IA)
                     opt.warmup_compiled_helpers()
-                    gl_payload = [gl_names, os.environ.get("TRITON_CACHE_DIR", ""), None]
+                    gl_payload = [gl_names, aux_state, os.environ.get("TRITON_CACHE_DIR", ""), None]
                 except BaseException as exc:  # noqa: BLE001
                     import traceback
 
                     traceback.print_exc()
-                    gl_payload = [{}, "", f"bench Stage-1 preselect error: {exc!r}"]
+                    gl_payload = [{}, {}, "", f"bench Stage-1 preselect error: {exc!r}"]
             else:
                 opt.warmup_compiled_helpers()
-                gl_payload = [None, "", None]
+                gl_payload = [None, None, "", None]
             dist.broadcast_object_list(gl_payload, src=0)
-            gl_rx, r0_tc, r0_err = gl_payload
+            gl_rx, aux_rx, r0_tc, r0_err = gl_payload
             if r0_err:
                 raise RuntimeError(r0_err)
             if rank != 0:
                 if isinstance(gl_rx, dict):
                     SC.import_gl_state_names(IA, gl_rx)
+                if isinstance(aux_rx, dict) and aux_rx:
+                    SC.import_aux_selector_state(IA, aux_rx, device)
                 my_tc = os.environ.get("TRITON_CACHE_DIR", "")
                 if r0_tc and my_tc:
                     SC._hardlink_seed_tree(r0_tc, my_tc)
