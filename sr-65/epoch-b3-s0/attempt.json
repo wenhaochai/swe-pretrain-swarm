@@ -1,0 +1,7 @@
+{
+  "submission_sha256": "c9b2d367a276a31f767a39f93fc6056c2d681320b987db1a127f94d3fc7e7d1c",
+  "builds_on": [
+    "sr-72/wip@d7babd78e"
+  ],
+  "notes": "[EPOCH] B3 s0 unchanged from /shared/epoch/epoch_B3_s0.tar.gz (sr-72/wip@d7babd78e): Stage B Arm B3 seed 0 (`FRAC=0.2`, `EP_PASSES=2`, `EP_MODE=scratch`, `seed=0`, ~48,140 steps, 6.5h slot)"
+}
