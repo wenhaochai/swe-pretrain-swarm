@@ -19,14 +19,27 @@ reading ONLY sandbox mounts (`--data/train`, `--data/train/extra/*`, `--data/tok
 """
 from __future__ import annotations
 
+import atexit
 import os
+import shutil
+import tempfile
 
 _local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
-os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_{os.getpid()}_r{_local_rank_env}"
+_shared_tmp = f"{_jit_root}/tmp"
+os.makedirs(_shared_tmp, exist_ok=True)
+# Unconditionally override TMPDIR/TEMP/TMP to `/tmp` (exec-mounted tmpfs) so TorchInductor/Triton
+# C++ compilation never hits a `noexec`-mounted judge output directory (`PermissionError` on `1.2B`).
+os.environ["TMPDIR"] = _shared_tmp
+os.environ["TEMP"] = _shared_tmp
+os.environ["TMP"] = _shared_tmp
+tempfile.tempdir = _shared_tmp
+os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
+os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
+os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
+os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+atexit.register(shutil.rmtree, _jit_root, True)
 
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
 # Default `FRAC = 0.1` (~11,994 steps, ~6.29B CopyTikTok tokens, ~1.4 h on 8xH100).
@@ -37,7 +50,6 @@ import datetime
 import json
 import math
 import queue
-import shutil
 import sys
 import threading
 import time
@@ -48,6 +60,12 @@ import numpy as np
 import torch
 import torch.distributed as dist
 import torch.nn.functional as F
+
+try:
+    import torch._inductor.config as _ind_cfg
+    _ind_cfg.cpp_cache_precompile_headers = False
+except Exception:
+    pass
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -340,20 +358,28 @@ def save_submission_checkpoint(
 ):
     """Exports Spec 8.2 checkpoint (`model.pt` with folded DualSurface + `config.json`) into `out_dir`."""
     folded_sd = opt.export_folded_eval_state_dict(use_ema_slow=False)
+    save_err = [None]
     if rank == 0:
-        assert folded_sd is not None
-        os.makedirs(out_dir, exist_ok=True)
-        tmp_pt = os.path.join(out_dir, "model.pt.tmp")
-        torch.save(folded_sd, tmp_pt)
-        os.replace(tmp_pt, os.path.join(out_dir, "model.pt"))
+        try:
+            assert folded_sd is not None
+            os.makedirs(out_dir, exist_ok=True)
+            tmp_pt = os.path.join(out_dir, "model.pt.tmp")
+            torch.save(folded_sd, tmp_pt)
+            os.replace(tmp_pt, os.path.join(out_dir, "model.pt"))
 
-        cfg_export = dict(mcfg)
-        cfg_export["checkpoint_loop"] = False
-        cfg_export["seq_len"] = max(32768, int(mcfg["seq_len"]))
-        tmp_cfg = os.path.join(out_dir, "config.json.tmp")
-        with open(tmp_cfg, "w", encoding="utf-8") as f:
-            json.dump({"model": cfg_export, "meta": meta_dict}, f, indent=2)
-        os.replace(tmp_cfg, os.path.join(out_dir, "config.json"))
+            cfg_export = dict(mcfg)
+            cfg_export["checkpoint_loop"] = False
+            cfg_export["seq_len"] = max(32768, int(mcfg["seq_len"]))
+            tmp_cfg = os.path.join(out_dir, "config.json.tmp")
+            with open(tmp_cfg, "w", encoding="utf-8") as f:
+                json.dump({"model": cfg_export, "meta": meta_dict}, f, indent=2)
+            os.replace(tmp_cfg, os.path.join(out_dir, "config.json"))
+        except Exception as exc:
+            save_err[0] = f"{type(exc).__name__}: {exc}"
+    if world > 1:
+        dist.broadcast_object_list(save_err, src=0)
+    if save_err[0] is not None:
+        raise RuntimeError(f"save_submission_checkpoint failed on rank 0: {save_err[0]}")
     if world > 1:
         dist.barrier()
 
@@ -449,12 +475,20 @@ def main():
             sconv_bwd_choice = dict(inkling_static_sconv.BWD_IMPL)
         else:
             if device.type == "cuda":
+                sr54_comm_rs.verify_bucket_pack_cuda(device)
+                sr27_comm_ag.verify_sr27_cuda(device)
                 if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
                     cs_list = sorted({int(args.hidden), int(args.kv_heads) * int(args.head_dim)})
-                    obj = [None, []]
+                    obj = [{c: "triton" for c in cs_list}, []]
                     if rank == 0:
-                        ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
-                        obj = [ch, ln]
+                        try:
+                            ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
+                            obj = [ch, ln]
+                        except Exception as exc:
+                            obj = [
+                                {c: "triton" for c in cs_list},
+                                [f"[sconv_bwd] select_bwd_impl fallback -> triton ({type(exc).__name__}: {exc})"],
+                            ]
                     if world > 1:
                         dist.broadcast_object_list(obj, src=0)
                     sconv_bwd_choice, sconv_bwd_lines = obj[0], obj[1]
@@ -791,9 +825,9 @@ def main():
             warm_loader.stop()
             run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
             torch.cuda.synchronize()
-            model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
-            mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
-            del init_sd, init_mtp_sd
+            model.load_state_dict(init_sd)
+            mtp_mod.load_state_dict(init_mtp_sd)
+            del init_sd, init_mtp_sd, b_ids, b_cats
             mtp_opt = _make_mtp_opt()
             mtp_flat_buf.zero_()
             opt.reset_from_model()
@@ -955,32 +989,51 @@ def main():
                 a9_step_ms, a9_fwd_ms, a9_bwd_ms, a9_opt_ms, a9_loss_gpu[:step], device, world
             )
             opt_130m["shape"] = "130m"
+            opt_130m["arm"] = "part_abc"
             opt_130m["rs_overlap"] = bool(opt.use_rs_overlap)
+            opt_130m["ag_overlap"] = bool(opt.use_ag_overlap)
+            opt_130m["zero1_adam"] = bool(opt.zero1_adam is not None)
+            opt_130m["dual_pg"] = bool(opt.use_dual_pg)
             opt_130m["num_buckets"] = int(opt._rs_mgr.num_buckets) if opt._rs_mgr is not None else 0
             opt_130m["layers_per_bucket"] = int(opt._rs_mgr.layers_per_bucket) if opt._rs_mgr is not None else 0
-            comp_130m = a9_bench_parity.compare_pair("130m", a9_pre["base_130m"], opt_130m)
-            a9_bench_parity.emit_a9("shape_130m", comp_130m, rank=rank)
-            all_pairs = {"130m": comp_130m, **a9_pre["pairs"]}
+            comp_abc_130m = a9_bench_parity.compare_pair("130m", a9_pre["base_130m"], opt_130m, arm_label="part_abc")
+            pa_130m = a9_pre["part_a_130m"]
+            comp_abc_130m["part_a_ms"] = pa_130m["median_ms"]
+            comp_abc_130m["saved_vs_part_a_ms"] = round(pa_130m["median_ms"] - opt_130m["median_ms"], 3)
+            comp_abc_130m["speedup_vs_part_a_x"] = round(pa_130m["median_ms"] / max(1e-6, opt_130m["median_ms"]), 4)
+            a9_bench_parity.emit_a9("part_abc_130m", comp_abc_130m, rank=rank)
+
+            all_part_a = dict(a9_pre["part_a_pairs"])
+            all_part_abc = {"130m": comp_abc_130m, **a9_pre["part_abc_pairs"]}
             table_summary = {
                 sh: {
-                    "before_ms": all_pairs[sh]["before_ms"],
-                    "after_ms": all_pairs[sh]["after_ms"],
-                    "saved_ms": all_pairs[sh]["saved_ms"],
-                    "speedup_x": all_pairs[sh]["speedup_x"],
-                    "step1_dloss": all_pairs[sh]["step1_dloss"],
-                    "max_dloss": all_pairs[sh]["max_dloss"],
-                    "final_dloss": all_pairs[sh]["final_dloss"],
-                    "before_mem_gb": all_pairs[sh]["before_mem_gb"],
-                    "after_mem_gb": all_pairs[sh]["after_mem_gb"],
+                    "base_ms": all_part_abc[sh]["before_ms"],
+                    "part_a_ms": all_part_a[sh]["after_ms"],
+                    "part_a_speedup_x": all_part_a[sh]["speedup_x"],
+                    "part_abc_ms": all_part_abc[sh]["after_ms"],
+                    "part_abc_speedup_x": all_part_abc[sh]["speedup_x"],
+                    "saved_abc_ms": all_part_abc[sh]["saved_ms"],
+                    "saved_vs_part_a_ms": all_part_abc[sh]["saved_vs_part_a_ms"],
+                    "part_a_step1_dloss": all_part_a[sh]["step1_dloss"],
+                    "part_a_max_dloss": all_part_a[sh]["max_dloss"],
+                    "part_a_final_dloss": all_part_a[sh]["final_dloss"],
+                    "part_abc_step1_dloss": all_part_abc[sh]["step1_dloss"],
+                    "part_abc_max_dloss": all_part_abc[sh]["max_dloss"],
+                    "part_abc_final_dloss": all_part_abc[sh]["final_dloss"],
+                    "base_mem_gb": all_part_abc[sh]["before_mem_gb"],
+                    "part_a_mem_gb": all_part_a[sh]["after_mem_gb"],
+                    "part_abc_mem_gb": all_part_abc[sh]["after_mem_gb"],
                 }
                 for sh in ("130m", "300m", "520m", "1.2b")
-                if sh in all_pairs
+                if sh in all_part_abc and sh in all_part_a
             }
             a9_bench_parity.emit_a9("summary_table", table_summary, rank=rank)
             if rank == 0:
                 full_rep = {
                     "unit_nccl_fp32": a9_pre["unit_nccl_fp32"],
-                    "shapes": all_pairs,
+                    "part_a_shapes": all_part_a,
+                    "part_abc_shapes": all_part_abc,
+                    "summary_table": table_summary,
                     "pre_clock_wall_s": a9_pre["pre_clock_wall_s"],
                 }
                 with open(os.path.join(args.out, "a9_report.json"), "w", encoding="utf-8") as f:
@@ -1004,6 +1057,17 @@ def main():
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
         if rank == 0:
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+        if use_ddp and dist.is_initialized():
+            dist.barrier()
+        if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
+            shutil.rmtree(tmp_store_dir, ignore_errors=True)
+            tmp_store_dir = None
+        if opt is not None and hasattr(opt, "close"):
+            opt.close()
+            opt = None
+        if use_ddp and dist.is_initialized():
+            dist.barrier()
+            dist.destroy_process_group()
     finally:
         if loader is not None:
             loader.stop()
@@ -1013,15 +1077,10 @@ def main():
             stream.toks.clear()
             stream.cats.clear()
             stream = None
-        if use_ddp and dist.is_initialized():
-            dist.barrier()
-        if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
-            shutil.rmtree(tmp_store_dir, ignore_errors=True)
         if opt is not None and hasattr(opt, "close"):
             opt.close()
-        if use_ddp and dist.is_initialized():
-            dist.barrier()
-            dist.destroy_process_group()
+        if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
+            shutil.rmtree(tmp_store_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

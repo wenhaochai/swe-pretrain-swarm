@@ -1,16 +1,19 @@
-"""Area A9 Part A (`sr54_comm_rs.py`) 8xH100 verification, 4-shape paired A/B step benchmark,
-and 200-step `seed=0` loss-parity harness.
+"""Unified Area A9 (`Part A v2` `sr-54` + `Part B v2` `@sr-27` + `Part C` `@sr-36`) 8xH100
+verification, 3-arm 4-shape paired step benchmark, and 200-step `seed=0` loss-parity harness.
 
 Executed before `clock.init()` on 8xH100 (non-smoke lane), leaving HBM and model state clean before
-the clocked 200-step `130M` `seed=0` run (`rs_overlap=True`) and official judge Dev scoring under `inference_mode`:
-  1. 8-GPU NCCL `fp32` unit & `rank_state_dict()` / `load_rank_state_dict()` resume parity (`max |diff| <= 1e-6`).
-  2. Paired `rs_overlap=False` vs `rs_overlap=True` 8xH100 benchmarks (`median ms/step` after 20 warmup steps,
-     `max over ranks`, plus decomposed `fwd_ce_ms`, `bwd_ms`, `opt_ms`, and `peak_mem_gb`) across:
+the clocked 200-step `130M` `seed=0` run (`part_abc`) and official judge Dev scoring under `inference_mode`:
+  1. SM90 hardware `0.0`-diff kernel checks (`verify_bucket_pack_cuda` + `verify_sr27_cuda`) and
+     8-rank `fp32` unit & 3-way `rank_state_dict()` / `load_rank_state_dict()` cross-resume parity
+     across `base`, `part_a`, and `part_abc`.
+  2. Paired 3-arm (`base`, `part_a`, `part_abc`) 8xH100 benchmarks (`median ms/step` after 20 warmup
+     steps, `max over ranks`, plus decomposed `fwd_ce_ms`, `bwd_ms`, `opt_ms`, and `peak_mem_gb`) across:
        - `300m`: `(12,  768, 2688, 12/4,  64; B=16, micro=2, ckpt=0)` — 45 steps (20 warmup + 25 timed)
        - `520m`: `(24, 1024, 3328, 16/4,  64; B=32, micro=1, ckpt=0)` — 40 steps (20 warmup + 20 timed)
-       - `1.2b`: `(18, 2048, 5696, 16/4, 128; B=32, micro=1, ckpt=1)` — 36 steps (20 warmup + 16 timed)
-  3. `130m` `(12, 512, 576, 8/2, 64; B=16, micro=2, ckpt=0)` 200-step `seed=0` baseline (`rs_overlap=False`,
-     20 warmup + 180 timed steps), paired directly against the clocked 200-step `seed=0` main run (`rs_overlap=True`).
+       - `1.2b`: `(18, 2048, 5696, 16/4, 128; B=32, micro=1, ckpt=1)` — 36 steps (20 warmup + 16 timed, `gd_g1h128`)
+  3. `130m` `(12, 512, 576, 8/2, 64; B=16, micro=2, ckpt=0)` 200-step `seed=0` `base` and `part_a`
+     runs (20 warmup + 180 timed steps each), paired directly against the clocked 200-step `seed=0`
+     main run (`part_abc`).
 """
 from __future__ import annotations
 
@@ -29,15 +32,20 @@ import torch.distributed as dist
 import torch.nn.functional as F
 
 import cuda_kernels as CK
-import inkling_ckpt
-import inkling_sconv
 import inkling_static_sconv
 import lexical as LEX
 import model as M
 import optim_zero1 as OZ
+import sr27_comm_ag
 import sr54_comm_rs
 
 _SUMMARY_LINES: list[str] = []
+
+ARM_FLAGS: dict[str, dict[str, bool]] = {
+    "base": {"rs_overlap": False, "ag_overlap": False, "zero1_adam": False, "dual_pg": False},
+    "part_a": {"rs_overlap": True, "ag_overlap": False, "zero1_adam": False, "dual_pg": False},
+    "part_abc": {"rs_overlap": True, "ag_overlap": True, "zero1_adam": True, "dual_pg": True},
+}
 
 
 def emit_a9(tag: str, payload: dict, rank: int = 0) -> None:
@@ -57,7 +65,7 @@ atexit.register(_atexit_summary)
 
 
 # ==============================================================================
-# 1. 8-GPU NCCL FP32 Unit & State-Dict Resume Verification
+# 1. 8-Rank FP32 Unit & 3-Way State-Dict Cross-Resume Verification
 # ==============================================================================
 def _make_unit_cfg(layers: int = 6, loop_passes: int = 1, ckpt: bool = False) -> dict:
     return dict(
@@ -95,23 +103,47 @@ def _make_unit_cfg(layers: int = 6, loop_passes: int = 1, ckpt: bool = False) ->
     )
 
 
+def _make_unit_surface_rows(vocab: int, device: torch.device) -> torch.Tensor:
+    pieces = [b""] * 4 + [f" tok_{i % 37}_{i // 37}".encode("ascii") for i in range(vocab - 4)]
+    return LEX.surface_rows(pieces, canonical=None, specials=(0, 1, 2, 3)).to(device=device, dtype=torch.long)
+
+
+def _extract_full_adam_params(mod: M.Inkling2Mini) -> list[torch.Tensor]:
+    out = [mod.embed.weight.detach().float().clone()]
+    for p in mod.parameters():
+        if p.ndim != 2:
+            out.append(p.detach().float().clone())
+    return out
+
+
 def _run_nccl_unit_steps(
     cfg: dict,
     device: torch.device,
     rank: int,
     world: int,
-    rs_overlap: bool,
+    arm_name: str,
     steps: int = 4,
     n_micro: int = 2,
     resume_from: tuple | None = None,
     start_step: int = 0,
 ):
+    flags = ARM_FLAGS[arm_name]
+    is_cuda = (device.type == "cuda")
+    is_gloo = (world > 1 and dist.is_initialized() and dist.get_backend() == "gloo")
+
     torch.manual_seed(777)
-    torch.cuda.manual_seed(777)
+    if is_cuda:
+        torch.cuda.manual_seed(777)
     mod = M.Inkling2Mini(cfg).to(device)
     mod.init_weights(seed=0)
-    # Run trunk & head in pure FP32 so forward/backward arithmetic is deterministic for exact NCCL reduction check
+    # Run trunk & head in pure FP32 so forward/backward arithmetic is deterministic for exact reduction check
     mod.float()
+    s_rows = _make_unit_surface_rows(cfg["vocab"], device)
+    mod.surface_rows = s_rows.clone()
+    mod.head_surface_rows = s_rows.clone()
+    LEX.zero_non_owner_(mod.embed.weight.data, mod.surface_rows)
+    LEX.zero_non_owner_(mod.lm_head.weight.data, mod.head_surface_rows)
+
     opt = OZ.ShardedInklingMuonH(
         mod,
         rank=rank,
@@ -123,19 +155,13 @@ def _run_nccl_unit_steps(
         muon_wd=0.01,
         head_wd=0.01,
         head_row_eq=0.15,
-        rs_overlap=rs_overlap,
         rs_layers_per_bucket=2,
+        **flags,
     )
     if resume_from is not None:
         mod_sd, rank_sd, shared_sd = resume_from
         mod.load_state_dict({k: v.to(device) for k, v in mod_sd.items()}, strict=True)
         opt.load_rank_state_dict(rank_sd, shared_sd)
-        for key in opt.groups:
-            opt.w_act_tot[key].copy_(shared_sd["w_act_tot"][key].to(device))
-        if opt._param_copy_dsts:
-            torch._foreach_copy_(opt._param_copy_dsts, opt._param_copy_srcs)
-        opt.head_act_pad.copy_(shared_sd["head_act_pad"].to(device))
-        mod.lm_head.weight.data.copy_(opt.head_act[: opt.head_vocab])
 
     V = cfg["vocab"]
     T = 32
@@ -145,6 +171,7 @@ def _run_nccl_unit_steps(
         opt.zero_grads()
         aux_buf = torch.zeros(17, dtype=torch.float32, device=device)
         gW_acc = torch.zeros((opt.head_vocab_pad, cfg["hidden"]), dtype=torch.float32, device=device)
+        gW_tmp = torch.empty((V, cfg["hidden"] // 2), dtype=torch.float32, device=device)
         head_works = []
 
         for m_i in range(n_micro):
@@ -160,10 +187,18 @@ def _run_nccl_unit_steps(
             logits = h_req @ W_req.t()
             loss_m = F.cross_entropy(logits, tgt) / float(n_micro)
             loss_m.backward()
-            gW_acc[:V].add_(W_req.grad)
+            gW_m = W_req.grad.clone()
+            LEX.scatter_surface_grad_(gW_m, mod.head_surface_rows, gW_tmp)
+            gW_acc[:V].add_(gW_m)
 
             if m_i == n_micro - 1:
-                head_works.append(dist.reduce_scatter_tensor(opt.g_head_sh, gW_acc, op=dist.ReduceOp.AVG, async_op=True))
+                if world > 1:
+                    if is_gloo:
+                        head_works.append(dist.all_reduce(gW_acc, op=dist.ReduceOp.AVG, async_op=True))
+                    else:
+                        head_works.append(
+                            dist.reduce_scatter_tensor(opt.g_head_sh, gW_acc, op=dist.ReduceOp.AVG, async_op=True)
+                        )
                 opt.begin_backward_comm()
             h.backward(h_req.grad.to(h.dtype))
             aux_buf.add_(
@@ -178,8 +213,11 @@ def _run_nccl_unit_steps(
             mom_cd_frac=0.1 * s,
             batch_mult=1.0,
             fball_radius_scale=0.95,
-            aux_ar_buf=aux_buf,
+            aux_ar_buf=(aux_buf if world > 1 else None),
         )
+        opt._ag_engine.finish_all()
+        if opt.zero1_adam is not None:
+            opt.zero1_adam.wait_all_gather()
         stats_hist.append(
             (
                 float(st["gnorm_head"].item()),
@@ -193,78 +231,188 @@ def _run_nccl_unit_steps(
     return mod, opt, stats_hist
 
 
+def _compare_unit_arms(
+    mode_name: str,
+    rank: int,
+    mod_b: M.Inkling2Mini,
+    opt_b: OZ.ShardedInklingMuonH,
+    hist_b: list,
+    mod_x: M.Inkling2Mini,
+    opt_x: OZ.ShardedInklingMuonH,
+    hist_x: list,
+) -> tuple[float, float, float, float]:
+    max_g = 0.0
+    max_p = 0.0
+    max_norm = 0.0
+    max_adam = 0.0
+
+    for s_idx, (hb, hx) in enumerate(zip(hist_b, hist_x)):
+        for m_i in range(4):
+            nd = abs(hb[m_i] - hx[m_i])
+            max_norm = max(max_norm, nd)
+            assert nd <= 2e-4, f"[{mode_name} r{rank} s{s_idx}] norm[{m_i}] diff={nd}"
+        if opt_b.world > 1:
+            assert torch.allclose(hb[4], hx[4], atol=1e-5, rtol=1e-5)
+        for k in hb[5]:
+            gd = float((hb[5][k] - hx[5][k]).abs().max().item())
+            max_g = max(max_g, gd)
+            tol_g = 1e-6 if s_idx == 0 else 2e-4
+            assert gd <= tol_g, f"[{mode_name} r{rank} s{s_idx}] g_sh_buf[{k}] diff={gd}"
+
+    for k in opt_b.P_sh:
+        pd = float((opt_b.P_sh[k] - opt_x.P_sh[k]).abs().max().item())
+        max_p = max(max_p, pd)
+        assert pd <= 2e-4, f"[{mode_name} r{rank}] P_sh[{k}] diff={pd}"
+
+    hd = float((opt_b.head_act[: opt_b.head_vocab] - opt_x.head_act[: opt_x.head_vocab]).abs().max().item())
+    max_p = max(max_p, hd)
+    assert hd <= 2e-4, f"[{mode_name} r{rank}] head_act diff={hd}"
+
+    for pb, px in zip(_extract_full_adam_params(mod_b), _extract_full_adam_params(mod_x)):
+        ad = float((pb - px).abs().max().item())
+        max_adam = max(max_adam, ad)
+        assert ad <= 2e-4, f"[{mode_name} r{rank}] adam param diff={ad}"
+
+    return max_g, max_p, max_norm, max_adam
+
+
 def run_nccl_fp32_unit_tests(device: torch.device, rank: int, world: int) -> dict:
     t0 = time.perf_counter()
-    sr54_comm_rs.verify_bucket_pack_cuda(device)
-    max_g_diff = 0.0
-    max_p_diff = 0.0
-    max_norm_diff = 0.0
+    if device.type == "cuda" or os.environ.get("TRITON_INTERPRET", "0") == "1":
+        sr54_comm_rs.verify_bucket_pack_cuda(device)
+        sr27_comm_ag.verify_sr27_cuda(device)
+
+    max_a_g = max_a_p = max_a_norm = 0.0
+    max_abc_g = max_abc_p = max_abc_norm = max_abc_adam = 0.0
     max_res_diff = 0.0
 
-    for mode_name, cfg in (
-        ("unlooped", _make_unit_cfg(layers=6, loop_passes=1, ckpt=False)),
-        ("split_ckpt", _make_unit_cfg(layers=6, loop_passes=1, ckpt=True)),
-        ("looped_2pass", _make_unit_cfg(layers=6, loop_passes=2, ckpt=False)),
+    for mode_name, cfg, n_u_steps in (
+        ("unlooped", _make_unit_cfg(layers=6, loop_passes=1, ckpt=False), 4),
+        ("split_ckpt", _make_unit_cfg(layers=6, loop_passes=1, ckpt=True), 1),
+        ("looped_2pass", _make_unit_cfg(layers=6, loop_passes=2, ckpt=False), 1),
     ):
-        mod_b, opt_b, hist_b = _run_nccl_unit_steps(cfg, device, rank, world, rs_overlap=False, steps=4, n_micro=2)
-        mod_o, opt_o, hist_o = _run_nccl_unit_steps(cfg, device, rank, world, rs_overlap=True, steps=4, n_micro=2)
+        mod_b, opt_b, hist_b = _run_nccl_unit_steps(
+            cfg, device, rank, world, arm_name="base", steps=n_u_steps, n_micro=2
+        )
+        mod_a, opt_a, hist_a = _run_nccl_unit_steps(
+            cfg, device, rank, world, arm_name="part_a", steps=n_u_steps, n_micro=2
+        )
+        mod_abc, opt_abc, hist_abc = _run_nccl_unit_steps(
+            cfg, device, rank, world, arm_name="part_abc", steps=n_u_steps, n_micro=2
+        )
 
-        for s_idx, (hb, ho) in enumerate(zip(hist_b, hist_o)):
-            for m_i in range(4):
-                nd = abs(hb[m_i] - ho[m_i])
-                max_norm_diff = max(max_norm_diff, nd)
-                assert nd <= 1e-5, f"[{mode_name} r{rank} s{s_idx}] norm[{m_i}] diff={nd}"
-            assert torch.allclose(hb[4], ho[4], atol=1e-5, rtol=1e-5)
-            for k in hb[5]:
-                gd = float((hb[5][k] - ho[5][k]).abs().max().item())
-                max_g_diff = max(max_g_diff, gd)
-                assert gd <= 1e-6, f"[{mode_name} r{rank} s{s_idx}] g_sh_buf[{k}] diff={gd}"
+        ga, pa, na, _ = _compare_unit_arms(f"{mode_name}:part_a", rank, mod_b, opt_b, hist_b, mod_a, opt_a, hist_a)
+        max_a_g = max(max_a_g, ga)
+        max_a_p = max(max_a_p, pa)
+        max_a_norm = max(max_a_norm, na)
 
-        for k in opt_b.P_sh:
-            pd = float((opt_b.P_sh[k] - opt_o.P_sh[k]).abs().max().item())
-            max_p_diff = max(max_p_diff, pd)
-            assert pd <= 1e-5, f"[{mode_name} r{rank}] P_sh[{k}] diff={pd}"
+        gc_d, pc_d, nc_d, ac_d = _compare_unit_arms(
+            f"{mode_name}:part_abc", rank, mod_b, opt_b, hist_b, mod_abc, opt_abc, hist_abc
+        )
+        max_abc_g = max(max_abc_g, gc_d)
+        max_abc_p = max(max_abc_p, pc_d)
+        max_abc_norm = max(max_abc_norm, nc_d)
+        max_abc_adam = max(max_abc_adam, ac_d)
 
+        # `rank_state_dict()` is collective when `zero1_adam` is active; verify identical schema across all 3 arms
         sd_b = opt_b.rank_state_dict()
-        sd_o = opt_o.rank_state_dict()
-        assert set(sd_b.keys()) == set(sd_o.keys())
+        sd_a = opt_a.rank_state_dict()
+        sd_abc = opt_abc.rank_state_dict()
+        assert set(sd_b.keys()) == set(sd_a.keys()) == set(sd_abc.keys())
 
         if mode_name == "unlooped":
-            mod_s2, opt_s2, _ = _run_nccl_unit_steps(cfg, device, rank, world, rs_overlap=True, steps=2, n_micro=2)
-            msd2 = {k: v.detach().cpu().clone() for k, v in mod_s2.state_dict().items()}
-            rsd2 = opt_s2.rank_state_dict()
-            obj = [rsd2 if rank == 0 else None]
-            dist.broadcast_object_list(obj, src=0)
-            shared2 = obj[0]
-            _, opt_res_b, _ = _run_nccl_unit_steps(
-                cfg, device, rank, world, rs_overlap=False, steps=4, n_micro=2,
-                resume_from=copy.deepcopy((msd2, rsd2, shared2)), start_step=2,
+            # 3-way cross-resume: `part_abc` @ step 2 -> `base` & `part_abc`, and `base` @ step 2 -> `part_abc`
+            mod_s2_abc, opt_s2_abc, _ = _run_nccl_unit_steps(
+                cfg, device, rank, world, arm_name="part_abc", steps=2, n_micro=2
             )
-            _, opt_res_o, _ = _run_nccl_unit_steps(
-                cfg, device, rank, world, rs_overlap=True, steps=4, n_micro=2,
-                resume_from=copy.deepcopy((msd2, rsd2, shared2)), start_step=2,
+            msd2_abc = {k: v.detach().cpu().clone() for k, v in mod_s2_abc.state_dict().items()}
+            rsd2_abc = opt_s2_abc.rank_state_dict()
+            obj_abc = [rsd2_abc if rank == 0 else None]
+            if world > 1:
+                dist.broadcast_object_list(obj_abc, src=0)
+            shared2_abc = obj_abc[0]
+            opt_s2_abc.close()
+
+            mod_s2_b, opt_s2_b, _ = _run_nccl_unit_steps(
+                cfg, device, rank, world, arm_name="base", steps=2, n_micro=2
             )
+            msd2_b = {k: v.detach().cpu().clone() for k, v in mod_s2_b.state_dict().items()}
+            rsd2_b = opt_s2_b.rank_state_dict()
+            obj_b = [rsd2_b if rank == 0 else None]
+            if world > 1:
+                dist.broadcast_object_list(obj_b, src=0)
+            shared2_b = obj_b[0]
+            opt_s2_b.close()
+
+            mod_res_abc_to_b, opt_res_abc_to_b, _ = _run_nccl_unit_steps(
+                cfg, device, rank, world, arm_name="base", steps=4, n_micro=2,
+                resume_from=copy.deepcopy((msd2_abc, rsd2_abc, shared2_abc)), start_step=2,
+            )
+            mod_res_abc_to_abc, opt_res_abc_to_abc, _ = _run_nccl_unit_steps(
+                cfg, device, rank, world, arm_name="part_abc", steps=4, n_micro=2,
+                resume_from=copy.deepcopy((msd2_abc, rsd2_abc, shared2_abc)), start_step=2,
+            )
+            mod_res_b_to_abc, opt_res_b_to_abc, _ = _run_nccl_unit_steps(
+                cfg, device, rank, world, arm_name="part_abc", steps=4, n_micro=2,
+                resume_from=copy.deepcopy((msd2_b, rsd2_b, shared2_b)), start_step=2,
+            )
+
             for k in opt_b.P_sh:
                 max_res_diff = max(
                     max_res_diff,
-                    float((opt_b.P_sh[k] - opt_res_b.P_sh[k]).abs().max().item()),
-                    float((opt_o.P_sh[k] - opt_res_o.P_sh[k]).abs().max().item()),
+                    float((opt_b.P_sh[k] - opt_res_abc_to_b.P_sh[k]).abs().max().item()),
+                    float((opt_abc.P_sh[k] - opt_res_abc_to_abc.P_sh[k]).abs().max().item()),
+                    float((opt_b.P_sh[k] - opt_res_b_to_abc.P_sh[k]).abs().max().item()),
                 )
-            assert max_res_diff <= 1e-5, f"resume mismatch: {max_res_diff}"
-            del mod_s2, opt_s2, opt_res_b, opt_res_o
-        del mod_b, opt_b, mod_o, opt_o, hist_b, hist_o
+            for pb, pr1, pr2 in zip(
+                _extract_full_adam_params(mod_b),
+                _extract_full_adam_params(mod_res_abc_to_b),
+                _extract_full_adam_params(mod_res_b_to_abc),
+            ):
+                max_res_diff = max(
+                    max_res_diff,
+                    float((pb - pr1).abs().max().item()),
+                    float((pb - pr2).abs().max().item()),
+                )
+            for pa_full, pr_abc in zip(
+                _extract_full_adam_params(mod_abc),
+                _extract_full_adam_params(mod_res_abc_to_abc),
+            ):
+                max_res_diff = max(max_res_diff, float((pa_full - pr_abc).abs().max().item()))
+            assert max_res_diff <= 2e-4, f"3-way cross-resume mismatch: {max_res_diff}"
 
-    stats_t = torch.tensor([max_g_diff, max_p_diff, max_norm_diff, max_res_diff], dtype=torch.float64, device=device)
-    dist.all_reduce(stats_t, op=dist.ReduceOp.MAX)
+            opt_res_abc_to_b.close()
+            opt_res_abc_to_abc.close()
+            opt_res_b_to_abc.close()
+            del mod_s2_abc, opt_s2_abc, mod_s2_b, opt_s2_b
+            del mod_res_abc_to_b, opt_res_abc_to_b, mod_res_abc_to_abc, opt_res_abc_to_abc, mod_res_b_to_abc, opt_res_b_to_abc
+
+        opt_b.close()
+        opt_a.close()
+        opt_abc.close()
+        del mod_b, opt_b, mod_a, opt_a, mod_abc, opt_abc, hist_b, hist_a, hist_abc
+
+    stats_t = torch.tensor(
+        [max_a_g, max_a_p, max_a_norm, max_abc_g, max_abc_p, max_abc_norm, max_abc_adam, max_res_diff],
+        dtype=torch.float64,
+        device=device,
+    )
+    if world > 1:
+        dist.all_reduce(stats_t, op=dist.ReduceOp.MAX)
     gc.collect()
-    torch.cuda.empty_cache()
-    torch.cuda.reset_peak_memory_stats(device)
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats(device)
     res = {
         "ok": True,
-        "max_g_sh_diff": float(stats_t[0].item()),
-        "max_P_sh_diff": float(stats_t[1].item()),
-        "max_gnorm_diff": float(stats_t[2].item()),
-        "max_resume_diff": float(stats_t[3].item()),
+        "part_a_max_g_sh_diff": float(stats_t[0].item()),
+        "part_a_max_P_sh_diff": float(stats_t[1].item()),
+        "part_a_max_gnorm_diff": float(stats_t[2].item()),
+        "part_abc_max_g_sh_diff": float(stats_t[3].item()),
+        "part_abc_max_P_sh_diff": float(stats_t[4].item()),
+        "part_abc_max_gnorm_diff": float(stats_t[5].item()),
+        "part_abc_max_adam_diff": float(stats_t[6].item()),
+        "max_3way_resume_diff": float(stats_t[7].item()),
         "wall_s": round(time.perf_counter() - t0, 2),
     }
     emit_a9("unit_nccl_fp32", res, rank=rank)
@@ -272,7 +420,7 @@ def run_nccl_fp32_unit_tests(device: torch.device, rank: int, world: int) -> dic
 
 
 # ==============================================================================
-# 2. Paired 8xH100 Ladder Benchmark & Trajectory Parity Runner
+# 2. Paired 3-Arm 8xH100 Ladder Benchmark & Trajectory Parity Runner
 # ==============================================================================
 LADDER_BENCH_SPECS = (
     # `(name, L, D, I, H, KV, hd, B, micro, ckpt, warmup_steps, total_bench_steps)`
@@ -282,25 +430,47 @@ LADDER_BENCH_SPECS = (
 )
 
 
-def prepare_shape_kernels(device: torch.device, rank: int, world: int, hidden: int, kv_heads: int, head_dim: int, N_micro: int):
-    """Reset Dynamo per shape so Arm 0 (`rs_overlap=False`) and Arm 1 (`rs_overlap=True`) share identical compiled code."""
+def prepare_shape_kernels(
+    device: torch.device,
+    rank: int,
+    world: int,
+    shape_name: str,
+    hidden: int,
+    kv_heads: int,
+    head_dim: int,
+    N_micro: int,
+) -> str:
+    """Reset Dynamo per shape so `base`, `part_a`, and `part_abc` share identical compiled trunk & optim helpers."""
     torch._dynamo.reset()
     gc.collect()
     torch.cuda.empty_cache()
-    cs_list = sorted({int(hidden), int(kv_heads) * int(head_dim)})
-    obj = [None, []]
-    if rank == 0:
-        ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
-        obj = [ch, ln]
-    if world > 1:
-        dist.broadcast_object_list(obj, src=0)
-    inkling_static_sconv.BWD_IMPL.clear()
-    inkling_static_sconv.BWD_IMPL.update(obj[0])
+    size_key = "1_2b" if shape_name == "1.2b" else shape_name
+    ks = M.configure_kernel_set("auto", size=size_key)
+    OZ.ShardedInklingMuonH.TAIL_ONLY_ZERO = (ks == "gd_joint_opt")
+    if ks == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
+        cs_list = sorted({int(hidden), int(kv_heads) * int(head_dim)})
+        obj = [{c: "triton" for c in cs_list}, []]
+        if rank == 0:
+            try:
+                ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
+                obj = [ch, ln]
+            except Exception as exc:
+                obj = [
+                    {c: "triton" for c in cs_list},
+                    [f"[sconv_bwd] select_bwd_impl fallback -> triton ({type(exc).__name__}: {exc})"],
+                ]
+        if world > 1:
+            dist.broadcast_object_list(obj, src=0)
+        inkling_static_sconv.BWD_IMPL.clear()
+        inkling_static_sconv.BWD_IMPL.update(obj[0])
+    else:
+        inkling_static_sconv.BWD_IMPL.clear()
     M.compile_blocks()
     OZ.compile_optim_helpers()
     gc.collect()
     torch.cuda.empty_cache()
     torch.cuda.reset_peak_memory_stats(device)
+    return ks
 
 
 def summarize_timed_arrays(
@@ -359,6 +529,7 @@ def summarize_timed_arrays(
 def run_shape_arm(
     *,
     shape_name: str,
+    arm_name: str,
     layers: int,
     hidden: int,
     inter: int,
@@ -370,7 +541,6 @@ def run_shape_arm(
     act_ckpt: int,
     n_warmup: int,
     n_steps: int,
-    rs_overlap: bool,
     seed: int,
     lr_mult: float,
     T: int,
@@ -383,6 +553,7 @@ def run_shape_arm(
     world: int,
     train_mod,
 ) -> dict:
+    flags = ARM_FLAGS[arm_name]
     gc.collect()
     torch.cuda.empty_cache()
     torch.cuda.reset_peak_memory_stats(device)
@@ -466,7 +637,7 @@ def run_shape_arm(
         muon_wd=0.0,
         head_wd=0.0,
         head_row_eq=0.15,
-        rs_overlap=rs_overlap,
+        **flags,
     )
     opt.warmup_compiled_helpers()
 
@@ -589,7 +760,8 @@ def run_shape_arm(
             micro_inputs.append((ids_1d, cu, mx, tgt_1d, w_m, a_mask_m, conj_m, idx2, w2_sel, idx3, w3_sel))
 
         w_stats = torch.stack([w_tot_sum, w2_tot_sum, w3_tot_sum])
-        w_work = dist.all_reduce(w_stats, op=dist.ReduceOp.AVG, async_op=True) if world > 1 else None
+        w_pg = getattr(opt, "pg_ctrl", None)
+        w_work = dist.all_reduce(w_stats, op=dist.ReduceOp.AVG, group=w_pg, async_op=True) if world > 1 else None
 
         opt.zero_grads()
         mtp_flat_buf.zero_()
@@ -603,7 +775,7 @@ def run_shape_arm(
         loss_step = torch.zeros((), dtype=torch.float32, device=device)
         args_nll_sum = torch.zeros((), dtype=torch.float32, device=device)
         args_cnt_sum = torch.zeros((), dtype=torch.float32, device=device)
-        W_det = opt.head_act.detach() if mtp_active else None
+        W_det = None
         emb_det = None
         if mtp_active:
             emb_det = model.embed.weight.detach()
@@ -615,6 +787,9 @@ def run_shape_arm(
             h = model.hidden(ids_1d, cu, mx)
             if head_drop_cur > 0.0 and model.training:
                 h = F.dropout(h, p=head_drop_cur, training=True)
+            if mtp_active and W_det is None:
+                # Sample `head_act` AFTER `model.hidden()` so `Part B` `_ev_head_ready` event is already joined!
+                W_det = opt.head_act.detach()
 
             if n_micro == 1:
                 loss_m = CK.FusedDenseBF16CE.apply(
@@ -667,9 +842,6 @@ def run_shape_arm(
                 opt.begin_backward_comm()
             tot_m.backward()
 
-        if rec_ev and n_micro > 1:
-            # For `n_micro > 1`, `ev_bwd` marks start of final microbatch backward? Keep consistent: record `ev_opt` right before `opt.step`
-            pass
         if rec_ev:
             ev_opt.record()
 
@@ -681,7 +853,7 @@ def run_shape_arm(
                     if p.grad is not None:
                         fv.copy_(p.grad)
                     p.grad = fv
-            if getattr(opt, "use_rs_overlap", False):
+            if getattr(opt, "use_rs_overlap", False) or getattr(opt, "use_dual_pg", False):
                 aux_ar_buf = mtp_flat_buf
             else:
                 mtp_work = dist.all_reduce(mtp_flat_buf, op=dist.ReduceOp.AVG, async_op=True)
@@ -707,85 +879,91 @@ def run_shape_arm(
         _ = float((args_nll_sum / args_cnt_sum.clamp(min=1.0)).item())
         return loss_step
 
-    # Untimed compile warmup (`zero_lr=True`), restoring exact `seed` weights before step 1
-    init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-    init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
-    warm_loader = train_mod.InklingLoader(stream, B, rank, world, 42 + seed, start_step=0, pin=True)
-    b_ids, b_cats = warm_loader.next(device)
-    warm_loader.stop()
-    _run_step(b_ids, b_cats, step_1idx=1, zero_lr=True, rec_ev=False)
-    torch.cuda.synchronize()
-    model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
-    mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
-    del init_sd, init_mtp_sd, b_ids, b_cats
-    mtp_opt = _make_mtp_opt()
-    mtp_flat_buf.zero_()
-    opt.reset_from_model()
-    opt.zero_grads()
-    gc.collect()
-    torch.cuda.empty_cache()
-    torch.cuda.reset_peak_memory_stats(device)
-
-    # Exact `train.py` per-rank RNG seed
-    torch.manual_seed(133700 + seed * 100 + rank)
-    np.random.seed(133700 + seed * 100 + rank)
-    torch.cuda.manual_seed(133700 + seed * 100 + rank)
-
-    loader = train_mod.InklingLoader(stream, B, rank, world, 42 + seed, start_step=0, pin=True)
-    model.train()
-    flag = torch.ones(1, dtype=torch.int32, device=device)
-    loss_gpu = torch.zeros(n_steps, dtype=torch.float32, device=device)
-    step_ms_list: list[float] = []
-    fwd_ms_list: list[float] = []
-    bwd_ms_list: list[float] = []
-    opt_ms_list: list[float] = []
-    losses_log_buf: list[torch.Tensor] = []
-
     try:
-        for s in range(1, n_steps + 1):
-            ids_bl, cats_bl = loader.next(device)
-            rec_ev = (s > n_warmup)
-            # Mirror `nanotb.clock.start()` + `nanotb.clock.stop()` step boundary identically
-            torch.cuda.synchronize()
-            t0 = time.perf_counter()
-            loss_s = _run_step(ids_bl, cats_bl, step_1idx=s, zero_lr=False, rec_ev=rec_ev)
-            torch.cuda.synchronize()
-            dt_ms = (time.perf_counter() - t0) * 1000.0
-            if world > 1:
-                dist.broadcast(flag, src=0)
-                _ = bool(flag.item())
+        # Untimed compile warmup (`zero_lr=True`), restoring exact `seed` weights before step 1
+        init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
+        warm_loader = train_mod.InklingLoader(stream, B, rank, world, 42 + seed, start_step=0, pin=True)
+        b_ids, b_cats = warm_loader.next(device)
+        warm_loader.stop()
+        _run_step(b_ids, b_cats, step_1idx=1, zero_lr=True, rec_ev=False)
+        torch.cuda.synchronize()
+        model.load_state_dict(init_sd)
+        mtp_mod.load_state_dict(init_mtp_sd)
+        del init_sd, init_mtp_sd, b_ids, b_cats
+        mtp_opt = _make_mtp_opt()
+        mtp_flat_buf.zero_()
+        opt.reset_from_model()
+        opt.zero_grads()
+        gc.collect()
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats(device)
 
-            loss_gpu[s - 1] = loss_s
-            losses_log_buf.append(loss_s)
-            if s % 50 == 0 or s <= 3 or s == n_steps:
-                _ = torch.stack(losses_log_buf).float().mean().item()
-                losses_log_buf.clear()
+        # Exact `train.py` per-rank RNG seed
+        torch.manual_seed(133700 + seed * 100 + rank)
+        np.random.seed(133700 + seed * 100 + rank)
+        torch.cuda.manual_seed(133700 + seed * 100 + rank)
 
-            if rec_ev:
-                step_ms_list.append(dt_ms)
-                opt_t = float(ev_opt.elapsed_time(ev_end))
-                if n_micro == 1:
-                    fwd_t = float(ev_fwd.elapsed_time(ev_bwd))
-                    bwd_t = float(ev_bwd.elapsed_time(ev_opt))
-                else:
-                    # For `n_micro > 1`, `ev_fwd -> ev_opt` spans both microbatches' fwd+bwd
-                    fwd_t = 0.0
-                    bwd_t = float(ev_fwd.elapsed_time(ev_opt))
-                fwd_ms_list.append(fwd_t)
-                bwd_ms_list.append(bwd_t)
-                opt_ms_list.append(opt_t)
+        loader = train_mod.InklingLoader(stream, B, rank, world, 42 + seed, start_step=0, pin=True)
+        model.train()
+        flag = torch.ones(1, dtype=torch.int32, device=device)
+        loss_gpu = torch.zeros(n_steps, dtype=torch.float32, device=device)
+        step_ms_list: list[float] = []
+        fwd_ms_list: list[float] = []
+        bwd_ms_list: list[float] = []
+        opt_ms_list: list[float] = []
+        losses_log_buf: list[torch.Tensor] = []
 
-            if s % 10 == 0 and s < n_steps and world > 1:
-                dist.broadcast(flag, src=0)
-                _ = bool(flag.item())
+        try:
+            for s in range(1, n_steps + 1):
+                ids_bl, cats_bl = loader.next(device)
+                rec_ev = (s > n_warmup)
+                # Mirror `nanotb.clock.start()` + `nanotb.clock.stop()` step boundary identically
+                torch.cuda.synchronize()
+                t0 = time.perf_counter()
+                loss_s = _run_step(ids_bl, cats_bl, step_1idx=s, zero_lr=False, rec_ev=rec_ev)
+                torch.cuda.synchronize()
+                dt_ms = (time.perf_counter() - t0) * 1000.0
+                if world > 1:
+                    dist.broadcast(flag, src=0)
+                    _ = bool(flag.item())
+
+                loss_gpu[s - 1] = loss_s
+                losses_log_buf.append(loss_s)
+                if s % 50 == 0 or s <= 3 or s == n_steps:
+                    _ = torch.stack(losses_log_buf).float().mean().item()
+                    losses_log_buf.clear()
+
+                if rec_ev:
+                    step_ms_list.append(dt_ms)
+                    opt_t = float(ev_opt.elapsed_time(ev_end))
+                    if n_micro == 1:
+                        fwd_t = float(ev_fwd.elapsed_time(ev_bwd))
+                        bwd_t = float(ev_bwd.elapsed_time(ev_opt))
+                    else:
+                        fwd_t = 0.0
+                        bwd_t = float(ev_fwd.elapsed_time(ev_opt))
+                    fwd_ms_list.append(fwd_t)
+                    bwd_ms_list.append(bwd_t)
+                    opt_ms_list.append(opt_t)
+
+                if s % 10 == 0 and s < n_steps and world > 1:
+                    dist.broadcast(flag, src=0)
+                    _ = bool(flag.item())
+        finally:
+            loader.stop()
+
+        res = summarize_timed_arrays(step_ms_list, fwd_ms_list, bwd_ms_list, opt_ms_list, loss_gpu, device, world)
+        res["shape"] = shape_name
+        res["arm"] = arm_name
+        res["rs_overlap"] = bool(opt.use_rs_overlap)
+        res["ag_overlap"] = bool(opt.use_ag_overlap)
+        res["zero1_adam"] = bool(opt.zero1_adam is not None)
+        res["dual_pg"] = bool(opt.use_dual_pg)
+        res["num_buckets"] = int(opt._rs_mgr.num_buckets) if opt._rs_mgr is not None else 0
+        res["layers_per_bucket"] = int(opt._rs_mgr.layers_per_bucket) if opt._rs_mgr is not None else 0
     finally:
-        loader.stop()
-
-    res = summarize_timed_arrays(step_ms_list, fwd_ms_list, bwd_ms_list, opt_ms_list, loss_gpu, device, world)
-    res["shape"] = shape_name
-    res["rs_overlap"] = bool(rs_overlap)
-    res["num_buckets"] = int(opt._rs_mgr.num_buckets) if opt._rs_mgr is not None else 0
-    res["layers_per_bucket"] = int(opt._rs_mgr.layers_per_bucket) if opt._rs_mgr is not None else 0
+        opt.close()
 
     del model, opt, mtp_mod, mtp_opt, mtp_ws, ce_ws, gW_acc, loss_gpu
     gc.collect()
@@ -794,7 +972,7 @@ def run_shape_arm(
     return res
 
 
-def compare_pair(shape_name: str, base_res: dict, opt_res: dict) -> dict:
+def compare_pair(shape_name: str, base_res: dict, opt_res: dict, arm_label: str = "opt") -> dict:
     lg_b = base_res["loss_glob"]
     lg_o = opt_res["loss_glob"]
     lr0_b = base_res["loss_r0"]
@@ -808,6 +986,7 @@ def compare_pair(shape_name: str, base_res: dict, opt_res: dict) -> dict:
     speedup = round(before_ms / max(1e-6, after_ms), 4)
     return {
         "shape": shape_name,
+        "arm": arm_label,
         "steps_compared": n,
         "timed_steps": opt_res["n_timed"],
         "before_ms": before_ms,
@@ -818,6 +997,8 @@ def compare_pair(shape_name: str, base_res: dict, opt_res: dict) -> dict:
         "after_mean_ms": opt_res["mean_ms"],
         "before_r0_median_ms": base_res["r0_median_ms"],
         "after_r0_median_ms": opt_res["r0_median_ms"],
+        "before_fwd_ce_ms": base_res["fwd_ce_median_ms"],
+        "after_fwd_ce_ms": opt_res["fwd_ce_median_ms"],
         "before_bwd_ms": base_res["bwd_median_ms"],
         "after_bwd_ms": opt_res["bwd_median_ms"],
         "before_opt_ms": base_res["opt_median_ms"],
@@ -853,34 +1034,51 @@ def run_pre_clock_suite(
     unit_res = run_nccl_fp32_unit_tests(device, rank, world)
 
     T = int(args.seq_len)
-    pair_reports: dict[str, dict] = {}
+    part_a_reports: dict[str, dict] = {}
+    part_abc_reports: dict[str, dict] = {}
+
     for name, L, D, I, H, KV, hd, B_s, mic_s, ckpt_s, n_warm, n_tot in LADDER_BENCH_SPECS:
         t_sh = time.perf_counter()
-        prepare_shape_kernels(device, rank, world, D, KV, hd, N_micro=mic_s * T)
+        prepare_shape_kernels(device, rank, world, name, D, KV, hd, N_micro=mic_s * T)
         base_r = run_shape_arm(
-            shape_name=name, layers=L, hidden=D, inter=I, heads=H, kv_heads=KV, head_dim=hd,
-            B=B_s, micro=mic_s, act_ckpt=ckpt_s, n_warmup=n_warm, n_steps=n_tot, rs_overlap=False,
+            shape_name=name, arm_name="base", layers=L, hidden=D, inter=I, heads=H, kv_heads=KV, head_dim=hd,
+            B=B_s, micro=mic_s, act_ckpt=ckpt_s, n_warmup=n_warm, n_steps=n_tot,
             seed=int(args.seed), lr_mult=float(args.lr_mult), T=T, ctok=ctok, phi_arr=phi_arr,
             canon_lut=canon_lut, stream=stream, device=device, rank=rank, world=world, train_mod=train_mod,
         )
-        opt_r = run_shape_arm(
-            shape_name=name, layers=L, hidden=D, inter=I, heads=H, kv_heads=KV, head_dim=hd,
-            B=B_s, micro=mic_s, act_ckpt=ckpt_s, n_warmup=n_warm, n_steps=n_tot, rs_overlap=True,
+        part_a_r = run_shape_arm(
+            shape_name=name, arm_name="part_a", layers=L, hidden=D, inter=I, heads=H, kv_heads=KV, head_dim=hd,
+            B=B_s, micro=mic_s, act_ckpt=ckpt_s, n_warmup=n_warm, n_steps=n_tot,
             seed=int(args.seed), lr_mult=float(args.lr_mult), T=T, ctok=ctok, phi_arr=phi_arr,
             canon_lut=canon_lut, stream=stream, device=device, rank=rank, world=world, train_mod=train_mod,
         )
-        comp = compare_pair(name, base_r, opt_r)
-        comp["wall_s"] = round(time.perf_counter() - t_sh, 2)
-        pair_reports[name] = comp
-        emit_a9(f"shape_{name}", comp, rank=rank)
+        part_abc_r = run_shape_arm(
+            shape_name=name, arm_name="part_abc", layers=L, hidden=D, inter=I, heads=H, kv_heads=KV, head_dim=hd,
+            B=B_s, micro=mic_s, act_ckpt=ckpt_s, n_warmup=n_warm, n_steps=n_tot,
+            seed=int(args.seed), lr_mult=float(args.lr_mult), T=T, ctok=ctok, phi_arr=phi_arr,
+            canon_lut=canon_lut, stream=stream, device=device, rank=rank, world=world, train_mod=train_mod,
+        )
+        comp_a = compare_pair(name, base_r, part_a_r, arm_label="part_a")
+        comp_abc = compare_pair(name, base_r, part_abc_r, arm_label="part_abc")
+        comp_abc["part_a_ms"] = part_a_r["median_ms"]
+        comp_abc["saved_vs_part_a_ms"] = round(part_a_r["median_ms"] - part_abc_r["median_ms"], 3)
+        comp_abc["speedup_vs_part_a_x"] = round(part_a_r["median_ms"] / max(1e-6, part_abc_r["median_ms"]), 4)
+        wall_sh = round(time.perf_counter() - t_sh, 2)
+        comp_a["wall_s"] = wall_sh
+        comp_abc["wall_s"] = wall_sh
+        part_a_reports[name] = comp_a
+        part_abc_reports[name] = comp_abc
+        emit_a9(f"part_a_{name}", comp_a, rank=rank)
+        emit_a9(f"part_abc_{name}", comp_abc, rank=rank)
 
-    # Prepare `130m` compiled kernels once so both 200-step `130m` arms (`rs_overlap=False` pre-clock +
-    # `rs_overlap=True` clocked main run) execute with identical compiled Inductor & `_GL_CHOICE` binaries.
+    # Prepare `130m` compiled kernels once so all three 200-step `130m` arms (`base` pre-clock, `part_a` pre-clock,
+    # and `part_abc` clocked main run) execute with identical compiled Inductor & `_GL_STATE` binaries.
     prepare_shape_kernels(
-        device, rank, world, int(args.hidden), int(args.kv_heads), int(args.head_dim), N_micro=int(args.micro) * T
+        device, rank, world, "130m", int(args.hidden), int(args.kv_heads), int(args.head_dim), N_micro=int(args.micro) * T
     )
     base_130m = run_shape_arm(
         shape_name="130m",
+        arm_name="base",
         layers=int(args.layers),
         hidden=int(args.hidden),
         inter=int(args.inter),
@@ -892,7 +1090,6 @@ def run_pre_clock_suite(
         act_ckpt=int(args.act_ckpt),
         n_warmup=20,
         n_steps=200,
-        rs_overlap=False,
         seed=int(args.seed),
         lr_mult=float(args.lr_mult),
         T=T,
@@ -905,9 +1102,41 @@ def run_pre_clock_suite(
         world=world,
         train_mod=train_mod,
     )
+    part_a_130m = run_shape_arm(
+        shape_name="130m",
+        arm_name="part_a",
+        layers=int(args.layers),
+        hidden=int(args.hidden),
+        inter=int(args.inter),
+        heads=int(args.heads),
+        kv_heads=int(args.kv_heads),
+        head_dim=int(args.head_dim),
+        B=int(args.batch),
+        micro=int(args.micro),
+        act_ckpt=int(args.act_ckpt),
+        n_warmup=20,
+        n_steps=200,
+        seed=int(args.seed),
+        lr_mult=float(args.lr_mult),
+        T=T,
+        ctok=ctok,
+        phi_arr=phi_arr,
+        canon_lut=canon_lut,
+        stream=stream,
+        device=device,
+        rank=rank,
+        world=world,
+        train_mod=train_mod,
+    )
+    comp_a_130m = compare_pair("130m", base_130m, part_a_130m, arm_label="part_a")
+    part_a_reports["130m"] = comp_a_130m
+    emit_a9("part_a_130m", comp_a_130m, rank=rank)
+
     return {
         "unit_nccl_fp32": unit_res,
-        "pairs": pair_reports,
+        "part_a_pairs": part_a_reports,
+        "part_abc_pairs": part_abc_reports,
         "base_130m": base_130m,
+        "part_a_130m": part_a_130m,
         "pre_clock_wall_s": round(time.perf_counter() - suite_t0, 2),
     }

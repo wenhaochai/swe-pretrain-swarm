@@ -483,17 +483,32 @@ class ShardedInklingMuonH:
             betas=(self.b1, self.b2),
             eps=1e-8,
             weight_decay=0.0,
-            fused=torch.cuda.is_available(),
+            fused=torch.cuda.is_available() and self.dev.type == "cuda",
         )
 
+    @torch.no_grad()
     def close(self):
-        """Detaches all forward/backward autograd hooks so sequential model instances release GPU memory cleanly."""
+        """Detaches all forward/backward autograd hooks and frees slabs so sequential model instances release HBM cleanly."""
         if getattr(self, "_ag_engine", None) is not None:
             self._ag_engine.close()
+        if self.dev.type == "cuda":
+            torch.cuda.synchronize(self.dev)
         if getattr(self, "_rs_mgr", None) is not None:
             self._rs_mgr.close()
+            self._rs_mgr = None
         if getattr(self, "zero1_adam", None) is not None:
             self.zero1_adam.close()
+            self.zero1_adam = None
+        self.adam = None
+        self.adam_flat_buf = None
+        self._adam_flat_views = []
+        self._adam_clip_slices = []
+        self.g_tot_buf.clear()
+        for p in self.adam_params:
+            p.grad = None
+        for p in self.muon_params:
+            p.grad = None
+        self.clear_avgs()
 
     @torch.no_grad()
     def warmup_compiled_helpers(self):
@@ -564,8 +579,12 @@ class ShardedInklingMuonH:
         self.head_surface_rows = (
             hsr.to(device=self.dev, dtype=torch.long) if (hsr is not None and hsr.numel() > 0) else None
         )
+        self._ag_engine.refresh_metadata()
         if self.head_surface_rows is not None:
-            LEX.fold_surface_rows_(self.head_act, self.head_surface_rows)
+            if self._ag_engine.enable_async_overlap:
+                self._ag_engine.fold_head_surface_inplace()
+            else:
+                LEX.fold_surface_rows_(self.head_act, self.head_surface_rows)
         D = self.head.shape[1]
         self.head_priv_dim = (D // 2) if (self.head_surface_rows is not None) else D
         self.head_r0_priv = max(
@@ -595,7 +614,6 @@ class ShardedInklingMuonH:
         else:
             self._init_adam()
         self.clear_avgs()
-        self._ag_engine.rebuild_head_fold()
 
     @torch.no_grad()
     def clear_avgs(self):
@@ -957,6 +975,14 @@ class ShardedInklingMuonH:
         adam_work = None
         aux_ar_work = None
         head_sc_work = None
+        u_head_sh = None
+        head_scalars = None
+        prebuilt_head_bf16_sh = None
+        zero1_adam_stepped = False
+        head_prelaunched = False
+
+        if self._ag_engine.has_pending():
+            self._ag_engine.finish_all()
 
         # 1. Launch `non_2d` RS on `pg_adam` (`Part C`) or bind unsharded flat Adam views
         if self.zero1_adam is not None:
@@ -969,7 +995,7 @@ class ShardedInklingMuonH:
                     p.grad = fv
 
         if self._rs_mgr is not None:
-            # Area A9 Part A (`sr-54`): Reverse-layer Muon RS buckets already overlapped with `tot_m.backward()`,
+            # Area A9 Part A v2 (`sr-54`): Reverse-layer Muon RS buckets already overlapped with `tot_m.backward()`,
             # and `head_works_list` already overlapped with the entire backward pass.
             if head_works_list:
                 for wk in head_works_list:
@@ -982,10 +1008,12 @@ class ShardedInklingMuonH:
             elif not use_dist and gW_full_or_pad is not None and gW_full_or_pad.data_ptr() != self.g_head_sh.data_ptr():
                 self.g_head_sh[:self.head_vocab].copy_(gW_full_or_pad[:self.head_vocab])
 
-            if self.use_dual_pg and use_dist:
+            all_rs_in_flight = (self._rs_mgr._next_bucket >= self._rs_mgr.num_buckets)
+            if self.use_dual_pg and use_dist and all_rs_in_flight:
                 # 3-PG Zero-Stall Schedule (`WORLD` + `pg_adam` + `pg_ctrl`):
-                # Run `sq_head` + `_adamh_sh1_c` + `head_scalars` on `pg_ctrl` AND `Part C` `1/8`-shard AdamW + AG
-                # on `pg_adam` WITHOUT waiting for the `L0` tail Muon RS on `WORLD`!
+                # Run `sq_head` + `_adamh_sh1_c` + `head_scalars` on `pg_ctrl`, `Part C` `1/8`-shard AdamW + AG
+                # on `pg_adam`, AND `_adamh_sh2_c` WHILE `L0` tail Muon RS finishes on `WORLD` — then prelaunch
+                # `lm_head` `AllGather` + `_fold_head_active_quads_kernel` concurrently with `sq_muon` `all_reduce`!
                 if self.zero1_adam is None:
                     adam_work = dist.all_reduce(
                         self.adam_flat_buf, op=dist.ReduceOp.AVG, group=self.pg_adam, async_op=True
@@ -1009,31 +1037,44 @@ class ShardedInklingMuonH:
                     self.zero1_adam.step_and_launch_ag(
                         adam_lr=adam_lr, b1=self.b1, b2_eff=b2_head_eff, stats=stats
                     )
+                    zero1_adam_stepped = True
 
-                sq_muon = self._rs_mgr.finish_and_scatter_to_g_sh(use_dist=use_dist, is_gloo=is_gloo)
-                dist.all_reduce(sq_muon, op=dist.ReduceOp.SUM, group=self.pg_ctrl)
                 if head_sc_work is not None:
                     head_sc_work.wait()
                     head_sc_work = None
-                gnorm_muon = sq_muon.sqrt()
-                stats["gnorm_muon"] = gnorm_muon
-                clip_muon = torch.clamp(self.mgn / gnorm_muon.clamp(min=1e-12), max=1.0)
+                if self.head_wd > 0.0:
+                    prebuilt_head_bf16_sh = _adamh_sh2_wd_c(
+                        self.head_sh, u_head_sh, head_scalars, lr_t, self.head_pn_init, self.head_wd, self.act_dtype
+                    ).contiguous()
+                else:
+                    prebuilt_head_bf16_sh = _adamh_sh2_c(
+                        self.head_sh, u_head_sh, head_scalars, lr_t, self.act_dtype
+                    ).contiguous()
 
+                sq_muon = self._rs_mgr.finish_and_scatter_to_g_sh(use_dist=use_dist, is_gloo=is_gloo)
+                head_prelaunched = self._ag_engine.prelaunch_head_ag_and_fold(
+                    prebuilt_head_bf16_sh, use_dist=use_dist, is_gloo=is_gloo
+                )
+                dist.all_reduce(sq_muon, op=dist.ReduceOp.SUM, group=self.pg_ctrl)
                 if aux_ar_buf is not None:
                     aux_ar_work = dist.all_reduce(
                         aux_ar_buf, op=dist.ReduceOp.AVG, group=self.pg_ctrl, async_op=True
                     )
+                gnorm_muon = sq_muon.sqrt()
+                stats["gnorm_muon"] = gnorm_muon
+                clip_muon = torch.clamp(self.mgn / gnorm_muon.clamp(min=1e-12), max=1.0)
             else:
-                # Single-PG (`WORLD` or `world == 1`) `Part A v2` fused 8-byte `[sq_head, sq_muon]` reduction
+                # Single-PG (`WORLD` or `world == 1` or multi-pass unlaunched tail) `Part A v2` fused `[sq_head, sq_muon]`
                 if self.zero1_adam is not None and not use_dist:
                     self.zero1_adam.step_and_launch_ag(
                         adam_lr=adam_lr, b1=self.b1, b2_eff=b2_head_eff, stats=stats
                     )
+                    zero1_adam_stepped = True
                 sq_muon = self._rs_mgr.finish_and_scatter_to_g_sh(use_dist=use_dist, is_gloo=is_gloo)
                 sq_head = self.g_head_sh.float().square().sum()
                 sq_both = torch.stack((sq_head, sq_muon))
                 if use_dist:
-                    dist.all_reduce(sq_both, op=dist.ReduceOp.SUM)
+                    dist.all_reduce(sq_both, op=dist.ReduceOp.SUM, group=self.pg_ctrl)
                 gnorm_head = sq_both[0].sqrt()
                 gnorm_muon = sq_both[1].sqrt()
                 stats["gnorm_head"] = gnorm_head
@@ -1047,15 +1088,20 @@ class ShardedInklingMuonH:
                     self.head_row_eq_scale, self.head_r0_priv, self.head_priv_dim, self.head_valid_mask,
                 )
                 if use_dist:
-                    dist.all_reduce(head_scalars, op=dist.ReduceOp.SUM)
+                    dist.all_reduce(head_scalars, op=dist.ReduceOp.SUM, group=self.pg_ctrl)
                     if self.zero1_adam is not None:
                         self.zero1_adam.step_and_launch_ag(
                             adam_lr=adam_lr, b1=self.b1, b2_eff=b2_head_eff, stats=stats
                         )
+                        zero1_adam_stepped = True
                     else:
-                        adam_work = dist.all_reduce(self.adam_flat_buf, op=dist.ReduceOp.AVG, async_op=True)
+                        adam_work = dist.all_reduce(
+                            self.adam_flat_buf, op=dist.ReduceOp.AVG, group=self.pg_adam, async_op=True
+                        )
                     if aux_ar_buf is not None:
-                        aux_ar_work = dist.all_reduce(aux_ar_buf, op=dist.ReduceOp.AVG, async_op=True)
+                        aux_ar_work = dist.all_reduce(
+                            aux_ar_buf, op=dist.ReduceOp.AVG, group=self.pg_ctrl, async_op=True
+                        )
         else:
             if use_dist and self.zero1_adam is None:
                 adam_work = dist.all_reduce(
@@ -1142,6 +1188,7 @@ class ShardedInklingMuonH:
                 self.zero1_adam.step_and_launch_ag(
                     adam_lr=adam_lr, b1=self.b1, b2_eff=b2_head_eff, stats=stats
                 )
+                zero1_adam_stepped = True
 
             # 5. Wait for Muon `reduce_scatter` + compute exact global `gnorm_muon`
             for wk in rs_works:
@@ -1166,11 +1213,7 @@ class ShardedInklingMuonH:
                     aux_ar_buf, op=dist.ReduceOp.AVG, group=self.pg_ctrl, async_op=True
                 )
 
-        # 6-8. Area A9 Part B (`sr-27`) 4-phase completion-ordered post-RS pipeline:
-        # Phase 1: `lm_head` AdamH Part 2 + `head_act_pad` AG + 1-launch SM90 `DualSurface` fold
-        # Phase 2: `(D, I)` PolarExpress + `w_act_tot[(D, I)]` AG + `bucket0` SM90 Triton multi-matrix unpack
-        # Phase 3: `rest` PolarExpress + `w_act_tot[rest]` AG + `bucket1` SM90 Triton multi-matrix unpack
-        # Phase 4: Wait `aux_ar_work` (`pg_ctrl`) + `zero1_adam.wait_all_gather()` (`pg_adam`)
+        # 6-8. Area A9 Part B v4 (`sr-27`) 3-stage completion-ordered `AllGather` + coalesced direct-slab Stage-2 Triton unpack
         self._ag_engine.run_post_rs_phase(
             use_dist=use_dist,
             is_gloo=is_gloo,
@@ -1192,6 +1235,9 @@ class ShardedInklingMuonH:
             b2_head_eff=b2_head_eff,
             stats=stats,
             aux_ar_work=aux_ar_work,
+            prebuilt_head_bf16_sh=prebuilt_head_bf16_sh,
+            zero1_adam_stepped=zero1_adam_stepped,
+            head_prelaunched=head_prelaunched,
         )
         return stats
 
@@ -1199,6 +1245,7 @@ class ShardedInklingMuonH:
     def rank_state_dict(self) -> dict:
         """Exact per-rank optimizer state for bit-identical multi-segment resume (`wq --partial`)."""
         self._ag_engine.finish_all()
+        self._ag_engine.sync_b2_slab_to_w_act_tot()
         if self.zero1_adam is not None:
             self.zero1_adam.wait_all_gather()
 
@@ -1349,7 +1396,9 @@ class ShardedInklingMuonH:
             self.ema_fast_adam = _to_dev_list(shared_sd.get("ema_fast_adam"))
             self.ema_slow_adam = _to_dev_list(shared_sd.get("ema_slow_adam"))
 
-        if self._param_copy_dsts:
+        if self._ag_engine.enable_async_overlap:
+            self._ag_engine.unpack_all_sync()
+        elif self._param_copy_dsts:
             torch._foreach_copy_(self._param_copy_dsts, self._param_copy_srcs)
         if self.head_surface_rows is None:
             self.head.copy_(self.head_act[:self.head_vocab])

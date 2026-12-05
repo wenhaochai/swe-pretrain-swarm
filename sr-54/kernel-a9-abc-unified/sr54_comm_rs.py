@@ -560,18 +560,29 @@ def verify_bucket_pack_cuda(device: torch.device):
     """Exact bit-for-bit FP32 self-check of `_bucket_pack_grads_2d_kernel` across FP32, BF16, col-major, transposed,
     non-32-divisible, and null-grad matrices.
     """
-    if device.type != "cuda" or not _HAS_TRITON:
+    is_cpu_interpret = (device.type == "cpu" and os.environ.get("TRITON_INTERPRET", "0") == "1")
+    if (device.type != "cuda" and not is_cpu_interpret) or not _HAS_TRITON:
         return
     blk = ReverseLayerBucketedRS.BLOCK
     # `(d_out, d_in), mode (bit0=is_tr, bit1=is_bf16), has_g`
-    specs = [
-        ((64, 128), 0, True),     # FP32 row-major `(64, 128)`
-        ((37, 99), 1, True),      # FP32 transposed `(99, 37)` -> canonical `(37, 99)`
-        ((16, 512), 0, False),    # `g is None` -> must zero-fill
-        ((128, 576), 2, True),    # BF16 row-major `(128, 576)` -> exact FP32 cast
-        ((65, 131), 3, True),     # BF16 transposed `(131, 65)` -> exact FP32 transpose+cast
-    ]
-    b_cols = 262144
+    specs = (
+        [
+            ((32, 64), 0, True),
+            ((19, 37), 1, True),
+            ((16, 32), 0, False),
+            ((32, 64), 2, True),
+            ((33, 35), 3, True),
+        ]
+        if is_cpu_interpret
+        else [
+            ((64, 128), 0, True),     # FP32 row-major `(64, 128)`
+            ((37, 99), 1, True),      # FP32 transposed `(99, 37)` -> canonical `(37, 99)`
+            ((16, 512), 0, False),    # `g is None` -> must zero-fill
+            ((128, 576), 2, True),    # BF16 row-major `(128, 576)` -> exact FP32 cast
+            ((65, 131), 3, True),     # BF16 transposed `(131, 65)` -> exact FP32 transpose+cast
+        ]
+    )
+    b_cols = 8192 if is_cpu_interpret else 262144
     slab = torch.full((2, b_cols), -7.0, dtype=torch.float32, device=device)
     ref = slab.clone()
     gen = torch.Generator(device=device).manual_seed(20261204)

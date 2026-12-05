@@ -1,10 +1,23 @@
-"""Area A9 Part B (`sr-27`): Largest-First & Forward-Prefetched Layer-Bucketed `AllGather`
-+ SM90 2D-Tiled Multi-Matrix Coalesced Parameter Unpack & Zero-Alloc `DualSurface` Head Fold.
+"""Area A9 Part B v4 (`sr-27`): 3-Stage Completion-Ordered `AllGather` + Coalesced Direct-Slab Stage-2
+SM90 `64x64` Multi-Tile Coarsened Parameter Unpack & Compact Active-Row `DualSurface` Head Fold.
 
 Eliminates exposed `all_gather_into_tensor`, `LEX.fold_surface_rows_`, and the `136..362` serial
-mixed-dtype/transposed `torch._foreach_copy_` launches at the tail of `ShardedInklingMuonH.step()`
-with **0.0 ULP exact math**, **zero `torch.inference_mode()` overhead**, and **100% unchanged
-`P_sh` ownership and `rank_state_dict()` / `load_rank_state_dict()` checkpoint compatibility**.
+mixed-dtype/transposed `torch._foreach_copy_` launches in `ShardedInklingMuonH.step()` across both
+unsharded Adam and `Part C` (`ZeRO-1 Adam`, where `Adam` runs before `PolarExpress`):
+  - **Phase 0 (`lm_head`)**: `prelaunch_head_ag_and_fold` launches `head_act_pad` BF16 `AllGather`
+    + 1-launch SM90 `_fold_head_active_quads_kernel` on `_unpack_stream` immediately as Muon RS frees
+    `WORLD`, overlapping with `sq_muon` `all_reduce` on `pg_ctrl` and Stage-0 `(D, I)` `PolarExpress`.
+  - **Stage 0 (`b0 = ag_group_order[:1]`, `(D, I)` MLP, `71-73%` of bytes)**: `PolarExpress` -> `AllGather`
+    -> immediate 1-launch SM90 Triton `bucket0` unpack on `_unpack_stream` overlapped with Stage-1 `(D, D)` `PolarExpress`.
+  - **Stage 1 (`b1 = ag_group_order[1:2]`, `(D, D)` Q/O, `18-22%` of bytes)**: `PolarExpress` -> `AllGather`
+    -> immediate 1-launch SM90 Triton `bucket1` unpack on `_unpack_stream` overlapped with Stage-2 `PolarExpress`.
+  - **Stage 2 (`b2 = ag_group_order[2:]`, `<=5` small groups coalesced into `b2_sh_slab -> w_act_b2_slab`, `6-9%` of bytes)**:
+    1 single coalesced `all_gather_into_tensor` + direct-slab 1-launch SM90 Triton `bucket2` unpack into `p.data`
+    (eliminating 4 small NCCL collectives and intermediate `w_act_tot` copies), overlapped with `non_2d` unpack /
+    `opt.adam.step()` / `mtp_opt.step()` and guarded by `blk0` forward pre-hooks.
+
+Preserves **0.0 ULP exact math**, **zero `torch.inference_mode()` overhead**, and **100% unchanged `P_sh`
+ownership and `rank_state_dict()` / `load_rank_state_dict()` checkpoint cross-compatibility**.
 """
 from __future__ import annotations
 
@@ -24,8 +37,29 @@ except Exception:  # pragma: no cover
 
 import lexical as LEX
 
-BLOCK_UNPACK_M = 32
+BLOCK_UNPACK_M = 64
 BLOCK_UNPACK_N = 64
+
+
+def choose_tiles_per_cta(total_tiles: int) -> int:
+    if total_tiles >= 4096:
+        return 4
+    if total_tiles >= 1024:
+        return 2
+    return 1
+
+
+def build_active_surface_quads(
+    surf_rows: torch.Tensor, V: int | None = None, device: torch.device | None = None
+) -> torch.Tensor:
+    """Builds compact `[N_active, 4]` `int32` `(row, r0, r1, r2)` table skipping all pure-owner rows."""
+    n_rows = int(surf_rows.shape[0]) if V is None else int(V)
+    r = surf_rows[:n_rows]
+    idx = torch.arange(n_rows, device=r.device, dtype=r.dtype)
+    active = (r[:, 0] != idx) | (r[:, 1] != idx) | (r[:, 2] != idx)
+    quads = torch.cat((idx[active].unsqueeze(1), r[active]), dim=1)
+    out_dev = r.device if device is None else device
+    return quads.to(device=out_dev, dtype=torch.int32).contiguous()
 
 
 if _HAS_TRITON:
@@ -42,10 +76,9 @@ if _HAS_TRITON:
         BLOCK_M: tl.constexpr,
         BLOCK_N: tl.constexpr,
     ):
-        """2D-tiled `(BLOCK_M, BLOCK_N)` multi-matrix unpack (`w_act_tot -> p.data`) with in-CTA `tl.trans`."""
+        """2D-tiled `(BLOCK_M, BLOCK_N)` multi-matrix unpack (`src_slab -> p.data`) with in-CTA `tl.trans`."""
         pid = tl.program_id(0)
 
-        # Unrolled binary search over `CUM_TILES[0..N_MATS-1]` in L1 cache (`<= 8` steps).
         lo = 0
         for s in tl.static_range(LOG2_STEPS - 1, -1, -1):
             cand = lo + (1 << s)
@@ -157,16 +190,160 @@ if _HAS_TRITON:
                 val = tl.load(W_PTR + r2_64 * D_STRIDE + col_64, mask=m)
                 tl.store(W_PTR + row_64 * D_STRIDE + col_64, val, mask=m)
 
+    @triton.jit
+    def _bucket_unpack_multitile_kernel(
+        SRC_PTRS,
+        DST_PTRS,
+        CUM_TILES,
+        MAT_META,
+        TOTAL_TILES,
+        N_MATS: tl.constexpr,
+        LOG2_STEPS: tl.constexpr,
+        SRC_BF16: tl.constexpr,
+        ALL_DST_FP32: tl.constexpr,
+        BLOCK_M: tl.constexpr,
+        BLOCK_N: tl.constexpr,
+        TILES_PER_CTA: tl.constexpr,
+    ):
+        """Coarsened `(BLOCK_M, BLOCK_N)` multi-tile unpack (`TILES_PER_CTA` tiles/CTA, 1 binary search/CTA)."""
+        pid = tl.program_id(0)
+        t0 = pid * TILES_PER_CTA
+
+        # Single L1 binary search over strictly increasing `CUM_TILES[0..N_MATS]` for `t0`.
+        lo = 0
+        for s in tl.static_range(LOG2_STEPS - 1, -1, -1):
+            cand = lo + (1 << s)
+            if cand < N_MATS:
+                c_val = tl.load(CUM_TILES + cand)
+                lo = tl.where(c_val <= t0, cand, lo)
+
+        m = lo
+        t_base = tl.load(CUM_TILES + m)
+        t_next = tl.load(CUM_TILES + m + 1)
+
+        for k in tl.static_range(0, TILES_PER_CTA):
+            t = t0 + k
+            if t < TOTAL_TILES:
+                if k > 0:
+                    if t >= t_next:
+                        m = m + 1
+                        t_base = t_next
+                        t_next = tl.load(CUM_TILES + m + 1)
+
+                t_loc = t - t_base
+                meta_off = m * 5
+                d_out = tl.load(MAT_META + meta_off + 0)
+                d_in = tl.load(MAT_META + meta_off + 1)
+                n_tiles_c = tl.load(MAT_META + meta_off + 2)
+                is_trans = tl.load(MAT_META + meta_off + 3)
+
+                tr = t_loc // n_tiles_c
+                tc = t_loc % n_tiles_c
+                offs_r = tr * BLOCK_M + tl.arange(0, BLOCK_M)
+                offs_c = tc * BLOCK_N + tl.arange(0, BLOCK_N)
+                mask = (offs_r[:, None] < d_out) & (offs_c[None, :] < d_in)
+
+                src_u64 = tl.load(SRC_PTRS + m)
+                dst_u64 = tl.load(DST_PTRS + m)
+                src_ptr = src_u64.to(tl.pointer_type(tl.bfloat16 if SRC_BF16 else tl.float32))
+                src_idx = offs_r[:, None].to(tl.int64) * d_in.to(tl.int64) + offs_c[None, :].to(tl.int64)
+                tile = tl.load(src_ptr + src_idx, mask=mask, other=0.0)
+
+                if ALL_DST_FP32:
+                    dst_ptr_f32 = dst_u64.to(tl.pointer_type(tl.float32))
+                    val_f32 = tile.to(tl.float32)
+                    if is_trans == 0:
+                        tl.store(dst_ptr_f32 + src_idx, val_f32, mask=mask)
+                    else:
+                        val_T = tl.trans(val_f32)
+                        mask_T = (offs_c[:, None] < d_in) & (offs_r[None, :] < d_out)
+                        dst_idx_T = offs_c[:, None].to(tl.int64) * d_out.to(tl.int64) + offs_r[None, :].to(tl.int64)
+                        tl.store(dst_ptr_f32 + dst_idx_T, val_T, mask=mask_T)
+                else:
+                    dst_is_bf16 = tl.load(MAT_META + meta_off + 4)
+                    if dst_is_bf16 != 0:
+                        dst_ptr_bf16 = dst_u64.to(tl.pointer_type(tl.bfloat16))
+                        val_bf16 = tile.to(tl.bfloat16)
+                        if is_trans == 0:
+                            tl.store(dst_ptr_bf16 + src_idx, val_bf16, mask=mask)
+                        else:
+                            val_T = tl.trans(val_bf16)
+                            mask_T = (offs_c[:, None] < d_in) & (offs_r[None, :] < d_out)
+                            dst_idx_T = offs_c[:, None].to(tl.int64) * d_out.to(tl.int64) + offs_r[None, :].to(tl.int64)
+                            tl.store(dst_ptr_bf16 + dst_idx_T, val_T, mask=mask_T)
+                    else:
+                        dst_ptr_f32 = dst_u64.to(tl.pointer_type(tl.float32))
+                        val_f32 = tile.to(tl.float32)
+                        if is_trans == 0:
+                            tl.store(dst_ptr_f32 + src_idx, val_f32, mask=mask)
+                        else:
+                            val_T = tl.trans(val_f32)
+                            mask_T = (offs_c[:, None] < d_in) & (offs_r[None, :] < d_out)
+                            dst_idx_T = offs_c[:, None].to(tl.int64) * d_out.to(tl.int64) + offs_r[None, :].to(tl.int64)
+                            tl.store(dst_ptr_f32 + dst_idx_T, val_T, mask=mask_T)
+
+    @triton.jit
+    def _fold_head_active_quads_kernel(
+        W_PTR,
+        QUADS_PTR,
+        D_STRIDE: tl.constexpr,
+        S1: tl.constexpr,
+        S2: tl.constexpr,
+        S3: tl.constexpr,
+        BLOCK_D: tl.constexpr,
+    ):
+        """Compact active-row-only `DualSurface` right-half fold (`W[:, D//2:]`) in-place (`0` owner-row CTAs)."""
+        pid_64 = tl.program_id(0).to(tl.int64) * 4
+        row = tl.load(QUADS_PTR + pid_64 + 0)
+        r0 = tl.load(QUADS_PTR + pid_64 + 1)
+        r1 = tl.load(QUADS_PTR + pid_64 + 2)
+        r2 = tl.load(QUADS_PTR + pid_64 + 3)
+        row_64 = row.to(tl.int64)
+
+        w0: tl.constexpr = S2 - S1
+        w1: tl.constexpr = S3 - S2
+        w2: tl.constexpr = D_STRIDE - S3
+
+        if r0 != row:
+            r0_64 = r0.to(tl.int64)
+            for c0 in tl.static_range(0, w0, BLOCK_D):
+                offs = c0 + tl.arange(0, BLOCK_D)
+                m = offs < w0
+                col_64 = (S1 + offs).to(tl.int64)
+                val = tl.load(W_PTR + r0_64 * D_STRIDE + col_64, mask=m)
+                tl.store(W_PTR + row_64 * D_STRIDE + col_64, val, mask=m)
+
+        if r1 != row:
+            r1_64 = r1.to(tl.int64)
+            for c0 in tl.static_range(0, w1, BLOCK_D):
+                offs = c0 + tl.arange(0, BLOCK_D)
+                m = offs < w1
+                col_64 = (S2 + offs).to(tl.int64)
+                val = tl.load(W_PTR + r1_64 * D_STRIDE + col_64, mask=m)
+                tl.store(W_PTR + row_64 * D_STRIDE + col_64, val, mask=m)
+
+        if r2 != row:
+            r2_64 = r2.to(tl.int64)
+            for c0 in tl.static_range(0, w2, BLOCK_D):
+                offs = c0 + tl.arange(0, BLOCK_D)
+                m = offs < w2
+                col_64 = (S3 + offs).to(tl.int64)
+                val = tl.load(W_PTR + r2_64 * D_STRIDE + col_64, mask=m)
+                tl.store(W_PTR + row_64 * D_STRIDE + col_64, val, mask=m)
+
 
 class _UnpackBucketPlan:
-    """Precomputed GPU metadata for 1-launch Triton unpacking of a contiguous forward-layer range."""
+    """Precomputed GPU metadata for 1-launch Triton unpacking of a matrix bucket (`w_act_tot` or direct coalesced slab)."""
 
-    def __init__(self, opt, oi_list: list[int]):
+    def __init__(self, opt, oi_list: list[int], src_override: dict[int, torch.Tensor] | None = None):
         self.oi_list = list(oi_list)
         self.n_mats = len(self.oi_list)
         self.dev = opt.dev
         self.src_bf16 = (opt.act_dtype == torch.bfloat16)
+        self._src_override = dict(src_override) if src_override is not None else None
         self.total_tiles = 0
+        self.tiles_per_cta = 1
+        self.num_ctas = 0
         self.all_dst_fp32 = True
         self.log2_steps = max(1, (self.n_mats - 1).bit_length()) if self.n_mats > 0 else 1
         self.src_ptrs = None
@@ -192,7 +369,10 @@ class _UnpackBucketPlan:
         for oi in self.oi_list:
             key, pos = opt.param_to_slot[oi]
             d_out, d_in = key
-            src_t = opt.w_act_tot[key][pos]
+            if self._src_override is not None and oi in self._src_override:
+                src_t = self._src_override[oi]
+            else:
+                src_t = opt.w_act_tot[key][pos]
             dst_t = opt.muon_params[oi].data
             assert src_t.is_contiguous() and dst_t.is_contiguous()
             is_tr = 1 if opt.is_transposed[oi] else 0
@@ -213,6 +393,8 @@ class _UnpackBucketPlan:
             fb_srcs.append(src_t.t() if is_tr else src_t)
 
         self.total_tiles = cum[-1]
+        self.tiles_per_cta = choose_tiles_per_cta(self.total_tiles)
+        self.num_ctas = (self.total_tiles + self.tiles_per_cta - 1) // self.tiles_per_cta
         self.all_dst_fp32 = all_fp32
         self._fallback_dsts = fb_dsts
         self._fallback_srcs = fb_srcs
@@ -222,21 +404,23 @@ class _UnpackBucketPlan:
         self.mat_meta = torch.tensor(meta, dtype=torch.int32, device=self.dev).contiguous()
 
     def launch(self, use_triton: bool):
-        if self.n_mats == 0:
+        if self.n_mats == 0 or self.total_tiles == 0:
             return
         if use_triton and _HAS_TRITON:
-            _bucket_unpack_params_kernel[(self.total_tiles,)](
+            _bucket_unpack_multitile_kernel[(self.num_ctas,)](
                 self.src_ptrs,
                 self.dst_ptrs,
                 self.cum_tiles,
                 self.mat_meta,
+                self.total_tiles,
                 N_MATS=self.n_mats,
                 LOG2_STEPS=self.log2_steps,
                 SRC_BF16=self.src_bf16,
                 ALL_DST_FP32=self.all_dst_fp32,
                 BLOCK_M=BLOCK_UNPACK_M,
                 BLOCK_N=BLOCK_UNPACK_N,
-                num_warps=4,
+                TILES_PER_CTA=self.tiles_per_cta,
+                num_warps=8,
             )
         else:
             torch._foreach_copy_(self._fallback_dsts, self._fallback_srcs)
@@ -263,7 +447,7 @@ def _ensure_inkling_ckpt_hooked():
 
 
 class SR27AsyncAllGatherEngine:
-    """Manages largest-first `PolarExpress -> AllGather` overlap + forward-prefetched Triton unpack & head fold."""
+    """Manages 3-stage completion-ordered `PolarExpress -> AllGather` overlap + direct-slab Stage-2 Triton unpack & head fold."""
 
     def __init__(self, opt, ag_pg=None, enable_async_overlap: bool | None = None):
         self._opt_ref = weakref.ref(opt)
@@ -276,59 +460,106 @@ class SR27AsyncAllGatherEngine:
             self.enable_async_overlap = bool(enable_async_overlap)
         self._cpu_triton_interpret = (os.environ.get("TRITON_INTERPRET", "0") == "1")
 
-        # Largest-group-first execution order for Step 7: `(D, I)` (`71-73%` of Muon bytes) launches FIRST
+        # Largest-group-first execution order for Step 7: `(D, I)` (`71-73%`), `(D, D)` (`18-22%`), `rest` (`6-9%`)
         # while `self.groups`, `self.P_sh`, and `rank_state_dict()` stay 100% in canonical order!
         self.ag_group_order = sorted(
             opt.groups.keys(),
             key=lambda k: len(opt.padded_idx[k]) * k[0] * k[1],
             reverse=True,
         )
+        self.b0_keys = self.ag_group_order[:1]
+        self.b1_keys = self.ag_group_order[1:2]
+        self.b2_keys = self.ag_group_order[2:]
 
-        # Partition `opt.muon_params` into 2 completion-ordered unpack buckets matching `ag_group_order`:
-        #   Bucket 0 (`self.bucket0`): largest Muon group (`(D, I)` `gate/up/down_proj`, `71-73%` of all Muon bytes),
-        #     unpacked on `_unpack_stream` IMMEDIATELY as soon as `ag_group_order[0]` finishes `AllGather`, while
-        #     `main_stream` is still computing `PolarExpress` on `ag_group_order[1:]`!
-        #   Bucket 1 (`self.bucket1`): all remaining smaller Muon groups (`ag_group_order[1:]`, `27-29%` of bytes),
-        #     unpacked on `_unpack_stream` concurrently with `_adam_clip_slices` + `opt.adam.step()` + `mtp_opt.step()`.
         model = opt.model
         L = len(model.layers)
         self.num_layers = L
         self.b0_layers = L
-        if self.ag_group_order:
-            b0_ois = list(opt.groups[self.ag_group_order[0]])
-            b1_ois = [oi for k in self.ag_group_order[1:] for oi in opt.groups[k]]
-        else:
-            b0_ois = []
-            b1_ois = []
-        assert len(b0_ois) + len(b1_ois) == len(opt.muon_params), (
-            f"Group bucket coverage mismatch: {len(b0_ois)} + {len(b1_ois)} != {len(opt.muon_params)}"
+
+        b0_ois = [oi for k in self.b0_keys for oi in opt.groups[k]]
+        b1_ois = [oi for k in self.b1_keys for oi in opt.groups[k]]
+        b2_ois = [oi for k in self.b2_keys for oi in opt.groups[k]]
+        assert len(b0_ois) + len(b1_ois) + len(b2_ois) == len(opt.muon_params), (
+            f"Group bucket coverage mismatch: {len(b0_ois)} + {len(b1_ois)} + {len(b2_ois)} != {len(opt.muon_params)}"
         )
+
+        # Stage-2 coalesced `b2_sh_slab -> w_act_b2_slab` (`len(b2_keys) >= 2`) eliminates 4 small NCCL collectives
+        # and unpacks directly from `w_act_b2_slab` into `p.data` in 1 SM90 Triton launch!
+        # Only allocated when `enable_async_overlap=True` so `base` / `part_a` arms incur 0 extra HBM.
+        self._use_b2_slab = bool(self.enable_async_overlap and len(self.b2_keys) >= 2)
+        self._b2_slab_authoritative = False
+        self._b2_key_slices: list[tuple[tuple[int, int], int, int]] = []
+        self._b2_sh_dst_views: list[torch.Tensor] = []
+        self._b2_sh_dst_3d_views: list[torch.Tensor] = []
+        self._b2_tot_views: list[torch.Tensor] = []
+        self._b2_slab_views: list[torch.Tensor] = []
+        b2_src_override: dict[int, torch.Tensor] | None = None
+
+        if self._use_b2_slab:
+            world_eff = max(1, int(opt.world))
+            off_sh = 0
+            for key in self.b2_keys:
+                d_out, d_in = key
+                per_k = int(opt.P_sh[key].shape[0])
+                n_sh = per_k * d_out * d_in
+                self._b2_key_slices.append((key, off_sh, n_sh))
+                off_sh += n_sh
+            self.b2_sh_numel = off_sh
+            self.b2_sh_slab = torch.zeros((max(1, self.b2_sh_numel),), dtype=opt.act_dtype, device=self.dev)
+            self.w_act_b2_slab = torch.zeros((world_eff, max(1, self.b2_sh_numel)), dtype=opt.act_dtype, device=self.dev)
+            b2_src_override = {}
+            for key, o_k, n_sh in self._b2_key_slices:
+                d_out, d_in = key
+                per_k = int(opt.P_sh[key].shape[0])
+                mat_n = d_out * d_in
+                self._b2_sh_dst_views.append(self.b2_sh_slab[o_k : o_k + n_sh])
+                self._b2_sh_dst_3d_views.append(self.b2_sh_slab[o_k : o_k + n_sh].view(per_k, d_out, d_in))
+                self._b2_tot_views.append(opt.w_act_tot[key].view(world_eff, n_sh))
+                self._b2_slab_views.append(self.w_act_b2_slab[:, o_k : o_k + n_sh])
+                for oi in opt.groups[key]:
+                    _, pos = opt.param_to_slot[oi]
+                    owner_r = (pos // per_k) if opt.world > 1 else 0
+                    local_k = (pos % per_k) if opt.world > 1 else pos
+                    elem_off = o_k + local_k * mat_n
+                    b2_src_override[oi] = self.w_act_b2_slab[owner_r, elem_off : elem_off + mat_n].view(d_out, d_in)
+            self.sync_w_act_tot_to_b2_slab()
+        else:
+            self.b2_sh_numel = 0
+            self.b2_sh_slab = None
+            self.w_act_b2_slab = None
 
         self.bucket0 = _UnpackBucketPlan(opt, b0_ois)
         self.bucket1 = _UnpackBucketPlan(opt, b1_ois)
+        self.bucket2 = _UnpackBucketPlan(opt, b2_ois, src_override=b2_src_override)
 
-        # Zero-alloc `DualSurface` head fold metadata
+        # Zero-alloc `DualSurface` head fold metadata (compact active non-owner quads)
         self._head_rows_i32 = None
+        self._head_active_quads_i32 = None
         self._head_rows_idempotent = False
         self._refresh_head_surface(opt)
 
         # Dedicated CUDA unpack stream + lightweight event barriers + NCCL source keepalive
-        if self.use_cuda:
+        if self.use_cuda and self.enable_async_overlap:
             self._unpack_stream = torch.cuda.Stream(device=self.dev)
             self._ev_b0_ready = torch.cuda.Event(enable_timing=False)
             self._ev_b1_ready = torch.cuda.Event(enable_timing=False)
+            self._ev_b2_ready = torch.cuda.Event(enable_timing=False)
             self._ev_head_ready = torch.cuda.Event(enable_timing=False)
         else:
             self._unpack_stream = None
             self._ev_b0_ready = None
             self._ev_b1_ready = None
+            self._ev_b2_ready = None
             self._ev_head_ready = None
 
         self._pending_b0 = False
         self._pending_b1 = False
+        self._pending_b2 = False
         self._pending_head = False
         self._ag_srcs_keepalive = []
         self._ag_works_keepalive = []
+        self._prelaunched_srcs = []
+        self._prelaunched_works = []
 
         if self.use_cuda and self.enable_async_overlap:
             self._install_model_hooks(model)
@@ -338,6 +569,20 @@ class SR27AsyncAllGatherEngine:
         o = self._opt_ref()
         assert o is not None, "ShardedInklingMuonH was garbage-collected while SR27AsyncAllGatherEngine is active"
         return o
+
+    def sync_w_act_tot_to_b2_slab(self):
+        """Populate `w_act_b2_slab` from `opt.w_act_tot` (`__init__`, `reset_from_model`, `load_rank_state_dict`)."""
+        if self._use_b2_slab and self._b2_tot_views:
+            torch._foreach_copy_(self._b2_slab_views, self._b2_tot_views)
+            self._b2_slab_authoritative = False
+
+    def sync_b2_slab_to_w_act_tot(self):
+        """Materialize `opt.w_act_tot` for Stage-2 keys when `rank_state_dict()` or sync mode reads `w_act_tot`."""
+        if self._use_b2_slab and self._b2_slab_authoritative:
+            self.finish_all()
+            if self._b2_tot_views:
+                torch._foreach_copy_(self._b2_tot_views, self._b2_slab_views)
+            self._b2_slab_authoritative = False
 
     def _refresh_head_surface(self, opt):
         hsr = opt.head_surface_rows
@@ -356,14 +601,20 @@ class SR27AsyncAllGatherEngine:
                 idem = False
             self._head_rows_idempotent = idem
             self._head_rows_i32 = r.to(device=self.dev, dtype=torch.int32).contiguous() if idem else None
+            self._head_active_quads_i32 = build_active_surface_quads(r, V=V, device=self.dev) if idem else None
         else:
             self._head_rows_idempotent = False
             self._head_rows_i32 = None
+            self._head_active_quads_i32 = None
 
     def refresh_metadata(self):
+        self.sync_w_act_tot_to_b2_slab()
         self.bucket0.refresh(self.opt)
         self.bucket1.refresh(self.opt)
+        self.bucket2.refresh(self.opt)
         self._refresh_head_surface(self.opt)
+
+    rebuild_head_fold = refresh_metadata
 
     def _use_triton_kernels(self) -> bool:
         return _HAS_TRITON and (self.use_cuda or self._cpu_triton_interpret)
@@ -373,13 +624,16 @@ class SR27AsyncAllGatherEngine:
         hsr = opt.head_surface_rows
         if hsr is None or hsr.numel() == 0:
             return
-        if self._head_rows_idempotent and self._head_rows_i32 is not None and self._use_triton_kernels():
-            V, D = opt.head_act.shape
+        if self._head_rows_idempotent and self._head_active_quads_i32 is not None and self._use_triton_kernels():
+            n_active = int(self._head_active_quads_i32.shape[0])
+            if n_active == 0:
+                return
+            _V, D = opt.head_act.shape
             s1, s2, s3 = D // 2, (3 * D) // 4, (7 * D) // 8
             block_d = min(128, max(16, triton.next_power_of_2(s2 - s1)))
-            _fold_head_surface_kernel[(V,)](
+            _fold_head_active_quads_kernel[(n_active,)](
                 opt.head_act,
-                self._head_rows_i32,
+                self._head_active_quads_i32,
                 D_STRIDE=D,
                 S1=s1,
                 S2=s2,
@@ -391,53 +645,67 @@ class SR27AsyncAllGatherEngine:
             LEX.fold_surface_rows_(opt.head_act, hsr)
 
     def unpack_all_sync(self):
+        self.sync_w_act_tot_to_b2_slab()
         use_triton = self._use_triton_kernels()
         self.bucket0.launch(use_triton)
         self.bucket1.launch(use_triton)
+        self.bucket2.launch(use_triton)
 
     def warmup(self):
         """Pre-compiles Triton unpack & `DualSurface` fold kernels during untimed setup."""
-        if not self._use_triton_kernels():
+        if not (self.enable_async_overlap and self._use_triton_kernels()):
             return
         self.finish_all()
+        self.sync_w_act_tot_to_b2_slab()
         self.bucket0.launch(True)
         self.bucket1.launch(True)
+        self.bucket2.launch(True)
         self.fold_head_surface_inplace()
 
     def _maybe_release_keepalive(self):
-        if not (self._pending_b0 or self._pending_b1 or self._pending_head):
+        if not (self._pending_b0 or self._pending_b1 or self._pending_b2 or self._pending_head):
             self._ag_srcs_keepalive.clear()
             self._ag_works_keepalive.clear()
+            self._prelaunched_srcs.clear()
+            self._prelaunched_works.clear()
 
     def wait_b0(self):
         if self._pending_b0:
-            if self.use_cuda:
+            if self.use_cuda and self._ev_b0_ready is not None:
                 torch.cuda.current_stream(self.dev).wait_event(self._ev_b0_ready)
             self._pending_b0 = False
             self._maybe_release_keepalive()
 
     def wait_b1(self):
         if self._pending_b1:
-            if self.use_cuda:
+            if self.use_cuda and self._ev_b1_ready is not None:
                 torch.cuda.current_stream(self.dev).wait_event(self._ev_b1_ready)
             self._pending_b1 = False
             self._maybe_release_keepalive()
 
+    def wait_b2(self):
+        if self._pending_b2:
+            if self.use_cuda and self._ev_b2_ready is not None:
+                torch.cuda.current_stream(self.dev).wait_event(self._ev_b2_ready)
+            self._pending_b2 = False
+            self._maybe_release_keepalive()
+
     def wait_head(self):
         if self._pending_head:
-            if self.use_cuda:
+            if self.use_cuda and self._ev_head_ready is not None:
                 torch.cuda.current_stream(self.dev).wait_event(self._ev_head_ready)
             self._pending_head = False
             self._maybe_release_keepalive()
 
     def has_pending(self) -> bool:
-        return self._pending_b0 or self._pending_b1 or self._pending_head
+        return self._pending_b0 or self._pending_b1 or self._pending_b2 or self._pending_head
 
     def finish_all(self):
-        if self._pending_b0 or self._pending_b1 or self._pending_head:
+        if self._pending_b0 or self._pending_b1 or self._pending_b2 or self._pending_head:
             self.wait_head()
             self.wait_b0()
             self.wait_b1()
+            self.wait_b2()
 
     def close(self):
         self.finish_all()
@@ -450,6 +718,12 @@ class SR27AsyncAllGatherEngine:
                 blk0 = model.layers[0]
                 if hasattr(blk0, "_sr27_ag_cb"):
                     blk0._sr27_ag_cb = None
+        self.b2_sh_slab = None
+        self.w_act_b2_slab = None
+        self._b2_sh_dst_views.clear()
+        self._b2_sh_dst_3d_views.clear()
+        self._b2_tot_views.clear()
+        self._b2_slab_views.clear()
 
     def _install_model_hooks(self, model):
         _ensure_inkling_ckpt_hooked()
@@ -461,9 +735,10 @@ class SR27AsyncAllGatherEngine:
 
         def _cb_muon(*_a):
             eng = _get_eng()
-            if eng is not None and (eng._pending_b0 or eng._pending_b1):
+            if eng is not None and (eng._pending_b0 or eng._pending_b1 or eng._pending_b2):
                 eng.wait_b0()
                 eng.wait_b1()
+                eng.wait_b2()
 
         if self.num_layers > 0:
             blk0 = model.layers[0]
@@ -516,19 +791,86 @@ class SR27AsyncAllGatherEngine:
         v_alpha_muon: torch.Tensor,
         bc2_muon: torch.Tensor,
         fball_scale_t: torch.Tensor,
+        out_bf16: torch.Tensor | None = None,
     ) -> torch.Tensor:
         d_out, d_in = key
         fn = muon_fn_col if d_out < d_in else muon_fn_row
+        fn_code = getattr(fn, "__code__", None)
+        can_out = (
+            out_bf16 is not None
+            and out_bf16.dtype == torch.bfloat16
+            and opt.act_dtype == torch.bfloat16
+            and fn_code is not None
+            and ("out_bf16" in fn_code.co_varnames)
+        )
         if opt.muon_wd > 0.0:
+            if can_out:
+                return fn(
+                    opt.P_sh[key], opt.pn_init[key], opt.g_sh_buf[key], opt.buf_sh[key], opt.v_bufs[key],
+                    clip_muon, mom_t, lr_t, opt.muon_wd, v_alpha_muon, bc2_muon, fball_scale_t, opt.act_dtype,
+                    out_bf16=out_bf16,
+                )
             return fn(
                 opt.P_sh[key], opt.pn_init[key], opt.g_sh_buf[key], opt.buf_sh[key], opt.v_bufs[key],
                 clip_muon, mom_t, lr_t, opt.muon_wd, v_alpha_muon, bc2_muon, fball_scale_t, opt.act_dtype,
             ).contiguous()
+        if can_out:
+            return fn(
+                opt.P_sh[key], opt.pn_init[key], opt.g_sh_buf[key], opt.buf_sh[key], opt.v_bufs[key],
+                clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, fball_scale_t, opt.act_dtype,
+                out_bf16=out_bf16,
+            )
         return fn(
             opt.P_sh[key], opt.pn_init[key], opt.g_sh_buf[key], opt.buf_sh[key], opt.v_bufs[key],
             clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, fball_scale_t, opt.act_dtype,
         ).contiguous()
 
+    @torch.no_grad()
+    def prelaunch_head_ag_and_fold(
+        self,
+        prebuilt_head_bf16_sh: torch.Tensor,
+        *,
+        use_dist: bool,
+        is_gloo: bool,
+    ) -> bool:
+        """Launches `head_act_pad` BF16 `AllGather` + `_unpack_stream` `DualSurface` fold as soon as
+        Muon `ReduceScatter` frees `WORLD` (overlapping with `sq_muon` `all_reduce` on `pg_ctrl`).
+        """
+        async_ag = bool(self.use_cuda and self.enable_async_overlap and (self._unpack_stream is not None) and (not is_gloo))
+        if not async_ag or prebuilt_head_bf16_sh is None:
+            return False
+        if self.has_pending():
+            self.finish_all()
+        opt = self.opt
+        pg = self.ag_pg
+        main_stream = torch.cuda.current_stream(self.dev)
+        self._prelaunched_srcs = []
+        self._prelaunched_works = []
+        head_ag_work = None
+        if use_dist:
+            self._prelaunched_srcs.append(prebuilt_head_bf16_sh)
+            head_ag_work = dist.all_gather_into_tensor(
+                opt.head_act_pad, prebuilt_head_bf16_sh, group=pg, async_op=True
+            )
+            self._prelaunched_works.append(head_ag_work)
+        else:
+            opt.head_act_pad[:opt.head_vocab].copy_(prebuilt_head_bf16_sh[:opt.head_vocab])
+
+        with torch.cuda.stream(self._unpack_stream):
+            if head_ag_work is not None:
+                head_ag_work.wait()
+            else:
+                self._unpack_stream.wait_stream(main_stream)
+            self.fold_head_surface_inplace()
+            if opt.head_surface_rows is None:
+                opt.head.copy_(opt.head_act[:opt.head_vocab])
+            elif opt.world == 1:
+                opt.head.copy_(opt.head_sh[:opt.head_vocab])
+            self._ev_head_ready.record(self._unpack_stream)
+            self._pending_head = True
+        return True
+
+    @torch.no_grad()
     def run_post_rs_phase(
         self,
         *,
@@ -538,8 +880,8 @@ class SR27AsyncAllGatherEngine:
         muon_fn_row,
         adamh_sh2_fn,
         adamh_sh2_wd_fn,
-        u_head_sh: torch.Tensor,
-        head_scalars: torch.Tensor,
+        u_head_sh: torch.Tensor | None,
+        head_scalars: torch.Tensor | None,
         head_sc_work,
         adam_work,
         clip_muon: torch.Tensor,
@@ -552,55 +894,64 @@ class SR27AsyncAllGatherEngine:
         b2_head_eff: float,
         stats: dict,
         aux_ar_work=None,
+        prebuilt_head_bf16_sh: torch.Tensor | None = None,
+        zero1_adam_stepped: bool = False,
+        head_prelaunched: bool = False,
     ):
-        if self.has_pending():
+        if (not head_prelaunched) and self.has_pending():
             self.finish_all()
 
         opt = self.opt
         pg = self.ag_pg
-        async_ag = bool(self.use_cuda and self.enable_async_overlap and (not is_gloo))
+        async_ag = bool(self.use_cuda and self.enable_async_overlap and (self._unpack_stream is not None) and (not is_gloo))
 
         if async_ag:
             main_stream = torch.cuda.current_stream(self.dev)
-            ag_srcs = []
-            ag_works = []
-
-            # Phase 1: Run `lm_head` AdamH Part 2 + launch `head_act_pad` AllGather + arm `DualSurface` head fold FIRST
-            # so 100% of `lm_head` AllGather & `fold_head_surface_inplace()` hide under `(D, I)` PolarExpress!
-            if head_sc_work is not None:
-                head_sc_work.wait()
-            if opt.head_wd > 0.0:
-                head_bf16_sh = adamh_sh2_wd_fn(
-                    opt.head_sh, u_head_sh, head_scalars, lr_t, opt.head_pn_init, opt.head_wd, opt.act_dtype
-                ).contiguous()
+            if head_prelaunched:
+                ag_srcs = list(self._prelaunched_srcs)
+                ag_works = list(self._prelaunched_works)
+                self._prelaunched_srcs.clear()
+                self._prelaunched_works.clear()
             else:
-                head_bf16_sh = adamh_sh2_fn(opt.head_sh, u_head_sh, head_scalars, lr_t, opt.act_dtype).contiguous()
+                ag_srcs = []
+                ag_works = []
 
-            head_ag_work = None
-            if use_dist:
-                ag_srcs.append(head_bf16_sh)
-                head_ag_work = dist.all_gather_into_tensor(opt.head_act_pad, head_bf16_sh, group=pg, async_op=True)
-                ag_works.append(head_ag_work)
-            else:
-                opt.head_act_pad[:opt.head_vocab].copy_(head_bf16_sh[:opt.head_vocab])
-
-            with torch.cuda.stream(self._unpack_stream):
-                if head_ag_work is not None:
-                    head_ag_work.wait()
+                if prebuilt_head_bf16_sh is not None:
+                    head_bf16_sh = prebuilt_head_bf16_sh
                 else:
-                    self._unpack_stream.wait_stream(main_stream)
-                self.fold_head_surface_inplace()
-                if opt.head_surface_rows is None:
-                    opt.head.copy_(opt.head_act[:opt.head_vocab])
-                elif opt.world == 1:
-                    opt.head.copy_(opt.head_sh[:opt.head_vocab])
-                self._ev_head_ready.record(self._unpack_stream)
-                self._pending_head = True
+                    if head_sc_work is not None:
+                        head_sc_work.wait()
+                    if opt.head_wd > 0.0:
+                        head_bf16_sh = adamh_sh2_wd_fn(
+                            opt.head_sh, u_head_sh, head_scalars, lr_t, opt.head_pn_init, opt.head_wd, opt.act_dtype
+                        ).contiguous()
+                    else:
+                        head_bf16_sh = adamh_sh2_fn(opt.head_sh, u_head_sh, head_scalars, lr_t, opt.act_dtype).contiguous()
 
-            # Phase 2: Largest Muon group `(D, I)` (`71-73%` of bytes) PolarExpress -> AllGather -> immediate Triton unpack
-            # on `_unpack_stream` BEFORE smaller groups run PolarExpress on `main_stream`!
-            if self.ag_group_order:
-                key0 = self.ag_group_order[0]
+                head_ag_work = None
+                if use_dist:
+                    ag_srcs.append(head_bf16_sh)
+                    head_ag_work = dist.all_gather_into_tensor(opt.head_act_pad, head_bf16_sh, group=pg, async_op=True)
+                    ag_works.append(head_ag_work)
+                else:
+                    opt.head_act_pad[:opt.head_vocab].copy_(head_bf16_sh[:opt.head_vocab])
+
+                with torch.cuda.stream(self._unpack_stream):
+                    if head_ag_work is not None:
+                        head_ag_work.wait()
+                    else:
+                        self._unpack_stream.wait_stream(main_stream)
+                    self.fold_head_surface_inplace()
+                    if opt.head_surface_rows is None:
+                        opt.head.copy_(opt.head_act[:opt.head_vocab])
+                    elif opt.world == 1:
+                        opt.head.copy_(opt.head_sh[:opt.head_vocab])
+                    self._ev_head_ready.record(self._unpack_stream)
+                    self._pending_head = True
+
+            # Stage 0 (`b0_keys = ag_group_order[:1]`, `(D, I)` MLP, `71-73%` of bytes)
+            if self.b0_keys:
+                key0 = self.b0_keys[0]
                 newP0_sh = self._run_muon_group_step(
                     opt, key0, muon_fn_col, muon_fn_row,
                     clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, fball_scale_t,
@@ -622,49 +973,107 @@ class SR27AsyncAllGatherEngine:
                     self._ev_b0_ready.record(self._unpack_stream)
                     self._pending_b0 = True
 
-                # Phase 3: Remaining smaller Muon groups (`27-29%` of bytes) PolarExpress -> AllGather -> Triton unpack
-                # armed BEFORE `_adam_clip_slices` + `opt.adam.step()`!
-                rest_ag_works = []
-                for key in self.ag_group_order[1:]:
-                    newP_sh = self._run_muon_group_step(
-                        opt, key, muon_fn_col, muon_fn_row,
+            # Stage 1 (`b1_keys = ag_group_order[1:2]`, `(D, D)` Q/O, `18-22%` of bytes)
+            if self.b1_keys and self.bucket1.n_mats > 0:
+                key1 = self.b1_keys[0]
+                newP1_sh = self._run_muon_group_step(
+                    opt, key1, muon_fn_col, muon_fn_row,
+                    clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, fball_scale_t,
+                )
+                b1_ag_work = None
+                if use_dist:
+                    ag_srcs.append(newP1_sh)
+                    b1_ag_work = dist.all_gather_into_tensor(opt.w_act_tot[key1], newP1_sh, group=pg, async_op=True)
+                    ag_works.append(b1_ag_work)
+                else:
+                    opt.w_act_tot[key1].copy_(newP1_sh)
+
+                with torch.cuda.stream(self._unpack_stream):
+                    if b1_ag_work is not None:
+                        b1_ag_work.wait()
+                    else:
+                        self._unpack_stream.wait_stream(main_stream)
+                    self.bucket1.launch(True)
+                    self._ev_b1_ready.record(self._unpack_stream)
+                    self._pending_b1 = True
+            else:
+                self._pending_b1 = False
+
+            # Stage 2 (`b2_keys = ag_group_order[2:]`, `<=5` small groups, `6-9%` of bytes):
+            # Single coalesced `all_gather_into_tensor(w_act_b2_slab, b2_sh_slab)` + direct-slab SM90 Triton `bucket2` unpack!
+            if self.b2_keys and self.bucket2.n_mats > 0:
+                if self._use_b2_slab:
+                    b2_copy_dsts = []
+                    b2_copy_srcs = []
+                    for (key, _o_k, _n_sh), dst_1d, dst_3d in zip(
+                        self._b2_key_slices, self._b2_sh_dst_views, self._b2_sh_dst_3d_views
+                    ):
+                        newP_sh = self._run_muon_group_step(
+                            opt, key, muon_fn_col, muon_fn_row,
+                            clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, fball_scale_t,
+                            out_bf16=dst_3d,
+                        )
+                        if newP_sh.data_ptr() != dst_3d.data_ptr():
+                            b2_copy_dsts.append(dst_1d)
+                            b2_copy_srcs.append(newP_sh.reshape(-1))
+                    if b2_copy_srcs:
+                        torch._foreach_copy_(b2_copy_dsts, b2_copy_srcs)
+                    b2_ag_work = None
+                    if use_dist:
+                        ag_srcs.append(self.b2_sh_slab)
+                        b2_ag_work = dist.all_gather_into_tensor(
+                            self.w_act_b2_slab, self.b2_sh_slab, group=pg, async_op=True
+                        )
+                        ag_works.append(b2_ag_work)
+                    else:
+                        self.w_act_b2_slab[0].copy_(self.b2_sh_slab)
+                    self._b2_slab_authoritative = True
+
+                    with torch.cuda.stream(self._unpack_stream):
+                        if b2_ag_work is not None:
+                            b2_ag_work.wait()
+                        else:
+                            self._unpack_stream.wait_stream(main_stream)
+                        self.bucket2.launch(True)
+                        self._ev_b2_ready.record(self._unpack_stream)
+                        self._pending_b2 = True
+                else:
+                    key2 = self.b2_keys[0]
+                    newP2_sh = self._run_muon_group_step(
+                        opt, key2, muon_fn_col, muon_fn_row,
                         clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, fball_scale_t,
                     )
+                    b2_ag_work = None
                     if use_dist:
-                        ag_srcs.append(newP_sh)
-                        wk = dist.all_gather_into_tensor(opt.w_act_tot[key], newP_sh, group=pg, async_op=True)
-                        rest_ag_works.append(wk)
-                        ag_works.append(wk)
+                        ag_srcs.append(newP2_sh)
+                        b2_ag_work = dist.all_gather_into_tensor(opt.w_act_tot[key2], newP2_sh, group=pg, async_op=True)
+                        ag_works.append(b2_ag_work)
                     else:
-                        opt.w_act_tot[key].copy_(newP_sh)
+                        opt.w_act_tot[key2].copy_(newP2_sh)
 
-                if self.bucket1.n_mats > 0:
                     with torch.cuda.stream(self._unpack_stream):
-                        if rest_ag_works:
-                            for wk in rest_ag_works:
-                                wk.wait()
-                        elif not use_dist:
+                        if b2_ag_work is not None:
+                            b2_ag_work.wait()
+                        else:
                             self._unpack_stream.wait_stream(main_stream)
-                        self.bucket1.launch(True)
-                        self._ev_b1_ready.record(self._unpack_stream)
-                        self._pending_b1 = True
-                else:
-                    self._pending_b1 = False
+                        self.bucket2.launch(True)
+                        self._ev_b2_ready.record(self._unpack_stream)
+                        self._pending_b2 = True
+            else:
+                self._pending_b2 = False
 
-            # Retain source shards until all `_unpack_stream` events finish (100% safe under AVOID_RECORD_STREAMS=1)
             self._ag_srcs_keepalive = ag_srcs
             self._ag_works_keepalive = ag_works
 
-            # Phase 4: Wait ZeRO-1 Adam AG (or run fallback unsharded Adam) + aux AR concurrently on `main_stream`
-            if opt.zero1_adam is not None:
-                if aux_ar_work is not None:
-                    aux_ar_work.wait()
+            if aux_ar_work is not None:
+                aux_ar_work.wait()
+            if zero1_adam_stepped:
+                opt.zero1_adam.wait_all_gather()
+            elif opt.zero1_adam is not None:
                 opt.zero1_adam.wait_all_gather()
             else:
                 if adam_work is not None:
                     adam_work.wait()
-                if aux_ar_work is not None:
-                    aux_ar_work.wait()
                 clip_norms = torch._foreach_norm(opt._adam_clip_slices)
                 for sl, n in zip(opt._adam_clip_slices, clip_norms):
                     sl.mul_(torch.clamp(opt.mgn / n.clamp(min=1e-12), max=1.0))
@@ -678,34 +1087,21 @@ class SR27AsyncAllGatherEngine:
             return
 
         # Synchronous / reference (`OFF`) / Gloo path
+        self.sync_b2_slab_to_w_act_tot()
+        if prebuilt_head_bf16_sh is not None:
+            head_bf16_sh = prebuilt_head_bf16_sh
+        else:
+            if head_sc_work is not None:
+                head_sc_work.wait()
+            if opt.head_wd > 0.0:
+                head_bf16_sh = adamh_sh2_wd_fn(
+                    opt.head_sh, u_head_sh, head_scalars, lr_t, opt.head_pn_init, opt.head_wd, opt.act_dtype
+                ).contiguous()
+            else:
+                head_bf16_sh = adamh_sh2_fn(opt.head_sh, u_head_sh, head_scalars, lr_t, opt.act_dtype).contiguous()
+
         muon_ag_works = []
         ag_srcs = []
-        group_iter = self.ag_group_order if self.enable_async_overlap else list(opt.groups.keys())
-        for key in group_iter:
-            newP_bf16_sh = self._run_muon_group_step(
-                opt, key, muon_fn_col, muon_fn_row,
-                clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, fball_scale_t,
-            )
-            if use_dist:
-                if is_gloo:
-                    dist.all_gather(list(opt.w_act_tot[key].chunk(opt.world, dim=0)), newP_bf16_sh, group=pg)
-                else:
-                    ag_srcs.append(newP_bf16_sh)
-                    muon_ag_works.append(
-                        dist.all_gather_into_tensor(opt.w_act_tot[key], newP_bf16_sh, group=pg, async_op=True)
-                    )
-            else:
-                opt.w_act_tot[key].copy_(newP_bf16_sh)
-
-        if head_sc_work is not None:
-            head_sc_work.wait()
-        if opt.head_wd > 0.0:
-            head_bf16_sh = adamh_sh2_wd_fn(
-                opt.head_sh, u_head_sh, head_scalars, lr_t, opt.head_pn_init, opt.head_wd, opt.act_dtype
-            ).contiguous()
-        else:
-            head_bf16_sh = adamh_sh2_fn(opt.head_sh, u_head_sh, head_scalars, lr_t, opt.act_dtype).contiguous()
-
         head_ag_work = None
         if use_dist:
             if is_gloo:
@@ -716,15 +1112,91 @@ class SR27AsyncAllGatherEngine:
         else:
             opt.head_act_pad[:opt.head_vocab].copy_(head_bf16_sh[:opt.head_vocab])
 
-        if opt.zero1_adam is not None:
-            if aux_ar_work is not None:
-                aux_ar_work.wait()
+        if self.enable_async_overlap:
+            for key in self.b0_keys + self.b1_keys:
+                newP_bf16_sh = self._run_muon_group_step(
+                    opt, key, muon_fn_col, muon_fn_row,
+                    clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, fball_scale_t,
+                )
+                if use_dist:
+                    if is_gloo:
+                        dist.all_gather(list(opt.w_act_tot[key].chunk(opt.world, dim=0)), newP_bf16_sh, group=pg)
+                    else:
+                        ag_srcs.append(newP_bf16_sh)
+                        muon_ag_works.append(
+                            dist.all_gather_into_tensor(opt.w_act_tot[key], newP_bf16_sh, group=pg, async_op=True)
+                        )
+                else:
+                    opt.w_act_tot[key].copy_(newP_bf16_sh)
+
+            if self.b2_keys:
+                if self._use_b2_slab:
+                    b2_copy_dsts = []
+                    b2_copy_srcs = []
+                    for (key, _o_k, _n_sh), dst_1d, dst_3d in zip(
+                        self._b2_key_slices, self._b2_sh_dst_views, self._b2_sh_dst_3d_views
+                    ):
+                        newP_sh = self._run_muon_group_step(
+                            opt, key, muon_fn_col, muon_fn_row,
+                            clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, fball_scale_t,
+                            out_bf16=dst_3d,
+                        )
+                        if newP_sh.data_ptr() != dst_3d.data_ptr():
+                            b2_copy_dsts.append(dst_1d)
+                            b2_copy_srcs.append(newP_sh.reshape(-1))
+                    if b2_copy_srcs:
+                        torch._foreach_copy_(b2_copy_dsts, b2_copy_srcs)
+                    if use_dist:
+                        if is_gloo:
+                            dist.all_gather(list(self.w_act_b2_slab.unbind(0)), self.b2_sh_slab, group=pg)
+                        else:
+                            ag_srcs.append(self.b2_sh_slab)
+                            muon_ag_works.append(
+                                dist.all_gather_into_tensor(self.w_act_b2_slab, self.b2_sh_slab, group=pg, async_op=True)
+                            )
+                    else:
+                        self.w_act_b2_slab[0].copy_(self.b2_sh_slab)
+                    self._b2_slab_authoritative = True
+                else:
+                    key2 = self.b2_keys[0]
+                    newP2_sh = self._run_muon_group_step(
+                        opt, key2, muon_fn_col, muon_fn_row,
+                        clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, fball_scale_t,
+                    )
+                    if use_dist:
+                        if is_gloo:
+                            dist.all_gather(list(opt.w_act_tot[key2].chunk(opt.world, dim=0)), newP2_sh, group=pg)
+                        else:
+                            ag_srcs.append(newP2_sh)
+                            muon_ag_works.append(
+                                dist.all_gather_into_tensor(opt.w_act_tot[key2], newP2_sh, group=pg, async_op=True)
+                            )
+                    else:
+                        opt.w_act_tot[key2].copy_(newP2_sh)
+        else:
+            for key in opt.groups:
+                newP_bf16_sh = self._run_muon_group_step(
+                    opt, key, muon_fn_col, muon_fn_row,
+                    clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, fball_scale_t,
+                )
+                if use_dist:
+                    if is_gloo:
+                        dist.all_gather(list(opt.w_act_tot[key].chunk(opt.world, dim=0)), newP_bf16_sh, group=pg)
+                    else:
+                        ag_srcs.append(newP_bf16_sh)
+                        muon_ag_works.append(
+                            dist.all_gather_into_tensor(opt.w_act_tot[key], newP_bf16_sh, group=pg, async_op=True)
+                        )
+                else:
+                    opt.w_act_tot[key].copy_(newP_bf16_sh)
+
+        if aux_ar_work is not None:
+            aux_ar_work.wait()
+        if zero1_adam_stepped or (opt.zero1_adam is not None):
             opt.zero1_adam.wait_all_gather()
         else:
             if adam_work is not None:
                 adam_work.wait()
-            if aux_ar_work is not None:
-                aux_ar_work.wait()
             clip_norms = torch._foreach_norm(opt._adam_clip_slices)
             for sl, n in zip(opt._adam_clip_slices, clip_norms):
                 sl.mul_(torch.clamp(opt.mgn / n.clamp(min=1e-12), max=1.0))
@@ -736,50 +1208,127 @@ class SR27AsyncAllGatherEngine:
                 grp["betas"] = (opt.b1, b2_head_eff)
             opt.adam.step()
 
-        for wk in muon_ag_works:
-            wk.wait()
         if head_ag_work is not None:
             head_ag_work.wait()
+        for wk in muon_ag_works:
+            wk.wait()
+        del ag_srcs
+
         if self.enable_async_overlap:
-            self.fold_head_surface_inplace()
-            self.unpack_all_sync()
+            if opt.head_surface_rows is not None:
+                self.fold_head_surface_inplace()
+            use_triton = self._use_triton_kernels()
+            self.bucket0.launch(use_triton)
+            self.bucket1.launch(use_triton)
+            self.bucket2.launch(use_triton)
         else:
             if opt.head_surface_rows is not None:
                 LEX.fold_surface_rows_(opt.head_act, opt.head_surface_rows)
             if opt._param_copy_dsts:
                 torch._foreach_copy_(opt._param_copy_dsts, opt._param_copy_srcs)
+
         if opt.head_surface_rows is None:
             opt.head.copy_(opt.head_act[:opt.head_vocab])
         elif opt.world == 1:
             opt.head.copy_(opt.head_sh[:opt.head_vocab])
 
 
-@torch.no_grad()
 def verify_sr27_cuda(device: torch.device):
-    """Fast SM90 hardware bit-exactness check for `_bucket_unpack_params_kernel` and `_fold_head_surface_kernel`."""
-    if not (_HAS_TRITON and device.type == "cuda"):
+    """Exact bit-for-bit self-check of `_fold_head_surface_kernel`, `_fold_head_active_quads_kernel`,
+    and `_bucket_unpack_multitile_kernel` (on CUDA or CPU under `TRITON_INTERPRET=1`).
+    """
+    is_cpu_interpret = (device.type == "cpu" and os.environ.get("TRITON_INTERPRET", "0") == "1")
+    if (device.type != "cuda" and not is_cpu_interpret) or not _HAS_TRITON:
         return
-    g = torch.Generator(device=device).manual_seed(27001)
-    for dt in (torch.float32, torch.bfloat16):
-        s0 = torch.randn((96, 160), device=device, dtype=torch.float32, generator=g).to(dt)
-        s1 = torch.randn((64, 160), device=device, dtype=torch.float32, generator=g).to(dt)
-        d0 = torch.empty((96, 160), device=device, dtype=dt)
-        d1 = torch.empty((160, 64), device=device, dtype=dt)
-        plan = _UnpackBucketPlan([(d0, s0, False), (d1, s1, True)], device)
-        plan.launch(True)
-        assert torch.equal(d0, s0) and torch.equal(d1, s1.t()), f"sr27 unpack mismatch ({dt})"
 
-        V, D = 513, 192
-        pieces = [b""] * 4 + [f" tk_{i % 41}_{i // 41}".encode("ascii") for i in range(V - 4)]
-        s_rows = LEX.surface_rows(pieces, canonical=None, specials=(0, 1, 2, 3)).to(device)
-        w_ref = torch.randn((V, D), device=device, dtype=torch.float32, generator=g).to(dt)
-        LEX.zero_non_owner_(w_ref, s_rows)
-        w_tri = w_ref.clone()
-        LEX.fold_surface_rows_(w_ref, s_rows)
-        grid_f = lambda meta: (triton.cdiv(V, meta["BLOCK_V"]), triton.cdiv(D, meta["BLOCK_D"]))
-        _fold_head_surface_kernel[grid_f](
-            w_tri, s_rows, V, D, w_tri.stride(0), s_rows.stride(0),
-            IS_BF16=(dt == torch.bfloat16), BLOCK_V=64, BLOCK_D=128, num_warps=4,
-        )
-        assert torch.equal(w_tri, w_ref), f"sr27 fold_head_surface mismatch ({dt})"
+    gen = torch.Generator(device=device).manual_seed(20261204)
+    V = 32 if is_cpu_interpret else 128
+    pieces = [b""] * 4 + [f" tok_{i % 17}_{i // 17}".encode("ascii") for i in range(V - 4)]
+    surf_rows = LEX.surface_rows(pieces, canonical=None, specials=(0, 1, 2, 3)).to(device=device, dtype=torch.long)
+    rows_i32 = surf_rows.to(device=device, dtype=torch.int32).contiguous()
+    active_quads_i32 = build_active_surface_quads(surf_rows, V=V, device=device)
+    n_active = int(active_quads_i32.shape[0])
 
+    d_list = (64,) if is_cpu_interpret else (512, 768, 1024, 2048)
+    for D in d_list:
+        for dt in (torch.bfloat16, torch.float32):
+            w_ref = torch.randn((V, D), generator=gen, device=device, dtype=dt)
+            w_tri = w_ref.clone()
+            w_quad = w_ref.clone()
+            LEX.fold_surface_rows_(w_ref, surf_rows)
+            s1, s2, s3 = D // 2, (3 * D) // 4, (7 * D) // 8
+            block_d = min(128, max(16, triton.next_power_of_2(s2 - s1)))
+            _fold_head_surface_kernel[(V,)](
+                w_tri, rows_i32, D_STRIDE=D, S1=s1, S2=s2, S3=s3, BLOCK_D=block_d, num_warps=4
+            )
+            if n_active > 0:
+                _fold_head_active_quads_kernel[(n_active,)](
+                    w_quad, active_quads_i32, D_STRIDE=D, S1=s1, S2=s2, S3=s3, BLOCK_D=block_d, num_warps=4
+                )
+            assert torch.equal(w_ref, w_tri), f"_fold_head_surface_kernel mismatch at D={D}, dt={dt}"
+            assert torch.equal(w_ref, w_quad), f"_fold_head_active_quads_kernel mismatch at D={D}, dt={dt}"
+
+    unpack_shapes = (
+        [
+            (7, 13, True, torch.bfloat16),
+            (32, 64, False, torch.float32),
+            (65, 67, True, torch.float32),
+        ]
+        if is_cpu_interpret
+        else [
+            (1, 1, False, torch.float32),
+            (7, 13, True, torch.bfloat16),
+            (8, 512, False, torch.float32),
+            (16, 512, True, torch.float32),
+            (512, 576, True, torch.float32),
+            (512, 576, False, torch.float32),
+            (127, 259, True, torch.bfloat16),
+        ]
+    )
+    tpc_list = (1, 2) if is_cpu_interpret else (1, 2, 4)
+    for src_dt in (torch.bfloat16, torch.float32):
+        total_elems = sum(r * c for (r, c, _, _) in unpack_shapes)
+        slab = torch.randn((total_elems,), generator=gen, device=device, dtype=src_dt)
+        if is_cpu_interpret and src_dt == torch.float32:
+            # Triton's CPU NumPy interpreter truncates f32->bf16 (no hardware `cvt.rn.bf16.f32`);
+            # use exact BF16-representable f32 values on CPU interpret while keeping full random f32 on CUDA.
+            slab = slab.to(torch.bfloat16).float()
+        srcs = []
+        off = 0
+        for r, c, _, _ in unpack_shapes:
+            srcs.append(slab[off : off + r * c].view(r, c))
+            off += r * c
+        dsts_ref = [torch.empty((c, r) if tr else (r, c), device=device, dtype=ddt) for (r, c, tr, ddt) in unpack_shapes]
+        torch._foreach_copy_(dsts_ref, [s.t() if tr else s for s, (_, _, tr, _) in zip(srcs, unpack_shapes)])
+
+        cum = [0]
+        src_p, meta = [], []
+        for s, (r, c, tr, ddt) in zip(srcs, unpack_shapes):
+            nt_r = (r + BLOCK_UNPACK_M - 1) // BLOCK_UNPACK_M
+            nt_c = (c + BLOCK_UNPACK_N - 1) // BLOCK_UNPACK_N
+            cum.append(cum[-1] + nt_r * nt_c)
+            src_p.append(int(s.data_ptr()))
+            meta.append((r, c, nt_c, 1 if tr else 0, 1 if ddt == torch.bfloat16 else 0))
+
+        total_tiles = cum[-1]
+        for tpc in tpc_list:
+            dsts_tri = [torch.full_like(t, -777.0) for t in dsts_ref]
+            dst_p = [int(d.data_ptr()) for d in dsts_tri]
+            num_ctas = (total_tiles + tpc - 1) // tpc
+            _bucket_unpack_multitile_kernel[(num_ctas,)](
+                torch.tensor(src_p, device=device, dtype=torch.int64),
+                torch.tensor(dst_p, device=device, dtype=torch.int64),
+                torch.tensor(cum, device=device, dtype=torch.int32),
+                torch.tensor(meta, device=device, dtype=torch.int32).contiguous(),
+                total_tiles,
+                N_MATS=len(unpack_shapes),
+                LOG2_STEPS=max(1, (len(unpack_shapes) - 1).bit_length()),
+                SRC_BF16=(src_dt == torch.bfloat16),
+                ALL_DST_FP32=False,
+                BLOCK_M=BLOCK_UNPACK_M,
+                BLOCK_N=BLOCK_UNPACK_N,
+                TILES_PER_CTA=tpc,
+                num_warps=8,
+            )
+            for idx_m, (dr, dt_out) in enumerate(zip(dsts_ref, dsts_tri)):
+                assert torch.equal(dr, dt_out), f"_bucket_unpack_multitile_kernel mismatch at mat {idx_m}, tpc={tpc}"

@@ -28,6 +28,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
+import a9_bench_parity
 import inkling_ckpt
 import inkling_sconv
 import inkling_static_sconv
@@ -81,76 +82,56 @@ def _make_cfg(layers: int = 6, loop_passes: int = 1, ckpt: bool = False, vocab: 
 
 
 def test_triton_kernels_interpret():
-    """Verify all 3 Area A9 Triton kernels bit-for-bit (`max_diff == 0.0`) under `TRITON_INTERPRET=1` or CUDA."""
+    """Verify all 4 Area A9 SM90 Triton kernels (`Part A v2` + `Part B v4`) bit-for-bit (`max_diff == 0.0`) under `TRITON_INTERPRET=1` or CUDA."""
     os.environ.setdefault("TRITON_INTERPRET", "1")
-    import triton
 
     dev = torch.device("cuda" if (torch.cuda.is_available() and os.environ.get("TRITON_INTERPRET") != "1") else "cpu")
-    g = torch.Generator(device="cpu").manual_seed(20261205)
 
-    # 1. Part A: `_bucket_pack_grads_2d_kernel` (0-ptr zero fill, FP32/BF16 direct & transpose)
+    # 1. Part A v2: `_bucket_pack_grads_2d_kernel` (0-ptr zero fill, FP32/BF16 direct & transpose)
     sr54_comm_rs.verify_bucket_pack_cuda(dev)
 
-    # 2. Part B: `_bucket_unpack_params_kernel` (FP32 & BF16 direct + transpose, mixed FP32/BF16 destinations)
-    BM, BN = 32, 64
-    for src_dt in (torch.float32, torch.bfloat16):
-        u_specs = [((48, 64), 0, torch.float32), ((48, 64), 1, src_dt), ((33, 51), 0, src_dt), ((33, 51), 1, torch.float32)]
-        src_mats, dst_mats, ref_mats = [], [], []
-        s_ptrs, d_ptrs, cum_tiles, meta = [], [], [], []
-        tot_t = 0
-        for (d_out, d_in), is_tr, dst_dt in u_specs:
-            sm = torch.randn((d_out, d_in), generator=g, dtype=torch.float32).to(device=dev, dtype=src_dt).contiguous()
-            d_shape = (d_in, d_out) if is_tr else (d_out, d_in)
-            dm = torch.full(d_shape, -7.0, dtype=dst_dt, device=dev).contiguous()
-            rm = (sm.t() if is_tr else sm).to(dtype=dst_dt).contiguous().clone()
-            src_mats.append(sm)
-            dst_mats.append(dm)
-            ref_mats.append(rm)
-            s_ptrs.append(sm.data_ptr())
-            d_ptrs.append(dm.data_ptr())
-            cum_tiles.append(tot_t)
-            nt_r = triton.cdiv(d_out, BM)
-            nt_c = triton.cdiv(d_in, BN)
-            tot_t += nt_r * nt_c
-            meta.extend([d_out, d_in, nt_c, is_tr, 1 if dst_dt == torch.bfloat16 else 0])
+    # 2. Part B v4: `_bucket_unpack_multitile_kernel`, `_fold_head_surface_kernel`, `_fold_head_active_quads_kernel`
+    sr27_comm_ag.verify_sr27_cuda(dev)
 
-        n_m = len(u_specs)
-        log2_s = max(1, (n_m - 1).bit_length())
-        sr27_comm_ag._bucket_unpack_params_kernel[(tot_t,)](
-            torch.tensor(s_ptrs, dtype=torch.int64, device=dev),
-            torch.tensor(d_ptrs, dtype=torch.int64, device=dev),
-            torch.tensor(cum_tiles, dtype=torch.int32, device=dev),
-            torch.tensor(meta, dtype=torch.int32, device=dev),
-            N_MATS=n_m,
-            LOG2_STEPS=log2_s,
-            SRC_BF16=(src_dt == torch.bfloat16),
-            ALL_DST_FP32=False,
-            BLOCK_M=BM,
-            BLOCK_N=BN,
-        )
-        for dm, rm in zip(dst_mats, ref_mats):
-            assert torch.equal(dm, rm), f"Part B unpack ({src_dt}) mismatch!"
+    # 3. Verify `SR27AsyncAllGatherEngine(enable_async_overlap=False)` allocates zero extra slabs/streams/hooks (`base` & `part_a` invariance)
+    cfg = _make_cfg(layers=4, loop_passes=1, ckpt=False, vocab=128)
+    mod = M.Inkling2Mini(cfg)
+    mod.init_weights(seed=0)
+    opt_off = OZ.ShardedInklingMuonH(
+        mod, rank=0, world=1, rs_overlap=False, ag_overlap=False, zero1_adam=False, dual_pg=False
+    )
+    assert opt_off._ag_engine.enable_async_overlap is False
+    assert opt_off._ag_engine._use_b2_slab is False
+    assert opt_off._ag_engine.b2_sh_slab is None
+    assert opt_off._ag_engine.w_act_b2_slab is None
+    assert opt_off._ag_engine._unpack_stream is None
+    assert getattr(mod, "_sr27_hooks_installed", False) is False
+    opt_off.close()
 
-        # 3. Part B: `_fold_head_surface_kernel` vs `LEX.fold_surface_rows_`
-        V_t, D_t = 260, 64
-        rows_t = _make_surface_rows(V_t).to(device=dev, dtype=torch.int32).contiguous()
-        w_ref = torch.randn((V_t, D_t), generator=g, dtype=torch.float32).to(device=dev, dtype=src_dt).contiguous()
-        LEX.zero_non_owner_(w_ref, rows_t.long())
-        w_tri = w_ref.clone()
-        LEX.fold_surface_rows_(w_ref, rows_t.long())
-
-        s1, s2, s3 = D_t // 2, (3 * D_t) // 4, (7 * D_t) // 8
-        block_d = max(16, triton.next_power_of_2(max(s2 - s1, s3 - s2, D_t - s3)))
-        sr27_comm_ag._fold_head_surface_kernel[(V_t,)](
-            w_tri,
-            rows_t,
-            D_STRIDE=D_t,
-            S1=s1,
-            S2=s2,
-            S3=s3,
-            BLOCK_D=block_d,
-        )
-        assert torch.equal(w_tri, w_ref), f"Part B fold kernel ({src_dt}) mismatch!"
+    # 4. Verify `_UnpackBucketPlan` (`Part B v4` multi-tile + `src_override` Stage-2 coalesced slab) under `TRITON_INTERPRET=1`
+    g = torch.Generator(device="cpu").manual_seed(20261205)
+    slab = torch.randn((4, 48, 64), generator=g, dtype=torch.float32).to(torch.bfloat16).float().to(device=dev)
+    p0 = torch.nn.Parameter(torch.zeros((48, 64), dtype=torch.float32, device=dev))
+    p1 = torch.nn.Parameter(torch.zeros((64, 48), dtype=torch.float32, device=dev))
+    p2 = torch.nn.Parameter(torch.zeros((32, 48), dtype=torch.bfloat16, device=dev))
+    fake_opt = type("FakeOpt", (), {
+        "dev": dev,
+        "act_dtype": torch.float32,
+        "w_act_tot": {},
+        "param_to_slot": {0: ((48, 64), 0), 1: ((48, 64), 1), 2: ((32, 48), 0)},
+        "muon_params": [p0, p1, p2],
+        "is_transposed": [False, True, False],
+    })()
+    s2_flat = slab.view(-1)[2 * 48 * 64 : 2 * 48 * 64 + 32 * 48].view(32, 48)
+    plan = sr27_comm_ag._UnpackBucketPlan(
+        fake_opt,
+        [0, 1, 2],
+        src_override={0: slab[0], 1: slab[1], 2: s2_flat},
+    )
+    plan.launch(use_triton=True)
+    assert torch.equal(p0.data, slab[0])
+    assert torch.equal(p1.data, slab[1].t())
+    assert torch.equal(p2.data, s2_flat.to(torch.bfloat16))
 
 
 def _audit_four_ladder_shapes():
@@ -459,6 +440,9 @@ def _worker(rank: int, world: int, init_file: str):
             opt_abc.close()
             if world > 1:
                 dist.barrier()
+        if world == 8:
+            res_u = a9_bench_parity.run_nccl_fp32_unit_tests(torch.device("cpu"), rank, world)
+            assert res_u["ok"] is True
     except Exception:
         print(f"=== RANK {rank} (world={world}) FAILED ===", flush=True)
         traceback.print_exc()

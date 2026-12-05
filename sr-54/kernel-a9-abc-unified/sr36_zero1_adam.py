@@ -163,11 +163,17 @@ class ZeRO1AdamController:
 
         self._emb_hook_handle = self.emb.register_post_accumulate_grad_hook(_emb_hook)
 
+    @torch.no_grad()
     def close(self):
         self.drain_pending_comm_without_unpack()
         if self._emb_hook_handle is not None:
             self._emb_hook_handle.remove()
             self._emb_hook_handle = None
+        if self.emb.grad is self.emb_g_view:
+            self.emb.grad = None
+        for p, fv in zip(self.non_2d, self._non2d_grad_views):
+            if p.grad is fv:
+                p.grad = None
 
     @torch.no_grad()
     def _sync_shards_from_model(self):
