@@ -41,20 +41,12 @@ import shutil
 import sys
 import threading
 import time
-import traceback
-import types
 import warnings
 
 import numpy as np
 import torch
 import torch.distributed as dist
 import torch.nn.functional as F
-
-try:
-    import torch._inductor.config as _ind_cfg
-    _ind_cfg.cpp_cache_precompile_headers = False
-except Exception:
-    pass
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -116,7 +108,7 @@ def parse():
     ap.add_argument(
         "--kernel_set",
         default="auto",
-        choices=["auto", "gd_joint_opt", "v2_base"],
+        choices=["auto", *M.KERNEL_SETS],
         help="Kernel set switch: 'auto' uses M.SIZE_KERNEL_SET['130m'] (default 'gd_joint_opt'); 'v2_base' selects legacy set.",
     )
     args = ap.parse_args()
@@ -358,28 +350,20 @@ def save_submission_checkpoint(
 ):
     """Exports Spec 8.2 checkpoint (`model.pt` with folded DualSurface + `config.json`) into `out_dir`."""
     folded_sd = opt.export_folded_eval_state_dict(use_ema_slow=False)
-    save_err = [None]
     if rank == 0:
-        try:
-            assert folded_sd is not None
-            os.makedirs(out_dir, exist_ok=True)
-            tmp_pt = os.path.join(out_dir, "model.pt.tmp")
-            torch.save(folded_sd, tmp_pt)
-            os.replace(tmp_pt, os.path.join(out_dir, "model.pt"))
+        assert folded_sd is not None
+        os.makedirs(out_dir, exist_ok=True)
+        tmp_pt = os.path.join(out_dir, "model.pt.tmp")
+        torch.save(folded_sd, tmp_pt)
+        os.replace(tmp_pt, os.path.join(out_dir, "model.pt"))
 
-            cfg_export = dict(mcfg)
-            cfg_export["checkpoint_loop"] = False
-            cfg_export["seq_len"] = max(32768, int(mcfg["seq_len"]))
-            tmp_cfg = os.path.join(out_dir, "config.json.tmp")
-            with open(tmp_cfg, "w", encoding="utf-8") as f:
-                json.dump({"model": cfg_export, "meta": meta_dict}, f, indent=2)
-            os.replace(tmp_cfg, os.path.join(out_dir, "config.json"))
-        except Exception as exc:
-            save_err[0] = f"{type(exc).__name__}: {exc}"
-    if world > 1:
-        dist.broadcast_object_list(save_err, src=0)
-    if save_err[0] is not None:
-        raise RuntimeError(f"save_submission_checkpoint failed on rank 0: {save_err[0]}")
+        cfg_export = dict(mcfg)
+        cfg_export["checkpoint_loop"] = False
+        cfg_export["seq_len"] = max(32768, int(mcfg["seq_len"]))
+        tmp_cfg = os.path.join(out_dir, "config.json.tmp")
+        with open(tmp_cfg, "w", encoding="utf-8") as f:
+            json.dump({"model": cfg_export, "meta": meta_dict}, f, indent=2)
+        os.replace(tmp_cfg, os.path.join(out_dir, "config.json"))
     if world > 1:
         dist.barrier()
 
@@ -452,16 +436,10 @@ def main():
             sr27_comm_ag.verify_sr27_cuda(device)
             if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
                 cs_list = sorted({int(args.hidden), int(args.kv_heads) * int(args.head_dim)})
-                obj = [{c: "triton" for c in cs_list}, []]
+                obj = [None, []]
                 if rank == 0:
-                    try:
-                        ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
-                        obj = [ch, ln]
-                    except Exception as exc:
-                        obj = [
-                            {c: "triton" for c in cs_list},
-                            [f"[sconv_bwd] select_bwd_impl fallback -> triton ({type(exc).__name__}: {exc})"],
-                        ]
+                    ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
+                    obj = [ch, ln]
                 if world > 1:
                     dist.broadcast_object_list(obj, src=0)
                 sconv_bwd_choice, sconv_bwd_lines = obj[0], obj[1]
@@ -497,8 +475,6 @@ def main():
 
         if device.type == "cuda":
             CK.verify_dense_bf16_ce(ctok.vocab_size, mcfg["hidden"], device)
-            sr54_comm_rs.verify_bucket_pack_cuda(device)
-            sr27_comm_ag.verify_sr27_cuda(device)
 
         batch_mult = float(B) / 16.0
         sde_mult = (batch_mult ** 0.35) if batch_mult > 1.001 else 1.0
@@ -951,11 +927,7 @@ def main():
         }
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
         if rank == 0:
-            try:
-                print("TRAIN_DONE", json.dumps(meta_end), flush=True)
-            except Exception:
-                traceback.print_exc()
-                sys.stderr.flush()
+            print("TRAIN_DONE", json.dumps(meta_end), flush=True)
         if stream is not None:
             stream.toks.clear()
             stream.cats.clear()
