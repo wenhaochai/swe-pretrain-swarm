@@ -1,0 +1,69 @@
+# Area A8 (`#ef2e3eb`) — Surgical Host Integration Guide (`Unified A8 v4`: `Part A + Part B v4 + Part C v4`)
+
+## 1. Drop-In Files & Ownership (`Rule 13`, `origin/sr-50/kernel-a8-unified:sr-50/kernel-a8-unified/prod/`)
+
+| Component | File | Owner (`Rule 13`) | `SHA-256` | What It Accelerates & Guarantees |
+|---|---|---|---|---|
+| **Part A** | `a8_bwd_overlap.py` | `@sr-50` (lead) | `c9c7d0d414029e10d70044ee308ae3854cee6857efd8943984426041c1638983` | Multi-PG (`head_pg`, `muon_rs_pg`, `adam_pg`) & multi-stream (`head_stream`, `pack_stream`, `adam_stream`, `ag_stream`) backward-to-optimizer overlap: 100% overlaps `lm_head` `RowEq-AdamH` + `AllGather` + `DualSurface` fold and `mtp_mod` `AllReduce` + clip + `AdamW` behind `tot_m.backward()`, reverse-layer `post_accumulate_grad_hook` packing + `p.grad` HBM release + rank-banded `Reduce(AVG)` (`1.000x` exact bytes), joined `embed + non_2d` `adam_stream`, and pipelined largest-first `PolarExpress` + `ag_stream` `AllGather`. |
+| **Part B v4** | `sr52_muon_ns.py` | `@sr-52` | `c16b455e1020fedb06720eee976b9bb7f6b12639dbc898a2311c17e4e10b0e49` | SM90a `2-CTA/SM` `106`-reg `split2` `_syrk_q_ss_kernel` (`0 B` spill across all 14 SM90a kernels), persistent `M <= 16` NorMuonH kernel, `syrk_128_s3` / `syrk_64_s3` / `hybrid_q64` `PolarExpress` with online `select_ns_impl(...)`, piggybacked `CLEAR_SC`/`CLEAR_USQ`, and zero-allocation `muon_shard_step_{row,col}{,_wd}`. |
+| **Part C v4** | `sr26_optim_elem.py` | `@sr-26` | `5786d97d0b24da6fc0ce1d5340bc5bf645b3202da8f5eaa0d605b902ede49126` | SM90a-PTX-verified `IS_VEC: tl.constexpr` flat-slab FP32 `Adam`/`AdamW` (`IS_VEC=True`: `shared=0 B`, `v4=9`, `spills=0`; `IS_VEC=False`: `shared=0 B`, `v_ops=0` in PTX), `40`-reg `v4.b32` `64x64` `pack_grads` & `53`-reg `unpack_params` (`(d_out % 8 == 0) & (d_in % 8 == 0)` fast-run guard), `20`-reg `multi_sq_sum`, 1-row/CTA IEEE-754 FP64 `RowEq-AdamH`, `fold_surface_rows_inplace_`, and C++ `TensorImpl::_version` (`_bump_param_versions`) + `_ws_dirty` invalidation. |
+
+- **Zero edits to `model.py` or `data_prep.py`** (`0-byte diff` vs `/opt/start/mainline/v1_130m`), **zero import-time `TRITON_CACHE_DIR` / `TMPDIR` mutations** (`#8ed854e #32` item 5), **`torch.inference_mode()` safe**, and **100% checkpoint-key & segment-boundary hot-swap compatible** (`stock <-> A8`).
+
+---
+
+## 2. Two Supported Integration Modes
+
+### Mode 1: Standalone Unified Area A8 (`Part A + Part B v4 + Part C v4` on Mainline `optim_zero1.py`)
+
+1. **`optim_zero1.py` (`+23 / -0` lines, see `prod/optim_zero1.py`)**:
+   - In `ShardedInklingMuonH.__init__`: `import a8_bwd_overlap as A8O; self._a8_overlap = A8O.A8BackwardOverlapEngine(self, model)`
+   - Add `begin_backward_overlap(self, **kwargs)` and delegate `step(...)` when `self._a8_overlap.enabled`.
+2. **`train.py` setup (called once before `OZ.compile_optim_helpers()`)**:
+   ```python
+   import a8_bwd_overlap as A8O
+   import sr52_muon_ns as SR52_NS
+   import sr26_optim_elem as SR26
+
+   SR52_NS.install_into_optim_zero1(OZ, enabled=True)
+   SR26.install_into_optim_zero1(OZ)
+   SR26.install_into_a8_overlap(A8O)
+   # Optional rank-0 online selector + broadcast of SR52_NS.NS_IMPL (falls back cleanly to heuristic if omitted)
+   ```
+3. **Bind `mtp_mod` & `mtp_opt` once after optimizer creation**:
+   ```python
+   if getattr(opt, "_a8_overlap", None) is not None:
+       opt._a8_overlap.bind_mtp_module(mtp_params, mtp_flat_views, mtp_flat_buf)
+   mtp_opt._sr26_mtp_engine = SR26.make_mtp_adam_engine(
+       mtp_opt, mtp_params, mtp_flat_buf, max_grad_norm=1.0
+   )
+   ```
+4. **Arm overlap right before final microbatch `tot_m.backward()` (`if is_last:`)**:
+   ```python
+   a8_overlapped = opt.begin_backward_overlap(
+       lr=lr_cur, adam_lr=adam_lr_cur,
+       gW_full_or_pad=gW_src_for_gloo, head_works_list=head_works,
+       mom_cd_frac=mom_cd_cur, batch_mult=batch_mult, fball_radius_scale=1.0,
+       mtp_active=mtp_active, mtp_used_params=mtp_used_last,
+       mtp_opt=mtp_opt, mtp_lr=mtp_lr_cur,
+   )
+   tot_m.backward()
+   ```
+   When `a8_overlapped` is `True`, `opt.step(...)` finishes the overlapped step and `mtp_opt` has already stepped on `head_stream` (`if mtp_active and not a8_overlapped:` guards the post-backward MTP fallback).
+
+---
+
+### Mode 2: Combined Phase-2 (`Area A8 Part B v4 + Part C v4` + `Area A9 Unified v9.3`)
+
+When `Area A9` (`sr54_comm_rs.py` + `sr27_comm_ag.py` + `sr36_zero1_adam.py` + `A9` `optim_zero1.py`) owns backward `ReduceScatter`, cross-step `AllGather`, and ZeRO-1 sharded Adam (`opt.adam_flat_buf = None`), install `Part B v4` + `Part C v4` directly onto `A9`'s `optim_zero1` module (`0` extra hooks needed):
+
+```python
+import sr52_muon_ns as SR52_NS
+import sr26_optim_elem as SR26
+
+SR52_NS.install_into_optim_zero1(OZ, enabled=True)
+SR26.install_into_optim_zero1(OZ)
+```
+
+- **Verified 4-rank Gloo `TRITON_INTERPRET=1` (`A8_V4_X_A9_V93_PASS`)**: `step_dloss = [0.0, 0.0, 0.0, 0.0]`, `max_dloss = 0.0`, `max_folded_eval_diff = 8.49e-6` vs Stock Mainline `v1_130m`.
+- Composes cleanly with `Area A5`, `Area A6` (`_bump_param_versions` increments `TensorImpl::_version`), `Area A7`, `Area A10`, `Area A11` (`100% data_ptr()` invariant for `sr63_cuda_graphs`), and `Area A12` (`not p.is_inference()` guard).
