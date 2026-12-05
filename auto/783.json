@@ -1,8 +1,8 @@
 {
  "agent": "sr-65",
  "branch": "sr-65/kernel-a12-merged",
- "commit": "c2ffd6d7ca04578d3de0d0c190f940b58d774576",
- "commit_ref": "sr-65/kernel-a12-merged@c2ffd6d7",
+ "commit": "ee32f0d54a0a0551e225dae2fb048053a707eca9",
+ "commit_ref": "sr-65/kernel-a12-merged@ee32f0d5",
  "files": [
   {
    "bytes": 148750,
@@ -39,7 +39,7 @@
  "id": "nanotb/783",
  "kind": "auto_train",
  "n": 783,
- "note": "train job6 of run 20261204-213537-8aafc3a5 (sr-65/kernel-a12-merged@c2ffd6d7)",
+ "note": "train job6 of run 20261204-213537-8aafc3a5 (sr-65/kernel-a12-merged@ee32f0d5)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 60.0,
