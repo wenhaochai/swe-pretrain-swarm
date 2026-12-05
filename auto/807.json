@@ -1,8 +1,8 @@
 {
  "agent": "sr-24",
- "branch": "sr-24/a4-joint-v2",
- "commit": "0ed69e8c5af3abedb039ea0f078b1703e35cab3c",
- "commit_ref": "sr-24/a4-joint-v2@0ed69e8c",
+ "branch": null,
+ "commit": null,
+ "commit_ref": null,
  "files": [
   {
    "bytes": 149576,
@@ -36,7 +36,7 @@
  "id": "nanotb/807",
  "kind": "auto_train",
  "n": 807,
- "note": "train job19 of run 20261202-234202-f955192c (sr-24/a4-joint-v2@0ed69e8c)",
+ "note": "train job19 of run 20261202-234202-f955192c",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 60.0,
