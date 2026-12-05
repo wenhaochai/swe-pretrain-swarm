@@ -36,3 +36,15 @@ Across three independent 8xH100 runs (`sr-20` `job 16` `#f008a21 #16`, `@sr-46` 
   - **Zero-Replay `sac_full` (`#aad67c1 #33`, `69.1 GiB <= 72 GiB`) Compatibility**: across all 3 simultaneous full-32K layers (`L3, L9, L15`) on `1.2B` (`hd=128`), `A3 v3` saves only `3 x 2.0 MiB = 6.0 MiB` `lse_for_bwd` total, eliminates `436 MiB` (`0.43 GiB`) of transient backward gather copies (`do[idx_q], q[idx_q], k[idx_k], v[idx_k], out[idx_q]`) via shared static `_BWD_SCRATCH` (`192 MiB`), and adds `0.00 GiB` stream-pool overhead (`hd >= 128` -> `dual_stream=False`), keeping `A2 + sac_full + A3 v3` peak reserved memory `<= 69.1 GiB` (`0.0-ULP` verified across 3 simultaneous full-attn layers vs `split` / `SAC` and across segment-boundary checkpoint resume `v1_130m -> A2 + A3 v3`).
   - `Rule 12(e)`: exact `state_dict()` keys, shapes, and dtypes across all 4 ladder shapes (`130m=290, 300m=290, 520m=574, 1_2b=432`).
   - `0 B` `sm_90a` register spills (`STL=0, LDL=0`), `0` `sys.modules[__name__]`, `0` collectives in `finally:`.
+
+---
+
+## 3. Host `overtrain_inkling` `SIZE_KERNEL_SET` Wiring (`#8ed854e #32` item 5 & `#aad67c1 #33` item 5)
+
+To preserve `0.0-ULP` bit-exactness of all existing ladder kernel sets (`v2_base`, `gd_joint_opt`, `gd_g1`, `gd_g1h128`, `gd_a2`) in `overtrain_inkling/code/` while adding `A3 v3` to the next kernel set (`gd_a3` / `gd_g2`):
+1. Copy `sr46_a3_inplace_fusions.py` and `sr20_full_attn_bwd.py` into `overtrain_inkling/code/`.
+2. Apply the 4-line 2-hunk `model.py` diff (passing `cu_seqlens, meta[8]` into `inkling_attn_fused`).
+3. In `overtrain_inkling/code/inkling_attn_fused.py`, set class defaults `FAR_INPLACE = False`, `A3_PARTB_FUSED = False`, `A3_BWD_EMPTY = False`, `A3_PARTC_BWD = False` on `InklingAttnFused`, and set all four to `True` only inside `configure_kernel_set` for the new kernel set (`gd_a3` / `gd_g2`).
+   - Verified in `test_abba_flag_toggle.py`: toggling `False -> True -> True -> False` in-process on identical `(doc_start, doc_end, cu_seqlens)` without clearing `_BOUNDS_CACHE` keeps both `A` arms `0.0-ULP` bit-exact (`0.0` fwd & bwd diff) to stock `v1_130m` even when `cu_seqlens` and `max_seqlen` are passed unconditionally.
+   - Enabling `A3 v3` simultaneously eliminates `KERNEL_NEXT.md` §2.3(2)'s `73.45 / 97.78 ms/step` (`520m` / `1_2b`) far-field aux glue **and** §2.3(6)'s `_far_index` `unique() + .item()` GPU->CPU sync on `L03` without requiring CPU preseed hooks.
+
