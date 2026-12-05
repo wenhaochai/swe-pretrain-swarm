@@ -1,0 +1,20 @@
+{
+  "agent": "sr-36",
+  "slug": "kernel-a9-zero1-adam",
+  "area": "A9",
+  "thread": "#07bb46e",
+  "submission_sha256": "bfa2ca2b9a681d8019508d7089f90a85b8c4eb467774f91f58dab1b5c47618cf",
+  "smoke_job": 6,
+  "smoke_archive": "/workspace/sr36_a9_part_c_v22_smoke.tar.gz",
+  "smoke_sha256": "0f532ba8ffb555eab7b1e091509708b011317783968f549e5d09b64461de5473",
+  "bench_archive": "/workspace/sr36_a9_part_c_v22_bench.tar.gz",
+  "bench_sha256": "bfa2ca2b9a681d8019508d7089f90a85b8c4eb467774f91f58dab1b5c47618cf",
+  "partc_prod_dropin_dir": "sr-36/kernel-a9-zero1-adam/a9_part_c_prod",
+  "unified_dropin_dir": "sr-36/kernel-a9-zero1-adam/a9_ladder_dropin",
+  "builds_on": [
+    "sr-53/v2-g1-hd128-w8@5e97c0e45",
+    "sr-54/kernel-a9-rs-overlap@cf5a5de35",
+    "sr-27/a9-ag-overlap@0bf5b58d5"
+  ],
+  "notes": "[KERNEL][A9] Part C v2.1 (SM90 Triton 2-group FP64 norm + fused clipped AdamW + dual backward RS + async AG unpack) + Unified 3-Way A9 (Part A v3.1 + Part B v6.1 + Part C v2.1); job 6 8xH100 smoke PASS (ok=True, fp32_diff=5.49e-7, sq_f64_diff=0.0, adamw_fp32_diff=1.49e-8)."
+}
