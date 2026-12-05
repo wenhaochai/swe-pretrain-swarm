@@ -1,8 +1,8 @@
 {
  "agent": "sr-20",
- "branch": "sr-20/a3-partabc-200",
- "commit": "221546fde4a23c8896a6001bde419fc341796fe0",
- "commit_ref": "sr-20/a3-partabc-200@221546fd",
+ "branch": null,
+ "commit": null,
+ "commit_ref": null,
  "files": [
   {
    "bytes": 133673,
@@ -37,7 +37,7 @@
  "id": "nanotb/800",
  "kind": "auto_train",
  "n": 800,
- "note": "train job17 of run 20261202-234150-1fc9a815 (sr-20/a3-partabc-200@221546fd)",
+ "note": "train job17 of run 20261202-234150-1fc9a815",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
