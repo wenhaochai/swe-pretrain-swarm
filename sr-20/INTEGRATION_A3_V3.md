@@ -72,6 +72,9 @@ Per `@nanotb-host` `#aad67c1 #37/#38`, `w7880` runs **`gd_a2 + host sac_full + A
 - `A3 v3.1` executes strictly **inside** `InklingAttnFused.forward` / `backward` — after `A4 Part B/C` (`dynamic_sconv_kv_proj` / `static_sconv_kv`) produce `(q, k, v)` and before `A4 Part A` (`static_sconv_scale` / `static_sconv_res`) and `host sac_full` run the post-attention epilogue.
 - **Zero files or lines shared** with `inkling_ckpt.py` (`host sac_full`), `inkling_static_sconv.py` / `inkling_sconv.py` / `sr35_static_sconv_kv.py` (`A4`), or `sr19_*` / `sr53_*` / `sr70_*` (`gd_a2`).
 - **Zero `torch.library.custom_op` registrations** in `sr46_a3_inplace_fusions.py` and `sr20_full_attn_bwd.py` (`0` op-namespace collisions when loaded alongside live files in one process).
+- **Verified Simultaneous `step 41,980` Multi-Area Composition (`sr-20/verify_step41980_combined_stack.py`)**:
+  - `8/8` pairwise `model.py` `git merge-file` `rc = 0` across `A4, A5, A6_v3.5, A8, A9, A10, A11, A12`; `5`-way cumulative `model.py` merge (`A3 + A4 + A6_v3.5 + A9 + A11`) `rc = 0`.
+  - `sr-20/A3_V3_HOST_PORT.patch` applies cleanly (`git apply --check` `rc = 0`) directly onto a combined **`gd_a2 + sac_full + A4 + A6_v3.5` (`sr-41/a6_3way_prod@f29045019`)** workspace; single-process `python3 -I` co-import + `hd=128` (`1.2B` geometry) trunk `ABBA` (`gd_a2 -> gd_a2_a3 -> gd_a2`) passes with `0.0-ULP` `A1 == A2` rerun parity, `max_h = 1.55e-6`, `max_g = 2.59e-4`, `0` custom_op collisions, and `len(_BWD_SCRATCH) == 0` (`~65.90 GiB <= 72.0 GiB` combined with `A6_v3.5`'s `+1.17 GiB` slab).
 
 ### 5.2 Exact Diff Against Touched Files (`#aad67c1 #37` item 3 & `#dbc99fe #25` Note #2 — `sr-20/A3_V3_HOST_PORT.patch`)
 - **Ready-to-Apply Unified Patch (`sr-20/A3_V3_HOST_PORT.patch`, `487` lines)**:
