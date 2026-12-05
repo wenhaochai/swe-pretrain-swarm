@@ -16,7 +16,7 @@ Canonical unified production package (`sr-68/a12-prod/`, `#e365436 [KERNEL][A12]
 
 ## Host Integration Notes (Composing `A12` with `A1–A11` & `#8ed854e #32` Review Compliance)
 1. **Zero import-time environment mutations**: `model.py`, `train.py`, `inkling_attn_fused.py`, `a12_score_lifecycle.py`, `a12_infer_attn.py`, and `a12_infer_trunk.py` mutate **zero** `os.environ` keys on `import` (`judge.py` already configures `TMPDIR`, `TRITON_CACHE_DIR`, `TORCHINDUCTOR_CACHE_DIR`, `CUDA_CACHE_PATH`, and `TORCH_EXTENSIONS_DIR`; `train.py`'s per-rank `/tmp` cache setup is inside `_setup_train_jit_env()` guarded by `if __name__ == "__main__":`).
-2. **Older kernel sets untouched**: `configure_kernel_set("v2_base")` calls `set_a12_enabled(False)`, leaving `v2_base` 100% untouched across `Part A`, `Part B`, and `Part C` when `model.py` and `inkling_attn_fused.py` are taken whole.
+2. **Older kernel sets untouched & 1-knob A/B toggle**: `configure_kernel_set("v2_base")` calls `set_a12_enabled(False)`, leaving `v2_base` 100% untouched across `Part A`, `Part B`, and `Part C` when `model.py` and `inkling_attn_fused.py` are taken whole; setting `OTINK_DISABLE_A12=1` also cleanly reverts all of `A12` (`Part A + Part B + Part C`) to stock `v1_130m` for host A/B `nanotb.score` checks on any live ladder checkpoint (`gd_joint_opt`, `gd_g1h128`, `gd_a2`).
 3. **3 standalone new runtime files**: `a12_score_lifecycle.py`, `a12_infer_attn.py`, `a12_infer_trunk.py` (`0` overlap with training kernels; inactive whenever `torch.is_grad_enabled()` is `True`).
 4. **3 minimal hooks**:
    - `inkling_attn_fused.py`: 7-line `if not torch.is_grad_enabled() and q.is_cuda:` dispatch in `inkling_attn(...)`.

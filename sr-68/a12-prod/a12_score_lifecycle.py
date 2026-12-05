@@ -25,7 +25,10 @@ import shutil
 import torch
 import torch.nn.functional as F
 
-ENABLE_A12_PARTA: bool = os.environ.get("OTINK_DISABLE_A12_PARTA", "0") != "1"
+ENABLE_A12_PARTA: bool = (
+    os.environ.get("OTINK_DISABLE_A12", "0") != "1"
+    and os.environ.get("OTINK_DISABLE_A12_PARTA", "0") != "1"
+)
 
 _CTOK_CACHE: dict[tuple[str, int, int], dict] = {}
 _CTOK_CACHE_MAX = 8

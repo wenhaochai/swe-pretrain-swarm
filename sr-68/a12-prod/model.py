@@ -730,7 +730,7 @@ def resolve_kernel_set(kernel_set: str = "auto", size: str | None = None) -> str
 
 
 def set_a12_enabled(enabled: bool) -> None:
-    flag = bool(enabled)
+    flag = bool(enabled) and (os.environ.get("OTINK_DISABLE_A12", "0") != "1")
     if _A12L is not None:
         _A12L.ENABLE_A12_PARTA = flag and (os.environ.get("OTINK_DISABLE_A12_PARTA", "0") != "1")
     if _A12_INFER is not None:

@@ -55,7 +55,10 @@ try:
 except Exception:  # noqa: BLE001
     _HAS_GLUON = False
 
-ENABLE_A12_PARTB = os.environ.get("OTINK_DISABLE_A12_PARTB", "0") != "1"
+ENABLE_A12_PARTB = (
+    os.environ.get("OTINK_DISABLE_A12", "0") != "1"
+    and os.environ.get("OTINK_DISABLE_A12_PARTB", "0") != "1"
+)
 ENABLE_A12_GQA_PACK = os.environ.get("OTINK_DISABLE_A12_GQA_PACK", "0") != "1"
 ENABLE_A12_FA3_FAST = os.environ.get("OTINK_DISABLE_A12_FA3_FAST", "0") != "1"
 
