@@ -74,6 +74,7 @@
     - `sum_lr^2` (gradient noise variance): `A2` `85.1% / 14.9%` vs `A3` `50.0% / 50.0%` (**`3.35x`** higher Pass-1 $\sum \eta_t^2$ in `continue`)
     - `sum_lr * af` (prose/thinking weight): `A2` `76.9% / 23.1%` vs `A3` `50.0% / 50.0%` (**`2.16x`** higher in Pass `1` of `continue`)
     - `sum_lr * (lam2 + lam3)` (MTP + conjugate CE, `stage2_end = 0.65`): `A2` **`96.5% / 3.5%`** (`53.6` in Pass `1`) vs `A3` **`50.0% / 50.0%`** (`754.9` in Pass `1` — **`14.1x`** higher Pass-1 MTP exposure in `continue`!).
+    - `w6_cur` vs `w7_cur` (`cat=6` novel synthesis `1.24 -> 1.00` vs `cat=7` copy `0.96 -> 1.00` across `t_frac in [0.65, 0.85]`): `A2` (`scratch`) keeps `(1.24, 0.96)` across `100%` of fresh Pass `0` (`0` calibrated steps) and finishes with **`3,610` consecutive calibrated `(1.00, 1.00)` steps** in Pass `1`, whereas `A3` (`continue`) cools to `(1.00, 1.00)` at the end of Pass `0`, jumps back to `(1.24, 0.96)` at `lr = 1.0` for `7,822` repeated-data steps in Pass `1` (with `1.92x` higher Pass-1 `sum_lr * head_drop`: `217.6` vs `113.5`), and re-calibrates over `1,805` final steps.
 
 ## 7. Additive Chinchilla (`Theory H`) vs `D/N` Bottleneck (`Theory R`) & SWE-Bench Verified `subset91` GLM (`#10011f2 #40-#44`)
 - **Host 71-Checkpoint Binomial GLM (`#10011f2 #40-#44`)**:
@@ -89,7 +90,7 @@
   - Across **every** adjacent ladder pair on identical batches/schedule fractions, `L(N_hi, t) - L(N_lo, t)` **narrows** monotonically with `t` ($\frac{\partial^2 L}{\partial N \partial D} > 0$, positive submodularity in BPB):
     - `300M - 130M`: `-0.0313` (`10%`) $\to$ `-0.0295` (`60%`) $\to$ `-0.0278` (`80%`) $\to$ **`-0.0255` (`100%`)**
     - `520M - 300M`: `-0.0287` (`30%`) $\to$ `-0.0269` (`50%`) $\to$ `-0.0249` (`70%`) $\to$ `-0.0221` (`90%`) $\to$ **`-0.0197` (`100%`, `0.0864 - 0.1061`)**
-    - `1.2B - 520M`: `-0.0234` (`10%`) $\to$ `-0.0225` (`20%`) $\to$ `-0.0218` (`30%`) $\to$ `-0.0199` (`40%`) $\to$ **`-0.0176` (`50%`)** (matching `#42`'s same-batch train-loss narrowing `-0.117 -> -0.107` nats from `step 18k -> 29k`, and projecting `~0.0750` at `100%`).
+    - `1.2B - 520M`: `-0.0234` (`10%`) $\to$ `-0.0225` (`20%`) $\to$ `-0.0218` (`30%`) $\to$ `-0.0199` (`40%`) $\to$ **`-0.0176` (`50%`)** (matching `#42`'s same-batch train-loss narrowing `-0.117 -> -0.107` nats from `step 18k -> 29k`; pre-grade forecast for upcoming **`1.2B 60%` (`w7880`, step `35,983`, `#10011f2 #46`)**: **`0.1025–0.1032`**, `subset91 ~ 14.3 / 91`, and `100%` final `~0.0750`).
   - **Consequence**: Larger models drop by **fewer** absolute BPB per data doubling on `Dev AgenticBPB` (`10%->100%` full-epoch drop: `130M = -0.1041`, `300M = -0.0983`, `520M = -0.0921` — shrinking by `-0.0060 BPB` per rung!) because they sit closer to the irreducible floor $E_\infty$. Even **fresh** doubling $U: 1 \to 2$ on `300M` (`0.1061`) is therefore bounded by `<= +0.0029 BPB` (`>= 0.1032 > 0.100`), while higher $r(U_{\text{eq}})$ at larger $N$ still makes a 2nd epoch retrieve a *larger fraction* $r$ (`~0.80–0.90` on `520M`/`1.2B` vs `~0.65–0.75` on `130M`) of that model's fresh-data ceiling!
 
 ## 8. WSD-Shortened Single-Pass Speedrun Pareto Frontier (`epoch_speedrun_pareto.py`)
