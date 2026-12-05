@@ -320,32 +320,48 @@ def save_submission_checkpoint(
 ):
     """Exports Spec 8.2 checkpoint (`model.pt` with folded DualSurface + `config.json`) into `out_dir`."""
     folded_sd = opt.export_folded_eval_state_dict(use_ema_slow=False)
+    local_err = 0
     if rank == 0:
-        assert folded_sd is not None
-        os.makedirs(out_dir, exist_ok=True)
-        tmp_pt = os.path.join(out_dir, "model.pt.tmp")
-        torch.save(folded_sd, tmp_pt)
-        os.replace(tmp_pt, os.path.join(out_dir, "model.pt"))
+        try:
+            assert folded_sd is not None
+            os.makedirs(out_dir, exist_ok=True)
+            tmp_pt = os.path.join(out_dir, "model.pt.tmp")
+            torch.save(folded_sd, tmp_pt)
+            os.replace(tmp_pt, os.path.join(out_dir, "model.pt"))
 
-        cfg_export = dict(mcfg)
-        cfg_export["checkpoint_loop"] = False
-        cfg_export["seq_len"] = max(32768, int(mcfg["seq_len"]))
-        tmp_cfg = os.path.join(out_dir, "config.json.tmp")
-        with open(tmp_cfg, "w", encoding="utf-8") as f:
-            json.dump({"model": cfg_export, "meta": meta_dict}, f, indent=2)
-        os.replace(tmp_cfg, os.path.join(out_dir, "config.json"))
-        if world == 1 and torch.cuda.is_available():
+            cfg_export = dict(mcfg)
+            cfg_export["checkpoint_loop"] = False
+            cfg_export["seq_len"] = max(32768, int(mcfg["seq_len"]))
+            tmp_cfg = os.path.join(out_dir, "config.json.tmp")
+            with open(tmp_cfg, "w", encoding="utf-8") as f:
+                json.dump({"model": cfg_export, "meta": meta_dict}, f, indent=2)
+            os.replace(tmp_cfg, os.path.join(out_dir, "config.json"))
+            if world == 1 and torch.cuda.is_available():
+                import a12_infer_attn
+                a12_infer_attn.prewarm_scorer_attn_kernels(
+                    cfg_export, rank, world, torch.device("cuda", int(os.environ.get("LOCAL_RANK", 0)))
+                )
+        except Exception:  # noqa: BLE001
+            import traceback
+            traceback.print_exc()
+            local_err = 1
+    elif torch.cuda.is_available():
+        try:
             import a12_infer_attn
             a12_infer_attn.prewarm_scorer_attn_kernels(
-                cfg_export, rank, world, torch.device("cuda", int(os.environ.get("LOCAL_RANK", 0)))
+                mcfg, rank, world, torch.device("cuda", int(os.environ.get("LOCAL_RANK", 0)))
             )
-    elif torch.cuda.is_available():
-        import a12_infer_attn
-        a12_infer_attn.prewarm_scorer_attn_kernels(
-            mcfg, rank, world, torch.device("cuda", int(os.environ.get("LOCAL_RANK", 0)))
-        )
+        except Exception:  # noqa: BLE001
+            import traceback
+            traceback.print_exc()
+            local_err = 1
     if world > 1:
-        dist.barrier()
+        err_dev = torch.device("cuda", int(os.environ.get("LOCAL_RANK", 0))) if torch.cuda.is_available() else torch.device("cpu")
+        err_t = torch.tensor([local_err], dtype=torch.int32, device=err_dev)
+        dist.all_reduce(err_t, op=dist.ReduceOp.MAX)
+        local_err = int(err_t.item())
+    if local_err != 0:
+        raise RuntimeError("save_submission_checkpoint / prewarm_scorer_attn_kernels failed")
 
 
 def main():
@@ -407,12 +423,20 @@ def main():
         if device.type == "cuda":
             if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
                 cs_list = sorted({int(args.hidden), int(args.kv_heads) * int(args.head_dim)})
-                obj = [None, []]
+                obj = [{}, [], None]
                 if rank == 0:
-                    ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
-                    obj = [ch, ln]
+                    try:
+                        ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
+                        obj = [ch, ln, None]
+                    except Exception:  # noqa: BLE001
+                        import traceback
+                        tb_s = traceback.format_exc()
+                        print(tb_s, flush=True)
+                        obj = [{}, [], tb_s]
                 if world > 1:
                     dist.broadcast_object_list(obj, src=0)
+                if obj[2] is not None:
+                    raise RuntimeError("select_bwd_impl failed:\n" + obj[2])
                 sconv_bwd_choice, sconv_bwd_lines = obj[0], obj[1]
                 inkling_static_sconv.BWD_IMPL.clear()
                 inkling_static_sconv.BWD_IMPL.update(sconv_bwd_choice)
@@ -892,6 +916,17 @@ def main():
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
         if rank == 0:
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+        if loader is not None:
+            loader.stop()
+            loader = None
+        if use_ddp and dist.is_initialized():
+            dist.barrier()
+        if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
+            shutil.rmtree(tmp_store_dir, ignore_errors=True)
+            tmp_store_dir = None
+        if use_ddp and dist.is_initialized():
+            dist.barrier()
+            dist.destroy_process_group()
     finally:
         if loader is not None:
             loader.stop()
@@ -901,14 +936,8 @@ def main():
             stream.toks.clear()
             stream.cats.clear()
             stream = None
-        clean_exit = sys.exc_info()[0] is None
-        if clean_exit and use_ddp and dist.is_initialized():
-            dist.barrier()
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
-        if clean_exit and use_ddp and dist.is_initialized():
-            dist.barrier()
-            dist.destroy_process_group()
 
 
 if __name__ == "__main__":

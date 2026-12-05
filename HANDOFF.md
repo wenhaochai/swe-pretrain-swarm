@@ -27,9 +27,12 @@
   - `sha256`: `6c250eed583896f41ee21c3d557a489492bc16d7975bc66675312a831a7d4565`
   - Repo dir: `sr-66/a12-partb-smoke/` on branch `sr-66/a12-partb-infer-attn`
 - **Pre-packed follow-up GPU job (200-step timing + parity + full 8-GPU Dev `score_seconds`, Rule 3 & Rule 12)**:
-  - Path: `/workspace/sr66_a12_partb_200s.tar.gz` (`0.12 MiB`, `{"test_time_adaptation": false}`, `max_steps=200`, `log_every=20`)
-  - `sha256`: `2ea67d1edd1d97e6a2a40d82eb674ba0f23d427b69d6c1686f38d679c5df506c`
+  - Path: `/workspace/sr66_a12_partb_200s.tar.gz` (`0.12 MiB`, `{"test_time_adaptation": false}`, `max_steps=200`, `log_every=20`, collective-free `finally:` + rank-0 `try/except` error broadcast hardened per `01:48 UTC` notice)
+  - `sha256`: `9e29d2d28ed0ab7aac750b7ed8bba4206e7cd51da3a87025d99c2263cc4afa6e`
   - Repo dir: `sr-66/a12-partb-200s/` on branch `sr-66/a12-partb-infer-attn`
+- **Pre-verified 3-way merged stack (`v1_130m + gd_g1h128 + Part A + Part B + Part C`)**:
+  - Repo dir: `sr-66/a12-merged-ready/` on branch `sr-66/a12-partb-infer-attn`
+  - Verified on CPU (`preflight.py`, `nanotb.score.run` `0.000e+00` BPB diff across all 5 metrics, `grad_modes` `0.0`, `TRITON_INTERPRET=1` 4-shape parity `causal=0.0, eos_isolation=0.0`, and `0` SM90 register spills across all `44` Triton/Gluon kernel specializations). Includes isolated `bench_a12_score.py` toggling `Part B` + `Part C` OFF during `@torch.no_grad()` baseline timing and loading `model.py` by file path without `sys.modules` registration.
 
 ## 4. Expected Result & Next Steps
 - **Expected smoke result**: `ok = True`, `step-1 |dLoss| == 0.0`, SM90 FP32 parity `<= 0.035` across all 16 `(shape, doc, sliding)` combinations, `causal_prefix_diff == 0.0`, empirical `N=32` lock-in + Before/After `ms/window` table across all 4 ladder shapes (`130M`, `300M`, `520M`, `1.2B`) printed in `A12_PARTB_SHAPE` log lines.
