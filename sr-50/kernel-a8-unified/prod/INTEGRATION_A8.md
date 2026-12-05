@@ -65,5 +65,9 @@ SR52_NS.install_into_optim_zero1(OZ, enabled=True)
 SR26.install_into_optim_zero1(OZ)
 ```
 
-- **Verified 4-rank Gloo `TRITON_INTERPRET=1` (`A8_V4_X_A9_V93_PASS`)**: `step_dloss = [0.0, 0.0, 0.0, 0.0]`, `max_dloss = 0.0`, `max_folded_eval_diff = 8.49e-6` vs Stock Mainline `v1_130m`.
-- Composes cleanly with `Area A5`, `Area A6` (`_bump_param_versions` increments `TensorImpl::_version`), `Area A7`, `Area A10`, `Area A11` (`100% data_ptr()` invariant for `sr63_cuda_graphs`), and `Area A12` (`not p.is_inference()` guard).
+- **Verified Phase-2 Multi-Area Composability (`TRITON_INTERPRET=1` + `NANOTB_CPU_HOOK_TEST=1`)**:
+  - **`8`-Rank Bidirectional Live Checkpoint Hot-Swap (`Stock <-> Unified A8 v4`, `SWA + SWA_late + PEMA`)**: `37/37` `rank_state_dict` keys identical, `swap_step3_dloss = 0.0`, `swap_step4_dloss = 0.0`, `reverse_swap_step5_dloss = 0.0`, `max_pema_folded_eval_diff = 2.09e-7` (`A8_8RANK_HOTSWAP_PASS`).
+  - **`A8 v4 x Unified A9 v9.3` (`4` ranks)**: `step_dloss = [0.0, 0.0, 0.0, 0.0]`, `max_dloss = 0.0`, `max_folded_eval_diff = 8.49e-6` (`A8_V4_X_A9_V93_PASS`).
+  - **`Unified A8 v4 x Area A11` (`sr63_cuda_graphs` `v2.1` + `n_micro=2` + `inference_mode`)**: `step_dloss = [0.0, 0.0, 5.96e-8]`, `max_dfold = 4.92e-7`, `max_deval_logits = 2.68e-6`, `100% data_ptr()` invariant (`A8_X_A9_X_A11_PASS`).
+  - **`A8 v4 x Unified A9 v9.3 x Area A11` (`sr63_cuda_graphs` `v2.1` + `n_micro=2` + `inference_mode`)**: `step_dloss = [0.0, 1.79e-7, 1.19e-7]`, `max_dfold = 5.81e-7`, `max_deval_logits = 4.29e-6`, `100% data_ptr()` invariant (`A8_X_A9_X_A11_PASS`).
+  - **`A8 v4 x Area A6 (`sr41_mlp_packed` `v3.2`) x Area A7 (`lexical` Gen-5) x Unified A9 v9.3`**: `a8_unbumped_params = []`, `a8_a9_unbumped_params = []`, `_ws_dirty = True` across all parameters (`A8_A6_A7_A9_VERSION_CHECK`), plus `Area A12` (`not p.is_inference()` guard).
