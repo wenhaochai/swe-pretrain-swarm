@@ -899,54 +899,6 @@ def _full_attn_pre(
 # ==============================================================================
 # [KERNEL][A5] Part C (sr-38): Fused Pre-Attention L2 Clips & Value RMSNorm
 # ==============================================================================
-import atexit as _sr38_atexit
-import shutil as _sr38_shutil
-import tempfile as _sr38_tempfile
-
-
-def _sr38_is_exec_jit_dir(_p: str, _allow_any_exec: bool = False) -> bool:
-    if not _p or "/.claude-code/" in _p:
-        return False
-    if _p.startswith(("/tmp/", "/dev/shm/")):
-        return True
-    if not _allow_any_exec:
-        return False
-    try:
-        _pr = _p
-        while _pr and not os.path.exists(_pr):
-            _nx = os.path.dirname(_pr)
-            if _nx == _pr:
-                break
-            _pr = _nx
-        return bool(_pr) and (os.statvfs(_pr).f_flag & getattr(os, "ST_NOEXEC", 8)) == 0
-    except OSError:
-        return False
-
-
-_sr38_mjit = f"/tmp/nanotb_mjit_{os.getuid()}_p{os.getpid()}"
-_sr38_mjit_created = False
-for _sr38_ek, _sr38_sub in (
-    ("TRITON_CACHE_DIR", "triton"),
-    ("TORCHINDUCTOR_CACHE_DIR", "inductor"),
-    ("TORCH_EXTENSIONS_DIR", "torch_ext"),
-    ("CUDA_CACHE_PATH", "nvrtc"),
-    ("TMPDIR", "tmp"),
-    ("TEMP", "tmp"),
-    ("TMP", "tmp"),
-):
-    if not _sr38_is_exec_jit_dir(
-        os.environ.get(_sr38_ek) or "", _allow_any_exec=(_sr38_ek == "TRITON_CACHE_DIR")
-    ):
-        os.makedirs(f"{_sr38_mjit}/{_sr38_sub}", mode=0o755, exist_ok=True)
-        os.environ[_sr38_ek] = f"{_sr38_mjit}/{_sr38_sub}"
-        _sr38_mjit_created = True
-if not (_sr38_tempfile.tempdir or "").startswith(("/tmp/", "/dev/shm/")):
-    os.makedirs(f"{_sr38_mjit}/tmp", mode=0o755, exist_ok=True)
-    _sr38_tempfile.tempdir = f"{_sr38_mjit}/tmp"
-    _sr38_mjit_created = True
-if _sr38_mjit_created:
-    _sr38_atexit.register(_sr38_shutil.rmtree, _sr38_mjit, True)
-
 try:
     import sr38_qk_clip_norm
 except ImportError:
@@ -973,9 +925,12 @@ def resolve_kernel_set(kernel_set: str = "auto", size: str | None = None) -> str
     ks = (kernel_set or "auto").strip()
     if ks == "auto":
         env_ks = os.environ.get("OTINK_KERNEL_SET", "").strip()
-        if env_ks in ("gd_g1", "gd_g1h128"):
-            return "gd_joint_opt"
-    elif ks in ("gd_g1", "gd_g1h128"):
+        if env_ks and env_ks != "auto":
+            ks = env_ks
+    iaf_sets = getattr(inkling_attn_fused, "KERNEL_SETS", None)
+    if iaf_sets is not None and ks in iaf_sets:
+        return ks
+    if ks in ("gd_g1", "gd_g1h128", "gd_a2", "a2", "gd_a5"):
         ks = "gd_joint_opt"
     return _sr38_orig_resolve_kernel_set(ks, size=size)
 

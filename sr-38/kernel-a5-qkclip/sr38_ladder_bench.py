@@ -548,9 +548,9 @@ def _bench_single_shape(
     t_shape0 = time.perf_counter()
 
     torch._dynamo.reset()
-    torch._dynamo.config.cache_size_limit = 512
+    torch._dynamo.config.cache_size_limit = 1024
     if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
-        torch._dynamo.config.accumulated_cache_size_limit = 2048
+        torch._dynamo.config.accumulated_cache_size_limit = 4096
     if hasattr(M, "inkling_attn_fused"):
         M.inkling_attn_fused._GL_STATE.clear()
         M.inkling_attn_fused._BOUNDS_CACHE.clear()

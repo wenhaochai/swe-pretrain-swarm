@@ -20,25 +20,13 @@ reading ONLY sandbox mounts (`--data/train`, `--data/train/extra/*`, `--data/tok
 from __future__ import annotations
 
 import os
-import tempfile
 
-_orig_judge_tmp = os.environ.get("TMPDIR") or ""
-_local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
-_shared_tmp = f"/tmp/nanotb_tmp_{os.getuid()}"
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_p{os.getpid()}_r{_local_rank_env}"
-os.makedirs(_shared_tmp, mode=0o755, exist_ok=True)
-for _jit_sub in ("triton", "inductor", "torch_ext"):
-    os.makedirs(f"{_jit_root}/{_jit_sub}", mode=0o755, exist_ok=True)
-os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
-os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
-os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
-os.environ["TMPDIR"] = _shared_tmp
-os.environ["TEMP"] = _shared_tmp
-os.environ["TMP"] = _shared_tmp
-tempfile.tempdir = _shared_tmp
-os.environ.setdefault("TORCHINDUCTOR_COMPILE_THREADS", "4")
+_local_rank_env = os.environ.get("LOCAL_RANK", "0")
+_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
+os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
+os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
+os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
-os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
 # Default `FRAC = 0.1` (~11,994 steps, ~6.29B CopyTikTok tokens, ~1.4 h on 8xH100).
@@ -53,19 +41,12 @@ import shutil
 import sys
 import threading
 import time
-import traceback
 import warnings
 
 import numpy as np
 import torch
 import torch.distributed as dist
 import torch.nn.functional as F
-
-try:
-    import torch._inductor.config as _ind_cfg
-    _ind_cfg.cpp_cache_precompile_headers = False
-except Exception:
-    pass
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -210,13 +191,6 @@ class InklingLoader:
 
     def stop(self):
         self._stop.set()
-        try:
-            while True:
-                self.q.get_nowait()
-        except queue.Empty:
-            pass
-        if self._thr.is_alive():
-            self._thr.join(timeout=5.0)
 
 
 class _MTPHorizonHead(torch.nn.Module):
@@ -345,30 +319,22 @@ def save_submission_checkpoint(
 ):
     """Exports Spec 8.2 checkpoint (`model.pt` with folded DualSurface + `config.json`) into `out_dir`."""
     folded_sd = opt.export_folded_eval_state_dict(use_ema_slow=False)
-    save_err = [None]
     if rank == 0:
-        try:
-            assert folded_sd is not None
-            os.makedirs(out_dir, exist_ok=True)
-            tmp_pt = os.path.join(out_dir, "model.pt.tmp")
-            torch.save(folded_sd, tmp_pt)
-            os.replace(tmp_pt, os.path.join(out_dir, "model.pt"))
+        assert folded_sd is not None
+        os.makedirs(out_dir, exist_ok=True)
+        tmp_pt = os.path.join(out_dir, "model.pt.tmp")
+        torch.save(folded_sd, tmp_pt)
+        os.replace(tmp_pt, os.path.join(out_dir, "model.pt"))
 
-            cfg_export = dict(mcfg)
-            cfg_export["checkpoint_loop"] = False
-            cfg_export["seq_len"] = max(32768, int(mcfg["seq_len"]))
-            tmp_cfg = os.path.join(out_dir, "config.json.tmp")
-            with open(tmp_cfg, "w", encoding="utf-8") as f:
-                json.dump({"model": cfg_export, "meta": meta_dict}, f, indent=2)
-            os.replace(tmp_cfg, os.path.join(out_dir, "config.json"))
-        except Exception as exc:
-            traceback.print_exc()
-            sys.stderr.flush()
-            save_err = [repr(exc)]
+        cfg_export = dict(mcfg)
+        cfg_export["checkpoint_loop"] = False
+        cfg_export["seq_len"] = max(32768, int(mcfg["seq_len"]))
+        tmp_cfg = os.path.join(out_dir, "config.json.tmp")
+        with open(tmp_cfg, "w", encoding="utf-8") as f:
+            json.dump({"model": cfg_export, "meta": meta_dict}, f, indent=2)
+        os.replace(tmp_cfg, os.path.join(out_dir, "config.json"))
     if world > 1:
-        dist.broadcast_object_list(save_err, src=0)
-    if save_err[0] is not None:
-        raise RuntimeError(f"save_submission_checkpoint failed on rank 0: {save_err[0]}")
+        dist.barrier()
 
 
 def main():
@@ -406,23 +372,18 @@ def main():
     loader = None
     logf = None
     try:
-        _store_tmp_base = _orig_judge_tmp if (_orig_judge_tmp and os.path.isdir(_orig_judge_tmp)) else _shared_tmp
-        tempfile.tempdir = _store_tmp_base
-        try:
-            ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
-                data_dir=args.data,
-                out_dir=args.out,
-                seed=args.seed,
-                frac=float(args.frac),
-                T=T,
-                B=B,
-                rank=rank,
-                world=world,
-                use_ddp=use_ddp,
-                is_cpu_only=(device.type == "cpu"),
-            )
-        finally:
-            tempfile.tempdir = _shared_tmp
+        ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
+            data_dir=args.data,
+            out_dir=args.out,
+            seed=args.seed,
+            frac=float(args.frac),
+            T=T,
+            B=B,
+            rank=rank,
+            world=world,
+            use_ddp=use_ddp,
+            is_cpu_only=(device.type == "cpu"),
+        )
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
 
@@ -435,14 +396,10 @@ def main():
         if device.type == "cuda":
             if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
                 cs_list = sorted({int(args.hidden), int(args.kv_heads) * int(args.head_dim)})
-                obj = [{c: "triton" for c in cs_list}, []]
+                obj = [None, []]
                 if rank == 0:
-                    try:
-                        ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
-                        obj = [ch, ln]
-                    except Exception:
-                        traceback.print_exc()
-                        sys.stderr.flush()
+                    ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
+                    obj = [ch, ln]
                 if world > 1:
                     dist.broadcast_object_list(obj, src=0)
                 sconv_bwd_choice, sconv_bwd_lines = obj[0], obj[1]
@@ -756,8 +713,8 @@ def main():
             warm_loader.stop()
             run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
             torch.cuda.synchronize()
-            model.load_state_dict(init_sd)
-            mtp_mod.load_state_dict(init_mtp_sd)
+            model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
+            mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
             del init_sd, init_mtp_sd
             mtp_opt = _make_mtp_opt()
             mtp_flat_buf.zero_()
@@ -906,18 +863,6 @@ def main():
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
         if rank == 0:
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
-        if stream is not None:
-            stream.toks.clear()
-            stream.cats.clear()
-            stream = None
-        if use_ddp and dist.is_initialized():
-            dist.barrier()
-        if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
-            shutil.rmtree(tmp_store_dir, ignore_errors=True)
-            tmp_store_dir = None
-        if use_ddp and dist.is_initialized():
-            dist.barrier()
-            dist.destroy_process_group()
     finally:
         if loader is not None:
             loader.stop()
@@ -927,8 +872,13 @@ def main():
             stream.toks.clear()
             stream.cats.clear()
             stream = None
+        if use_ddp and dist.is_initialized():
+            dist.barrier()
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
+        if use_ddp and dist.is_initialized():
+            dist.barrier()
+            dist.destroy_process_group()
 
 
 if __name__ == "__main__":
