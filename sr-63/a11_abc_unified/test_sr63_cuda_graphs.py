@@ -1276,11 +1276,39 @@ def test_stripped_host_sac_full_compat_cpu() -> None:
             try:
                 assert not hasattr(inkling_ckpt, "_resolve_plan")
                 assert not hasattr(inkling_ckpt, "dispatch_block")
-                # Verify `ckpt_mode = "split"` suppresses `_stripped_sac_mod` cleanly, while `"sac_full"` enables it
+                # Verify `ckpt_mode = "split"` (module attr, closure cell, or stock `split_block`) suppresses `_stripped_sac_mod` cleanly
                 inkling_ckpt.ckpt_mode = "split"
                 assert CG._stripped_sac_mod(M) is None
-                inkling_ckpt.ckpt_mode = "sac_full"
+                delattr(inkling_ckpt, "ckpt_mode")
+                saved_gckpt = M.grad_ckpt
+
+                def _make_closure_gckpt(ckpt_mode: str):
+                    def _closure_gckpt(fn, *args, use_reentrant=False, **kw):
+                        if isinstance(fn, M.Block) and not kw:
+                            if ckpt_mode == "sac_full":
+                                return target_mod.sac_full_block(M, fn, *args)
+                            return inkling_ckpt.split_block(M, fn, *args)
+                        return torch.utils.checkpoint.checkpoint(fn, *args, use_reentrant=use_reentrant, **kw)
+                    return _closure_gckpt
+
+                M.grad_ckpt = _make_closure_gckpt("split")
+                assert CG._stripped_sac_mod(M) is None
+                M.grad_ckpt = _make_closure_gckpt("sac_full")
                 assert CG._stripped_sac_mod(M) is target_mod
+                inkling_ckpt.patch(M)
+                assert CG._stripped_sac_mod(M) is None
+                M.grad_ckpt = saved_gckpt
+                assert CG._stripped_sac_mod(M) is target_mod
+                # Also test dynamic `sys.modules["inkling_ckpt"]` swap with NO `.STATS` attribute when `sr43_sac_ckpt` holds `sac_full`
+                old_sys_ic = _sys.modules.get("inkling_ckpt")
+                if not place_in_ickpt:
+                    ic_no_stats = _types.ModuleType("inkling_ckpt")
+                    ic_no_stats._pre = inkling_ckpt._pre
+                    ic_no_stats._attn = inkling_ckpt._attn
+                    ic_no_stats._post = inkling_ckpt._post
+                    ic_no_stats.FORCE_FP32_MLP = False
+                    _sys.modules["inkling_ckpt"] = ic_no_stats
+                    assert not hasattr(ic_no_stats, "STATS")
                 s_ids, s_cu, _ = _sample_varlen_batch(2, 128, cfg["vocab"], cfg["eos_id"], seed=1201, device=device)
                 eng = CG.install_graphed_trunk(
                     M, m_cg, opt_cg, N_micro=N_micro, eos_id=cfg["eos_id"],
@@ -1313,6 +1341,8 @@ def test_stripped_host_sac_full_compat_cpu() -> None:
             finally:
                 CG._torch_ckpt = orig_cg_tckpt
                 M.grad_ckpt = orig_grad_ckpt
+                if "old_sys_ic" in locals() and old_sys_ic is not None:
+                    _sys.modules["inkling_ckpt"] = old_sys_ic
                 if hasattr(inkling_ckpt, "ckpt_mode"):
                     delattr(inkling_ckpt, "ckpt_mode")
                 if place_in_ickpt:
