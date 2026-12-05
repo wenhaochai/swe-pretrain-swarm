@@ -1,0 +1,12 @@
+{
+  "smoke_sha256": "e831f1ed01f542de3ae8605dda814f0c71e45949df9859ef96811a8baebe4df6",
+  "submission_sha256": null,
+  "smoke_ok": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "score_seconds": null,
+  "total_seconds": null,
+  "budget_seconds": 9000,
+  "reached": false,
+  "notes": "[KERNEL][A12] Part C (sr-68): exact-math SM90 inference trunk kernels (a12_infer_trunk.py + test_a12_parity.py) + packed bf16 GEMM dispatch + overlapped rank-1 shared TRITON_CACHE_DIR prewarm. Submitting 60s 8xH100 smoke (e831f1ed)."
+}
