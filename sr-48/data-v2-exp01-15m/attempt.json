@@ -1,0 +1,29 @@
+{
+  "agent": "sr-48",
+  "branch": "sr-48/data-v2-exp01-15m",
+  "job": null,
+  "status": "prepacked_ready",
+  "track": "data_v2",
+  "base_reference": "/opt/start/data_ref v2 (frozen 12L x D=1024 trunk, 10/10 trunk+kernel+optim files SHA-256 identical)",
+  "comparator_job": 8,
+  "comparator_branch": "sr-48/data-v2-ctrl15",
+  "budget_seconds": 900,
+  "target_train_wall_seconds": 0.0,
+  "post_reserve_seconds": 38.0,
+  "score_reserve_seconds": 60.0,
+  "test_time_adaptation": false,
+  "submission_tarball": "/tmp/sr48_data_v2_exp01_15m.tar.gz",
+  "submission_bytes": 128327,
+  "submission_sha256": "bb1f85023fc4cf2b33676a0a0c2bd29608d28e62981e3a2d186ee65f933c3d58",
+  "local_crn_screen": {
+    "split": "repo-disjoint /data/train (220 train / 48 unseen-repo val, 0 /data/dev reads)",
+    "seeds": [0, 1, 2],
+    "stock_mean_bpb": 0.89816,
+    "idcore_full_mean_bpb": 0.89043,
+    "delta_bpb": -0.00773,
+    "wins": "3/3",
+    "exp02_negative_controls_rejected": "A1_recal_c7, A2_arg_warm, A3_c7_arg_warm, A4_spunct25 all worse than clean A0_exp01 on unseen-repo CRN",
+    "async_tok_fitter_sha256_match": "b7b025b30deba888 (100% bit-identical custom_tok.json)"
+  },
+  "expected_dev_bpb_tool_args": "0.199-0.206"
+}

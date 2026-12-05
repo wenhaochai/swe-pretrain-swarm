@@ -1,0 +1,51 @@
+{
+  "agent": "sr-48",
+  "branch": "sr-48/v2-130m-lex-idcore",
+  "issue": "265e367",
+  "candidates_mapping": "CANDIDATES.md Section 1 Tokenizer/Lexical & K3 DualSurface family (positive refinement rescuing 6,088 / 32,768 = 18.58% delimiter-attached identifier subwords)",
+  "track": "mainline_v2_130m",
+  "base_reference": "/opt/start/mainline/v1_130m (FRAC=0.1, 175656 sessions, gd_joint_opt kernels; 14/15 files SHA-256 identical, only lexical.py changed)",
+  "official_baseline_v1_130m": {
+    "issue": "d915651",
+    "seed0": 0.152156,
+    "seed1": 0.152253,
+    "mean": 0.152205,
+    "seed_spread": 0.000097,
+    "acceptance_bar_B": 0.001,
+    "accept_if_mean_below": 0.151205
+  },
+  "status": "queued_seed0",
+  "jobs": {
+    "seed0": 9,
+    "seed1": null
+  },
+  "budget_seconds": 9000,
+  "test_time_adaptation": false,
+  "seed0_tarball": {
+    "job": 9,
+    "path": "/tmp/sr48_v2_130m_lex_idcore_s0.tar.gz",
+    "bytes": 86646,
+    "sha256": "a0ec0c8ea5a39b314d1e7fb7c0e609acd51adfb636e1194c82dc3e13e4db681d",
+    "expected_steps": 12034,
+    "expected_tokens": 6309281792
+  },
+  "seed1_tarball": {
+    "job": null,
+    "path": "/tmp/sr48_v2_130m_lex_idcore_s1.tar.gz",
+    "bytes": 86658,
+    "sha256": "e9affbae146a650a37be68a632f76d35a76915129d8970aa2bfbdd0e5092d571",
+    "expected_steps": 11987,
+    "expected_tokens": 6284640256
+  },
+  "vocab_audit_v1_130m": {
+    "vocab_size": 32768,
+    "rescued_identifier_subwords": 6088,
+    "rescued_pct": 18.579,
+    "pure_numeric_or_gutter_collisions": 0,
+    "fold_surface_rows_max_diff": 0.0
+  },
+  "preflight": {
+    "preflight_py": "PASS (files 0.08 MiB, budget_json, budget_stop, lint, paths, nanotb_api, model_import, 2-rank CPU train, grad_modes max |diff| = 0.0 on both sub_s0 and sub_s1)",
+    "nanotb_score_run": "PASS (roundtrip_check=True, offsets_check=True, causal_check=True, stateless_check=True, causal_max_diff=0.0, stateless_max_diff=0.0 on both sub_s0 and sub_s1)"
+  }
+}
