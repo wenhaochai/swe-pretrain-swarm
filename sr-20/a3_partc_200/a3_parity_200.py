@@ -62,10 +62,13 @@ def ensure_sconv_impl(hidden: int, kv_heads: int, head_dim: int, N_micro: int, r
     cs_list = tuple(sorted({int(hidden), int(kv_heads) * int(head_dim)}))
     key = (int(N_micro), cs_list)
     if key not in _SCONV_CACHE:
-        obj = [None]
+        obj = [{}]
         if rank == 0:
-            ch, _ = inkling_static_sconv.select_bwd_impl(device, list(cs_list), N=N_micro, iters=20)
-            obj = [ch]
+            try:
+                ch, _ = inkling_static_sconv.select_bwd_impl(device, list(cs_list), N=N_micro, iters=20)
+                obj = [ch]
+            except Exception:  # noqa: BLE001
+                obj = [{}]
         if world > 1:
             dist.broadcast_object_list(obj, src=0)
         _SCONV_CACHE[key] = obj[0]
@@ -456,8 +459,8 @@ def run_trial(
         warm_loader.stop()
         run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
         torch.cuda.synchronize()
-        model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
-        mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
+        model.load_state_dict(init_sd)
+        mtp_mod.load_state_dict(init_mtp_sd)
         del init_sd, init_mtp_sd, b_ids, b_cats
         mtp_opt = _make_mtp_opt()
         mtp_flat_buf.zero_()
@@ -576,6 +579,15 @@ def run_preclock_suite(
         parta_summary: dict | None = None
 
         for mode_name, far_ip, en_sr20 in modes:
+            w_flag = torch.tensor(
+                [1 if (rank == 0 and (time.perf_counter() - t_proc0) >= max_wall_s) else 0],
+                dtype=torch.int32,
+                device=device,
+            )
+            if world > 1:
+                dist.broadcast(w_flag, src=0)
+            if bool(w_flag.item()):
+                break
             losses_avg, _ms_max, summ = run_trial(
                 size_name=size_name,
                 spec=spec,

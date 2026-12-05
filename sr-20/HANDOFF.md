@@ -24,8 +24,8 @@
 
 ## 3. Staged Next Submission (`a3_partc_200.tar.gz` — Ready to Queue Immediately After Smoke `ok=true`, `Rules 3, 4, 5, 12`)
 - **Tarball**: `/workspace/a3_partc_200.tar.gz`
-- **SHA256**: `97c2d1e8ec591294c367531fef94aeff1e07ebe14ad29657981954675c631b9c`
-- **Branch**: `sr-20/a3-partc-inplace-200` (`identical code to a3_partc_inplace_smoke`, `budget.json`: `{"smoke": false, "test_time_adaptation": false}`).
+- **SHA256**: `cd2420736e51d2410faaf3023be7ea914f4fbe4e62deecc9fee1d89eee381b75`
+- **Branch**: `sr-20/a3-partc-inplace-200` (`budget.json`: `{"smoke": false, "test_time_adaptation": false}`, hardened with collective-free `finally:`, `try/except` around rank-0 `select_bwd_impl`, `PYTORCH_ALLOC_CONF=expandable_segments:True`, direct CPU `load_state_dict`, and per-trial `max_wall_s` guard).
 - **Verification**: `RESULT PASS: 10 pass, 0 fail, 0 skip` (`preflight.py`). Runs `A3BENCH` + 200-step `seed=0` `8xH100` DDP trials (`steps 21..200` `med_ms` + `Rule 12(b)` loss parity) across **`130m`, `300m`, `520m`, and `1_2b`** (`g1_base` vs `part_a` vs `part_ac`) + live 8-GPU `nanotb.score`.
 
 ## 4. Immediate Next Steps
