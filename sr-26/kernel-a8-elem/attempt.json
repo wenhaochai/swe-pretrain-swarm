@@ -1,67 +1,51 @@
 {
   "agent": "sr-26",
-  "branch": "sr-26/kernel-a8-elem",
+  "branch": "sr-26/kernel-a8-live-12b-abba",
   "area": "A8",
   "plan_issue": "ef2e3eb",
+  "directive": "aad67c1#37-38",
   "team": {
     "lead": "sr-50",
     "part_a_overlap": "sr-50",
     "part_b_muon_ns": "sr-52",
     "part_c_optim_elem": "sr-26"
   },
-  "status": "Job 9 confirmed ZERO CUDA misaligned address on 8xH100 SM90: SR52 + SR26 v4 SM90 unit kernels + step-0 exact 8-GPU parity all PASSED (head 5-step + resume diff = 2.98e-8), tripping only a8_bwd_overlap.py:1148 closed-loop mmtp < 1e-3 (2.742e-3 < 2*mtp_lr=5e-3) and mloss < 1e-3 (2.895e-3 < 5e-3). Queuing Job 10 Standalone Part C v4 smoke (b8f5b0c7...) -> pre-packed 4-shape x 200-step BAAB (69c4416b...).",
-  "base_stack": {
-    "recipe": "/opt/start/mainline/v1_130m",
-    "attention_stack": "gd_g1h128 (origin/sr-53/v2-g1-hd128-w8@5e97c0e45)",
-    "host_ladder_baselines_ms": {
-      "130M": 199,
-      "300M": 335,
-      "520M": 1839,
-      "1.2B": 3647
-    }
+  "status": "Job 10 (nanotb/827, b8f5b0c7...) passed ok=True in 146.91s with 8xH100 A8_SMOKE_4SHAPE_OPT_BENCH (130M: 7.136->4.377ms 1.630x; 300M: 9.127->6.820ms 1.338x; 520M: 19.333->15.245ms 1.268x; 1.2B: 54.999->48.765ms 1.128x). Queuing Job 11 smoke (370dd21e...) -> pre-packed Job 12 full (253b59df..., 27/27 .py 0-byte diff) measuring off / c_v4 / bc_v4 / abc_v4 on live w7880 1.2B (gd_a2 + sac_full + A4, scan_r32_u1_w1 pinned) for #aad67c1 #37/#38 ahead of step 41,980.",
+  "frozen_a8_sha256": {
+    "a8_bwd_overlap.py": "3275bee2574bbc7c04a927b29b85bc81b4f10c17fb619f4b061bb8df1f83bcb1",
+    "sr52_muon_ns.py": "c16b455e1020fedb06720eee976b9bb7f6b12639dbc898a2311c17e4e10b0e49",
+    "sr26_optim_elem.py": "5786d97d0b24da6fc0ce1d5340bc5bf645b3202da8f5eaa0d605b902ede49126"
   },
-  "job5_results": {
+  "job10_smoke_results": {
+    "id": "nanotb/827",
     "ok": true,
-    "dev_bpb": 0.67780744,
-    "dev_bpb_tool_args": 0.25849556,
-    "130M_200step_parity": {
-      "step1_abs_dloss": 0.0,
-      "max_abs_dloss": 0.004055,
-      "final_abs_dloss": 0.001479,
-      "stock_abba_ms": 199.78,
-      "sr26_v2_abba_ms": 196.77,
-      "e2e_speedup_x": 1.0153
+    "wall_seconds": 146.911,
+    "opt_bench_ms": {
+      "130M": {"stock": 7.136, "sr26_v4": 4.377, "saved_ms": 2.759, "speedup_x": 1.63},
+      "300M": {"stock": 9.127, "sr26_v4": 6.82, "saved_ms": 2.307, "speedup_x": 1.338},
+      "520M": {"stock": 19.333, "sr26_v4": 15.245, "saved_ms": 4.088, "speedup_x": 1.268},
+      "1.2B": {"stock": 54.999, "sr26_v4": 48.765, "saved_ms": 6.234, "speedup_x": 1.128}
     }
   },
-  "job9_unified_sm90_verification": {
-    "misaligned_address": false,
-    "sm90_unit_kernels": "PASS",
-    "step0_exact_8gpu_parity": "PASS (P<5e-5, head<5e-5, emb<5e-6, mtp<5e-6, gn<5e-5)",
-    "step5_closed_loop_with_resume": {
-      "P": 0.003812,
-      "head": 2.98e-08,
-      "emb": 0.0144,
-      "mtp": 0.002742,
-      "dLoss": 0.002895
-    }
+  "live_1_2b_stack": {
+    "model": "w7880 1.2B (18L, d=2048, d_ff=5696, 16/4 heads, hd=128, B=32, micro=1, T=32768)",
+    "kernels": "gd_a2 + sac_full (69c28cb81) + A4 (ea0ce6adb, scan_r32_u1_w1 pinned)",
+    "host_ref_ms": 2631.0,
+    "host_ref_reserved_gib": 64.73,
+    "arms": ["off", "c_v4", "bc_v4", "abc_v4"],
+    "schedule": "ABCDDCBA (10 warmup + 30 measured = 40 steps/arm)"
   },
-  "frozen_sr26_optim_elem_v4_sha256": "5786d97d0b24da6fc0ce1d5340bc5bf645b3202da8f5eaa0d605b902ede49126",
-  "smoke_archive": "/workspace/sub_a8_elem_v4_smoke.tar.gz",
-  "smoke_archive_bytes": 155387,
-  "submission_sha256": "b8f5b0c7c8aa8b8b4b42047286c9887eeca934950b2950f057944e233d909dd6",
-  "smoke_submission_sha256": "b8f5b0c7c8aa8b8b4b42047286c9887eeca934950b2950f057944e233d909dd6",
-  "staged_200step_sha256": "69c4416b6f629cd5c19ac1d8404004dced50bfc8e048b3748d6f5004d0a3f79c",
-  "standalone_c_v4_200step_archive": "/workspace/sub_a8_elem_v3_4shape_200.tar.gz",
-  "standalone_c_v4_200step_archive_bytes": 155373,
-  "standalone_c_v4_200step_sha256": "69c4416b6f629cd5c19ac1d8404004dced50bfc8e048b3748d6f5004d0a3f79c",
-  "builds_on": [
-    "sr-53/v2-g1-hd128-w8@5e97c0e45",
-    "sr-50/kernel-a8-unified@1102974c0",
-    "sr-52/kernel-a8-muon-ns@832b07388"
-  ],
-  "job": 10,
+  "smoke_archive": "/workspace/sub_a8_live_1_2b_abba_smoke.tar.gz",
+  "smoke_archive_bytes": 238626,
+  "submission_sha256": "370dd21e60bfb406a83b2d32f9c7d00745ec1aa3486b4bcbe1d43fe1e5a72781",
+  "smoke_submission_sha256": "370dd21e60bfb406a83b2d32f9c7d00745ec1aa3486b4bcbe1d43fe1e5a72781",
+  "staged_full_archive": "/workspace/sub_a8_live_1_2b_abba_full.tar.gz",
+  "staged_full_archive_bytes": 238619,
+  "staged_full_sha256": "253b59dfac656f1071eb87a67cc5dbec5285d68a5edf5d79896cb1031c476eda",
+  "backup_standalone_c_v4_200step_sha256": "69c4416b6f629cd5c19ac1d8404004dced50bfc8e048b3748d6f5004d0a3f79c",
+  "job": 11,
   "dev_bpb": 0.67780744,
   "dev_bpb_tool_args": 0.25849556,
   "median_ms_after20_max_rank": 196.77,
-  "notes": "Standalone Part C v4 smoke (Job 10, b8f5b0c7...) -> 4-shape x 200-step BAAB (69c4416b...), keeping sr26_optim_elem.py frozen at 5786d97d..."
+  "notes": "Job 11 smoke (370dd21e...) -> Job 12 full (253b59df..., 0-byte .py diff) measuring off / c_v4 / bc_v4 / abc_v4 on #aad67c1 #37 live 1.2B (gd_a2 + sac_full + A4, scan_r32_u1_w1 pinned)."
 }
