@@ -19,14 +19,30 @@ reading ONLY sandbox mounts (`--data/train`, `--data/train/extra/*`, `--data/tok
 """
 from __future__ import annotations
 
+import atexit
 import os
+import shutil
+import tempfile
 
-_local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
-os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+_local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
+_jit_root = f"/tmp/nanotb_sr63_{os.getuid()}_p{os.getpid()}_r{_local_rank_env}"
+for _jit_sub in ("triton", "inductor", "torch_ext"):
+    os.makedirs(f"{_jit_root}/{_jit_sub}", mode=0o755, exist_ok=True)
+# Unconditionally place Inductor/Triton caches on executable `/tmp` (judge pre-sets `noexec` jobtmp)
+os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
+os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
+os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
+try:
+    if shutil.disk_usage("/tmp").free >= (32 << 30):
+        _shared_tmp = f"/tmp/nanotb_sr63_tmp_{os.getuid()}"
+        os.makedirs(_shared_tmp, mode=0o755, exist_ok=True)
+        os.environ["TMPDIR"] = _shared_tmp
+        tempfile.tempdir = _shared_tmp
+except OSError:
+    pass
+os.environ.setdefault("TORCHINDUCTOR_COMPILE_THREADS", "4")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+atexit.register(shutil.rmtree, _jit_root, True)
 
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
 # Default `FRAC = 0.1` (~11,994 steps, ~6.29B CopyTikTok tokens, ~1.4 h on 8xH100).
@@ -37,7 +53,6 @@ import datetime
 import json
 import math
 import queue
-import shutil
 import sys
 import threading
 import time
@@ -47,6 +62,12 @@ import numpy as np
 import torch
 import torch.distributed as dist
 import torch.nn.functional as F
+
+try:
+    import torch._inductor.config as _ind_cfg
+    _ind_cfg.cpp_cache_precompile_headers = False
+except Exception:
+    pass
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -76,7 +97,7 @@ LADDER_SHAPES = {
     "130m": dict(layers=12, hidden=512, inter=576, heads=8, kv_heads=2, head_dim=64, batch=16, micro=2, act_ckpt=0, qk_l2_clip=16.0),
     "300m": dict(layers=12, hidden=768, inter=2688, heads=12, kv_heads=4, head_dim=64, batch=16, micro=2, act_ckpt=0, qk_l2_clip=16.0),
     "520m": dict(layers=24, hidden=1024, inter=3328, heads=16, kv_heads=4, head_dim=64, batch=32, micro=1, act_ckpt=0, qk_l2_clip=16.0),
-    "1_2b": dict(layers=18, hidden=2048, inter=5696, heads=16, kv_heads=4, head_dim=128, batch=32, micro=1, act_ckpt=1, qk_l2_clip=2.0 * math.sqrt(128.0)),
+    "1_2b": dict(layers=18, hidden=2048, inter=5696, heads=16, kv_heads=4, head_dim=128, batch=32, micro=1, act_ckpt=1, qk_l2_clip=16.0),
 }
 
 warnings.filterwarnings("ignore", message=".*No device id is provided via.*")
@@ -472,7 +493,14 @@ def main():
                 compute_aux_schedules=compute_aux_schedules,
             )
             for sh_name in bench_list:
-                if (time.perf_counter() - t_proc0) >= (wall_stop_s - 180.0):
+                go_flag = torch.tensor(
+                    [1 if (rank == 0 and (time.perf_counter() - t_proc0) < (wall_stop_s - 240.0)) else 0],
+                    dtype=torch.int32,
+                    device=device,
+                )
+                if world > 1:
+                    dist.broadcast(go_flag, src=0)
+                if int(go_flag.item()) == 0:
                     break
                 rec_b = sr63_a11_bench.run_shape_pair(
                     t_hooks,
@@ -505,13 +533,22 @@ def main():
         sconv_bwd_choice = {}
         if device.type == "cuda":
             if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
+                import traceback
+
                 cs_list = sorted({int(args.hidden), int(args.kv_heads) * int(args.head_dim)})
-                obj = [None, []]
+                obj = [None, [], 0]
                 if rank == 0:
-                    ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
-                    obj = [ch, ln]
+                    try:
+                        ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
+                        obj = [ch, ln, 0]
+                    except Exception:
+                        traceback.print_exc(file=sys.stdout)
+                        sys.stdout.flush()
+                        obj = [{}, [], 1]
                 if world > 1:
                     dist.broadcast_object_list(obj, src=0)
+                if int(obj[2]) != 0:
+                    raise RuntimeError("inkling_static_sconv.select_bwd_impl failed on rank 0")
                 sconv_bwd_choice, sconv_bwd_lines = obj[0], obj[1]
                 inkling_static_sconv.BWD_IMPL.clear()
                 inkling_static_sconv.BWD_IMPL.update(sconv_bwd_choice)

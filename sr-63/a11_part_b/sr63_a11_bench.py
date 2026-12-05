@@ -77,13 +77,23 @@ def run_shape_pair(
     OZ.ShardedInklingMuonH.TAIL_ONLY_ZERO = (kernel_set == "gd_joint_opt")
 
     if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
+        import sys
+        import traceback
+
         cs_list = sorted({int(args.hidden), int(args.kv_heads) * int(args.head_dim)})
-        obj = [None, []]
+        obj = [None, [], 0]
         if rank == 0:
-            ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
-            obj = [ch, ln]
+            try:
+                ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
+                obj = [ch, ln, 0]
+            except Exception:
+                traceback.print_exc(file=sys.stdout)
+                sys.stdout.flush()
+                obj = [{}, [], 1]
         if world > 1:
             dist.broadcast_object_list(obj, src=0)
+        if int(obj[2]) != 0:
+            raise RuntimeError(f"inkling_static_sconv.select_bwd_impl failed on rank 0 at shape {shape_name}")
         inkling_static_sconv.BWD_IMPL.clear()
         inkling_static_sconv.BWD_IMPL.update(obj[0])
         torch.cuda.empty_cache()
@@ -535,13 +545,131 @@ def run_shape_pair(
     stock_res = _run_arm(use_cuda_graphs=False)
     cand_res = _run_arm(use_cuda_graphs=True)
 
-    k_common = min(int(stock_res["steps_ran"]), int(cand_res["steps_ran"]))
+    run_abba_flag = torch.tensor(
+        [1 if (rank == 0 and (time.perf_counter() - t_proc0) < (wall_stop_s - 1800.0)) else 0],
+        dtype=torch.int32,
+        device=device,
+    )
+    if world > 1:
+        dist.broadcast(run_abba_flag, src=0)
+    cand_res2 = None
+    stock_res2 = None
+    if bool(int(run_abba_flag.item()) == 1):
+        cand_res2 = _run_arm(use_cuda_graphs=True)
+        stock_res2 = _run_arm(use_cuda_graphs=False)
+
+    # Live DDP checkpoint save -> `load_rank_state_dict` resume -> eager vs graphed step-21 mode-switch check (`Rule 12(e)`)
+    def _verify_live_resume_switch() -> float:
+        nonlocal mtp_opt
+        CG.uninstall_graphed_trunk(model, opt)
+        model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
+        mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
+        mtp_opt = _make_mtp_opt()
+        mtp_flat_buf.zero_()
+        opt.reset_from_model()
+        opt.zero_grads()
+        model.train()
+        CG.install_graphed_trunk(
+            M, model, opt, N_micro=N_micro, eos_id=eos_id, sample_ids_1d=sample_ids_1d, sample_cu=sample_cu
+        )
+        opt.zero_grads()
+        _seed_all(args.seed, rank, device)
+        ld_r = train_hooks.InklingLoader(stream, B, rank, world, 42 + int(args.seed), start_step=19, pin=True)
+        try:
+            ids_20, cats_20 = ld_r.next(device)
+            ids_21, cats_21 = ld_r.next(device)
+            ids_21 = ids_21.detach().clone()
+            cats_21 = cats_21.detach().clone()
+        finally:
+            ld_r.stop()
+        run_step(ids_20, cats_20, step_1idx=20, zero_lr=False)
+        torch.cuda.synchronize()
+
+        saved_model_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        saved_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
+        saved_mtp_opt_sd = copy.deepcopy(mtp_opt.state_dict())
+        saved_rank_sd = opt.rank_state_dict()
+        shared_keys = (
+            "w_act_tot", "head_act_pad", "adam_state",
+            "swa_adam", "swa_late_adam", "ema_fast_adam", "ema_slow_adam",
+        )
+        shared_obj = [{k: saved_rank_sd.get(k) for k in shared_keys} if rank == 0 else None]
+        if world > 1:
+            dist.broadcast_object_list(shared_obj, src=0)
+        saved_shared_sd = shared_obj[0]
+
+        losses_21 = []
+        for resume_graphed in (False, True):
+            CG.uninstall_graphed_trunk(model, opt)
+            model.load_state_dict({k: v.to(device) for k, v in saved_model_sd.items()})
+            mtp_mod.load_state_dict({k: v.to(device) for k, v in saved_mtp_sd.items()})
+            mtp_opt = _make_mtp_opt()
+            mtp_opt.load_state_dict(copy.deepcopy(saved_mtp_opt_sd))
+            mtp_flat_buf.zero_()
+            opt.reset_from_model()
+            opt.load_rank_state_dict(saved_rank_sd, saved_shared_sd)
+            opt.zero_grads()
+            model.train()
+            if resume_graphed:
+                CG.install_graphed_trunk(
+                    M, model, opt, N_micro=N_micro, eos_id=eos_id, sample_ids_1d=sample_ids_1d, sample_cu=sample_cu
+                )
+                opt.zero_grads()
+            _seed_all(int(args.seed) + 21, rank, device)
+            l21, _, _ = run_step(ids_21, cats_21, step_1idx=21, zero_lr=False)
+            l21_avg = l21.detach().float().clone()
+            if world > 1:
+                dist.all_reduce(l21_avg, op=dist.ReduceOp.AVG)
+            losses_21.append(float(l21_avg.item()))
+            if resume_graphed:
+                CG.uninstall_graphed_trunk(model, opt)
+        return abs(losses_21[0] - losses_21[1])
+
+    resume_switch_abs_dloss = _verify_live_resume_switch()
+
+    arms_all = [stock_res, cand_res] + ([cand_res2, stock_res2] if (cand_res2 is not None and stock_res2 is not None) else [])
+    k_common = min(int(r["steps_ran"]) for r in arms_all)
     diff_avg = np.abs(stock_res["loss_avg"][:k_common] - cand_res["loss_avg"][:k_common])
     diff_r0 = np.abs(stock_res["loss_r0"][:k_common] - cand_res["loss_r0"][:k_common])
+
+    if cand_res2 is not None and stock_res2 is not None:
+        base_self_diff = np.abs(stock_res["loss_avg"][:k_common] - stock_res2["loss_avg"][:k_common])
+        cand_self_diff = np.abs(cand_res["loss_avg"][:k_common] - cand_res2["loss_avg"][:k_common])
+        cross_maxes = [
+            float(np.abs(s_r["loss_avg"][:k_common] - c_r["loss_avg"][:k_common]).max())
+            for s_r in (stock_res, stock_res2)
+            for c_r in (cand_res, cand_res2)
+        ]
+        stock_med_eff = 0.5 * (float(stock_res["median_ms"]) + float(stock_res2["median_ms"]))
+        cand_med_eff = 0.5 * (float(cand_res["median_ms"]) + float(cand_res2["median_ms"]))
+        stock_wall_eff = 0.5 * (float(stock_res["wall_mean_ms"]) + float(stock_res2["wall_mean_ms"]))
+        cand_wall_eff = 0.5 * (float(cand_res["wall_mean_ms"]) + float(cand_res2["wall_mean_ms"]))
+        stock_arm_medians = [round(stock_res["median_ms"], 2), round(stock_res2["median_ms"], 2)]
+        cand_arm_medians = [round(cand_res["median_ms"], 2), round(cand_res2["median_ms"], 2)]
+        base_self_max = float(base_self_diff.max())
+        base_self_final = float(base_self_diff[-1])
+        cand_self_max = float(cand_self_diff.max())
+        cand_self_final = float(cand_self_diff[-1])
+        cross_min_max = float(min(cross_maxes))
+        cross_max_max = float(max(cross_maxes))
+    else:
+        stock_med_eff = float(stock_res["median_ms"])
+        cand_med_eff = float(cand_res["median_ms"])
+        stock_wall_eff = float(stock_res["wall_mean_ms"])
+        cand_wall_eff = float(cand_res["wall_mean_ms"])
+        stock_arm_medians = [round(stock_res["median_ms"], 2)]
+        cand_arm_medians = [round(cand_res["median_ms"], 2)]
+        base_self_max = None
+        base_self_final = None
+        cand_self_max = None
+        cand_self_final = None
+        cross_min_max = float(diff_avg.max())
+        cross_max_max = float(diff_avg.max())
 
     keys_ok_local = 1 if (
         stock_res["rank_state_keys"] == cand_res["rank_state_keys"]
         and (rank != 0 or stock_res["folded_keys"] == cand_res["folded_keys"])
+        and resume_switch_abs_dloss <= 1e-3
     ) else 0
     keys_t = torch.tensor([keys_ok_local], dtype=torch.int32, device=device)
     if world > 1:
@@ -551,27 +679,37 @@ def run_shape_pair(
     rec = {
         "shape": shape_name,
         "base_stack": "gd_g1h128" if int(args.head_dim) == 128 else "gd_g1",
+        "protocol": "4arm_ABBA" if (cand_res2 is not None and stock_res2 is not None) else "2arm_AB",
         "spec": dict(train_hooks.LADDER_SHAPES[shape_name]),
         "steps_compared": k_common,
         "warmup_steps": warmup_timed,
         "n_super_segments": int(cand_res["n_segments"]),
         "cand_capture_s": round(cand_res["capture_s"], 2),
-        "stock_median_ms": round(stock_res["median_ms"], 2),
-        "cand_median_ms": round(cand_res["median_ms"], 2),
-        "delta_ms": round(stock_res["median_ms"] - cand_res["median_ms"], 2),
-        "speedup_x": round(stock_res["median_ms"] / max(1e-6, cand_res["median_ms"]), 4),
+        "stock_median_ms": round(stock_med_eff, 2),
+        "cand_median_ms": round(cand_med_eff, 2),
+        "stock_arm_medians_ms": stock_arm_medians,
+        "cand_arm_medians_ms": cand_arm_medians,
+        "delta_ms": round(stock_med_eff - cand_med_eff, 2),
+        "speedup_x": round(stock_med_eff / max(1e-6, cand_med_eff), 4),
         "stock_p10_p90_ms": [round(stock_res["p10_ms"], 2), round(stock_res["p90_ms"], 2)],
         "cand_p10_p90_ms": [round(cand_res["p10_ms"], 2), round(cand_res["p90_ms"], 2)],
-        "stock_wall_mean_ms": round(stock_res["wall_mean_ms"], 2),
-        "cand_wall_mean_ms": round(cand_res["wall_mean_ms"], 2),
+        "stock_wall_mean_ms": round(stock_wall_eff, 2),
+        "cand_wall_mean_ms": round(cand_wall_eff, 2),
         "stock_peak_mem_gb": round(stock_res["peak_mem_gb"], 2),
         "cand_peak_mem_gb": round(cand_res["peak_mem_gb"], 2),
         "step1_abs_dloss": float(diff_avg[0]),
         "max_abs_dloss": float(diff_avg.max()),
         "final_abs_dloss": float(diff_avg[-1]),
+        "base_self_max_dloss": base_self_max,
+        "base_self_final_dloss": base_self_final,
+        "cand_self_max_dloss": cand_self_max,
+        "cand_self_final_dloss": cand_self_final,
+        "cross_min_max_dloss": cross_min_max,
+        "cross_max_max_dloss": cross_max_max,
         "step1_abs_dloss_r0": float(diff_r0[0]),
         "max_abs_dloss_r0": float(diff_r0.max()),
         "final_abs_dloss_r0": float(diff_r0[-1]),
+        "resume_switch_abs_dloss": float(resume_switch_abs_dloss),
         "ckpt_keys_unchanged": ckpt_keys_unchanged,
         "stock_loss_1_50_100_end": [
             round(float(stock_res["loss_avg"][i]), 6)
