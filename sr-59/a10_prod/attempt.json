@@ -1,10 +1,10 @@
 {
-  "submission_sha256": "2e8d395ac27d1449ec641c1d8490dd4dc9d5302aebb9f5d283a614d1cfe33471",
+  "submission_sha256": "cff040894c616934fcbbb147f233e1c8076d080a00b8ebbd67d43f8fb183645f",
   "dev_bpb": null,
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@73f6591c2",
-    "sr-42/kernel-a10-selective-ckpt@5999b0277",
-    "sr-43/kernel-a10-sac-ckpt@f23e74d79"
+    "sr-42/kernel-a10-selective-ckpt@47a808f2f",
+    "sr-43/kernel-a10-sac-ckpt@9780e3469"
   ],
-  "notes": "[KERNEL][A10] Unified Part A+B+C clean zero-benchmark production ladder drop-in (sr-59/a10_prod, #aad67c1): 0 diff to model.py, one-line sr59_ckpt_policy.install(M, inkling_ckpt) with zero-hooks _SacSconvScaleFn/_SacSconvTailFn + sac_mm_ns/sac_full (auto-selects 12x sac_mm_ns + 6x sac_mm at 67.80 GiB <= 68.0 GiB at 1.2B, leaves 130M/300M/520M 100% untouched)."
+  "notes": "[KERNEL][A10] Unified Part A+B+C clean zero-benchmark production ladder drop-in v10 (sr-59/a10_prod, #aad67c1): 0 diff to model.py, Wave-3 zero-hooks _SacSconvScaleFn/_SacSconvScaleAddFn/_SacMlpTailFn + sac_full/sac_mm_ns + Phase-2 A5/A6 (mlp_core_sac_mm + SAVES_ACT guard)/A9/A11 (full_block_post_sac) bridges, auto-selecting 12x sac_mm_ns + 6x sac_mm (67.78 GiB <= 68.0 GiB) at 1.2B while leaving 130M/300M/520M 100% untouched."
 }

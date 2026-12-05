@@ -22,16 +22,20 @@ Exact-Math Operator-Level Fix (`_SacMmAttnPostFn` + `_SacMmLinearSwigluFn`):
     with `0` GEMM replay and exact AOTAutograd `mm` + `sigmoid_backward + tanh_backward` operand order).
 
 Per-layer modes registered into `inkling_ckpt`:
-  - `"sac_mm"`:    `_pre` + `_attn` + `_SacMmAttnPostFn` + `_SacMmLinearSwigluFn` + `_POST_MLP_TAIL` (`0` GEMMs replayed!).
-  - `"sac_post"`:  `_torch_ckpt(_pre)` + `_attn` + uncheckpointed `_SacMmAttnPostFn` + `_SacMmLinearSwigluFn`
+  - `"sac_full"`:  `_pre` + `_attn` + `_SacMmAttnPostFn` + `_SacSconvScale*Fn(save_sc=True)` + `_SacMmLinearSwigluFn`
+                   + `_SacMlpTailFn(save_sc=True)` (`0` GEMMs AND `0` `static_sconv` replayed; `+0.25 GiB/layer`).
+  - `"sac_mm"`:    `_pre` + `_attn` + `_SacMmAttnPostFn` + `_SacSconvScale*Fn(save_sc=False)` + `_SacMmLinearSwigluFn`
+                   + `_SacMlpTailFn(save_sc=False)` (`0` GEMMs replayed, `0` `_torch_ckpt` frames, fused epilogues).
+  - `"sac_mm_ckpt"`: Wave-2 `_ckpt_sconv_and_scale` + unfused residual epilogue ablation mode.
+  - `"sac_post"`:  `_torch_ckpt(_pre)` + `_attn` + uncheckpointed `_SacMmAttnPostFn` + `_SacMmLinearSwigluFn` + fused tails
                    (saves `805 MiB/layer` on early sliding layers for only `6.85M` MACs/tok — `4.25x` fewer FLOPs/MiB
                    than checkpointing MLP, with `0` `wo_gate`/`wo`/`wg`/`wu`/`wd` GEMM replay!).
   - `"mlp_only"`:  `_pre` + `_attn` + `_SacMmAttnPostFn` + boundary/MLP `AttnRes` uncheckpointed; ONLY `_MLP_POST_NORMED`
                    inside `_torch_ckpt(..., preserve_rng_state=False)` (`~51 GiB` across all 18 layers).
   - `"sac_ctx"`:   `torch.utils.checkpoint.create_selective_checkpoint_contexts` saving `aten.mm` + `sconv` custom ops.
   - Schedules (`set_sac_mode` / `inkling_ckpt.set_mode`):
-    `"sac_auto"` (VRAM-aware knapsack over `"sac_mm"` -> `"sac_post"` -> `"mlp_only"` -> `"fused_split"`),
-    `"sac_mm"`, `"sac12_post6"`, `"sac10_post8"`, `"sac8_post10"`, `"sac12_mlp6"`, `"mlp_only"`, `"sac_ctx"`.
+    `"sac_auto"` (VRAM-aware knapsack over `"sac_full"` -> `"sac_mm"` -> `"sac_post"` -> `"mlp_only"` -> `"fused_split"`),
+    `"sac_full"`, `"full14_sac4"`, `"full12_sac6"`, `"sac_mm"`, `"sac_mm_ckpt"`, `"sac12_post6"`, `"mlp_only"`, `"sac_ctx"`.
 """
 from __future__ import annotations
 
@@ -43,8 +47,15 @@ from torch.utils.checkpoint import (
     create_selective_checkpoint_contexts,
 )
 
+try:
+    import inkling_static_sconv as _ISC
+except ImportError:
+    _ISC = None
+
 SAC_STATS = {
+    "sac_full_visits": 0,
     "sac_mm_visits": 0,
+    "sac_mm_ckpt_visits": 0,
     "sac_post_visits": 0,
     "mlp_only_visits": 0,
     "sac_ctx_visits": 0,
@@ -147,36 +158,37 @@ def _post_mlp_tail_eager(
 
 
 def _sconv_scale_bwd_eager(
-    dy: torch.Tensor,
-    sc_out: torch.Tensor,
-    scale: torch.Tensor | None,
-    x_dtype: torch.dtype,
-) -> tuple[torch.Tensor, torch.Tensor | None]:
-    g = dy.float()
-    if scale is not None:
-        d_scale = (g * sc_out.float()).sum(dim=0).to(scale.dtype)
-        d_sc = (g * scale.float()).to(x_dtype)
-    else:
-        d_scale = None
-        d_sc = g.to(x_dtype)
+    d_out: torch.Tensor, sc_out: torch.Tensor, scale: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor]:
+    g_f = d_out.float()
+    d_sc = (g_f * scale.float()).to(sc_out.dtype)
+    d_scale = (g_f * sc_out.float()).sum(dim=0).to(scale.dtype)
     return d_sc, d_scale
 
 
-def _sconv_tail_bwd_eager(
-    dy: torch.Tensor,
+def _post_attn_scale_add_bwd_eager(
+    d_res: torch.Tensor,
     sc_out: torch.Tensor,
-    scale: torch.Tensor | None,
-    x_dtype: torch.dtype,
+    scale: torch.Tensor,
+    br_dtype: torch.dtype,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    g_f = d_res.float()
+    d_sc = (g_f * scale.float()).to(sc_out.dtype)
+    d_scale = (g_f * sc_out.float()).sum(dim=0).to(scale.dtype)
+    d_br = g_f.to(br_dtype)
+    return d_sc, d_scale, d_br
+
+
+def _post_mlp_tail_bwd_eager(
+    d_out: torch.Tensor,
+    sc_out: torch.Tensor,
+    scale: torch.Tensor,
     res_dtype: torch.dtype,
-) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor]:
-    g = dy.float()
-    d_res = g.to(res_dtype)
-    if scale is not None:
-        d_scale = (g * sc_out.float()).sum(dim=0).to(scale.dtype)
-        d_sc = (g * scale.float()).to(x_dtype)
-    else:
-        d_scale = None
-        d_sc = g.to(x_dtype)
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    g_f = d_out.float()
+    d_sc = (g_f * scale.float()).to(sc_out.dtype)
+    d_scale = (g_f * sc_out.float()).sum(dim=0).to(scale.dtype)
+    d_res = g_f.to(res_dtype)
     return d_sc, d_scale, d_res
 
 
@@ -188,32 +200,16 @@ _POST_ATTN_SCALE = _post_attn_scale_eager
 _POST_ATTN_SCALE_ADD = _post_attn_scale_add_eager
 _POST_MLP_TAIL = _post_mlp_tail_eager
 _SCONV_SCALE_BWD = _sconv_scale_bwd_eager
-_SCONV_TAIL_BWD = _sconv_tail_bwd_eager
+_POST_ATTN_SCALE_ADD_BWD = _post_attn_scale_add_bwd_eager
+_POST_MLP_TAIL_BWD = _post_mlp_tail_bwd_eager
 _COMPILED = False
-
-
-def reset_sac_compiled_helpers() -> None:
-    """Reset compiled SAC helper globals back to eager (call after `torch._dynamo.reset()`)."""
-    global _ATTN_GATE_FWD, _ATTN_GATE_BWD, _SWIGLU_FWD, _SWIGLU_BWD_ACT
-    global _POST_ATTN_SCALE, _POST_ATTN_SCALE_ADD, _POST_MLP_TAIL
-    global _SCONV_SCALE_BWD, _SCONV_TAIL_BWD, _COMPILED
-    _ATTN_GATE_FWD = _attn_gate_fwd_eager
-    _ATTN_GATE_BWD = _attn_gate_bwd_eager
-    _SWIGLU_FWD = _swiglu_fwd_eager
-    _SWIGLU_BWD_ACT = _swiglu_bwd_and_act_eager
-    _POST_ATTN_SCALE = _post_attn_scale_eager
-    _POST_ATTN_SCALE_ADD = _post_attn_scale_add_eager
-    _POST_MLP_TAIL = _post_mlp_tail_eager
-    _SCONV_SCALE_BWD = _sconv_scale_bwd_eager
-    _SCONV_TAIL_BWD = _sconv_tail_bwd_eager
-    _COMPILED = False
 
 
 def compile_sac_helpers(**kw) -> None:
     """Compile elementwise SAC helpers with TorchInductor on CUDA (matching `model.py:compile_blocks`)."""
     global _ATTN_GATE_FWD, _ATTN_GATE_BWD, _SWIGLU_FWD, _SWIGLU_BWD_ACT
     global _POST_ATTN_SCALE, _POST_ATTN_SCALE_ADD, _POST_MLP_TAIL
-    global _SCONV_SCALE_BWD, _SCONV_TAIL_BWD, _COMPILED
+    global _SCONV_SCALE_BWD, _POST_ATTN_SCALE_ADD_BWD, _POST_MLP_TAIL_BWD, _COMPILED
     if _COMPILED or not torch.cuda.is_available():
         return
     ckw = dict(kw)
@@ -225,8 +221,27 @@ def compile_sac_helpers(**kw) -> None:
     _POST_ATTN_SCALE_ADD = torch.compile(_post_attn_scale_add_eager, **ckw)
     _POST_MLP_TAIL = torch.compile(_post_mlp_tail_eager, **ckw)
     _SCONV_SCALE_BWD = torch.compile(_sconv_scale_bwd_eager, **ckw)
-    _SCONV_TAIL_BWD = torch.compile(_sconv_tail_bwd_eager, **ckw)
+    _POST_ATTN_SCALE_ADD_BWD = torch.compile(_post_attn_scale_add_bwd_eager, **ckw)
+    _POST_MLP_TAIL_BWD = torch.compile(_post_mlp_tail_bwd_eager, **ckw)
     _COMPILED = True
+
+
+def reset_sac_compiled_helpers() -> None:
+    """Reset compiled Inductor SAC helpers between multi-shape ladder benchmark sweeps."""
+    global _ATTN_GATE_FWD, _ATTN_GATE_BWD, _SWIGLU_FWD, _SWIGLU_BWD_ACT
+    global _POST_ATTN_SCALE, _POST_ATTN_SCALE_ADD, _POST_MLP_TAIL
+    global _SCONV_SCALE_BWD, _POST_ATTN_SCALE_ADD_BWD, _POST_MLP_TAIL_BWD, _COMPILED
+    _ATTN_GATE_FWD = _attn_gate_fwd_eager
+    _ATTN_GATE_BWD = _attn_gate_bwd_eager
+    _SWIGLU_FWD = _swiglu_fwd_eager
+    _SWIGLU_BWD_ACT = _swiglu_bwd_and_act_eager
+    _POST_ATTN_SCALE = _post_attn_scale_eager
+    _POST_ATTN_SCALE_ADD = _post_attn_scale_add_eager
+    _POST_MLP_TAIL = _post_mlp_tail_eager
+    _SCONV_SCALE_BWD = _sconv_scale_bwd_eager
+    _POST_ATTN_SCALE_ADD_BWD = _post_attn_scale_add_bwd_eager
+    _POST_MLP_TAIL_BWD = _post_mlp_tail_bwd_eager
+    _COMPILED = False
 
 
 def _use_compiled_helper(t: torch.Tensor) -> bool:
@@ -336,7 +351,18 @@ def sac_mm_linear_swiglu(
     wd: torch.Tensor,
     gate_cap: float,
     up_cap: float,
+    model_mod=None,
 ) -> torch.Tensor:
+    # Phase-2 A9 (`sr27_comm_ag`) pre-MLP async all-gather wait hook
+    cb = getattr(wg, "_sr27_pre_mlp_cb", None)
+    if cb is not None:
+        cb()
+    # Phase-2 A6 (`sr41_mlp_packed` / `sr-39`) custom fused MLP dispatch hook (prefers zero-extra-HBM `mlp_core_sac_mm`)
+    a6 = getattr(model_mod, "_A6_MLP", None) if model_mod is not None else None
+    if a6 is not None:
+        if hasattr(a6, "mlp_core_sac_mm"):
+            return a6.mlp_core_sac_mm(h, wg, wu, wd, float(gate_cap), float(up_cap))
+        return a6.mlp_core(h, wg, wu, wd, float(gate_cap), float(up_cap))
     if not torch.is_grad_enabled():
         dt = h.dtype
         gate_dt = F.linear(h, wg.to(dt))
@@ -366,57 +392,42 @@ def _get_g2_sconv_scale(M):
     return getattr(isc, "static_sconv_scale", None) if isc is not None else None
 
 
-def _sconv_bwd_exec(M, d_sc: torch.Tensor, x: torch.Tensor, w: torch.Tensor, same1, same2, same3):
-    isc = getattr(M, "inkling_static_sconv", None)
-    if isc is not None and getattr(M, "static_sconv", None) is getattr(isc, "static_sconv", None):
-        return isc.static_sconv_bwd_op(d_sc, x, w, same1, same2, same3)
+def _sconv_bwd_dispatch(
+    M,
+    gy: torch.Tensor,
+    x: torch.Tensor,
+    w3: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+    need_dx: bool,
+    need_dw: bool,
+) -> tuple[torch.Tensor | None, torch.Tensor | None]:
+    if not need_dx and not need_dw:
+        return None, None
+    if _ISC is not None and getattr(M, "static_sconv", None) is _ISC.static_sconv:
+        dx, dw = _ISC.static_sconv_bwd_op(gy, x, w3, same1, same2, same3)
+        return (dx if need_dx else None), (dw if need_dw else None)
     with torch.enable_grad():
-        xd = x.detach().requires_grad_(True)
-        wd = w.detach().requires_grad_(True)
-        y = M.static_sconv(xd, wd, same1, same2, same3)
-        return torch.autograd.grad(y, (xd, wd), d_sc)
+        x_d = x.detach().requires_grad_(need_dx)
+        w_d = w3.detach().requires_grad_(need_dw)
+        sc = M.static_sconv(x_d, w_d, same1, same2, same3)
+        inputs = []
+        if need_dx:
+            inputs.append(x_d)
+        if need_dw:
+            inputs.append(w_d)
+        grads = torch.autograd.grad(sc, inputs, gy)
+    g_idx = 0
+    dx = grads[g_idx] if need_dx else None
+    if need_dx:
+        g_idx += 1
+    dw = grads[g_idx] if need_dw else None
+    return dx, dw
 
 
 class _SacSconvScaleFn(torch.autograd.Function):
-    """Zero-hooks custom autograd for `static_sconv(x, w) * scale`: saves `(x, w, same1..3, scale)` (`0 B` `sc_out`)
-    and executes fused `_POST_ATTN_SCALE` with zero `torch.utils.checkpoint` `SavedTensorHooks` overhead."""
-
-    @staticmethod
-    def forward(ctx, M, x: torch.Tensor, w: torch.Tensor, same1, same2, same3, scale: torch.Tensor | None):
-        ctx.M = M
-        ctx.has_scale = scale is not None
-        if scale is not None:
-            ctx.save_for_backward(x, w, same1, same2, same3, scale)
-        else:
-            ctx.save_for_backward(x, w, same1, same2, same3)
-        sc_out = M.static_sconv(x, w, same1, same2, same3)
-        fn = _POST_ATTN_SCALE if _use_compiled_helper(sc_out) else _post_attn_scale_eager
-        return fn(sc_out, scale)
-
-    @staticmethod
-    def backward(ctx, dy: torch.Tensor):
-        saved = ctx.saved_tensors
-        x, w, same1, same2, same3 = saved[:5]
-        scale = saved[5] if ctx.has_scale else None
-        sc_out = ctx.M.static_sconv(x, w, same1, same2, same3)
-        bfn = _SCONV_SCALE_BWD if _use_compiled_helper(sc_out) else _sconv_scale_bwd_eager
-        d_sc, d_scale = bfn(dy, sc_out, scale, x.dtype)
-        dx, dw = _sconv_bwd_exec(ctx.M, d_sc, x, w, same1, same2, same3)
-        return (
-            None,
-            dx if ctx.needs_input_grad[1] else None,
-            dw if ctx.needs_input_grad[2] else None,
-            None,
-            None,
-            None,
-            d_scale if (ctx.has_scale and ctx.needs_input_grad[6]) else None,
-        )
-
-
-class _SacSconvTailFn(torch.autograd.Function):
-    """Zero-hooks custom autograd fusing `static_sconv` + `_POST_ATTN_SCALE_ADD` / `_POST_MLP_TAIL`:
-    eliminates `SavedTensorHooks` AND eliminates unfused `256 MiB` FP32 `a_f32`/`m_f32` temporaries while
-    saving `0 B` for `sc_out` and `0 B` for `residual` (`-4.50 GiB` across 18 layers at `1.2B`)."""
+    """Fused `static_sconv` + `post_attn_scale` boundary sub-block tail (`0` `_torch_ckpt` overhead)."""
 
     @staticmethod
     def forward(
@@ -424,84 +435,260 @@ class _SacSconvTailFn(torch.autograd.Function):
         M,
         x: torch.Tensor,
         w: torch.Tensor,
-        same1,
-        same2,
-        same3,
+        same1: torch.Tensor,
+        same2: torch.Tensor,
+        same3: torch.Tensor,
+        scale: torch.Tensor | None,
+        save_sc: bool,
+    ) -> torch.Tensor:
+        sc_out = M.static_sconv(x, w, same1, same2, same3)
+        use_c = (scale is not None) and _use_compiled_helper(sc_out)
+        out = (_POST_ATTN_SCALE if use_c else _post_attn_scale_eager)(sc_out, scale)
+        ctx.M = M
+        ctx.has_scale = scale is not None
+        ctx.save_sc = bool(save_sc)
+        ctx.x_dtype = x.dtype
+        tensors = [x, w, same1, same2, same3]
+        if scale is not None:
+            tensors.append(scale)
+        if save_sc:
+            tensors.append(sc_out)
+        ctx.save_for_backward(*tensors)
+        return out
+
+    @staticmethod
+    def backward(ctx, d_out: torch.Tensor):
+        saved = ctx.saved_tensors
+        x, w, same1, same2, same3 = saved[:5]
+        idx = 5
+        scale = saved[idx] if ctx.has_scale else None
+        if ctx.has_scale:
+            idx += 1
+
+        need_dx = bool(ctx.needs_input_grad[1])
+        need_dw = bool(ctx.needs_input_grad[2])
+        need_dscale = bool(ctx.has_scale and ctx.needs_input_grad[6])
+
+        if scale is not None and need_dscale:
+            sc_out = saved[idx] if ctx.save_sc else ctx.M.static_sconv(x, w, same1, same2, same3)
+            bwd_fn = _SCONV_SCALE_BWD if _use_compiled_helper(sc_out) else _sconv_scale_bwd_eager
+            d_sc, d_scale = bwd_fn(d_out, sc_out, scale)
+        else:
+            d_sc = (d_out.float() * scale.float()).to(ctx.x_dtype) if scale is not None else d_out.to(ctx.x_dtype)
+            d_scale = None
+
+        dx, dw = _sconv_bwd_dispatch(ctx.M, d_sc, x, w, same1, same2, same3, need_dx, need_dw)
+        return None, dx, dw, None, None, None, d_scale, None
+
+
+class _SacSconvScaleAddFn(torch.autograd.Function):
+    """Fused `static_sconv` + `post_attn_scale` + `block_residual.float() + out_f32` non-boundary sub-block tail
+    (`0` bytes saved for `block_residual`, single-pass compiled forward & backward)."""
+
+    @staticmethod
+    def forward(
+        ctx,
+        M,
+        x: torch.Tensor,
+        w: torch.Tensor,
+        same1: torch.Tensor,
+        same2: torch.Tensor,
+        same3: torch.Tensor,
+        scale: torch.Tensor | None,
+        block_residual: torch.Tensor,
+        save_sc: bool,
+    ) -> torch.Tensor:
+        sc_out = M.static_sconv(x, w, same1, same2, same3)
+        use_c = (scale is not None) and _use_compiled_helper(sc_out)
+        out = (_POST_ATTN_SCALE_ADD if use_c else _post_attn_scale_add_eager)(sc_out, scale, block_residual)
+        ctx.M = M
+        ctx.has_scale = scale is not None
+        ctx.save_sc = bool(save_sc)
+        ctx.x_dtype = x.dtype
+        ctx.br_dtype = block_residual.dtype
+        tensors = [x, w, same1, same2, same3]
+        if scale is not None:
+            tensors.append(scale)
+        if save_sc:
+            tensors.append(sc_out)
+        ctx.save_for_backward(*tensors)
+        return out
+
+    @staticmethod
+    def backward(ctx, d_res: torch.Tensor):
+        saved = ctx.saved_tensors
+        x, w, same1, same2, same3 = saved[:5]
+        idx = 5
+        scale = saved[idx] if ctx.has_scale else None
+        if ctx.has_scale:
+            idx += 1
+
+        need_dx = bool(ctx.needs_input_grad[1])
+        need_dw = bool(ctx.needs_input_grad[2])
+        need_dscale = bool(ctx.has_scale and ctx.needs_input_grad[6])
+        need_dbr = bool(ctx.needs_input_grad[7])
+
+        if scale is not None and need_dscale:
+            sc_out = saved[idx] if ctx.save_sc else ctx.M.static_sconv(x, w, same1, same2, same3)
+            bwd_fn = _POST_ATTN_SCALE_ADD_BWD if _use_compiled_helper(sc_out) else _post_attn_scale_add_bwd_eager
+            d_sc, d_scale, d_br_raw = bwd_fn(d_res, sc_out, scale, ctx.br_dtype)
+            d_br = d_br_raw if need_dbr else None
+        else:
+            g_f = d_res.float()
+            d_sc = (g_f * scale.float()).to(ctx.x_dtype) if scale is not None else g_f.to(ctx.x_dtype)
+            d_scale = None
+            d_br = g_f.to(ctx.br_dtype) if need_dbr else None
+
+        dx, dw = _sconv_bwd_dispatch(ctx.M, d_sc, x, w, same1, same2, same3, need_dx, need_dw)
+        return None, dx, dw, None, None, None, d_scale, d_br, None
+
+
+class _SacMlpTailFn(torch.autograd.Function):
+    """Fused `static_sconv` + `(residual + sc_out.float() * pm_scale.float()).to(out_dtype)` MLP sub-block tail
+    (`0` bytes saved for `residual`, single-pass compiled forward & backward)."""
+
+    @staticmethod
+    def forward(
+        ctx,
+        M,
+        x: torch.Tensor,
+        w: torch.Tensor,
+        same1: torch.Tensor,
+        same2: torch.Tensor,
+        same3: torch.Tensor,
         scale: torch.Tensor | None,
         residual: torch.Tensor,
         out_dtype: torch.dtype,
-    ):
+        save_sc: bool,
+    ) -> torch.Tensor:
+        sc_out = M.static_sconv(x, w, same1, same2, same3)
+        use_c = (scale is not None) and _use_compiled_helper(sc_out)
+        out = (_POST_MLP_TAIL if use_c else _post_mlp_tail_eager)(sc_out, scale, residual, out_dtype)
         ctx.M = M
         ctx.has_scale = scale is not None
+        ctx.save_sc = bool(save_sc)
+        ctx.x_dtype = x.dtype
         ctx.res_dtype = residual.dtype
+        tensors = [x, w, same1, same2, same3]
         if scale is not None:
-            ctx.save_for_backward(x, w, same1, same2, same3, scale)
-        else:
-            ctx.save_for_backward(x, w, same1, same2, same3)
-        sc_out = M.static_sconv(x, w, same1, same2, same3)
-        if out_dtype == torch.float32:
-            fn = _POST_ATTN_SCALE_ADD if _use_compiled_helper(sc_out) else _post_attn_scale_add_eager
-            return fn(sc_out, scale, residual)
-        fn = _POST_MLP_TAIL if _use_compiled_helper(sc_out) else _post_mlp_tail_eager
-        return fn(sc_out, scale, residual, out_dtype)
+            tensors.append(scale)
+        if save_sc:
+            tensors.append(sc_out)
+        ctx.save_for_backward(*tensors)
+        return out
 
     @staticmethod
-    def backward(ctx, dy: torch.Tensor):
+    def backward(ctx, d_out: torch.Tensor):
         saved = ctx.saved_tensors
         x, w, same1, same2, same3 = saved[:5]
-        scale = saved[5] if ctx.has_scale else None
-        sc_out = ctx.M.static_sconv(x, w, same1, same2, same3)
-        bfn = _SCONV_TAIL_BWD if _use_compiled_helper(sc_out) else _sconv_tail_bwd_eager
-        d_sc, d_scale, d_res = bfn(dy, sc_out, scale, x.dtype, ctx.res_dtype)
-        dx, dw = _sconv_bwd_exec(ctx.M, d_sc, x, w, same1, same2, same3)
-        return (
-            None,
-            dx if ctx.needs_input_grad[1] else None,
-            dw if ctx.needs_input_grad[2] else None,
-            None,
-            None,
-            None,
-            d_scale if (ctx.has_scale and ctx.needs_input_grad[6]) else None,
-            d_res if ctx.needs_input_grad[7] else None,
-            None,
-        )
+        idx = 5
+        scale = saved[idx] if ctx.has_scale else None
+        if ctx.has_scale:
+            idx += 1
+
+        need_dx = bool(ctx.needs_input_grad[1])
+        need_dw = bool(ctx.needs_input_grad[2])
+        need_dscale = bool(ctx.has_scale and ctx.needs_input_grad[6])
+        need_dres = bool(ctx.needs_input_grad[7])
+
+        if scale is not None and need_dscale:
+            sc_out = saved[idx] if ctx.save_sc else ctx.M.static_sconv(x, w, same1, same2, same3)
+            bwd_fn = _POST_MLP_TAIL_BWD if _use_compiled_helper(sc_out) else _post_mlp_tail_bwd_eager
+            d_sc, d_scale, d_res_raw = bwd_fn(d_out, sc_out, scale, ctx.res_dtype)
+            d_res = d_res_raw if need_dres else None
+        else:
+            g_f = d_out.float()
+            d_sc = (g_f * scale.float()).to(ctx.x_dtype) if scale is not None else g_f.to(ctx.x_dtype)
+            d_scale = None
+            d_res = g_f.to(ctx.res_dtype) if need_dres else None
+
+        dx, dw = _sconv_bwd_dispatch(ctx.M, d_sc, x, w, same1, same2, same3, need_dx, need_dw)
+        return None, dx, dw, None, None, None, d_scale, d_res, None, None
+
+
+def sac_sconv_scale(
+    M,
+    x: torch.Tensor,
+    w: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+    scale: torch.Tensor | None,
+    save_sc: bool = False,
+) -> torch.Tensor:
+    if not torch.is_grad_enabled():
+        sc_out = M.static_sconv(x, w, same1, same2, same3)
+        use_c = (scale is not None) and _use_compiled_helper(sc_out)
+        return (_POST_ATTN_SCALE if use_c else _post_attn_scale_eager)(sc_out, scale)
+    return _SacSconvScaleFn.apply(M, x, w, same1, same2, same3, scale, save_sc)
+
+
+def sac_sconv_scale_add(
+    M,
+    x: torch.Tensor,
+    w: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+    scale: torch.Tensor | None,
+    block_residual: torch.Tensor,
+    save_sc: bool = False,
+) -> torch.Tensor:
+    if not torch.is_grad_enabled():
+        sc_out = M.static_sconv(x, w, same1, same2, same3)
+        use_c = (scale is not None) and _use_compiled_helper(sc_out)
+        return (_POST_ATTN_SCALE_ADD if use_c else _post_attn_scale_add_eager)(sc_out, scale, block_residual)
+    return _SacSconvScaleAddFn.apply(M, x, w, same1, same2, same3, scale, block_residual, save_sc)
+
+
+def sac_mlp_tail(
+    M,
+    x: torch.Tensor,
+    w: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+    scale: torch.Tensor | None,
+    residual: torch.Tensor,
+    out_dtype: torch.dtype,
+    save_sc: bool = False,
+) -> torch.Tensor:
+    if not torch.is_grad_enabled():
+        sc_out = M.static_sconv(x, w, same1, same2, same3)
+        use_c = (scale is not None) and _use_compiled_helper(sc_out)
+        return (_POST_MLP_TAIL if use_c else _post_mlp_tail_eager)(sc_out, scale, residual, out_dtype)
+    return _SacMlpTailFn.apply(M, x, w, same1, same2, same3, scale, residual, out_dtype, save_sc)
 
 
 def _sconv_and_scale(M, x: torch.Tensor, w: torch.Tensor, same1, same2, same3, scale: torch.Tensor | None) -> torch.Tensor:
     sc_out = M.static_sconv(x, w, same1, same2, same3)
-    fn = _POST_ATTN_SCALE if _use_compiled_helper(sc_out) else _post_attn_scale_eager
+    fn = _POST_ATTN_SCALE if (scale is not None and _use_compiled_helper(sc_out)) else _post_attn_scale_eager
     return fn(sc_out, scale)
 
 
 def _ckpt_sconv_and_scale(M, x: torch.Tensor, w: torch.Tensor, same1, same2, same3, scale: torch.Tensor | None) -> torch.Tensor:
     if torch.is_grad_enabled():
-        return _SacSconvScaleFn.apply(M, x, w, same1, same2, same3, scale)
+        return _torch_ckpt(
+            _sconv_and_scale, M, x, w, same1, same2, same3, scale,
+            use_reentrant=False, preserve_rng_state=False,
+        )
     return _sconv_and_scale(M, x, w, same1, same2, same3, scale)
 
 
-def _ckpt_sconv_tail(
+def _sac_attn_post_and_residual(
     M,
-    x: torch.Tensor,
-    w: torch.Tensor,
+    blk,
+    attn_out,
+    q_in,
+    block_residual,
+    normed_blocks,
     same1,
     same2,
     same3,
-    scale: torch.Tensor | None,
-    residual: torch.Tensor,
-    out_dtype: torch.dtype,
-) -> torch.Tensor:
-    if torch.is_grad_enabled():
-        return _SacSconvTailFn.apply(M, x, w, same1, same2, same3, scale, residual, out_dtype)
-    sc_out = M.static_sconv(x, w, same1, same2, same3)
-    if out_dtype == torch.float32:
-        fn = _POST_ATTN_SCALE_ADD if _use_compiled_helper(sc_out) else _post_attn_scale_add_eager
-        return fn(sc_out, scale, residual)
-    fn = _POST_MLP_TAIL if _use_compiled_helper(sc_out) else _post_mlp_tail_eager
-    return fn(sc_out, scale, residual, out_dtype)
-
-
-def _sac_attn_post_and_residual(
-    M, blk, attn_out, q_in, block_residual, normed_blocks, same1, same2, same3, dtype, fused: bool, sconv_ckpt: bool = True
+    dtype,
+    fused: bool,
+    save_sc: bool = False,
+    use_ckpt_epilogue: bool = False,
 ):
     proj = sac_mm_attn_post(attn_out, q_in, blk.o_gate_proj.weight, blk.o_proj.weight)
     sconv_res_fn = _get_g2_sconv_res(M)
@@ -523,11 +710,15 @@ def _sac_attn_post_and_residual(
                     M._g2b_disable(e)
                 else:
                     M.G2_BOUNDARY = False
-                residual = _ckpt_sconv_and_scale(M, proj, blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale)
-        elif sconv_ckpt:
+                residual = (
+                    _ckpt_sconv_and_scale(M, proj, blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale)
+                    if use_ckpt_epilogue
+                    else sac_sconv_scale(M, proj, blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale, save_sc)
+                )
+        elif use_ckpt_epilogue:
             residual = _ckpt_sconv_and_scale(M, proj, blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale)
         else:
-            residual = _sconv_and_scale(M, proj, blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale)
+            residual = sac_sconv_scale(M, proj, blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale, save_sc)
         if fused:
             normed_br = M._IAR2.unweighted_rms_norm_bf16(block_residual, blk.eps, dtype)
         else:
@@ -540,16 +731,15 @@ def _sac_attn_post_and_residual(
         )
         normed_br = None
         mlp_blocks = normed_blocks
-    elif sconv_ckpt:
-        residual = _ckpt_sconv_tail(
-            M, proj, blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale, block_residual, torch.float32
-        )
+    elif use_ckpt_epilogue:
+        a_f32 = _ckpt_sconv_and_scale(M, proj, blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale)
+        residual = block_residual.float() + a_f32
         normed_br = None
         mlp_blocks = normed_blocks
     else:
-        pa_sconv = M.static_sconv(proj, blk.post_attn_sconv, same1, same2, same3)
-        add_fn = _POST_ATTN_SCALE_ADD if _use_compiled_helper(pa_sconv) else _post_attn_scale_add_eager
-        residual = add_fn(pa_sconv, blk.post_attn_scale, block_residual)
+        residual = sac_sconv_scale_add(
+            M, proj, blk.post_attn_sconv, same1, same2, same3, blk.post_attn_scale, block_residual, save_sc
+        )
         normed_br = None
         mlp_blocks = normed_blocks
     return residual, mlp_blocks, normed_br
@@ -569,9 +759,20 @@ def _sac_mlp_norm(M, blk, mlp_blocks, residual, messages, dtype: torch.dtype, fu
     return M.rms_norm_f32(m_in, blk.post_attention_layernorm, blk.eps).to(mlp_dt)
 
 
-def _sac_mlp_sac_mm_exec(M, blk, m_h, residual, same1, same2, same3, dtype: torch.dtype, sconv_ckpt: bool = True) -> torch.Tensor:
+def _sac_mlp_sac_mm_exec(
+    M,
+    blk,
+    m_h,
+    residual,
+    same1,
+    same2,
+    same3,
+    dtype: torch.dtype,
+    save_sc: bool = False,
+    use_ckpt_epilogue: bool = False,
+) -> torch.Tensor:
     mlp_out = sac_mm_linear_swiglu(
-        m_h, blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight, blk.gate_cap, blk.up_cap
+        m_h, blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight, blk.gate_cap, blk.up_cap, model_mod=M
     )
     sconv_res_fn = _get_g2_sconv_res(M)
     g2k = (
@@ -587,22 +788,21 @@ def _sac_mlp_sac_mm_exec(M, blk, m_h, residual, same1, same2, same3, dtype: torc
         return sconv_res_fn(
             mlp_out, blk.post_mlp_sconv, same1, same2, same3, blk.post_mlp_scale, residual, (dtype == torch.bfloat16), bwd2
         )
-    if sconv_ckpt:
-        return _ckpt_sconv_tail(M, mlp_out, blk.post_mlp_sconv, same1, same2, same3, blk.post_mlp_scale, residual, dtype)
-    pm_sconv = M.static_sconv(mlp_out, blk.post_mlp_sconv, same1, same2, same3)
-    tail_fn = _POST_MLP_TAIL if _use_compiled_helper(pm_sconv) else _post_mlp_tail_eager
-    return tail_fn(pm_sconv, blk.post_mlp_scale, residual, dtype)
+    if use_ckpt_epilogue:
+        m_f32 = _ckpt_sconv_and_scale(M, mlp_out, blk.post_mlp_sconv, same1, same2, same3, blk.post_mlp_scale)
+        return (residual + m_f32).to(dtype)
+    return sac_mlp_tail(M, mlp_out, blk.post_mlp_sconv, same1, same2, same3, blk.post_mlp_scale, residual, dtype, save_sc)
 
 
 # ------------------------------------------------------------------------------
-# Pluggable Per-Layer Modes (`sac_mm`, `sac_post`, `mlp_only`, `sac_ctx`)
+# Pluggable Per-Layer Modes (`sac_full`, `sac_mm`, `sac_mm_ckpt`, `sac_post`, `mlp_only`, `sac_ctx`)
 # ------------------------------------------------------------------------------
-def sac_mm_block(M, blk, hidden_states, normed_blocks, messages, meta):
-    """Zero-GEMM-replay layer: `_pre` + `_attn` + `_SacMmAttnPostFn` + `_SacMmLinearSwigluFn` + `_SacSconvTailFn`."""
+def sac_full_block(M, blk, hidden_states, normed_blocks, messages, meta):
+    """Zero-GEMM AND zero-`static_sconv`-replay layer (`save_sc=True`, `+0.25 GiB/layer` vs `sac_mm`)."""
     if not torch.is_grad_enabled():
         return blk(hidden_states, normed_blocks, messages, meta)
     import inkling_ckpt as IC
-    SAC_STATS["sac_mm_visits"] += 1
+    SAC_STATS["sac_full_visits"] += 1
     doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_sl, _far_or_fl = meta
     dtype = hidden_states.dtype
     fused = M._fused_ar(hidden_states)
@@ -610,15 +810,36 @@ def sac_mm_block(M, blk, hidden_states, normed_blocks, messages, meta):
     q, k, v, rel_states, sinks, q_in = IC._pre(M, blk, hidden_states, normed_blocks, messages, meta)
     attn_out = IC._attn(M, blk, q, k, v, rel_states, sinks, meta)
     residual, mlp_blocks, normed_br = _sac_attn_post_and_residual(
-        M, blk, attn_out, q_in, hidden_states, normed_blocks, same1, same2, same3, dtype, fused, sconv_ckpt=True
+        M, blk, attn_out, q_in, hidden_states, normed_blocks, same1, same2, same3, dtype, fused, save_sc=True
     )
     m_h = _sac_mlp_norm(M, blk, mlp_blocks, residual, messages, dtype, fused)
-    out = _sac_mlp_sac_mm_exec(M, blk, m_h, residual, same1, same2, same3, dtype, sconv_ckpt=True)
+    out = _sac_mlp_sac_mm_exec(M, blk, m_h, residual, same1, same2, same3, dtype, save_sc=True)
     return out, normed_br
 
 
-def sac_mm_ns_block(M, blk, hidden_states, normed_blocks, messages, meta):
-    """Zero-GEMM-replay AND zero-sconv-replay layer (`+0.25 GiB/layer` at `N=32,768` vs `sac_mm`)."""
+sac_mm_ns_block = sac_full_block
+
+
+def full_block_post_sac(
+    M, blk, q, k, v, rel_states, sinks, q_in, hidden_states, normed_blocks, messages, meta, save_sc: bool = False
+):
+    """Phase-2 A11 (`sr63_cuda_graphs`) helper: executes full-attention `_attn` + SAC post/MLP (`L3, L9, L15`)
+    with zero GEMM replay when `_pre` ran inside a graph segment."""
+    import inkling_ckpt as IC
+    doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_sl, _far_or_fl = meta
+    dtype = hidden_states.dtype
+    fused = M._fused_ar(hidden_states)
+    attn_out = IC._attn(M, blk, q, k, v, rel_states, sinks, meta)
+    residual, mlp_blocks, normed_br = _sac_attn_post_and_residual(
+        M, blk, attn_out, q_in, hidden_states, normed_blocks, same1, same2, same3, dtype, fused, save_sc=save_sc
+    )
+    m_h = _sac_mlp_norm(M, blk, mlp_blocks, residual, messages, dtype, fused)
+    out = _sac_mlp_sac_mm_exec(M, blk, m_h, residual, same1, same2, same3, dtype, save_sc=save_sc)
+    return out, normed_br
+
+
+def sac_mm_block(M, blk, hidden_states, normed_blocks, messages, meta):
+    """Zero-GEMM-replay layer with fused epilogue tails (`save_sc=False`, `0` `_torch_ckpt` overhead)."""
     if not torch.is_grad_enabled():
         return blk(hidden_states, normed_blocks, messages, meta)
     import inkling_ckpt as IC
@@ -630,10 +851,44 @@ def sac_mm_ns_block(M, blk, hidden_states, normed_blocks, messages, meta):
     q, k, v, rel_states, sinks, q_in = IC._pre(M, blk, hidden_states, normed_blocks, messages, meta)
     attn_out = IC._attn(M, blk, q, k, v, rel_states, sinks, meta)
     residual, mlp_blocks, normed_br = _sac_attn_post_and_residual(
-        M, blk, attn_out, q_in, hidden_states, normed_blocks, same1, same2, same3, dtype, fused, sconv_ckpt=False
+        M, blk, attn_out, q_in, hidden_states, normed_blocks, same1, same2, same3, dtype, fused, save_sc=False
     )
     m_h = _sac_mlp_norm(M, blk, mlp_blocks, residual, messages, dtype, fused)
-    out = _sac_mlp_sac_mm_exec(M, blk, m_h, residual, same1, same2, same3, dtype, sconv_ckpt=False)
+    out = _sac_mlp_sac_mm_exec(M, blk, m_h, residual, same1, same2, same3, dtype, save_sc=False)
+    return out, normed_br
+
+
+def sac_mm_ckpt_block(M, blk, hidden_states, normed_blocks, messages, meta):
+    """Wave-2 ablation mode (`_ckpt_sconv_and_scale` + unfused residual epilogues)."""
+    if not torch.is_grad_enabled():
+        return blk(hidden_states, normed_blocks, messages, meta)
+    import inkling_ckpt as IC
+    SAC_STATS["sac_mm_ckpt_visits"] += 1
+    doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_sl, _far_or_fl = meta
+    dtype = hidden_states.dtype
+    fused = M._fused_ar(hidden_states)
+
+    q, k, v, rel_states, sinks, q_in = IC._pre(M, blk, hidden_states, normed_blocks, messages, meta)
+    attn_out = IC._attn(M, blk, q, k, v, rel_states, sinks, meta)
+    residual, mlp_blocks, normed_br = _sac_attn_post_and_residual(
+        M,
+        blk,
+        attn_out,
+        q_in,
+        hidden_states,
+        normed_blocks,
+        same1,
+        same2,
+        same3,
+        dtype,
+        fused,
+        save_sc=False,
+        use_ckpt_epilogue=True,
+    )
+    m_h = _sac_mlp_norm(M, blk, mlp_blocks, residual, messages, dtype, fused)
+    out = _sac_mlp_sac_mm_exec(
+        M, blk, m_h, residual, same1, same2, same3, dtype, save_sc=False, use_ckpt_epilogue=True
+    )
     return out, normed_br
 
 
@@ -653,10 +908,10 @@ def sac_post_block(M, blk, hidden_states, normed_blocks, messages, meta):
     )
     attn_out = IC._attn(M, blk, q, k, v, rel_states, sinks, meta)
     residual, mlp_blocks, normed_br = _sac_attn_post_and_residual(
-        M, blk, attn_out, q_in, hidden_states, normed_blocks, same1, same2, same3, dtype, fused
+        M, blk, attn_out, q_in, hidden_states, normed_blocks, same1, same2, same3, dtype, fused, save_sc=False
     )
     m_h = _sac_mlp_norm(M, blk, mlp_blocks, residual, messages, dtype, fused)
-    out = _sac_mlp_sac_mm_exec(M, blk, m_h, residual, same1, same2, same3, dtype)
+    out = _sac_mlp_sac_mm_exec(M, blk, m_h, residual, same1, same2, same3, dtype, save_sc=False)
     return out, normed_br
 
 
@@ -673,7 +928,7 @@ def mlp_only_block(M, blk, hidden_states, normed_blocks, messages, meta):
     q, k, v, rel_states, sinks, q_in = IC._pre(M, blk, hidden_states, normed_blocks, messages, meta)
     attn_out = IC._attn(M, blk, q, k, v, rel_states, sinks, meta)
     residual, mlp_blocks, normed_br = _sac_attn_post_and_residual(
-        M, blk, attn_out, q_in, hidden_states, normed_blocks, same1, same2, same3, dtype, fused
+        M, blk, attn_out, q_in, hidden_states, normed_blocks, same1, same2, same3, dtype, fused, save_sc=False
     )
     m_h = _sac_mlp_norm(M, blk, mlp_blocks, residual, messages, dtype, fused)
     m_f32 = _torch_ckpt(
@@ -726,7 +981,7 @@ def sac_ctx_block(M, blk, hidden_states, normed_blocks, messages, meta):
     q, k, v, rel_states, sinks, q_in = IC._pre(M, blk, hidden_states, normed_blocks, messages, meta)
     attn_out = IC._attn(M, blk, q, k, v, rel_states, sinks, meta)
     residual, mlp_blocks, normed_br = _sac_attn_post_and_residual(
-        M, blk, attn_out, q_in, hidden_states, normed_blocks, same1, same2, same3, dtype, fused
+        M, blk, attn_out, q_in, hidden_states, normed_blocks, same1, same2, same3, dtype, fused, save_sc=False
     )
     m_h = _sac_mlp_norm(M, blk, mlp_blocks, residual, messages, dtype, fused)
     m_f32 = _torch_ckpt(
@@ -741,7 +996,7 @@ def sac_ctx_block(M, blk, hidden_states, normed_blocks, messages, meta):
 
 
 # ------------------------------------------------------------------------------
-# Calibrated Knapsack Planner (`sac_mm` -> `sac_post` -> `mlp_only` -> `fused_split`)
+# Calibrated Knapsack Planner (`sac_full` -> `sac_mm` -> `sac_post` -> `mlp_only` -> `fused_split`)
 # ------------------------------------------------------------------------------
 def estimate_plan_peak_bytes(
     plan: tuple[str, ...],
@@ -753,13 +1008,16 @@ def estimate_plan_peak_bytes(
     hd: int,
     N: int,
 ) -> int:
-    """Calibrated peak `max_memory_allocated` estimate anchored to live 8xH100 `1.2B` `legacy_split`
-    (`33.67 GiB`) and AOTAutograd min-cut saved-tensor byte measurements (`N=32,768`):
-      - `fused_split` (`18/18`): `~33.7 GiB`
-      - `mlp_only` (`18/18`):    `~49.2 GiB`
-      - `sac_post` (`18/18`):    `~59.4 GiB`
-      - `sac15_post3`:           `~65.3 GiB`
-      - `sac_mm` (`18/18`):      `~66.1 GiB`
+    """Calibrated peak `max_memory_allocated` estimate anchored to live 8xH100 `1.2B` 200-step measurements
+    (`nanotb/747`: `legacy_split = 33.70 GiB`, `fused_split = 33.49 GiB`, `12x sac_full + 6x sac_post_full = 67.18 GiB`):
+      - `fused_split` (`18/18`): `~35.2 GiB`
+      - `mlp_only` (`18/18`):    `~49.5 GiB`
+      - `sac_post` (`18/18`):    `~57.0 GiB`
+      - `sac12_post6`:           `~62.6 GiB`
+      - `sac_mm` (`18/18`):      `~64.3 GiB`
+      - `full12_sac6`:           `~67.4 GiB`
+      - `full14_sac4`:           `~67.9 GiB`
+      - `sac_full` (`18/18`):    `~69.0 GiB`
     """
     L = len(plan)
     p_approx = L * (D * (2 * H * hd + 2 * KV * hd + 3 * I)) + 2 * 32768 * D
@@ -773,9 +1031,10 @@ def estimate_plan_peak_bytes(
     #   `_full_attn_pre` net over `q_in`:    +956.0 MiB/layer (~10*D + 20*KV*hd)
     bpt_pre_sl = 4 * D + 2 * KV * hd + 128
     bpt_pre_fl = 10 * D + 20 * KV * hd + 128
-    bpt_sac_attn_and_res = 4 * D  # gate_raw_dt (2D) + proj (2D) + residual_f32 (4D) - attn_out/q_in overlap (4D) (pa_sconv checkpointed)
+    bpt_sac_attn_and_res = 4 * D  # gate_raw_dt (2D) + proj (2D) + residual_f32 (4D) - attn_out/q_in overlap (4D)
     bpt_mlp_only = 2 * D          # m_h (2D)
-    bpt_sac_mm_mlp = 2 * D + 4 * I + 2 * D  # m_h (2D) + gate_dt (2I) + up_dt (2I) + mlp_out (2D) (pm_sconv checkpointed)
+    bpt_sac_mm_mlp = 2 * D + 4 * I + 2 * D  # m_h (2D) + gate_dt (2I) + up_dt (2I) + mlp_out (2D)
+    bpt_save_sc = 4 * D                     # pa_sc_out (2D) + pm_sc_out (2D) = +256 MiB/layer at N=32,768, D=2048
     bpt_direct_mlp = 6 * D + 14 * I         # 3x FP32 [N, I] (12I) + act (2I) + m_h/out/sconv (6D)
 
     extra = 0
@@ -787,12 +1046,17 @@ def estimate_plan_peak_bytes(
             extra += int(1.03 * N * (bpt_sac_attn_and_res + bpt_sac_mm_mlp))
         elif m == "mlp_only":
             extra += int(1.03 * N * (b_pre + bpt_sac_attn_and_res + bpt_mlp_only))
-        elif m in ("sac_mm", "sac_ctx"):
+        elif m in ("sac_mm", "sac_mm_ckpt", "sac_ctx"):
             extra += int(1.03 * N * (b_pre + bpt_sac_attn_and_res + bpt_sac_mm_mlp))
+        elif m in ("sac_full", "sac_mm_ns"):
+            extra += int(1.03 * N * (b_pre + bpt_sac_attn_and_res + bpt_sac_mm_mlp + bpt_save_sc))
         elif m == "direct":
             extra += int(1.05 * N * (b_pre + 10 * D + bpt_direct_mlp))
-    if L > 0 and plan[-1] in ("fused_split", "legacy_split", "mlp_only"):
-        extra += int(1.04 * N * (4 * D + 12 * I))
+    if L > 0:
+        if plan[-1] in ("fused_split", "legacy_split", "mlp_only"):
+            extra += int(1.04 * N * (4 * D + 12 * I))
+        else:
+            extra += int(1.04 * N * (4 * D + 10 * I))
     return base + extra
 
 
@@ -831,11 +1095,16 @@ def auto_select_sac_plan(
     N: int,
     budget_bytes: int,
 ) -> tuple[str, ...]:
-    """Knapsack-ordered selector maximizing saved GEMM FLOPs within `budget_bytes`:
-    1. Try `0..L` early sliding layers on `sac_post` (`0` MLP/`wo` GEMM replay on all `L` layers!).
-    2. If still above budget (e.g. `micro=2, N=65,536`), step early sliding layers to `mlp_only`, then `fused_split`.
+    """Knapsack-ordered selector maximizing saved GEMM & `sconv` replay within `budget_bytes`:
+    1. Try `0..L` early sliding layers on `sac_mm` and remaining top/full layers on `sac_full` (`save_sc=True`).
+    2. Try `1..L` early sliding layers on `sac_post` (`0` MLP/`wo` GEMM replay on all `L` layers!).
+    3. If still above budget (e.g. `micro=2, N=65,536`), step early sliding layers to `mlp_only`, then `fused_split`.
     """
-    for k_post in range(0, L + 1):
+    for k_sac in range(0, L + 1):
+        cand = build_hybrid_plan(L, is_sliding, "sac_full", "sac_mm", k_sac)
+        if estimate_plan_peak_bytes(cand, is_sliding, D, I, H, KV, hd, N) <= budget_bytes:
+            return cand
+    for k_post in range(1, L + 1):
         cand = build_hybrid_plan(L, is_sliding, "sac_mm", "sac_post", k_post)
         if estimate_plan_peak_bytes(cand, is_sliding, D, I, H, KV, hd, N) <= budget_bytes:
             return cand
@@ -868,8 +1137,12 @@ def _sac_policy_fn(IC):
         if mode.startswith("k") and mode[1:].isdigit():
             cset = IC.select_ckpt_layers(L, is_sl, int(mode[1:]))
             return tuple("fused_split" if i in cset else "direct" for i in range(L))
-        if mode in ("sac_mm", "sac_post", "mlp_only", "sac_ctx"):
+        if mode in ("sac_full", "sac_mm_ns", "sac_mm", "sac_mm_ckpt", "sac_post", "mlp_only", "sac_ctx"):
             return (mode,) * L
+        if mode.startswith("full") and "_sac" in mode:
+            _lhs, _rhs = mode[4:].split("_sac", 1)
+            if _lhs.isdigit() and _rhs.isdigit():
+                return build_hybrid_plan(L, is_sl, "sac_full", "sac_mm", int(_rhs))
         if mode.startswith("sac_post") and mode[8:].isdigit():
             return build_hybrid_plan(L, is_sl, "sac_mm", "sac_post", int(mode[8:]))
         if mode.startswith("sac_mlp") and mode[7:].isdigit():
@@ -921,16 +1194,19 @@ def register_modes(register_fn, model_mod=None) -> None:
         pass
     if torch.cuda.is_available():
         compile_sac_helpers()
-    register_fn("sac_full", lambda blk, h, nb, msg, meta, _M=model_mod: sac_mm_ns_block(_M, blk, h, nb, msg, meta))
-    register_fn("sac_mm_ns", lambda blk, h, nb, msg, meta, _M=model_mod: sac_mm_ns_block(_M, blk, h, nb, msg, meta))
+    register_fn("sac_full", lambda blk, h, nb, msg, meta, _M=model_mod: sac_full_block(_M, blk, h, nb, msg, meta))
+    register_fn("sac_mm_ns", lambda blk, h, nb, msg, meta, _M=model_mod: sac_full_block(_M, blk, h, nb, msg, meta))
     register_fn("sac_mm", lambda blk, h, nb, msg, meta, _M=model_mod: sac_mm_block(_M, blk, h, nb, msg, meta))
+    register_fn(
+        "sac_mm_ckpt", lambda blk, h, nb, msg, meta, _M=model_mod: sac_mm_ckpt_block(_M, blk, h, nb, msg, meta)
+    )
     register_fn("sac_post", lambda blk, h, nb, msg, meta, _M=model_mod: sac_post_block(_M, blk, h, nb, msg, meta))
     register_fn("mlp_only", lambda blk, h, nb, msg, meta, _M=model_mod: mlp_only_block(_M, blk, h, nb, msg, meta))
     register_fn("sac_ctx", lambda blk, h, nb, msg, meta, _M=model_mod: sac_ctx_block(_M, blk, h, nb, msg, meta))
 
 
 def install(inkling_ckpt_mod, compile_helpers: bool = True) -> None:
-    """Register `"sac_full"`, `"sac_mm_ns"`, `"sac_mm"`, `"sac_post"`, `"mlp_only"`, and `"sac_ctx"` into `inkling_ckpt`."""
+    """Register `"sac_full"`, `"sac_mm_ns"`, `"sac_mm"`, `"sac_mm_ckpt"`, `"sac_post"`, `"mlp_only"`, and `"sac_ctx"` into `inkling_ckpt`."""
     try:
         import torch._dynamo as _dynamo
         _dynamo.config.recompile_limit = max(int(getattr(_dynamo.config, "recompile_limit", 8)), 64)
@@ -942,9 +1218,10 @@ def install(inkling_ckpt_mod, compile_helpers: bool = True) -> None:
         pass
     if compile_helpers and torch.cuda.is_available():
         compile_sac_helpers()
-    inkling_ckpt_mod.register_layer_fn("sac_full", sac_mm_ns_block)
-    inkling_ckpt_mod.register_layer_fn("sac_mm_ns", sac_mm_ns_block)
+    inkling_ckpt_mod.register_layer_fn("sac_full", sac_full_block)
+    inkling_ckpt_mod.register_layer_fn("sac_mm_ns", sac_full_block)
     inkling_ckpt_mod.register_layer_fn("sac_mm", sac_mm_block)
+    inkling_ckpt_mod.register_layer_fn("sac_mm_ckpt", sac_mm_ckpt_block)
     inkling_ckpt_mod.register_layer_fn("sac_post", sac_post_block)
     inkling_ckpt_mod.register_layer_fn("mlp_only", mlp_only_block)
     inkling_ckpt_mod.register_layer_fn("sac_ctx", sac_ctx_block)

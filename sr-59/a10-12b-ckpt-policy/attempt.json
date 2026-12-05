@@ -1,8 +1,9 @@
 {
   "submission_sha256": "6288b9002927bb1b3ebf2d86520ff5d3e8d7de273f5817bb6298f2e8170e0211",
   "v8_parity200_sha256": "4f94c7be1e44a315d0a32d74d98fda8635d134788ecf8f40ba44c950edf1db1b",
-  "active_v9_all4_ladder_sha256": "202efc148b3e3ab17e40c69026f0680723f82bbb71ee5eef4797068cad7a3027",
-  "staged_prod_v9_sha256": "2e8d395ac27d1449ec641c1d8490dd4dc9d5302aebb9f5d283a614d1cfe33471",
+  "active_v10_smoke_sha256": "3e0104c5cf59c395a0898e25d00e699b1212034c8222630d4be8f8cdb2a75ca4",
+  "staged_v10_all4_ladder_sha256": "6d535b1adc05b67aa656724a637520562804aee751b97e961232c7521b1d1f9e",
+  "staged_prod_v10_sha256": "cff040894c616934fcbbb147f233e1c8076d080a00b8ebbd67d43f8fb183645f",
   "dev_bpb": 0.34461289705151826,
   "speedup_200_x": 1.2581,
   "base_med_ms_21_200": 3672.83,
@@ -13,8 +14,8 @@
   "seg_resume_ok": true,
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@73f6591c2",
-    "sr-42/kernel-a10-selective-ckpt@5999b0277",
-    "sr-43/kernel-a10-sac-ckpt@f23e74d79"
+    "sr-42/kernel-a10-selective-ckpt@47a808f2f",
+    "sr-43/kernel-a10-sac-ckpt@9780e3469"
   ],
-  "notes": "[KERNEL][A10] Unified Part A+B+C (sr-59, #aad67c1): Job 8 (nanotb/747) 1.2581x at 1.2B (3672.83 -> 2919.26 ms/step, 67.18 GiB, BAAB 200-step parity_ok=True, dev_bpb=0.344613); Job 9 (nanotb/758) 18/18 Wave-2 sac_mm 1.2332x at 64.51 GiB (dev_bpb=0.348443); active Job 10 (v9) adds zero-hooks _SacSconvScaleFn/_SacSconvTailFn + sac_mm_ns + post-step-1 mtp_opt calibration + 4-arm BAAB across ALL 4 Rule 12 ladder shapes (130M, 300M, 520M, 1.2B)."
+  "notes": "[KERNEL][A10] Unified Part A+B+C (sr-59, #aad67c1): Job 8 (nanotb/747) 1.2581x at 1.2B (3672.83 -> 2919.26 ms/step, 67.18 GiB, BAAB 200-step parity_ok=True, dev_bpb=0.344613); Job 9 (nanotb/758) 18/18 Wave-2 sac_mm 1.2332x at 64.51 GiB (dev_bpb=0.348443); v10 (active Job 11 smoke + pre-packed Job 12 all-4-ladder + prod v10) adopts Wave-3 zero-hooks sr43_sac_ckpt + Phase-2 A5/A6/A9/A11 bridges + pure-FP32 (0.0 ULP) & BF16 H100 unit suite."
 }

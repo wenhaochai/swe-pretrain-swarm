@@ -1,0 +1,11 @@
+{
+  "submission_sha256": "3e0104c5cf59c395a0898e25d00e699b1212034c8222630d4be8f8cdb2a75ca4",
+  "dev_bpb": null,
+  "smoke": true,
+  "builds_on": [
+    "sr-53/v2-g1-hd128-w8@73f6591c2",
+    "sr-42/kernel-a10-selective-ckpt@47a808f2f",
+    "sr-43/kernel-a10-sac-ckpt@9780e3469"
+  ],
+  "notes": "[KERNEL][A10] Part C v10 GPU smoke (sr-59, #aad67c1, Job 11, Rule 10): Wave-3 zero-_torch_ckpt/zero-nested-autograd sr43_sac_ckpt + Phase-2 A6/A9/A11 hooks + fixed pure-FP32 (allow_tf32=False, 0.0 ULP) & BF16 trunk a10_unit_suite + 1.2B frontier smoke check + 20 clocked steps."
+}
