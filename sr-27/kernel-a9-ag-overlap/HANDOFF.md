@@ -43,7 +43,7 @@
   - **Expected Result**: `ok=True` in `~340 s << 420 s`, validating unified `Part A v2 + Part B v6 + Part C v2` + standalone scorer `/tmp` JIT guard end-to-end on 8xH100 SM90 + NCCL (`roundtrip/offsets/causal/stateless=True` under `inference_mode`).
 - **Next Step — Pre-Packed On Deck (Immediate Submit on `job 10` `ok=True`, `Rule 3`, `Rule 10`)**:
   - **Bench200 Tarball (`"smoke": false`, exact kernel match for `job 10`)**: `/workspace/sr27_a9_abc_v6c2_bench200.tar.gz` (`SHA-256: 89535f98826afb4853ac1f7ee5957b6d218fcc67b170d7650709f066fe143a39`, `165K`).
-  - **Staged `v7` Unified 3-Way Stack (`Part A v3.1 @ 60db294a9 + Part B v6 (+ A10 dispatch_block hook) + Part C v2.1 @ 9267f046c`, verified `SM90_PTX_ALL_3_SLICES_VERIFIED` (`pk_st_preds >= 256`, `b2u_preds >= 32`) + `6/6 PASS`)**:
-    - `/workspace/sr27_a9_abc_v7_smoke.tar.gz` (`SHA-256: 71fc9e717ff1952926908d511e2d93c55bbb4e9a85d0d5ebf1129fb2496bcd3c`)
-    - `/workspace/sr27_a9_abc_v7_bench200.tar.gz` (`SHA-256: 9261f0c3dfdd5113680ea167e574d87829b30e77054525be1df03bb42c9a83bc`, `DIFF_FILES: ['./budget.json']`)
+  - **Staged `v7` Unified 3-Way Stack (`Part A v3.1 @ 60db294a9 + Part B v6 (+ A10 dispatch_block hook) + Part C v2.1 @ 9267f046c`, verified `SM90_PTX_ALL_3_SLICES_VERIFIED` (`pk_st_preds >= 256`, `b2u_preds >= 32`) + `6/6 PASS`, plus clean zero-benchmark `a9_ladder_dropin/`)**:
+    - `/workspace/sr27_a9_abc_v7_smoke.tar.gz` (`SHA-256: 694d6b4930306d60307ab7f65f291e8165253e1aeaca76fcb2278c184ddf596f`)
+    - `/workspace/sr27_a9_abc_v7_bench200.tar.gz` (`SHA-256: 699d5ad05483683079e4aae3977a93604c3cc044360cda15bacccc9158184f52`, `DIFF_FILES: ['./budget.json']`)
   - **Expected Result**: Full Rule-12 acceptance evidence for `Part B v6` + Unified 3-way A9 across `130M` (200-step `seed=0` parity + symmetric clocked timing) and 4-way paired-batch `ABCD-DCBA` on `130M`, `300M`, `520M`, `1.2B` (`gd_g1h128`, `qk_l2_clip = 16.0`), plus live Dev `inference_mode` score, followed by reporting in `#07bb46e`.
