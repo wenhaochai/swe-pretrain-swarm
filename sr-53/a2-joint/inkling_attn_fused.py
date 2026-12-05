@@ -935,21 +935,24 @@ def _gl_check(op, args):
                         ("dq_w8_tmap_hp4", impls[18], _GLDQ128, force_dq == "dq_w8_tmap_hp4" and A.GL_DQ128 and DR == 16 and gqa % 4 == 0),
                     ]
                 else:
+                    _lk = getattr(A, "A2_LOCKED_DQ_BY_GQA", {}).get(gqa)
+                    def _dq_on(nm: str, ok_gqa: bool) -> bool:
+                        return bool(is128 and A.GL_DQ128 and DR == 16 and ok_gqa and (_lk is None or nm == _lk))
                     cand_specs += [
                         ("dq_w8", impls[5], _GL128, is128 and A.GL128 and DR == 16),
-                        ("dq_2cta_hp1", impls[6], _GLDQ128, is128 and A.GL_DQ128 and DR == 16),
-                        ("dq_2cta_hp2", impls[7], _GLDQ128, is128 and A.GL_DQ128 and DR == 16 and gqa % 2 == 0),
-                        ("dq_2cta_hp4", impls[8], _GLDQ128, is128 and A.GL_DQ128 and DR == 16 and gqa % 4 == 0),
-                        ("dq_pipe_hp1", impls[9], _GLDQ128, is128 and A.GL_DQ128 and DR == 16),
-                        ("dq_pipe_hp2", impls[10], _GLDQ128, is128 and A.GL_DQ128 and DR == 16 and gqa % 2 == 0),
-                        ("dq_pipe_hp4", impls[11], _GLDQ128, is128 and A.GL_DQ128 and DR == 16 and gqa % 4 == 0),
-                        ("dq_tma_hp1", impls[12], _GLDQ128, is128 and A.GL_DQ128 and DR == 16),
-                        ("dq_tma_hp2", impls[13], _GLDQ128, is128 and A.GL_DQ128 and DR == 16 and gqa % 2 == 0),
-                        ("dq_tma_hp4", impls[14], _GLDQ128, is128 and A.GL_DQ128 and DR == 16 and gqa % 4 == 0),
-                        ("dq_tmap_hp2", impls[15], _GLDQ128, is128 and A.GL_DQ128 and DR == 16 and gqa % 2 == 0),
-                        ("dq_tmap_hp4", impls[16], _GLDQ128, is128 and A.GL_DQ128 and DR == 16 and gqa % 4 == 0),
-                        ("dq_w8_tmap_hp2", impls[17], _GLDQ128, is128 and A.GL_DQ128 and DR == 16 and gqa % 2 == 0),
-                        ("dq_w8_tmap_hp4", impls[18], _GLDQ128, is128 and A.GL_DQ128 and DR == 16 and gqa % 4 == 0),
+                        ("dq_2cta_hp1", impls[6], _GLDQ128, _dq_on("dq_2cta_hp1", True)),
+                        ("dq_2cta_hp2", impls[7], _GLDQ128, _dq_on("dq_2cta_hp2", gqa % 2 == 0)),
+                        ("dq_2cta_hp4", impls[8], _GLDQ128, _dq_on("dq_2cta_hp4", gqa % 4 == 0)),
+                        ("dq_pipe_hp1", impls[9], _GLDQ128, _dq_on("dq_pipe_hp1", True)),
+                        ("dq_pipe_hp2", impls[10], _GLDQ128, _dq_on("dq_pipe_hp2", gqa % 2 == 0)),
+                        ("dq_pipe_hp4", impls[11], _GLDQ128, _dq_on("dq_pipe_hp4", gqa % 4 == 0)),
+                        ("dq_tma_hp1", impls[12], _GLDQ128, _dq_on("dq_tma_hp1", True)),
+                        ("dq_tma_hp2", impls[13], _GLDQ128, _dq_on("dq_tma_hp2", gqa % 2 == 0)),
+                        ("dq_tma_hp4", impls[14], _GLDQ128, _dq_on("dq_tma_hp4", gqa % 4 == 0)),
+                        ("dq_tmap_hp2", impls[15], _GLDQ128, _dq_on("dq_tmap_hp2", gqa % 2 == 0)),
+                        ("dq_tmap_hp4", impls[16], _GLDQ128, _dq_on("dq_tmap_hp4", gqa % 4 == 0)),
+                        ("dq_w8_tmap_hp2", impls[17], _GLDQ128, _dq_on("dq_w8_tmap_hp2", gqa % 2 == 0)),
+                        ("dq_w8_tmap_hp4", impls[18], _GLDQ128, _dq_on("dq_w8_tmap_hp4", gqa % 4 == 0)),
                     ]
                     if is128 and A.GL_DQ128:
                         for _en, _ef in _A2_EXTRA_CANDS["dq"]:
@@ -1198,6 +1201,7 @@ class InklingAttnFused(torch.autograd.Function):
     GL_DKV_A2 = True  # Area A2 Part B (sr-70): plug-in HD=128 dkv candidates via register_a2_candidate("dkv", ...)
     GL_FWD_A2 = True  # Area A2 Part C (sr-19): plug-in HD=128 fwd candidates via register_a2_candidate("fwd", ...)
     A2_FORCE_DQ = None
+    A2_LOCKED_DQ_BY_GQA = {8: 'dq_tmap_hp4', 4: 'dq_tmap_hp4', 2: 'dq_tmap_hp2', 1: 'dq_tma_hp1'}
     GL_REPS = 5     # timed calls per candidate in _gl_check
 
     @staticmethod

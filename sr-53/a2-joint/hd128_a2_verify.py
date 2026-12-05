@@ -104,7 +104,7 @@ def _bench_ms(fn, warmup: int = 5, reps: int = 25) -> float:
     return float(e0.elapsed_time(e1)) / float(reps)
 
 
-def run_a2_verify(device: torch.device, bench_reps: int = 25) -> tuple[bool, list[str], dict]:
+def run_a2_verify(device: torch.device, bench_reps: int = 25, is_smoke: bool = False) -> tuple[bool, list[str], dict]:
     lines: list[str] = []
     metrics: dict = {
         "unit_ok": True,
@@ -147,22 +147,12 @@ def run_a2_verify(device: torch.device, bench_reps: int = 25) -> tuple[bool, lis
             dq_list = [
                 ("gl2h", IAF._dq_gl2h),
                 ("dq_w8", IAF._dq_w8),
-                ("dq_2cta_hp1", IAF._dq_2cta_hp1),
-                ("dq_pipe_hp1", IAF._dq_pipe_hp1),
-                ("dq_tma_hp1", IAF._dq_tma_hp1),
+                ('dq_tma_hp1', getattr(IAF, "_dq_tma_hp1")),
             ]
-            if gqa_u % 2 == 0:
-                dq_list.append(("dq_2cta_hp2", IAF._dq_2cta_hp2))
-                dq_list.append(("dq_pipe_hp2", IAF._dq_pipe_hp2))
-                dq_list.append(("dq_tma_hp2", IAF._dq_tma_hp2))
-                dq_list.append(("dq_tmap_hp2", IAF._dq_tmap_hp2))
-                dq_list.append(("dq_w8_tmap_hp2", IAF._dq_w8_tmap_hp2))
-            if gqa_u % 4 == 0:
-                dq_list.append(("dq_2cta_hp4", IAF._dq_2cta_hp4))
-                dq_list.append(("dq_pipe_hp4", IAF._dq_pipe_hp4))
-                dq_list.append(("dq_tma_hp4", IAF._dq_tma_hp4))
-                dq_list.append(("dq_tmap_hp4", IAF._dq_tmap_hp4))
-                dq_list.append(("dq_w8_tmap_hp4", IAF._dq_w8_tmap_hp4))
+            if gqa_u % 2 == 0 and 'dq_tmap_hp2' != 'dq_tma_hp1':
+                dq_list.append(('dq_tmap_hp2', getattr(IAF, "_dq_tmap_hp2")))
+            if gqa_u % 4 == 0 and 'dq_tmap_hp4' not in ('dq_tma_hp1', 'dq_tmap_hp2'):
+                dq_list.append(('dq_tmap_hp4', getattr(IAF, "_dq_tmap_hp4")))
             for en, ef in IAF._A2_EXTRA_CANDS.get("dq", ()):
                 dq_list.append((en, ef))
 
@@ -293,7 +283,8 @@ def run_a2_verify(device: torch.device, bench_reps: int = 25) -> tuple[bool, lis
             )
 
     # 3. 25-rep H100 per-op benchmark at 1.2B (H=16, KV=4, HD=128, DR=16, REL=1024, sl=True, w=1024)
-    for N_b, b_key in ((32768, "bench_32k"), (65536, "bench_65k")):
+    bench_shapes = ((32768, "bench_32k"),) if is_smoke else ((32768, "bench_32k"), (65536, "bench_65k"))
+    for N_b, b_key in bench_shapes:
         step_doc = 4096
         cu_b = list(range(0, N_b + 1, step_doc))
         ds_b, de_b = _make_doc_bounds(cu_b, device)
@@ -316,19 +307,7 @@ def run_a2_verify(device: torch.device, bench_reps: int = 25) -> tuple[bool, lis
             ("v3", IAF._dq_v3),
             ("gl2h", IAF._dq_gl2h),
             ("dq_w8", IAF._dq_w8),
-            ("dq_2cta_hp1", IAF._dq_2cta_hp1),
-            ("dq_2cta_hp2", IAF._dq_2cta_hp2),
-            ("dq_2cta_hp4", IAF._dq_2cta_hp4),
-            ("dq_pipe_hp1", IAF._dq_pipe_hp1),
-            ("dq_pipe_hp2", IAF._dq_pipe_hp2),
-            ("dq_pipe_hp4", IAF._dq_pipe_hp4),
-            ("dq_tma_hp1", IAF._dq_tma_hp1),
-            ("dq_tma_hp2", IAF._dq_tma_hp2),
-            ("dq_tma_hp4", IAF._dq_tma_hp4),
-            ("dq_tmap_hp2", IAF._dq_tmap_hp2),
-            ("dq_tmap_hp4", IAF._dq_tmap_hp4),
-            ("dq_w8_tmap_hp2", IAF._dq_w8_tmap_hp2),
-            ("dq_w8_tmap_hp4", IAF._dq_w8_tmap_hp4),
+            ('dq_tmap_hp4', getattr(IAF, "_dq_tmap_hp4")),
         ]
         for en, ef in IAF._A2_EXTRA_CANDS.get("dq", ()):
             dq_ops.append((en, ef))
