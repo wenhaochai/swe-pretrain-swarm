@@ -7,7 +7,10 @@ One kernel, compile-time options:
   DPH    1: dP of the tile goes to the slot buffer with fp32 atomics (as gl2); timing ablations only: 2 = plain
          stores in place of the atomics (wrong dP), 0 = no dP at all
   TB     timing ablation only: 0 = no rel bias at all (no t, no dr, no dP)
-Only LIM / ASYNC with DPH=1, TB=1 are exact; the others exist to measure where the time goes.
+  DSB    ds goes to its own bf16 lag-skewed buffer (zero off the band once, at the start) instead of over t in the fp32
+         one: half the shared-memory bytes for the ds store and the dr / dP operand loads, and no barrier between the
+         bias reads of t and the ds store. The dr / dP operands are the same bf16 values (ds rounded once).
+Only LIM / ASYNC / DSB with DPH=1, TB=1 are exact; the others exist to measure where the time goes.
 """
 from triton.experimental import gluon
 from triton.experimental.gluon import language as gl
@@ -24,7 +27,7 @@ def _bwd_dq_kernel_a1(Q, K, V, R, PB, DO, LSE, DELTA, DS, KVLO, DQ, DR_OUT, DPS,
                       GQA: gl.constexpr, HD: gl.constexpr, DR: gl.constexpr, REL: gl.constexpr,
                       WINDOW: gl.constexpr, IS_SLIDING: gl.constexpr, BM: gl.constexpr, BN: gl.constexpr,
                       LAGW: gl.constexpr, NW: gl.constexpr, LIM: gl.constexpr, ASYNC: gl.constexpr,
-                      DPH: gl.constexpr, TB: gl.constexpr):
+                      DPH: gl.constexpr, TB: gl.constexpr, DSB: gl.constexpr):
     gl.static_assert(BM == 16 * NW)
     gl.static_assert(BM == BN)
     gl.static_assert(LAGW == 2 * BN)
@@ -51,6 +54,13 @@ def _bwd_dq_kernel_a1(Q, K, V, R, PB, DO, LSE, DELTA, DS, KVLO, DQ, DR_OUT, DPS,
     v_smem = gl.allocate_shared_memory(gl.bfloat16, [2, BN, HD], gl.NVMMASharedLayout(128, 16))
     pw_smem = gl.allocate_shared_memory(gl.bfloat16, [2, LAGW, DR], gl.NVMMASharedLayout(32, 16))
     t_smem = gl.allocate_shared_memory(gl.float32, [BM, LAGW], st_l)
+    if DSB:
+        d_smem = gl.allocate_shared_memory(gl.bfloat16, [BM, LAGW], st_l,
+                                           gl.zeros([BM, LAGW], gl.bfloat16, gl.BlockedLayout([1, 8], [4, 8], [NW, 1],
+                                                                                              [1, 0])))
+        lag_smem = d_smem
+    else:
+        lag_smem = t_smem
 
     offs_m = m0 + gl.arange(0, BM, layout=row_s)
     mask_m = offs_m < N
@@ -136,21 +146,26 @@ def _bwd_dq_kernel_a1(Q, K, V, R, PB, DO, LSE, DELTA, DS, KVLO, DQ, DR_OUT, DPS,
         else:
             dp = warpgroup_mma(do_smem, vb.permute([1, 0]), gl.zeros([BM, BN], gl.float32, mma_s), use_acc=False)
         ds = p * (dp - delta[:, None])
+        dsh = ds.to(gl.bfloat16)
+        if DSB and band:    # before the dq wgmma: ds dies here (no barrier: the bias reads were of t_smem)
+            view = d_smem._reinterpret(gl.bfloat16, [BM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
+            view.store(gl.convert_layout(dsh, acc_unpaired(BM, BN, NW), assert_trivial=True))
         if ASYNC:
-            dsb = gl.convert_layout(ds.to(gl.bfloat16), a_o)
+            dsb = gl.convert_layout(dsh, a_o)
             dq_tok = warpgroup_mma(dsb, kb, dq, is_async=True)
         else:
-            dq = warpgroup_mma(gl.convert_layout(ds.to(gl.bfloat16), a_o), kb, dq)
+            dq = warpgroup_mma(gl.convert_layout(dsh, a_o), kb, dq)
         if band:
-            gl.thread_barrier()
-            view = t_smem._reinterpret(gl.float32, [BM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
-            view.store(gl.convert_layout(ds, acc_unpaired(BM, BN, NW), assert_trivial=True))
+            if not DSB:
+                gl.thread_barrier()
+                view = t_smem._reinterpret(gl.float32, [BM, LAGW], vw_l).slice(LAGW - BN, BN, dim=1)
+                view.store(gl.convert_layout(ds, acc_unpaired(BM, BN, NW), assert_trivial=True))
             gl.thread_barrier()
             if ASYNC:
                 dq, dsb = warpgroup_mma_wait(0, deps=[dq_tok, dsb])
-            dr = warpgroup_mma(t_smem.load(a_r).to(gl.bfloat16), pwb, dr)
+            dr = warpgroup_mma(lag_smem.load(a_r).to(gl.bfloat16), pwb, dr)
             if DPH != 0:
-                tt = t_smem._reinterpret(gl.float32, [LAGW, BM], tt_l)
+                tt = lag_smem._reinterpret(lag_smem.dtype, [LAGW, BM], tt_l)
                 for half in gl.static_range(2):
                     dph = warpgroup_mma(tt.slice(half * BN, BN, dim=0).load(a_r).to(gl.bfloat16), r_smem,
                                         gl.zeros([BN, DR], gl.float32, mma_r), use_acc=False)

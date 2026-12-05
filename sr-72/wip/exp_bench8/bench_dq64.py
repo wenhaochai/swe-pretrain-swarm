@@ -21,17 +21,18 @@ A = F.InklingAttnFused
 MODE = E.get("HD_MODE", "ops,e2e")
 ROUNDS = int(E.get("HD_ROUNDS", 7))
 REPS = int(E.get("HD_REPS", 20))
-# name: (LIM, ASYNC, DPH, TB, n_slots); exact = DPH 1, TB 1
-VARIANTS = {"a1": (0, 0, 1, 1, 64), "lim": (1, 0, 1, 1, 64), "async": (0, 1, 1, 1, 64), "lim_async": (1, 1, 1, 1, 64),
-            "a1_s256": (0, 0, 1, 1, 256), "lim_async_s256": (1, 1, 1, 1, 256),
-            "st": (0, 0, 2, 1, 64), "nodp": (0, 0, 0, 1, 64), "nodp_async": (0, 1, 0, 1, 64)}
+# name: (LIM, ASYNC, DPH, TB, n_slots, DSB); exact = DPH 1, TB 1
+VARIANTS = {"a1": (0, 0, 1, 1, 64, 0), "lim": (1, 0, 1, 1, 64, 0), "async": (0, 1, 1, 1, 64, 0),
+            "lim_async": (1, 1, 1, 1, 64, 0), "dsb": (0, 0, 1, 1, 64, 1), "async_dsb": (0, 1, 1, 1, 64, 1),
+            "lim_async_dsb": (1, 1, 1, 1, 64, 1), "a1_s256": (0, 0, 1, 1, 256, 0), "async_dsb_s256": (0, 1, 1, 1, 256, 1),
+            "st": (0, 0, 2, 1, 64, 0), "nodp": (0, 0, 0, 1, 64, 0), "nodp_async": (0, 1, 0, 1, 64, 0)}
 EXACT = [k for k, v in VARIANTS.items() if v[2] == 1 and v[3] == 1]
 dev = torch.device("cuda")
 say = B.say
 
 
-def dq_a1(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext, var=(0, 0, 1, 1, 64)):
-    lim, asy, dph, tb, n_slots = var
+def dq_a1(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext, var=(0, 0, 1, 1, 64, 0)):
+    lim, asy, dph, tb, n_slots, dsb = var
     N, H, HD = q.shape
     KV, DR = k.shape[1], r.shape[-1]
     BM, BN, NW = A.GL_TILE
@@ -43,7 +44,7 @@ def dq_a1(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window,
         q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
         N, HD ** -0.5, n_slots,
         GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN, LAGW=2 * BN,
-        NW=NW, LIM=lim, ASYNC=asy, DPH=dph, TB=tb, num_warps=NW)
+        NW=NW, LIM=lim, ASYNC=asy, DPH=dph, TB=tb, DSB=dsb, num_warps=NW)
     return dq, dr, dps.sum(0)
 
 
