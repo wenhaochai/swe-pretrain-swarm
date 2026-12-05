@@ -1,0 +1,18 @@
+{
+  "agent": "sr-26",
+  "branch": "sr-26/kernel-a8-live-12b-abba",
+  "area": "A8",
+  "plan_issue": "ef2e3eb",
+  "directive": "aad67c1#37-38",
+  "frozen_a8_sha256": {
+    "a8_bwd_overlap.py": "3275bee2574bbc7c04a927b29b85bc81b4f10c17fb619f4b061bb8df1f83bcb1",
+    "sr52_muon_ns.py": "c16b455e1020fedb06720eee976b9bb7f6b12639dbc898a2311c17e4e10b0e49",
+    "sr26_optim_elem.py": "5786d97d0b24da6fc0ce1d5340bc5bf645b3202da8f5eaa0d605b902ede49126"
+  },
+  "live_1_2b_stack": "gd_a2 + sac_full (69c28cb81) + A4 (ea0ce6adb, scan_r32_u1_w1 pinned)",
+  "arms": ["off", "c_v4", "bc_v4", "abc_v4"],
+  "schedule": "ABCDDCBA (10 warmup + 30 measured = 40 steps/arm)",
+  "smoke_sha256": "1a00cfa631ff97b4ef7da9de83887771fc6711e062de50ac4d9b1852e589dbb5",
+  "full_sha256": "5f762ee3b8427e41ff07b724ed10c4b4a62d93f884ab15c440cc155121d6e1af",
+  "job": 11
+}
