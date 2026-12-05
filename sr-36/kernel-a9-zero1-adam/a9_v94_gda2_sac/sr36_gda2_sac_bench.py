@@ -967,9 +967,6 @@ def run_1p2b_gda2_sac_abba_and_sweep(
     N_micro = micro * T
 
     torch._dynamo.reset()
-    torch._dynamo.config.cache_size_limit = 256
-    if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
-        torch._dynamo.config.accumulated_cache_size_limit = 512
     gc.collect()
     torch.cuda.empty_cache()
     torch.cuda.reset_peak_memory_stats(device)
@@ -1009,7 +1006,9 @@ def run_1p2b_gda2_sac_abba_and_sweep(
             M.compile_blocks()
             OZ.compile_optim_helpers()
 
-        total_steps = max(1, stream.n // B)
+        LIVE_W7880_TOTAL_STEPS = 59971
+        LIVE_W7880_SWITCH_STEP = 41980  # exact 70.00% live w7880 switch window (t_frac=0.7000, mtp_active=False, beta_conj=0.0)
+        total_steps = max(LIVE_W7880_TOTAL_STEPS, stream.n // B)
         mcfg = build_model_config_fn(ns, ctok)
         model = M.Inkling2Mini(mcfg).to(device)
         model.init_weights(ns.seed)
@@ -1319,11 +1318,13 @@ def run_1p2b_gda2_sac_abba_and_sweep(
         for s_w in range(1, 21):
             bi_w = batches_61[s_w - 1][0].to(device, non_blocking=True)
             bc_w = batches_61[s_w - 1][1].to(device, non_blocking=True)
-            _run_1p2b_step(opt_warm, mtp_opt_warm, bi_w, bc_w, step_1idx=s_w, zero_lr=False)
+            # Steps 1..10 exercise MTP + conj_kl; steps 11..20 warm up exact 70% live w7880 regime (41970..41979, mtp_active=False)
+            sched_step_w = s_w if s_w <= 10 else (LIVE_W7880_SWITCH_STEP - (20 - s_w) - 1)
+            _run_1p2b_step(opt_warm, mtp_opt_warm, bi_w, bc_w, step_1idx=sched_step_w, zero_lr=False)
             del bi_w, bc_w
             if s_w % 5 == 0:
                 opt_warm.update_swa(include_late=(s_w >= 15))
-                opt_warm.update_ema(pema_gamma=1.5)
+                opt_warm.update_ema(pema_gamma=4.0)
         opt_warm.sync_fp32_to_model()
         torch.cuda.synchronize(device)
 
@@ -1397,14 +1398,15 @@ def run_1p2b_gda2_sac_abba_and_sweep(
             losses_t: list[torch.Tensor] = []
 
             for k_idx in range(1, n_steps + 1):
-                global_step_1idx = 20 + k_idx
-                bi_k = batches_61[global_step_1idx - 1][0].to(device, non_blocking=True)
-                bc_k = batches_61[global_step_1idx - 1][1].to(device, non_blocking=True)
+                batch_step_1idx = 20 + k_idx
+                sched_step_1idx = LIVE_W7880_SWITCH_STEP + k_idx - 1
+                bi_k = batches_61[batch_step_1idx - 1][0].to(device, non_blocking=True)
+                bc_k = batches_61[batch_step_1idx - 1][1].to(device, non_blocking=True)
                 t_out = trace_step2 if (capture_trace_step2 and k_idx == 2) else None
                 if n_timed > 0 and k_idx == timed_start_1idx:
                     ev_marks[0].record(main_stream)
                 ls = _run_1p2b_step(
-                    opt_arm, mtp_opt_arm, bi_k, bc_k, step_1idx=global_step_1idx, zero_lr=False, trace_out=t_out
+                    opt_arm, mtp_opt_arm, bi_k, bc_k, step_1idx=sched_step_1idx, zero_lr=False, trace_out=t_out
                 )
                 if n_timed > 0 and k_idx >= timed_start_1idx:
                     ev_marks[k_idx - timed_start_1idx + 1].record(main_stream)
@@ -1452,13 +1454,14 @@ def run_1p2b_gda2_sac_abba_and_sweep(
                     dist.broadcast_object_list(b_s60, src=0)
                 s60_shared_sd = b_s60[0]
 
-                # Continue 1 step (`step 61`) in A9_V94
+                # Continue 1 step (`step 42,020` / batch 61) in A9_V94
+                rev_sched_step = LIVE_W7880_SWITCH_STEP + n_steps
                 torch.manual_seed(999111 + rank)
                 np.random.seed(999111 + rank)
                 torch.cuda.manual_seed(999111 + rank)
                 bi_61 = batches_61[60][0].to(device, non_blocking=True)
                 bc_61 = batches_61[60][1].to(device, non_blocking=True)
-                ls_a9_61 = _run_1p2b_step(opt_arm, mtp_opt_arm, bi_61, bc_61, step_1idx=61, zero_lr=False).detach().float()
+                ls_a9_61 = _run_1p2b_step(opt_arm, mtp_opt_arm, bi_61, bc_61, step_1idx=rev_sched_step, zero_lr=False).detach().float()
                 if world > 1:
                     dist.all_reduce(ls_a9_61, op=dist.ReduceOp.AVG)
                 del bi_61, bc_61
@@ -1468,7 +1471,7 @@ def run_1p2b_gda2_sac_abba_and_sweep(
                 gc.collect()
                 torch.cuda.empty_cache()
 
-                # Reverse hot-swap (`A9_V94 -> Stock OFF`) on step 61!
+                # Reverse hot-swap (`A9_V94 -> Stock OFF`) on step 42,020 (batch 61)!
                 model.load_state_dict(s60_model_sd)
                 mtp_mod.load_state_dict(s60_mtp_sd)
                 mtp_opt_rev = _make_mtp_opt()
@@ -1484,7 +1487,7 @@ def run_1p2b_gda2_sac_abba_and_sweep(
                 torch.cuda.manual_seed(999111 + rank)
                 bi_61r = batches_61[60][0].to(device, non_blocking=True)
                 bc_61r = batches_61[60][1].to(device, non_blocking=True)
-                ls_rev_61 = _run_1p2b_step(opt_rev, mtp_opt_rev, bi_61r, bc_61r, step_1idx=61, zero_lr=False).detach().float()
+                ls_rev_61 = _run_1p2b_step(opt_rev, mtp_opt_rev, bi_61r, bc_61r, step_1idx=rev_sched_step, zero_lr=False).detach().float()
                 if world > 1:
                     dist.all_reduce(ls_rev_61, op=dist.ReduceOp.AVG)
                 del bi_61r, bc_61r
@@ -1645,8 +1648,17 @@ def run_1p2b_gda2_sac_abba_and_sweep(
             "shape": "1.2B_gd_a2_stripped_sac_full_a4",
             "spec": (
                 f"({L}, {D}, {I}, {H}/{KV}, {hd}; B={B}, micro={micro}, T={T}, "
-                "gd_a2 + host_stripped_sac_full + A4[ea0ce6adb, scan_r32_u1_w1])"
+                "gd_a2 + host_stripped_sac_full + A4[ea0ce6adb, scan_r32_u1_w1] @ w7880 70% step 41980/59971)"
             ),
+            "live_switch_window": {
+                "switch_step_1idx": LIVE_W7880_SWITCH_STEP,
+                "total_steps_sched": total_steps,
+                "abba_sched_steps": f"{LIVE_W7880_SWITCH_STEP}..{LIVE_W7880_SWITCH_STEP + 39}",
+                "t_frac_start": round((float(LIVE_W7880_SWITCH_STEP) - 0.5) / float(total_steps), 6),
+                "mtp_active": False,
+                "beta_conj": 0.0,
+                "pema_gamma": 4.0,
+            },
             "a4_config": a4_cfg,
             "abba_arms": {
                 "OFF_0": off0,

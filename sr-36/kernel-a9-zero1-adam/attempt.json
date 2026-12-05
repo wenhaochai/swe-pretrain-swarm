@@ -17,9 +17,9 @@
     "sr-54/kernel-a9-abc-unified@fe2e99412",
     "sr-27/kernel-a9-ag-overlap@dd668f6e0"
   ],
-  "notes": "[KERNEL][A9] Job 11 active (d9c40915...); pre-packed & 10/10 preflight-verified a9_v94_gda2_sac on live 1.2B gd_a2 + host_stripped_sac_full + A4[ea0ce6adb, scan_r32_u1_w1] + Frozen Wave-1 Unified A9 v10.3 (smoke f037e5e7..., bench 9dafe919...).",
+  "notes": "[KERNEL][A9] Job 11 active (d9c40915...); pre-packed & 10/10 preflight-verified a9_v94_gda2_sac @ live w7880 70% step 41980/59971 on 1.2B gd_a2 + host_stripped_sac_full + A4[ea0ce6adb, scan_r32_u1_w1] + Frozen Wave-1 Unified A9 v10.3 (smoke 1c507a83..., bench 22833027...).",
   "v94_gda2_sac_smoke_archive": "/workspace/sr36_a9_v94_gda2_sac_smoke.tar.gz",
-  "v94_gda2_sac_smoke_sha256": "f037e5e786ae649de1fc2ef7c55958dfac9294e831ea4965beda30de48494e86",
+  "v94_gda2_sac_smoke_sha256": "1c507a83e35c9e3da1c19d193ffe56ba7697c1c73a2e1b1f4c54510c4958c7a0",
   "v94_gda2_sac_bench_archive": "/workspace/sr36_a9_v94_gda2_sac_bench.tar.gz",
-  "v94_gda2_sac_bench_sha256": "9dafe919840931bac5dbc987ac87ade8960cec09e04d12a81839d5c68eb33ec2"
+  "v94_gda2_sac_bench_sha256": "2283302729cb21e46097ae59b47c8013d39b64da770c11629698ff19e5fd06bc"
 }
