@@ -176,6 +176,7 @@ if _HAS_GLUON:
         U_PTR,
         DG_PTR,
         DU_PTR,
+        ACT_PTR,
         N,
         D: gl.constexpr,
         I: gl.constexpr,
@@ -195,6 +196,7 @@ if _HAS_GLUON:
         MASK_N: gl.constexpr,
         PACKED_IN: gl.constexpr,
         PACKED_OUT: gl.constexpr,
+        RECOMPUTE_ACT: gl.constexpr = False,
     ):
         mma: gl.constexpr = gl.NVMMADistributedLayout(
             version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, BN, 16]
@@ -324,8 +326,12 @@ if _HAS_GLUON:
             sc_g = tg * gate_cap
             sc_u = tu * up_cap
 
-            du = (da_sub * (sc_g * sg) * (1.0 - tu * tu)).to(gl.bfloat16)
+            csg = sc_g * sg
+            du = (da_sub * csg * (1.0 - tu * tu)).to(gl.bfloat16)
             dg = (da_sub * sc_u * sg * ((1.0 - tg * tg) + sc_g * (1.0 - sg))).to(gl.bfloat16)
+            if RECOMPUTE_ACT:
+                act_sub = (csg * sc_u).to(gl.bfloat16)
+                act_off = em[:, None] * I + en[None, :]
 
             if MASK_M and MASK_N:
                 mask = (em < N)[:, None] & (en < I)[None, :]
@@ -334,6 +340,8 @@ if _HAS_GLUON:
                     gl.store(DG_PTR + out_off + I, du, mask=mask)
                 else:
                     gl.store(DU_PTR + out_off, du, mask=mask)
+                if RECOMPUTE_ACT:
+                    gl.store(ACT_PTR + act_off, act_sub, mask=mask)
             elif MASK_M:
                 mask = (em < N)[:, None]
                 gl.store(DG_PTR + out_off, dg, mask=mask)
@@ -341,6 +349,8 @@ if _HAS_GLUON:
                     gl.store(DG_PTR + out_off + I, du, mask=mask)
                 else:
                     gl.store(DU_PTR + out_off, du, mask=mask)
+                if RECOMPUTE_ACT:
+                    gl.store(ACT_PTR + act_off, act_sub, mask=mask)
             elif MASK_N:
                 mask = (en < I)[None, :]
                 gl.store(DG_PTR + out_off, dg, mask=mask)
@@ -348,12 +358,16 @@ if _HAS_GLUON:
                     gl.store(DG_PTR + out_off + I, du, mask=mask)
                 else:
                     gl.store(DU_PTR + out_off, du, mask=mask)
+                if RECOMPUTE_ACT:
+                    gl.store(ACT_PTR + act_off, act_sub, mask=mask)
             else:
                 gl.store(DG_PTR + out_off, dg)
                 if PACKED_OUT:
                     gl.store(DG_PTR + out_off + I, du)
                 else:
                     gl.store(DU_PTR + out_off, du)
+                if RECOMPUTE_ACT:
+                    gl.store(ACT_PTR + act_off, act_sub)
 
     @gluon.jit
     def _bwd_cpasync_gl(
@@ -363,6 +377,7 @@ if _HAS_GLUON:
         U_PTR,
         DG_PTR,
         DU_PTR,
+        ACT_PTR,
         N,
         D: gl.constexpr,
         I: gl.constexpr,
@@ -382,6 +397,7 @@ if _HAS_GLUON:
         MASK_N: gl.constexpr,
         PACKED_IN: gl.constexpr,
         PACKED_OUT: gl.constexpr,
+        RECOMPUTE_ACT: gl.constexpr = False,
     ):
         mma: gl.constexpr = gl.NVMMADistributedLayout(
             version=[3, 0], warps_per_cta=[NW, 1], instr_shape=[16, BN, 16]
@@ -527,8 +543,12 @@ if _HAS_GLUON:
             sc_g = tg * gate_cap
             sc_u = tu * up_cap
 
-            du = (da_sub * (sc_g * sg) * (1.0 - tu * tu)).to(gl.bfloat16)
+            csg = sc_g * sg
+            du = (da_sub * csg * (1.0 - tu * tu)).to(gl.bfloat16)
             dg = (da_sub * sc_u * sg * ((1.0 - tg * tg) + sc_g * (1.0 - sg))).to(gl.bfloat16)
+            if RECOMPUTE_ACT:
+                act_sub = (csg * sc_u).to(gl.bfloat16)
+                act_off = em[:, None] * I + en[None, :]
 
             if MASK_M and MASK_N:
                 mask = (em < N)[:, None] & (en < I)[None, :]
@@ -537,6 +557,8 @@ if _HAS_GLUON:
                     gl.store(DG_PTR + out_off + I, du, mask=mask)
                 else:
                     gl.store(DU_PTR + out_off, du, mask=mask)
+                if RECOMPUTE_ACT:
+                    gl.store(ACT_PTR + act_off, act_sub, mask=mask)
             elif MASK_M:
                 mask = (em < N)[:, None]
                 gl.store(DG_PTR + out_off, dg, mask=mask)
@@ -544,6 +566,8 @@ if _HAS_GLUON:
                     gl.store(DG_PTR + out_off + I, du, mask=mask)
                 else:
                     gl.store(DU_PTR + out_off, du, mask=mask)
+                if RECOMPUTE_ACT:
+                    gl.store(ACT_PTR + act_off, act_sub, mask=mask)
             elif MASK_N:
                 mask = (en < I)[None, :]
                 gl.store(DG_PTR + out_off, dg, mask=mask)
@@ -551,12 +575,16 @@ if _HAS_GLUON:
                     gl.store(DG_PTR + out_off + I, du, mask=mask)
                 else:
                     gl.store(DU_PTR + out_off, du, mask=mask)
+                if RECOMPUTE_ACT:
+                    gl.store(ACT_PTR + act_off, act_sub, mask=mask)
             else:
                 gl.store(DG_PTR + out_off, dg)
                 if PACKED_OUT:
                     gl.store(DG_PTR + out_off + I, du)
                 else:
                     gl.store(DU_PTR + out_off, du)
+                if RECOMPUTE_ACT:
+                    gl.store(ACT_PTR + act_off, act_sub)
 
     @gluon.jit
     def _bwd_tma_full_gl(
@@ -958,6 +986,11 @@ def _ref_swiglu_fwd_split(
     ).to(dt)
 
 
+def _ref_pack_w_gu_bf16(wg: torch.Tensor, wu: torch.Tensor) -> torch.Tensor:
+    return torch.cat((wg.to(torch.bfloat16), wu.to(torch.bfloat16)), dim=0)
+
+
+_COMPILED_PACK_W_GU_BF16 = None
 _COMPILED_SWIGLU_FWD_SPLIT = None
 _COMPILED_SWIGLU_SPLIT = None
 _COMPILED_SWIGLU_SPLIT_TO_PACKED = None
@@ -967,15 +1000,36 @@ _COMPILED_SWIGLU_AND_ACT_PACKED = None
 
 
 def reset_compiled_fallbacks() -> None:
-    global _COMPILED_SWIGLU_FWD_SPLIT
+    global _COMPILED_PACK_W_GU_BF16, _COMPILED_SWIGLU_FWD_SPLIT
     global _COMPILED_SWIGLU_SPLIT, _COMPILED_SWIGLU_SPLIT_TO_PACKED, _COMPILED_SWIGLU_PACKED
     global _COMPILED_SWIGLU_AND_ACT_SPLIT, _COMPILED_SWIGLU_AND_ACT_PACKED
+    _COMPILED_PACK_W_GU_BF16 = None
     _COMPILED_SWIGLU_FWD_SPLIT = None
     _COMPILED_SWIGLU_SPLIT = None
     _COMPILED_SWIGLU_SPLIT_TO_PACKED = None
     _COMPILED_SWIGLU_PACKED = None
     _COMPILED_SWIGLU_AND_ACT_SPLIT = None
     _COMPILED_SWIGLU_AND_ACT_PACKED = None
+
+
+def _pack_w_gu_dt(wg: torch.Tensor, wu: torch.Tensor, dt: torch.dtype) -> torch.Tensor:
+    global _COMPILED_PACK_W_GU_BF16
+    if (
+        dt == torch.bfloat16
+        and wg.is_cuda
+        and not torch.compiler.is_compiling()
+        and int(wg.shape[0]) >= 512
+    ):
+        if _COMPILED_PACK_W_GU_BF16 is None:
+            _COMPILED_PACK_W_GU_BF16 = torch.compile(_ref_pack_w_gu_bf16)
+        return _COMPILED_PACK_W_GU_BF16(wg, wu)
+    if wg.dtype == dt and wu.dtype == dt:
+        return torch.cat((wg, wu), dim=0)
+    I = int(wg.shape[0])
+    out = wg.new_empty((I + int(wu.shape[0]), int(wg.shape[1])), dtype=dt)
+    out[:I].copy_(wg)
+    out[I:].copy_(wu)
+    return out
 
 
 def _get_compiled_swiglu_fwd_split():
@@ -1152,7 +1206,8 @@ def _launch_gluon_candidate(
         )
         return
 
-    assert out_act is None, f"RECOMPUTE_ACT requires full TMA candidate, got {cand_name}"
+    recompute_act = out_act is not None
+    act_ptr_t = out_act if recompute_act else dg_ptr_t
     mask_m = (N % BM) != 0
     mask_n = (I % BN) != 0
     grid = (triton.cdiv(N, BM) * triton.cdiv(I, BN),)
@@ -1169,6 +1224,7 @@ def _launch_gluon_candidate(
             u_ptr_t,
             dg_ptr_t,
             du_ptr_t,
+            act_ptr_t,
             N,
             D=D,
             I=I,
@@ -1188,6 +1244,7 @@ def _launch_gluon_candidate(
             MASK_N=mask_n,
             PACKED_IN=packed_in,
             PACKED_OUT=packed_out,
+            RECOMPUTE_ACT=recompute_act,
             num_warps=NW,
         )
     else:
@@ -1198,6 +1255,7 @@ def _launch_gluon_candidate(
             u_ptr_t,
             dg_ptr_t,
             du_ptr_t,
+            act_ptr_t,
             N,
             D=D,
             I=I,
@@ -1217,14 +1275,17 @@ def _launch_gluon_candidate(
             MASK_N=mask_n,
             PACKED_IN=packed_in,
             PACKED_OUT=packed_out,
+            RECOMPUTE_ACT=recompute_act,
             num_warps=NW,
         )
 
 
 def _default_cand(D: int, I: int, recompute_act: bool = False) -> str:
+    if I >= 4096:
+        return "tma_async_128x128_s3"
     if I >= 2048:
-        return "full_128x128_s3"
-    return "full_128x64_s3"
+        return "cp_128x128_s3"
+    return "cp_async_128x64_s3"
 
 
 def _bench_cuda_fn(fn, device: torch.device, warmup: int, iters: int) -> float:
@@ -1346,56 +1407,79 @@ def select_bwd_impl(
                             if c_ms < best_ms:
                                 best_ms = c_ms
                                 best_name = cname
-                            if cspec[0] == "full":
-                                out_act = torch.empty((N, I), device=device, dtype=torch.bfloat16)
-                                _launch_gluon_candidate(
-                                    cname,
-                                    dout,
-                                    wd_b,
-                                    g_in,
-                                    u_in,
-                                    out_dgu,
-                                    out_dgu,
-                                    4.0,
-                                    25.0,
-                                    packed_in,
-                                    True,
-                                    out_act=out_act,
-                                )
-                                torch.cuda.synchronize(device)
-                                max_err_dgu_act = float((out_dgu.float() - ref_out.float()).abs().max().item())
-                                max_err_act = float((out_act.float() - ref_act.float()).abs().max().item())
-                                if (max_err_dgu_act / denom <= 2e-2) and (max_err_act / denom_act <= 2e-2):
-                                    c_act_ms = _bench_cuda_fn(
-                                        lambda: _launch_gluon_candidate(
-                                            cname,
-                                            dout,
-                                            wd_b,
-                                            g_in,
-                                            u_in,
-                                            out_dgu,
-                                            out_dgu,
-                                            4.0,
-                                            25.0,
-                                            packed_in,
-                                            True,
-                                            out_act=out_act,
-                                        ),
-                                        device,
-                                        warmup,
-                                        iters,
-                                    )
-                                    act_timings[cname] = round(c_act_ms, 4)
-                                    if c_act_ms < best_full_ms:
-                                        best_full_ms = c_act_ms
-                                        best_full_name = cname
-                                else:
-                                    act_timings[cname] = -1.0
-                                del out_act
                             del out_dgu
                         except Exception as exc:
                             timings[cname] = -1.0
                             lines.append(f"[sr40_mlp_bwd] skip {cname} ({D}x{I}, packed_in={packed_in}): {exc}")
+
+                    valid_ranked = sorted(
+                        [(ms_v, cn) for cn, ms_v in timings.items() if cn in _CANDIDATES and ms_v > 0.0]
+                    )
+                    act_cand_list: list[str] = []
+                    for _ms_v, cn in valid_ranked[:4]:
+                        if cn not in act_cand_list:
+                            act_cand_list.append(cn)
+                    full_added = 0
+                    for _ms_v, cn in valid_ranked:
+                        if _CANDIDATES[cn][0] == "full" and cn not in act_cand_list:
+                            act_cand_list.append(cn)
+                            full_added += 1
+                            if full_added >= 2:
+                                break
+
+                    for cname in act_cand_list:
+                        try:
+                            out_dgu = torch.empty((N, 2 * I), device=device, dtype=torch.bfloat16)
+                            out_act = torch.empty((N, I), device=device, dtype=torch.bfloat16)
+                            g_in = gu if packed_in else gate_b
+                            u_in = gu if packed_in else up_b
+                            _launch_gluon_candidate(
+                                cname,
+                                dout,
+                                wd_b,
+                                g_in,
+                                u_in,
+                                out_dgu,
+                                out_dgu,
+                                4.0,
+                                25.0,
+                                packed_in,
+                                True,
+                                out_act=out_act,
+                            )
+                            torch.cuda.synchronize(device)
+                            max_err_dgu_act = float((out_dgu.float() - ref_out.float()).abs().max().item())
+                            max_err_act = float((out_act.float() - ref_act.float()).abs().max().item())
+                            if (max_err_dgu_act / denom <= 2e-2) and (max_err_act / denom_act <= 2e-2):
+                                c_act_ms = _bench_cuda_fn(
+                                    lambda: _launch_gluon_candidate(
+                                        cname,
+                                        dout,
+                                        wd_b,
+                                        g_in,
+                                        u_in,
+                                        out_dgu,
+                                        out_dgu,
+                                        4.0,
+                                        25.0,
+                                        packed_in,
+                                        True,
+                                        out_act=out_act,
+                                    ),
+                                    device,
+                                    warmup,
+                                    iters,
+                                )
+                                act_timings[cname] = round(c_act_ms, 4)
+                                if c_act_ms < best_full_ms:
+                                    best_full_ms = c_act_ms
+                                    best_full_name = cname
+                            else:
+                                act_timings[cname] = -1.0
+                            del out_act, out_dgu
+                        except Exception as exc:
+                            act_timings[cname] = -1.0
+                            lines.append(f"[sr40_mlp_bwd] skip_act {cname} ({D}x{I}, packed_in={packed_in}): {exc}")
 
                     chosen[key] = best_name
                     chosen[("recompute_act", D, I, bool(packed_in))] = best_full_name
@@ -1771,7 +1855,7 @@ def _dact_swiglu_bwd_and_act_packed_op(
                 impl = BWD_IMPL.get(("recompute_act", D, I, True))
                 if impl is None:
                     base_impl = BWD_IMPL.get((D, I, True))
-                    impl = base_impl if (base_impl in _CANDIDATES and _CANDIDATES[base_impl][0] == "full") else _default_cand(D, I, True)
+                    impl = base_impl if (base_impl in _CANDIDATES) else _default_cand(D, I, True)
                 if impl != "cublas_inductor":
                     out_dgu = torch.empty((N, 2 * I), dtype=torch.bfloat16, device=dout_c.device)
                     out_act = torch.empty((N, I), dtype=torch.bfloat16, device=dout_c.device)
@@ -1830,7 +1914,7 @@ def _dact_swiglu_bwd_and_act_split_in_op(
                 impl = BWD_IMPL.get(("recompute_act", D, I, False))
                 if impl is None:
                     base_impl = BWD_IMPL.get((D, I, False))
-                    impl = base_impl if (base_impl in _CANDIDATES and _CANDIDATES[base_impl][0] == "full") else _default_cand(D, I, True)
+                    impl = base_impl if (base_impl in _CANDIDATES) else _default_cand(D, I, True)
                 if impl != "cublas_inductor":
                     out_dgu = torch.empty((N, 2 * I), dtype=torch.bfloat16, device=dout_c.device)
                     out_act = torch.empty((N, I), dtype=torch.bfloat16, device=dout_c.device)
@@ -2304,7 +2388,7 @@ def _mlp_sac_mm_partb_bwd(ctx, dout: torch.Tensor):
         d_gu = act_2d = None
 
     if need_dh and d_gu is not None:
-        w_gu_dt = torch.cat((wg.detach(), wu.detach()), dim=0).to(dt)
+        w_gu_dt = _pack_w_gu_dt(wg.detach(), wu.detach(), dt)
         dh = torch.mm(d_gu, w_gu_dt).view(orig_shape)
         del w_gu_dt
     else:
@@ -2334,10 +2418,11 @@ def mlp_core_sac_mm(
     wd: torch.Tensor,
     gate_cap: float = 4.0,
     up_cap: float = 25.0,
+    **_kw,
 ) -> torch.Tensor:
     """Zero-extra-VRAM Area A10 (`sac_full` / `sac_mm` / `sac_post`) standalone Part B MLP bridge:
     saves `(h, wg, wu, wd, gate_b, up_b)` (`0 B` persistent slab + `0 B` `act` saved) and computes
-    `(d_gu, act)` in one SM90 TMA+wgmma pass (`full_64x256_s3_w4`) + packed `dh` & packed `dw_gu`."""
+    `(d_gu, act)` in one 2-CTAs/SM SM90 TMA+wgmma pass (`tma_async_128x128_s3`) + packed `dh` & `dw_gu`."""
     cb = getattr(wg, "_sr27_pre_mlp_cb", None)
     if cb is not None and not torch.compiler.is_compiling():
         cb()
@@ -2393,7 +2478,7 @@ def mlp_core_partb(
 
     I = wg.shape[0]
     h_det = h.detach()
-    w_gu_dt = torch.cat((wg.detach(), wu.detach()), dim=0).to(dt)
+    w_gu_dt = torch.cat((wg.detach().to(dt), wu.detach().to(dt)), dim=0)
     wg_dt = w_gu_dt[:I]
     wu_dt = w_gu_dt[I:]
     wd_dt = wd.detach().to(dt)
@@ -2641,18 +2726,23 @@ def verify_offline_sm90a_zero_spill() -> list[dict]:
         })
 
     configs = [
-        # (name, fam, D, I, BM, BN, BK, STAGES, SUB, NW, ASYNC_WGMMA, MASK_M, MASK_N, PACKED_IN, PACKED_OUT)
-        ("tma_async_128x64_s3", "tma", 512, 576, 128, 64, 64, 3, 2, 8, True, False, False, False, True),
-        ("tma_async_128x64_s4", "tma", 2048, 5696, 128, 64, 64, 4, 2, 8, True, False, False, True, True),
-        ("tma_async_128x128_s3", "tma", 1024, 3328, 128, 128, 64, 3, 4, 8, True, False, False, False, False),
-        ("tma_async_128x128_s3_mN", "tma", 2048, 5696, 128, 128, 64, 3, 4, 8, True, False, True, True, True),
-        ("tma_async_128x128_s4", "tma", 768, 2688, 128, 128, 64, 4, 4, 8, True, False, False, True, True),
-        ("tma_async_256x128_s3", "tma", 2048, 5696, 256, 128, 64, 3, 4, 8, True, False, True, True, True),
-        ("tma_async_128x256_s3", "tma", 2048, 5696, 128, 256, 64, 3, 4, 8, True, False, True, True, True),
-        ("tma_async_64x128_s3", "tma", 768, 2688, 64, 128, 64, 3, 2, 4, True, True, False, True, True),
-        ("tma_64x64_s3", "tma", 512, 576, 64, 64, 64, 3, 2, 4, False, False, False, True, True),
-        ("cp_async_128x64_s3", "cp", 512, 576, 128, 64, 64, 3, 2, 8, True, False, False, False, False),
-        ("cp_async_128x128_s3", "cp", 1024, 3328, 128, 128, 64, 3, 4, 8, True, False, False, True, True),
+        # (name, fam, D, I, BM, BN, BK, STAGES, SUB, NW, ASYNC_WGMMA, MASK_M, MASK_N, PACKED_IN, PACKED_OUT, REC_ACT)
+        ("tma_async_128x64_s3", "tma", 512, 576, 128, 64, 64, 3, 2, 8, True, False, False, False, True, False),
+        ("tma_async_128x64_s4", "tma", 2048, 5696, 128, 64, 64, 4, 2, 8, True, False, False, True, True, False),
+        ("tma_async_128x128_s3", "tma", 1024, 3328, 128, 128, 64, 3, 4, 8, True, False, False, False, False, False),
+        ("tma_async_128x128_s3_mN", "tma", 2048, 5696, 128, 128, 64, 3, 4, 8, True, False, True, True, True, False),
+        ("tma_async_128x128_s3_mN_act", "tma", 2048, 5696, 128, 128, 64, 3, 4, 8, True, False, True, True, True, True),
+        ("tma_async_128x128_s3_split_act", "tma", 2048, 5696, 128, 128, 64, 3, 4, 8, True, False, True, False, True, True),
+        ("tma_async_128x128_s4", "tma", 768, 2688, 128, 128, 64, 4, 4, 8, True, False, False, True, True, False),
+        ("tma_async_256x128_s3", "tma", 2048, 5696, 256, 128, 64, 3, 4, 8, True, False, True, True, True, False),
+        ("tma_async_128x256_s3", "tma", 2048, 5696, 128, 256, 64, 3, 4, 8, True, False, True, True, True, False),
+        ("tma_async_128x256_s3_act", "tma", 2048, 5696, 128, 256, 64, 3, 4, 8, True, False, True, True, True, True),
+        ("tma_async_64x128_s3", "tma", 768, 2688, 64, 128, 64, 3, 2, 4, True, True, False, True, True, False),
+        ("tma_64x64_s3", "tma", 512, 576, 64, 64, 64, 3, 2, 4, False, False, False, True, True, False),
+        ("cp_async_128x64_s3", "cp", 512, 576, 128, 64, 64, 3, 2, 8, True, False, False, False, False, False),
+        ("cp_async_128x64_s3_act", "cp", 512, 576, 128, 64, 64, 3, 2, 8, True, False, False, False, True, True),
+        ("cp_async_128x128_s3", "cp", 1024, 3328, 128, 128, 64, 3, 4, 8, True, False, False, True, True, False),
+        ("cp_async_128x128_s3_act", "cp", 1024, 3328, 128, 128, 64, 3, 4, 8, True, False, False, False, True, True),
     ]
 
     for (
@@ -2671,6 +2761,7 @@ def verify_offline_sm90a_zero_spill() -> list[dict]:
         MASK_N,
         PACKED_IN,
         PACKED_OUT,
+        REC_ACT,
     ) in configs:
         constexprs = {
             "D": D,
@@ -2687,6 +2778,7 @@ def verify_offline_sm90a_zero_spill() -> list[dict]:
             "MASK_N": MASK_N,
             "PACKED_IN": PACKED_IN,
             "PACKED_OUT": PACKED_OUT,
+            "RECOMPUTE_ACT": REC_ACT,
         }
         if fam == "tma":
             a_sl = _get_nvmma_bf16_layout(BM, BK)
@@ -2698,13 +2790,14 @@ def verify_offline_sm90a_zero_spill() -> list[dict]:
                 "U_PTR": "*bf16",
                 "DG_PTR": "*bf16",
                 "DU_PTR": "*bf16",
+                "ACT_PTR": "*bf16",
                 "N": "i32",
                 "gate_cap": "fp32",
                 "inv_gate_cap": "fp32",
                 "up_cap": "fp32",
                 "inv_up_cap": "fp32",
             }
-            attrs = {i: [["tt.divisibility", 16]] for i in ((2,), (3,), (4,), (5,))}
+            attrs = {i: [["tt.divisibility", 16]] for i in ((2,), (3,), (4,), (5,), (6,))}
             fn = _bwd_tma_gl
         else:
             sig = {
@@ -2714,13 +2807,14 @@ def verify_offline_sm90a_zero_spill() -> list[dict]:
                 "U_PTR": "*bf16",
                 "DG_PTR": "*bf16",
                 "DU_PTR": "*bf16",
+                "ACT_PTR": "*bf16",
                 "N": "i32",
                 "gate_cap": "fp32",
                 "inv_gate_cap": "fp32",
                 "up_cap": "fp32",
                 "inv_up_cap": "fp32",
             }
-            attrs = {i: [["tt.divisibility", 16]] for i in ((0,), (1,), (2,), (3,), (4,), (5,))}
+            attrs = {i: [["tt.divisibility", 16]] for i in ((0,), (1,), (2,), (3,), (4,), (5,), (6,))}
             fn = _bwd_cpasync_gl
 
         src = GluonASTSource(fn=fn, signature=sig, constexprs=constexprs, attrs=attrs)

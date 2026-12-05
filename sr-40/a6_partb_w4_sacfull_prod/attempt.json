@@ -1,0 +1,16 @@
+{
+  "agent": "sr-40",
+  "slug": "a6_partb_w4_sacfull_v4_3",
+  "area": "A6",
+  "thread": "#2562dc0",
+  "completed_v3_job4_sha256": "ebe8d253b45a3fdb66cd119c0afa34cd5319b1b6ac3d46fbd3e732fa8f1b5a24",
+  "completed_v3_job4_dev_bpb_tool_args": 0.90757,
+  "smoke_archive": "/workspace/sr40_w4_sacfull_smoke_v4_3.tar.gz",
+  "baab200_archive": "/workspace/sr40_w4_sacfull_baab200_v4_3.tar.gz",
+  "prod_dropin_archive": "/workspace/sr40_a6_bwd_prod_v4_3.tar.gz",
+  "prod_dropin_dir": "sr-40/a6_bwd_gl_prod",
+  "builds_on": [
+    "sr-42/a10-w4-gda2@8979d5ca48"
+  ],
+  "notes": "[KERNEL][A6] Part B v4.3 (sr-40, sr40_mlp_bwd_gl.py) on live w7880 1.2B gd_a2 + sac_full: 2-CTAs/SM RECOMPUTE_ACT=True (98.3 KB SMEM, 0 B spills across 37/37 sm_90a configs, 100% exact IEEE-754 libdevice.tanh, 0 tanh.approx, 0 import env mutations), single-pass BF16 _pack_w_gu_dt (-2.52 GiB/step HBM traffic at 1.2B), zero-slab/zero-act-save mlp_core_sac_mm (18/18 sac_full layers, +0.00 GiB slab, worst-rank reserved <= 72.0 GiB), step 100->105 Gate (e) + 4-arm BAAB."
+}

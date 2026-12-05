@@ -419,7 +419,15 @@ def main():
             raise ValueError(f"Unknown shape {_sn!r} in --sr40_bench_shapes; expected {list(LADDER_PRESETS)}")
 
     is_cpu_ms_test = bool(int(args.sr40_cpu_multishape_test))
-    is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
+    _budget_smoke = False
+    _bpath = os.path.join(os.path.dirname(os.path.abspath(__file__)), "budget.json")
+    if os.path.isfile(_bpath):
+        try:
+            with open(_bpath, "r", encoding="utf-8") as _bf:
+                _budget_smoke = bool(json.load(_bf).get("smoke", False))
+        except Exception:
+            _budget_smoke = False
+    is_smoke_lane = (os.environ.get("NANOTB_SMOKE") == "1") or (use_cuda and _budget_smoke)
     run_sr40_bench = (
         (bool(int(args.sr40_bench)) and (not is_smoke_lane) and (device.type == "cuda"))
         or is_cpu_ms_test
