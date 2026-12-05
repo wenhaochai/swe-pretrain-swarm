@@ -9,8 +9,8 @@
     3. `adamh_sharded_part1_triton` & `adamh_sharded_part2_triton`: row-tiled SM90 Triton `RowEq-AdamH` reading `(W_sh, g_head_sh, h_mu_sh, h_nu_sh)` once, accumulating exact **FP64** `(u_sq, wu_dot, w_sq)` scalars (`[3]` `float64`), and performing exact FP64 sphere / FBall retraction (`wd == 0` and `wd > 0`) with direct `W_sh` FP32 + `out_bf16` BF16 write.
     4. `fold_surface_rows_inplace_`: exploits idempotence `P^2 = P` (`rows[rows[i, j], j] == rows[i, j]`) to fold `[D/2 : D]` in-place in 1 Triton launch without touching `[0 : D/2]` or owner rows (`-400+ MB` HBM traffic/step at `1.2B`, `0.0` diff).
     5. `FusedFlatAdamEngine` (`self.adam` + `mtp_opt`): binds directly to `adam.state[p]["exp_avg"/"exp_avg_sq"]` (keeping `rank_state_dict()` 100% unchanged) while replacing `torch._foreach_norm` + `2x mul_` + 200-tensor `_fused_adam_` dispatch with 1 fused norm kernel + 1 flat-grad-offset SM90 Triton multi-tensor Adam/AdamW kernel (`0` grad buffer mutation pass, mixed BF16 `embed` + FP32 `non_2d` in 1 launch).
-- **Active Submission (Job 2 — 60s 8xH100 Smoke, `"smoke": true`)**:
-  - **Branch**: `sr-26/kernel-a8-elem`
+- **Active Submission (Job 2 — 60s 8xH100 Smoke, `"smoke": true`, SUBMITTED at `2026-12-05 01:28 UTC`)**:
+  - **Branch & Commit**: `sr-26/kernel-a8-elem@36918a005`
   - **Tarball & SHA-256**: `/workspace/sub_a8_elem_smoke.tar.gz` (`135,414` bytes, `21` files, `sha256 = 3b36ed988bfbb7d8c606574d54e97090a6b962b3c6362b22bba65fb3b4ec1990`).
   - **Local Verification**: `TMPDIR=/tmp python3 /opt/start/tools/preflight.py /workspace/sub_a8_elem_smoke` `9/9 PASS` (`grad_modes` `0.0` max diff under `torch.inference_mode()`); `TRITON_INTERPRET=1 NANOTB_CPU_BF16_TEST=1 python3 -I a8_verify.py` `A8_VERIFY_UNIT_PASS` (`fold=0.0`, `adamh_w=7.45e-9`, `flat_adamw=1.19e-7`) + `A8_VERIFY_4SHAPE_E2E_PASS` across `130M, 300M, 520M, 1.2B` (`rank_state_dict` resume diff `0.0`).
   - **Expected Result**: `ok=True` in ~5 min with `A8_GPU_UNIT_PASS`, `A8_GPU_SHARDED_E2E_PASS`, `A8_OPTIM_BENCH_JSON` (`130M` & `1.2B`), 60s clocked 8xH100 training (`A8_SMOKE_SUMMARY`), and `roundtrip/offsets/causal/stateless == True` under `torch.inference_mode()`.
