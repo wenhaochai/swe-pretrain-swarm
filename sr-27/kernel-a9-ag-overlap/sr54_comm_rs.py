@@ -8,6 +8,7 @@ and strict `torch.inference_mode()` safety.
 from __future__ import annotations
 
 import os
+import weakref
 import torch
 import torch.distributed as dist
 
@@ -138,11 +139,12 @@ class ReverseLayerBucketedRS:
 
     BLOCK = 32
 
-    def __init__(self, opt, layers_per_bucket: int | None = None):
-        self.opt = opt
+    def __init__(self, opt, layers_per_bucket: int | None = None, rs_pg=None):
+        self._opt_ref = weakref.ref(opt)
         self.dev = opt.dev
         self.rank = int(opt.rank)
         self.world = int(opt.world)
+        self.rs_pg = rs_pg
         self.use_cuda_triton = (self.dev.type == "cuda") and _HAS_TRITON
 
         model = opt.model
@@ -342,21 +344,29 @@ class ReverseLayerBucketedRS:
 
     def _make_hook(self, oi: int):
         b_idx = self._param_to_bucket[oi]
+        mgr_ref = weakref.ref(self)
 
         def _hook(_param: torch.Tensor):
-            if not self._active:
+            mgr = mgr_ref()
+            if mgr is None or not mgr._active:
                 return
-            rem_h = self._param_rem_hits[oi] - 1
-            self._param_rem_hits[oi] = rem_h
+            rem_h = mgr._param_rem_hits[oi] - 1
+            mgr._param_rem_hits[oi] = rem_h
             if rem_h > 0:
                 return
-            rem_p = self._bucket_rem_params[b_idx] - 1
-            self._bucket_rem_params[b_idx] = rem_p
+            rem_p = mgr._bucket_rem_params[b_idx] - 1
+            mgr._bucket_rem_params[b_idx] = rem_p
             if rem_p == 0:
-                self._bucket_ready[b_idx] = True
-                self._drain_ready_buckets()
+                mgr._bucket_ready[b_idx] = True
+                mgr._drain_ready_buckets()
 
         return _hook
+
+    def close(self):
+        self.reset_state()
+        for h in self._hook_handles:
+            h.remove()
+        self._hook_handles.clear()
 
     def reset_state(self):
         self._active = False
@@ -450,7 +460,6 @@ class ReverseLayerBucketedRS:
                         g = g_c
                         is_bf16 = False
                         eff_tr = 1 if orig_tr else 0
-                    g.record_stream(self._pack_stream)
                     ptrs.append(int(g.data_ptr()))
                     modes.append((2 if is_bf16 else 0) | eff_tr)
 
@@ -481,11 +490,11 @@ class ReverseLayerBucketedRS:
                 )
                 if use_dist and not is_gloo:
                     self._bucket_works[b] = dist.reduce_scatter_tensor(
-                        spec.slab_sh, spec.slab_tot, op=dist.ReduceOp.AVG, async_op=True
+                        spec.slab_sh, spec.slab_tot, op=dist.ReduceOp.AVG, group=self.rs_pg, async_op=True
                     )
                 elif is_gloo:
                     self._bucket_works[b] = dist.all_reduce(
-                        spec.slab_tot, op=dist.ReduceOp.AVG, async_op=True
+                        spec.slab_tot, op=dist.ReduceOp.AVG, group=self.rs_pg, async_op=True
                     )
                 else:
                     spec.slab_sh.copy_(spec.slab_tot[0])
@@ -504,11 +513,11 @@ class ReverseLayerBucketedRS:
                 torch._foreach_copy_(dsts, srcs)
             if use_dist and not is_gloo:
                 self._bucket_works[b] = dist.reduce_scatter_tensor(
-                    spec.slab_sh, spec.slab_tot, op=dist.ReduceOp.AVG, async_op=True
+                    spec.slab_sh, spec.slab_tot, op=dist.ReduceOp.AVG, group=self.rs_pg, async_op=True
                 )
             elif is_gloo:
                 self._bucket_works[b] = dist.all_reduce(
-                    spec.slab_tot, op=dist.ReduceOp.AVG, async_op=True
+                    spec.slab_tot, op=dist.ReduceOp.AVG, group=self.rs_pg, async_op=True
                 )
             else:
                 spec.slab_sh.copy_(spec.slab_tot[0])
@@ -551,18 +560,29 @@ def verify_bucket_pack_cuda(device: torch.device):
     """Exact bit-for-bit FP32 self-check of `_bucket_pack_grads_2d_kernel` across FP32, BF16, col-major, transposed,
     non-32-divisible, and null-grad matrices.
     """
-    if device.type != "cuda" or not _HAS_TRITON:
+    is_cpu_interpret = (device.type == "cpu" and os.environ.get("TRITON_INTERPRET", "0") == "1")
+    if (device.type != "cuda" and not is_cpu_interpret) or not _HAS_TRITON:
         return
     blk = ReverseLayerBucketedRS.BLOCK
     # `(d_out, d_in), mode (bit0=is_tr, bit1=is_bf16), has_g`
-    specs = [
-        ((64, 128), 0, True),     # FP32 row-major `(64, 128)`
-        ((37, 99), 1, True),      # FP32 transposed `(99, 37)` -> canonical `(37, 99)`
-        ((16, 512), 0, False),    # `g is None` -> must zero-fill
-        ((128, 576), 2, True),    # BF16 row-major `(128, 576)` -> exact FP32 cast
-        ((65, 131), 3, True),     # BF16 transposed `(131, 65)` -> exact FP32 transpose+cast
-    ]
-    b_cols = 262144
+    specs = (
+        [
+            ((32, 64), 0, True),
+            ((19, 37), 1, True),
+            ((16, 32), 0, False),
+            ((32, 64), 2, True),
+            ((33, 35), 3, True),
+        ]
+        if is_cpu_interpret
+        else [
+            ((64, 128), 0, True),     # FP32 row-major `(64, 128)`
+            ((37, 99), 1, True),      # FP32 transposed `(99, 37)` -> canonical `(37, 99)`
+            ((16, 512), 0, False),    # `g is None` -> must zero-fill
+            ((128, 576), 2, True),    # BF16 row-major `(128, 576)` -> exact FP32 cast
+            ((65, 131), 3, True),     # BF16 transposed `(131, 65)` -> exact FP32 transpose+cast
+        ]
+    )
+    b_cols = 8192 if is_cpu_interpret else 262144
     slab = torch.full((2, b_cols), -7.0, dtype=torch.float32, device=device)
     ref = slab.clone()
     gen = torch.Generator(device=device).manual_seed(20261204)

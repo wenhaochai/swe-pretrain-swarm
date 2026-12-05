@@ -19,6 +19,7 @@ import argparse
 import copy
 import gc
 import json
+import math
 import statistics
 import sys
 import time
@@ -27,6 +28,7 @@ import traceback
 import numpy as np
 import torch
 import torch.distributed as dist
+import torch.nn as nn
 import torch.nn.functional as F
 import triton
 
@@ -36,6 +38,7 @@ import lexical as LEX
 import model as M
 import optim_zero1 as OZ
 import sr27_comm_ag as sr27
+import sr36_zero1_adam as sr36
 import sr54_comm_rs as sr54
 
 # Official 4 ladder shapes:
@@ -179,6 +182,7 @@ def run_gpu_sm90_unit_tests(device: torch.device, surf_rows: torch.Tensor) -> di
     sr27.verify_sr27_cuda(device)
     sr54.verify_bucket_pack_cuda(device)
     pack_checked = 4
+    sr36_res = _verify_sr36_triton_2group_cuda(device)
 
     torch.cuda.synchronize(device)
     torch.cuda.empty_cache()
@@ -187,7 +191,122 @@ def run_gpu_sm90_unit_tests(device: torch.device, surf_rows: torch.Tensor) -> di
         "fold_cases": fold_checked,
         "unpack_cases": unpack_checked,
         "rs_pack_cases": pack_checked,
+        "sr36_sq_f64_diff": sr36_res["max_sq_f64_diff"],
+        "sr36_adamw_fp32_diff": sr36_res["max_adamw_fp32_diff"],
         "max_abs_diff": 0.0,
+    }
+
+
+def _verify_sr36_triton_2group_cuda(device: torch.device) -> dict:
+    """Direct SM90 unit check of `@sr-36`'s 3 Triton kernels in `sr36_zero1_adam.py`."""
+    g = torch.Generator(device="cpu").manual_seed(20261205)
+    is_cpu = (device.type == "cpu")
+    emb_rows, D = (37, 32) if is_cpu else (507, 128)
+    emb_pad_rows = 40 if is_cpu else 512
+    n2d_valid = 307 if is_cpu else 9003
+    n2d_pad = 312 if is_cpu else 9008
+    tile = 256 if is_cpu else sr36.ZeRO1AdamController.SQ_TILE
+    blk = 128 if is_cpu else sr36.ZeRO1AdamController.SQ_BLOCK
+    ublk = 128 if is_cpu else sr36.ZeRO1AdamController.UPD_BLOCK
+
+    g0 = (torch.randn((emb_pad_rows, D), generator=g, dtype=torch.float32) * 3.5).to(device)
+    g0[emb_rows:].fill_(999.0)
+    g1 = (torch.randn((n2d_pad,), generator=g, dtype=torch.float32) * 0.7).to(device)
+    g1[n2d_valid:].fill_(-777.0)
+
+    n_tiles_emb = (emb_rows * D + tile - 1) // tile
+    n_tiles_n2d = (n2d_valid + tile - 1) // tile
+    partials = torch.zeros(n_tiles_emb + n_tiles_n2d, dtype=torch.float64, device=device)
+    sq_pair = torch.zeros(2, dtype=torch.float64, device=device)
+
+    sr36._sr36_partial_sq_2group_kernel[(n_tiles_emb + n_tiles_n2d,)](
+        g0, g1, partials, emb_rows * D, n2d_valid,
+        N_TILES_EMB=n_tiles_emb, TILE=tile, BLOCK=blk, num_warps=4,
+    )
+    sr36._sr36_reduce_partials_2group_kernel[(2,)](
+        partials, sq_pair, n_tiles_emb, n_tiles_n2d, BLOCK_RED=512, num_warps=4,
+    )
+    ref_sq0 = g0[:emb_rows].double().square().sum()
+    ref_sq1 = g1[:n2d_valid].double().square().sum()
+    max_sq_diff = max(
+        abs(float((sq_pair[0] - ref_sq0).item())),
+        abs(float((sq_pair[1] - ref_sq1).item())),
+    )
+
+    p0_init = (torch.randn((emb_pad_rows, D), generator=g, dtype=torch.float32) * 0.02).to(device)
+    p1_init = (torch.randn((n2d_pad,), generator=g, dtype=torch.float32) * 0.02).to(device)
+    p0_ref = nn.Parameter(p0_init.clone())
+    p1_ref = nn.Parameter(p1_init.clone())
+    p0_tri = p0_init.clone()
+    p1_tri = p1_init.clone()
+    m0_tri = torch.zeros_like(p0_tri)
+    v0_tri = torch.zeros_like(p0_tri)
+    m1_tri = torch.zeros_like(p1_tri)
+    v1_tri = torch.zeros_like(p1_tri)
+    gnorm_out = torch.zeros(2, dtype=torch.float32, device=device)
+    st0 = torch.zeros((), dtype=torch.float32, device=device)
+    st1 = torch.zeros((), dtype=torch.float32, device=device)
+
+    b1, b2, eps, mgn, emb_wd, lr = 0.9, 0.98, 1e-8, 1.0, 0.04, 0.0072
+    adam_ref = torch.optim.AdamW(
+        [
+            {"params": [p0_ref], "lr": lr, "weight_decay": emb_wd},
+            {"params": [p1_ref], "lr": lr, "weight_decay": 0.0},
+        ],
+        betas=(b1, b2),
+        eps=eps,
+        fused=(device.type == "cuda"),
+    )
+
+    max_adam_diff = 0.0
+    grad_unmutated = True
+    for step_t in (1, 2, 3):
+        g0_s = (torch.randn((emb_pad_rows, D), generator=g, dtype=torch.float32) * (4.0 if step_t == 1 else 0.1)).to(device)
+        g0_s[emb_rows:].zero_()
+        g1_s = (torch.randn((n2d_pad,), generator=g, dtype=torch.float32) * (0.2 if step_t == 1 else 2.5)).to(device)
+        g1_s[n2d_valid:].zero_()
+
+        sr36._sr36_partial_sq_2group_kernel[(n_tiles_emb + n_tiles_n2d,)](
+            g0_s, g1_s, partials, emb_rows * D, n2d_valid,
+            N_TILES_EMB=n_tiles_emb, TILE=tile, BLOCK=blk, num_warps=4,
+        )
+        sr36._sr36_reduce_partials_2group_kernel[(2,)](
+            partials, sq_pair, n_tiles_emb, n_tiles_n2d, BLOCK_RED=512, num_warps=4,
+        )
+        gn0 = sq_pair[0].clamp(min=0.0).sqrt().float()
+        gn1 = sq_pair[1].clamp(min=0.0).sqrt().float()
+        p0_ref.grad = g0_s.clone() * torch.clamp(mgn / gn0.clamp(min=1e-12), max=1.0)
+        p1_ref.grad = g1_s.clone() * torch.clamp(mgn / gn1.clamp(min=1e-12), max=1.0)
+        adam_ref.step()
+
+        g0_orig = g0_s.clone()
+        bc1 = 1.0 - (b1 ** step_t)
+        bc2_sqrt = math.sqrt(1.0 - (b2 ** step_t))
+        n_upd_0 = (p0_tri.numel() + ublk - 1) // ublk
+        n_upd_1 = (p1_tri.numel() + ublk - 1) // ublk
+        sr36._sr36_clipped_adamw_2group_kernel[(n_upd_0 + n_upd_1,)](
+            sq_pair, gnorm_out, st0, st1, float(step_t), float(step_t),
+            p0_tri, g0_s, m0_tri, v0_tri, p0_tri.numel(), 1.0 - lr * emb_wd, lr / bc1, bc2_sqrt,
+            p1_tri, g1_s, m1_tri, v1_tri, p1_tri.numel(), lr / bc1, bc2_sqrt,
+            mgn, b1, 1.0 - b1, b2, 1.0 - b2, eps,
+            N_UPD_EMB=n_upd_0, HAS_N2D=True, WRITE_STEP_GPU=(device.type == "cuda"), BLOCK_UPD=ublk, num_warps=4,
+        )
+        grad_unmutated = grad_unmutated and bool(torch.equal(g0_s, g0_orig))
+        max_adam_diff = max(
+            max_adam_diff,
+            float((p0_tri - p0_ref.detach()).abs().max().item()),
+            float((p1_tri - p1_ref.detach()).abs().max().item()),
+            float((m0_tri - adam_ref.state[p0_ref]["exp_avg"]).abs().max().item()),
+            float((v0_tri - adam_ref.state[p0_ref]["exp_avg_sq"]).abs().max().item()),
+        )
+    if not (max_sq_diff <= 1e-7 and max_adam_diff <= 1e-6 and grad_unmutated):
+        raise RuntimeError(
+            f"SR36 Triton 2-group check failed: sq_diff={max_sq_diff}, adam_diff={max_adam_diff}, unmutated={grad_unmutated}"
+        )
+    return {
+        "max_sq_f64_diff": round(max_sq_diff, 12),
+        "max_adamw_fp32_diff": round(max_adam_diff, 10),
+        "grad_unmutated": grad_unmutated,
     }
 
 

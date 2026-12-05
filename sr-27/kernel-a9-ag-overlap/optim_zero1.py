@@ -7,9 +7,9 @@ Unified Area A9 Optimizer Stack (`#07bb46e`):
     coalesced direct-slab `w_act_b2_slab`), cross-step overlapped `b0` (`(D, I)` MLP, `73.4%` of Muon bytes), + SM90
     128-bit `v4.b32` + `L1::evict_first` multi-matrix unpack (zero-smem 1D on `b1`, `ldmatrix.trans` 2D on `b0`) and
     1-warp `v4.b32` zero-alloc `DualSurface` fold.
-  - **Part C (`sr-36`, `sr36_zero1_adam.py`)**: 8x ZeRO-1 sharded `embed.weight` + `non_2d` AdamW/Adam (`-1.54 GB`/GPU
-    at `1.2B`) with backward `emb` RS hook on `pg_adam`, pre-`PolarExpress` `1/8`-shard step + async `AllGather`,
-    and isolated `pg_ctrl` scalar reductions.
+  - **Part C v2 (`sr-36`, `sr36_zero1_adam.py`)**: 8x ZeRO-1 sharded `embed.weight` + `non_2d` AdamW/Adam (`-1.54 GB`/GPU
+    at `1.2B`) with SM90 Triton 2-group FP64 grad-norm + single-launch fused clipped `AdamW`, backward dual `(non_2d, embed)`
+    RS on `pg_adam`, async `_unpack_stream` `AllGather` unpack, and isolated `pg_ctrl` scalar reductions.
 """
 import gc
 import math
@@ -233,8 +233,11 @@ class ShardedInklingMuonH:
         head_row_eq: float = 0.0,
         tail_only_zero: bool | None = None,
         rs_overlap: bool | None = None,
+        ag_overlap: bool | None = None,
         rs_layers_per_bucket: int | None = None,
         zero1_adam: bool | None = None,
+        dual_pg: bool | None = None,
+        act_dtype: torch.dtype | None = None,
     ):
         self.model = model
         self.tail_only_zero = ShardedInklingMuonH.TAIL_ONLY_ZERO if tail_only_zero is None else bool(tail_only_zero)
@@ -270,16 +273,20 @@ class ShardedInklingMuonH:
         self.head_row_eq = float(head_row_eq)
         dev = model.embed.weight.device
         self.dev = dev
-        self.act_dtype = (
-            torch.bfloat16
-            if (dev.type == "cuda" or os.environ.get("NANOTB_CPU_BF16_TEST") == "1")
-            else torch.float32
-        )
+        if act_dtype is not None:
+            self.act_dtype = act_dtype
+        else:
+            self.act_dtype = (
+                torch.bfloat16
+                if (dev.type == "cuda" or os.environ.get("NANOTB_CPU_BF16_TEST") == "1")
+                else torch.float32
+            )
 
         # Dedicated NCCL sub-groups (`pg_adam`, `pg_ctrl`) for Part C ZeRO-1 Adam + scalar control plane
         self._pg_adam_raw, self._pg_ctrl_raw = get_a9_process_groups(self.world)
-        self.pg_adam = self._pg_adam_raw if self.use_zero1_adam else None
-        self.pg_ctrl = self._pg_ctrl_raw if self.use_zero1_adam else None
+        use_dpg = self.use_zero1_adam if dual_pg is None else bool(dual_pg)
+        self.pg_adam = self._pg_adam_raw if use_dpg else None
+        self.pg_ctrl = self._pg_ctrl_raw if use_dpg else None
 
         # Collect all 2D matrices inside `model.layers` in deterministic module order; transpose tall `r > c` into `(c, r)`
         self.muon_params = [p for blk in model.layers for _, p in blk.named_parameters() if p.ndim == 2]
@@ -434,6 +441,10 @@ class ShardedInklingMuonH:
 
         self.clear_avgs()
         self._ag_engine = SR27AsyncAllGatherEngine(self)
+        if ag_overlap is not None:
+            self._ag_engine.enable_async_overlap = bool(ag_overlap)
+            if not self._ag_engine.enable_async_overlap:
+                self._ag_engine.sync_b2_slab_to_w_act_tot()
 
     def _ensure_zero1_adam(self):
         if self.zero1_adam is None:
@@ -486,7 +497,16 @@ class ShardedInklingMuonH:
         )
 
     @torch.no_grad()
-    def set_a9_mode(self, *, rs_overlap: bool, ag_overlap: bool, zero1_adam: bool):
+    def set_a9_mode(
+        self,
+        *,
+        rs_overlap: bool,
+        ag_overlap: bool,
+        zero1_adam: bool,
+        rs_layers_per_bucket: int | None = None,
+        rs_tail_l0: bool | None = None,
+        part_c_v2: bool = True,
+    ):
         """Switch `(Part A RS, Part B AG, Part C ZeRO-1 Adam)` cleanly on a single `(model, opt)` instance
         while strictly freeing the inactive mode's gradient/Adam slabs (`-4.5 to -5.8 GiB` HBM at `1.2B`).
         """
@@ -498,20 +518,33 @@ class ShardedInklingMuonH:
         if self._rs_mgr is not None:
             self._rs_mgr.reset_state()
 
+        rs_cfg_changed = False
+        if rs_layers_per_bucket is not None:
+            new_lpb = None if int(rs_layers_per_bucket) <= 0 else int(rs_layers_per_bucket)
+            if new_lpb != self._rs_layers_per_bucket:
+                self._rs_layers_per_bucket = new_lpb
+                rs_cfg_changed = True
+        if rs_tail_l0 is not None:
+            new_tail = "1" if rs_tail_l0 else "0"
+            if os.environ.get("OTINK_RS_TAIL_L0", "1") != new_tail:
+                os.environ["OTINK_RS_TAIL_L0"] = new_tail
+                rs_cfg_changed = True
+
         self.use_rs_overlap = bool(rs_overlap)
         self._ag_engine.enable_async_overlap = bool(ag_overlap)
 
         if self.use_rs_overlap:
             self.g_tot_buf.clear()
+            if rs_cfg_changed and self._rs_mgr is not None:
+                self._rs_mgr.close()
+                self._rs_mgr = None
             if self._rs_mgr is None and len(self.muon_params) > 0:
                 self._rs_mgr = sr54_comm_rs.ReverseLayerBucketedRS(
                     self, layers_per_bucket=self._rs_layers_per_bucket
                 )
         else:
             if self._rs_mgr is not None:
-                for h in list(getattr(self._rs_mgr, "_hook_handles", ())):
-                    h.remove()
-                self._rs_mgr._hook_handles.clear()
+                self._rs_mgr.close()
                 self._rs_mgr = None
 
         if zero1_adam:
@@ -522,6 +555,7 @@ class ShardedInklingMuonH:
             for p in self.adam_params:
                 p.grad = None
             self._ensure_zero1_adam()
+            self.zero1_adam.set_v2_mode(part_c_v2)
             self.zero1_adam.reset_from_model()
             self.use_zero1_adam = True
             self.adam = self.zero1_adam.adam
@@ -582,6 +616,8 @@ class ShardedInklingMuonH:
             _ = _adamh_sh2_c(h_tmp, u_tmp, sc_tmp, zero, self.act_dtype)
         if self._rs_mgr is not None:
             self._rs_mgr.warmup_kernels()
+        if self.zero1_adam is not None:
+            self.zero1_adam.warmup_kernels()
         self._ag_engine.warmup()
 
     def begin_backward_comm(self):
@@ -672,9 +708,7 @@ class ShardedInklingMuonH:
         if self.dev.type == "cuda":
             torch.cuda.synchronize(self.dev)
         if self._rs_mgr is not None:
-            for h in list(getattr(self._rs_mgr, "_hook_handles", ())):
-                h.remove()
-            self._rs_mgr._hook_handles.clear()
+            self._rs_mgr.close()
             self._rs_mgr = None
         if self.zero1_adam is not None:
             self.zero1_adam.close()

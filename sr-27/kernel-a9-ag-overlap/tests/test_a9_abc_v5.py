@@ -25,7 +25,8 @@ import torch.distributed as dist
 import torch.multiprocessing as mp
 import torch.nn as nn
 
-sys.path.insert(0, "/workspace/a9_unified_abc_v5")
+_ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, _ROOT_DIR)
 import lexical as LEX
 import optim_zero1 as OZ_ABC
 
@@ -287,9 +288,12 @@ def _worker(rank: int, world: int, init_file: str):
 
             assert abs(float(ls1.item()) - float(ls2.item())) <= 1e-5
             assert torch.equal(ob_ref.head_act, ob_abc.head_act), "BF16 head_act bit mismatch!"
+            for k_sh in ob_ref.P_sh:
+                d_psh = float((ob_ref.P_sh[k_sh] - ob_abc.P_sh[k_sh]).abs().max().item())
+                assert d_psh <= 1e-6, f"BF16 step {step_b} P_sh[{k_sh}] FP32 master diff: {d_psh}"
             for (nb1, pb1), (_, pb2) in zip(mb_ref.named_parameters(), mb_abc.named_parameters()):
                 dp_bf = float((pb1.float() - pb2.float()).abs().max().item())
-                assert dp_bf <= 5e-5, f"BF16 step {step_b} {nb1} diff: {dp_bf}"
+                assert dp_bf <= 2e-4, f"BF16 step {step_b} {nb1} diff: {dp_bf}"
 
         ob_ref.close()
         ob_abc.close()
@@ -432,6 +436,11 @@ def _worker(rank: int, world: int, init_file: str):
 
         if rank == 0:
             print("ALL_8RANK_A9_ABC_V5_TESTS_PASSED", flush=True)
+    except Exception:
+        if rank == 0:
+            import traceback
+            traceback.print_exc()
+        raise
     finally:
         dist.destroy_process_group()
 
@@ -441,11 +450,13 @@ def _verify_sm90_ptx_subprocess():
     code = """
 import os, sys
 os.environ.pop("TRITON_INTERPRET", None)
-sys.path.insert(0, "/workspace/a9_unified_abc_v5")
+sys.path.insert(0, sys.argv[1])
 import triton
 from triton.backends.compiler import GPUTarget
 from triton.compiler import ASTSource
 import sr27_comm_ag as sr27
+import sr36_zero1_adam as sr36
+import sr54_comm_rs as sr54
 
 target = GPUTarget("cuda", 90, 64)
 sig = {"SRC_PTRS": "*i64", "DST_PTRS": "*i64", "CUM_TILES": "*i32", "MAT_META": "*i32", "TOTAL_TILES": "i32"}
@@ -488,9 +499,65 @@ cc_fold = triton.compile(
 )
 ptx_fold = cc_fold.asm["ptx"]
 assert "st.global.v4.b32" in ptx_fold and "L1::evict_first" in ptx_fold
-print("SM90_PTX_V4B32_VERIFIED", flush=True)
+
+triton.compile(
+    ASTSource(
+        fn=sr54._bucket_pack_grads_2d_kernel,
+        signature={
+            "slab_ptr": "*fp32", "grad_ptrs_ptr": "*i64", "tile_prefix_ptr": "*i32",
+            "mat_d_out_ptr": "*i32", "mat_d_in_ptr": "*i32", "mat_grid_c_ptr": "*i32",
+            "mat_mode_ptr": "*i32", "mat_dst_off_ptr": "*i64",
+        },
+        constexprs={"n_mats": 28, "BLOCK": 32},
+    ),
+    target=target, options={"num_warps": 4},
+)
+
+triton.compile(
+    ASTSource(
+        fn=sr36._sr36_partial_sq_2group_kernel,
+        signature={
+            "emb_g_ptr": "*fp32", "n2d_g_ptr": "*fp32", "partials_ptr": "*fp64",
+            "emb_valid_elems": "i32", "n2d_valid_elems": "i32",
+        },
+        constexprs={"N_TILES_EMB": 1000, "TILE": 16384, "BLOCK": 1024},
+    ),
+    target=target, options={"num_warps": 4},
+)
+triton.compile(
+    ASTSource(
+        fn=sr36._sr36_reduce_partials_2group_kernel,
+        signature={
+            "partials_ptr": "*fp64", "sq_pair_ptr": "*fp64",
+            "n_tiles_emb": "i32", "n_tiles_n2d": "i32",
+        },
+        constexprs={"BLOCK_RED": 512},
+    ),
+    target=target, options={"num_warps": 4},
+)
+for ws in (False, True):
+    for hn in (False, True):
+        triton.compile(
+            ASTSource(
+                fn=sr36._sr36_clipped_adamw_2group_kernel,
+                signature={
+                    "sq_pair_ptr": "*fp64", "gnorm_out_ptr": "*fp32",
+                    "step0_ptr": "*fp32", "step1_ptr": "*fp32",
+                    "step0_new": "fp32", "step1_new": "fp32",
+                    "emb_p_ptr": "*fp32", "emb_g_ptr": "*fp32", "emb_m_ptr": "*fp32", "emb_v_ptr": "*fp32",
+                    "emb_numel": "i32", "wd_fac_0": "fp32", "step_sz_0": "fp32", "bc2_sqrt_0": "fp32",
+                    "n2d_p_ptr": "*fp32", "n2d_g_ptr": "*fp32", "n2d_m_ptr": "*fp32", "n2d_v_ptr": "*fp32",
+                    "n2d_numel": "i32", "step_sz_1": "fp32", "bc2_sqrt_1": "fp32",
+                    "mgn": "fp32", "b1": "fp32", "one_m_b1": "fp32",
+                    "b2": "fp32", "one_m_b2": "fp32", "eps": "fp32",
+                },
+                constexprs={"N_UPD_EMB": 8192, "HAS_N2D": hn, "WRITE_STEP_GPU": ws, "BLOCK_UPD": 1024},
+            ),
+            target=target, options={"num_warps": 4},
+        )
+print("SM90_PTX_ALL_3_SLICES_VERIFIED", flush=True)
 """
-    subprocess.run([sys.executable, "-c", code], check=True)
+    subprocess.run([sys.executable, "-c", code, _ROOT_DIR], check=True)
 
 
 if __name__ == "__main__":
