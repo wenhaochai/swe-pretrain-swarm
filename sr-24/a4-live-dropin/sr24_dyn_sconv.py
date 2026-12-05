@@ -43,6 +43,7 @@ ENABLED: bool = False
 USE_PAIRED_KV: bool = True
 PACKED_KV_PROJ: int = -1
 PACKED_MIN_N: int = 8192
+USE_FUSED_DSW_REDUCE: bool = True
 
 
 def set_enabled(flag: bool = True) -> None:
@@ -72,6 +73,7 @@ FWD_VARIANTS: dict[str, tuple[int, int, int, int]] = {
 # Zero atomics anywhere (#dbc99fe #25 item 4); every spec verified 0-spill on SM90a via cuobjdump + nvdisasm.
 BWD_VARIANTS: dict[str, tuple[str, int, int, int, int, int]] = {
     "scan_r32_u1_w1":        ("scan", 32,  1, 1, 1, 0),
+    "scan_r32_u1_w1_s2":     ("scan", 32,  1, 1, 2, 0),
     "scan_r64_u1_w1":        ("scan", 64,  1, 1, 1, 0),
     "scan_r128_u1_w1":       ("scan", 128, 1, 1, 1, 0),
     "scan_r256_u1_w1":       ("scan", 256, 1, 1, 1, 0),
@@ -1026,6 +1028,11 @@ def _triton_kv_fwd_launch(
 
 
 def _launch_reduce_single(dsw_part: torch.Tensor, out_shape: torch.Size, out_dtype: torch.dtype, n_chunks: int, C: int) -> torch.Tensor:
+    if not USE_FUSED_DSW_REDUCE:
+        d_st = dsw_part.sum(dim=0).reshape(out_shape)
+        if d_st.dtype != out_dtype:
+            d_st = d_st.to(out_dtype)
+        return d_st.contiguous()
     d_st = torch.empty(out_shape, dtype=out_dtype, device=dsw_part.device)
     block_c = 64
     extra = {} if _is_interpret() else {"enable_fp_fusion": False}
@@ -1043,6 +1050,15 @@ def _launch_reduce_kv(
     v_shape: torch.Size, v_dtype: torch.dtype,
     n_chunks: int, C: int,
 ) -> tuple[torch.Tensor, torch.Tensor]:
+    if not USE_FUSED_DSW_REDUCE:
+        dsw_sum = dsw_part.sum(dim=0)
+        dk_st = dsw_sum[:4].reshape(k_shape)
+        dv_st = dsw_sum[4:].reshape(v_shape)
+        if dk_st.dtype != k_dtype:
+            dk_st = dk_st.to(k_dtype)
+        if dv_st.dtype != v_dtype:
+            dv_st = dv_st.to(v_dtype)
+        return dk_st.clone(), dv_st.clone()
     dk_st = torch.empty(k_shape, dtype=k_dtype, device=dsw_part.device)
     dv_st = torch.empty(v_shape, dtype=v_dtype, device=dsw_part.device)
     block_c = 64
@@ -1868,10 +1884,22 @@ def select_impl(
         t_host_pin = _bench(lambda: _legacy_host_pin_4launch_kv_bwd(
             gy, x, dyn_w, sw, vgy, vx, vdyn_w, vsw, s1, s2, s3, num_heads
         ))
+        def _live_ea0_pin_bwd():
+            global USE_FUSED_DSW_REDUCE
+            prev = USE_FUSED_DSW_REDUCE
+            USE_FUSED_DSW_REDUCE = False
+            try:
+                return _triton_kv_bwd_launch(
+                    gy, x, dyn_w, sw, vgy, vx, vdyn_w, vsw, s1, s2, s3, num_heads, cfg="scan_r32_u1_w1_s2"
+                )
+            finally:
+                USE_FUSED_DSW_REDUCE = prev
+        t_live_pin = _bench(_live_ea0_pin_bwd)
         lines.append(
             f"[dyn_sconv_bwd] N={N_cur} KV={num_heads} hd={hd} pick={bwd_choice[key3]} "
             f"{best_b:.3f}ms | kv_pick={bwd_choice[kv_key3]} {best_kv_b:.3f}ms "
-            f"(host_pin_r32_4launch={t_host_pin:.3f}ms, {t_host_pin / max(best_kv_b, 1e-6):.3f}x, det=0-ULP) "
+            f"(live_ea0_r32_sum0={t_live_pin:.3f}ms, {t_live_pin / max(best_kv_b, 1e-6):.3f}x; "
+            f"host_pin_r32_4launch={t_host_pin:.3f}ms, {t_host_pin / max(best_kv_b, 1e-6):.3f}x; det=0-ULP) "
             f"vs 2x_eager {2*t_bwd_eager:.3f}ms ({2*t_bwd_eager / max(best_kv_b, 1e-6):.2f}x) | "
             + " ".join(f"{nm}={t:.3f}" for t, nm, _ in ok_kv_bwd[:5])
         )

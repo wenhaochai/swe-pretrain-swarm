@@ -52,6 +52,7 @@ BWD_KV_BY_NC: dict[tuple[int, int], str] = {
 MODE: int = 0
 ENABLED: bool = False
 USE_PACKED_KV_PROJ: bool = True
+USE_FUSED_DW_KV_REDUCE: bool = True
 PACKED_KV_BY_C: dict[int, bool] = {}
 PACKED_KV_BY_CD: dict[tuple[int, int], bool] = {}
 
@@ -972,6 +973,12 @@ def _reduce_dw_kv(
     wv: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Single-launch Triton reduction of `(grid_n, 8, C)` FP32 partials directly into `(dwk, dwv)`."""
+    if not USE_FUSED_DW_KV_REDUCE:
+        dw8 = dw_kv_part.sum(dim=0)
+        return (
+            dw8[:4].to(wk.dtype).view_as(wk).contiguous(),
+            dw8[4:].to(wv.dtype).view_as(wv).contiguous(),
+        )
     grid_n, _, C = dw_kv_part.shape
     dwk = torch.empty(wk.shape, dtype=wk.dtype, device=wk.device)
     dwv = torch.empty(wv.shape, dtype=wv.dtype, device=wv.device)

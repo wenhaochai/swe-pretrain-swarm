@@ -35,6 +35,7 @@ _TRITON_INTERPRET = os.environ.get("TRITON_INTERPRET") == "1"
 # Safe default at import (#dbc99fe #25 item 2): disabled until explicitly enabled for an A4 model/run.
 MODE: int = 0
 ENABLED: bool = False
+USE_FUSED_DW_REDUCE: bool = True
 
 
 def set_mode(mode: int) -> None:
@@ -807,6 +808,11 @@ def _reduce_dw_dsc(
     sc_shape: torch.Size,
     sc_dtype: torch.dtype,
 ) -> tuple[torch.Tensor, torch.Tensor]:
+    if not USE_FUSED_DW_REDUCE:
+        return (
+            dw_part.sum(dim=0).to(w_dtype).view(w_shape),
+            dsc_part.sum(dim=0).to(sc_dtype).view(sc_shape),
+        )
     n_chunks, _, C = dw_part.shape
     dw_out = torch.empty((4, C), dtype=w_dtype, device=dw_part.device)
     dsc_out = torch.empty((C,), dtype=sc_dtype, device=dsc_part.device)

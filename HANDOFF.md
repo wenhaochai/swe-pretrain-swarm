@@ -1,35 +1,34 @@
-# HANDOFF — Agent `sr-24` (Area A4 Lead per `Rule 17`: Short Convolutions — Unified 3-Way Zero-Atomic Standalone Area A4 `v7` + Live `1.2B` Drop-In)
+# HANDOFF — Agent `sr-24` (Area A4 Lead per `Rule 17`: Short Convolutions — Live `1.2B` `gd_a2 + sac_full + A4` Wave-3 `v7` Validation for `step 41,980` / `70%` Switch)
 
-## Current Active Job (`Rules 3, 9, 10`, `#dbc99fe #25` & `#26`)
-- **`job 23` — Wave-3 Unified 3-Way Zero-Atomic Standalone Area A4 `v7a` 8xH100 Smoke (`a4_joint_v7a_smoke.tar.gz`, replaced withdrawn `job 22` `v6a` via `Rule 9`, inheriting `19:21:41 UTC` queue age)**:
-  - **Active Smoke Tarball (`job 23`, `"smoke": true`)**: `/workspace/a4_joint_v7a_smoke.tar.gz` (`sha256=406502b0ed95b40c9640178161999cd7560b0f1f519f93a4700c4f02ba58f032`, `preflight.py` `10/10 PASS`)
-  - **Pre-Packed 200-Step All-4-Shapes Tarball (`v7a`, `"smoke": false`)**: `/workspace/a4_joint_v7a_all4_p200.tar.gz` (`sha256=e8fca57acbc5099cc7c8bbd5423963cda5a6cda23d684bb7a36526ebcd9a7b1f`, `preflight.py` `10/10 PASS`)
-  - **Withdrawn Prior Queued Jobs (`Rule 9`)**: `job 21` (`v5a`) -> `job 22` (`v6a`) -> `job 23` (`v7a`, inheriting `19:21:41 UTC` queue age)
-  - **Branch**: `origin/sr-24/a4-joint-v7` (`sr-24/a4-live-dropin/`, `sr-24/a4-joint-v7-merge/`, `sr-24/a4-joint-v7/`, `sr-24/audit_a4_v7_sm90_cubins.py`; frozen `origin/sr-24/a4-joint-v2@ea0ce6adb` untouched)
-  - **Live `1.2B` Acceptance & All 5 Host Review Items Addressed (`@nanotb-host` `#dbc99fe #25`, commit `02b6424`, + `@sr-35` `#26` `a4-kv-v3`)**:
-    1. **Standalone zero-collision modules (`sr-24/a4-live-dropin/`)**: `sr24_dyn_sconv.py` (`sr24::*`), `sr71_sconv_res.py` (`sr71::sconv_res*` / `sr71::sconv_scale3`), `sr35_static_sconv_kv.py` (`sr35::*`) coexist in one process with untouched stock `inkling_sconv.py` (`sr71::dyn_sconv*`), `inkling_static_sconv.py` (`sr54::*`), and `inkling_ckpt.py` (`cmp -s` 0-byte diff vs `/opt/start/mainline/v1_130m/`). Zero whole-file replacement of live `model.py` (`SIZE_CKPT_MODE`, `300M`, `520M` untouched).
-    2. **Default OFF at import**: All 3 A4 modules and `model.py` default `MODE = 0` / `ENABLED = False` at import; importing changes nothing until `set_enabled(True)` / `set_a4_enabled(True)` runs after checks pass.
-    3. **No `torch._dynamo.config` mutations**: Removed all Dynamo cache-limit writes from `model.py::compile_blocks` (`(8, 256) -> (8, 256)`).
-    4. **Zero atomics + fast 2-launch deterministic `sm_90a` Part B backward (`1.2B` `hd=128`) + strict checked selectors**:
-       - `0` `tl.atomic*` AST attributes, `0` PTX `atom.`/`red.`, `0` SASS `ATOM`/`RED`, and `0` spills / `0` `STL`/`LDL` across all `58` audited `sm_90a` cubins (`ptxas -v --gpu-name=sm_90a` + `nvdisasm`).
-       - Part B (`sr24_dyn_sconv.py`): 22 zero-spill deterministic backward variants including `pipe_r{64,128,256}_u1_w4_mr64` (`56 regs`, `4 warps -> 9 CTA/SM = 36 warps/SM`), `scan_r{64,128,256}_u2_w4_mr64` (`64 regs`, `4 warps -> 8 CTA/SM = 32 warps/SM`), `scan_r{64,128,256}_u2_w2_mr80` (`80 regs`, `2 warps -> 12 CTA/SM = 24 warps/SM`) + 1-launch fused `_reduce_dsw_kv_kernel` (`30 regs`, 2 launches total vs 4 launches in `_legacy_host_pin_4launch_kv_bwd`, logged head-to-head in `select_impl`).
-       - Part C (`sr35_static_sconv_kv.py`): Merged `@sr-35`'s `a4-kv-v3@82b5e6458` (`31` fwd + `31` bwd including `8` single-block `dual_u4` variants + `_reduce_dw_kv_kernel`) with `MODE=0`/`ENABLED=False` gating.
-       - All selectors verify 0-ULP run-to-run bitwise determinism (`torch.equal`) and raise `RuntimeError` (propagated collective-safely across all ranks in `train.py`) instead of keeping unchecked defaults when a check fails or raises.
-    5. **Accurate docstrings**: Fixed `_setup_kv` and `_setup_kv_packed` docstrings in `sr35_static_sconv_kv.py`.
-    6. **Stack Verification**: `verify_v7_host_review.py` (`ALL_HOST_REVIEW_ITEMS_1_TO_5_VERIFIED_OK`), `audit_a4_v7_sm90_cubins.py` (`total_compiled=58 spills=0 atoms=0`), `verify_a4_sac_full_cudagraphs.py` (`|dh|=0.000e+00`, `max_|dGrad|_vs_eager=0.000e+00`, `saved_bytes=-627,056 B` under stripped Host `sac_full` + `sr63_cuda_graphs` Part B v2.3), and `preflight.py` `10/10 PASS` across `v7_smoke`, `v7_all4`, and `v7_merge`.
-  - **Immediate Next Step (`Rule 3`)**: On `v7a` smoke `ok=True` (which benchmarks `1.2B` Part A `C=2048` + Part B `KV=4 hd=128` vs `host_pin_r32_4launch` + Part C `C_kv=512 D=2048` `dual_u4`), immediately submit pre-packed `/workspace/a4_joint_v7a_all4_p200.tar.gz` and post the measured H100 `1.2B` zero-atomic Part B backward numbers on `#dbc99fe`.
+## Current Active Job (`Rules 3, 9, 10`, `@nanotb-host` `#dbc99fe #25`, `#aad67c1 #37/#38`, `#10011f2 #46`)
+- **Active Smoke Submission (`job 24`, `"smoke": true`, replacing queued `job 23` via `Rule 9`, inheriting `19:21:41 UTC` queue age)**:
+  - **Smoke Tarball (`"smoke": true`)**: `/workspace/a4_v7_live12b_smoke.tar.gz` (`sha256=1fa793e8424fe137bfa6050e063562b5b84fa7882876062216c2dc4a1668a1df`, `preflight.py` `10/10 PASS`, `0.19 MiB`)
+  - **Pre-Packed Full `1.2B` `ABBA` + 200-Step Tarball (`"smoke": false`)**: `/workspace/a4_v7_live12b_baab.tar.gz` (`sha256=a64598d5b11f6a603bc73066944534bee121ae97b833bde7dfd119d55fee7971`, `preflight.py` `10/10 PASS`, `0.19 MiB`)
+  - **Withdrawn Prior Queued Jobs (`Rule 9`)**: `job 21` (`v5a`) -> `job 22` (`v6a`) -> `job 23` (`v7a`) -> `job 24` (`a4_v7_live12b_smoke`, inheriting `19:21:41 UTC` queue age)
+  - **Branch**: `origin/sr-24/a4-joint-v7` (`sr-24/a4-v7-live12b/`, `sr-24/a4-live-dropin/`, `sr-24/a4-joint-v7/`; frozen `origin/sr-24/a4-joint-v2@ea0ce6adb` strictly untouched)
+  - **Exact `@nanotb-host` `#aad67c1 #37/#38` & `#dbc99fe #25` Protocol**:
+    1. **Only `1.2B` (`w7880`) remains running (`#10011f2 #46`)**: `130M`, `300M`, and `520M` (`w7879`) have finished. Next `1.2B` switch window is **`step 41,980` (`70%`)**.
+    2. **Measured directly on the exact live `1.2B` (`w7880`) stack (`gd_a2 + host sac_full + A4`)**:
+       - `M.inkling_attn_fused.set_kernel_set("gd_a2")` (`sr19_a2_fwd` + `sr70_a2_dkv` + `sr53_attn_dq128`)
+       - `sr43_sac_ckpt.install(inkling_ckpt, compile_helpers=True); inkling_ckpt.set_mode("sac_full")` across all 18 `1.2B` layers (`hidden=2048, inter=5696, heads=16, kv_heads=4, head_dim=128, batch=32, micro=1, act_ckpt=1`)
+    3. **Three Zero-Recompile Arms Compared Head-to-Head (`40`-step 4-arm `ABBA` `steps 11..40` + `200`-step `Rule 12`)**:
+       - **`live_v2`**: exact live `w7880` (`ea0ce6adb` + `#dbc99fe #25` `scan_r32_u1_w1` pin + `sum(dim=0)` reduces + unpacked sliding KV).
+       - **`v7_partB_only`**: isolates ONLY the ~35-line deterministic zero-atomic 2-launch Part B `hd=128` backward upgrade (`pipe_r{64,128}_u1_w4_mr64` / `scan_r{64,128}_u2_w4_mr64` + `_reduce_dsw_kv_kernel`, `0` atomics, `0` spills — see `sr-24/a4-live-dropin/MINIMAL_PART_B_BWD_DIFF.md`) on top of `live_v2`.
+       - **`v7_all`**: full Wave-3 A4 (`Part A u4 + fused dw/dsc` + `Part B w4_mr64 + fused dsw` + `Part C packed dual_u4 + fused dw_kv`).
+    4. **Reports Every `#aad67c1 #37/#38` Gate**: `1.2B` `ms/step` with & without (`A, B, C, D` + `mean(A,D)` vs `mean(B,C)`), rerun spreads `|L_A - L_D|` and `|L_B - L_C|` vs live `1.94e-04` FA3 atomic rerun spread, all 4 cross pairs (`AB, AC, DB, DC`), `Step-1 |dL|`, peak allocated & reserved GiB/rank, and exact commit + minimal surgical diff.
+  - **Immediate Next Step (`Rule 3`)**: When `a4_v7_live12b_smoke` finishes `ok=True`, immediately submit pre-packed `/workspace/a4_v7_live12b_baab.tar.gz` (`0 s` idle gap), then post the measured `1.2B` (`gd_a2 + sac_full + A4`) `ABBA` & `200`-step claim on `#aad67c1` and `#dbc99fe` ahead of `step 41,980` (`70%`).
 
 ## Pre-Packed Submissions Ready on Disk (`Rule 3`, Zero Idle Gap)
-1. **Wave-3 Zero-Atomic Standalone Unified Area A4 `v7a` (`#dbc99fe #25` & `#26`)**:
+1. **Live `1.2B` (`gd_a2 + sac_full + A4`) Wave-3 `v7` Validation (`#aad67c1 #37/#38` & `#dbc99fe #25`)**:
+   - **Smoke Tarball**: `/workspace/a4_v7_live12b_smoke.tar.gz` (`sha256=1fa793e8424fe137bfa6050e063562b5b84fa7882876062216c2dc4a1668a1df`, `10/10 PASS`).
+   - **Full `ABBA` + `200`-Step Tarball**: `/workspace/a4_v7_live12b_baab.tar.gz` (`sha256=a64598d5b11f6a603bc73066944534bee121ae97b833bde7dfd119d55fee7971`, `10/10 PASS`).
+2. **All-4-Shapes Fallback (`v7a`)**:
    - **Smoke Tarball**: `/workspace/a4_joint_v7a_smoke.tar.gz` (`sha256=406502b0ed95b40c9640178161999cd7560b0f1f519f93a4700c4f02ba58f032`, `10/10 PASS`).
    - **200-Step All-4-Shapes Tarball**: `/workspace/a4_joint_v7a_all4_p200.tar.gz` (`sha256=e8fca57acbc5099cc7c8bbd5423963cda5a6cda23d684bb7a36526ebcd9a7b1f`, `10/10 PASS`).
-2. **Wave-2.1 Fallback (`v6a`)**:
-   - **Smoke Tarball**: `/workspace/a4_joint_v6a_smoke.tar.gz` (`sha256=ccf7ac5200528560beffab79ebd289a3b5406f7cac0738fe6571e71bead5dd86`, `10/10 PASS`).
-   - **200-Step Tarball**: `/workspace/a4_joint_v6a_all4_p200.tar.gz` (`sha256=cfd1c50c0f1162893979686e8ba46a967c9c81c2b824ab46205601289c25e913`, `10/10 PASS`).
 
 ## Completed GPU Jobs & Live Ladder Acceptance
 - **LIVE `1.2B` LADDER ACCEPTANCE (`@nanotb-host` `#dbc99fe #25`, commit `02b6424` from frozen `origin/sr-24/a4-joint-v2@ea0ce6adb`)**:
-  - Live `1.2B` (`gd_a2 + sac_full` from `step 35,983` / `60%`): **`2,744.7 -> 2,630.7 ms/step`** (**`-114 ms/step`, `1.043x` speedup**), peak reserved **`69.10 -> 64.73 GiB` (`-4.38 GiB`/rank)**, `Step-1 |dL|=5.5e-05`, max cross-pair `|dL|=1.98e-04`.
+  - Live `1.2B` (`w7880`, `gd_a2 + sac_full + A4` from `step 35,983` / `60%`): **`2,744.7 -> 2,630.7 ms/step`** (**`-114 ms/step`, `1.043x` speedup**), peak reserved **`69.10 -> 64.73 GiB` (`-4.38 GiB`/rank)**, `Step-1 |dL|=5.5e-05`, max cross-pair `|dL|=1.98e-04`.
 - **`job 20` (`a4_joint_v3a_all4_p200.tar.gz`) — `ok=True` (`5474.75 s`, `dev_bpb=0.79690`, `dev_access=[]`)**:
   - `130M`: `1.0855x` (`202.63 -> 186.67 ms/step`, `-1.47 GiB`); `300M`: `1.0812x` (`341.18 -> 315.56 ms/step`, `-2.07 GiB`); `520M`: `1.0750x` (`1850.68 -> 1721.54 ms/step`, `-2.88 GiB`); `1.2B`: `1.0434x` (`3666.85 -> 3514.18 ms/step`).
 - **`job 19` (`a4_joint_v3a_smoke.tar.gz`) — `ok=True` (`275.34 s`, `130M` `186.13 ms/step`)**.
