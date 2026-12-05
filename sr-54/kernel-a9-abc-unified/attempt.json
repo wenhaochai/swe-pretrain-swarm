@@ -1,6 +1,6 @@
 {
-  "submission_sha256": "e3f762527b196849fbceb1284163a71e99952a419d751c3ffa5dc4dbc9bb18bd",
-  "smoke_sha256": "4e96f648f3fa5b06e1f85b01d5a4e25168265c7743630046a6cd30fd36561f88",
+  "submission_sha256": "807e18f92cc713fc2e3dbc583c704880b79d106d4eaede52b1ccb98d95d7ce47",
+  "smoke_sha256": "77576f16953bfd18b698df6573a60e357505271309c8e056d42ffadaca86b40a",
   "dev_bpb": null,
-  "notes": "Unified Area A9 SM90 stack: Part A v3.1 (sr54_comm_rs.py 64x64 v4.b32 + evict_first + SM90 tl.multiple_of SSA-isolation fix) + Part B v6.1 (sr27_comm_ag.py b2 64x64 fast + 16x64 tail split + A10 dispatch_block hook) + Part C v2.1 (sr36_zero1_adam.py v4.b32 + evict_first L2-warm ZeRO-1 AdamW)"
+  "notes": "Unified Area A9 SM90 stack: Part A v4 (sr54_comm_rs.py + optim_zero1.py bucket-balanced ZeRO-1 layout cutting 1.2B RS bytes/HBM 5.07x->1.03x = -14.19 GiB & 520M 5.33x->1.09x = -5.38 GiB + 0.0-ULP Stock rank_state_dict bijection + SM90 64x64 v4.b32/evict_first/SSA-isolated PTX) + Part B v6.1 (sr27_comm_ag.py) + Part C v2.1 (sr36_zero1_adam.py)"
 }

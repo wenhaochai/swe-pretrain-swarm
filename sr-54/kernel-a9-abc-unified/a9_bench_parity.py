@@ -227,7 +227,7 @@ def _run_nccl_unit_steps(
                 float(st["gnorm_emb"].item()),
                 float(st["gnorm_adam"].item()),
                 aux_buf.clone(),
-                {k: v.clone() for k, v in opt.g_sh_buf.items()},
+                {k: opt.to_stock_shard(v, k).clone() for k, v in opt.g_sh_buf.items()},
             )
         )
     return mod, opt, stats_hist
@@ -262,7 +262,9 @@ def _compare_unit_arms(
             assert gd <= tol_g, f"[{mode_name} r{rank} s{s_idx}] g_sh_buf[{k}] diff={gd}"
 
     for k in opt_b.P_sh:
-        pd = float((opt_b.P_sh[k] - opt_x.P_sh[k]).abs().max().item())
+        pb_s = opt_b.to_stock_shard(opt_b.P_sh[k], k)
+        px_s = opt_x.to_stock_shard(opt_x.P_sh[k], k)
+        pd = float((pb_s - px_s).abs().max().item())
         max_p = max(max_p, pd)
         assert pd <= 2e-4, f"[{mode_name} r{rank}] P_sh[{k}] diff={pd}"
 
@@ -360,11 +362,13 @@ def run_nccl_fp32_unit_tests(device: torch.device, rank: int, world: int) -> dic
             )
 
             for k in opt_b.P_sh:
+                pb_s = opt_b.to_stock_shard(opt_b.P_sh[k], k)
+                pr_b_to_abc_s = opt_res_b_to_abc.to_stock_shard(opt_res_b_to_abc.P_sh[k], k)
                 max_res_diff = max(
                     max_res_diff,
                     float((opt_b.P_sh[k] - opt_res_abc_to_b.P_sh[k]).abs().max().item()),
                     float((opt_abc.P_sh[k] - opt_res_abc_to_abc.P_sh[k]).abs().max().item()),
-                    float((opt_b.P_sh[k] - opt_res_b_to_abc.P_sh[k]).abs().max().item()),
+                    float((pb_s - pr_b_to_abc_s).abs().max().item()),
                 )
             for pb, pr1, pr2 in zip(
                 _extract_full_adam_params(mod_b),
@@ -1001,11 +1005,20 @@ def run_shape_arm(
         res["shape"] = shape_name
         res["arm"] = arm_name
         res["rs_overlap"] = bool(opt.use_rs_overlap)
+        res["rs_bucket_balance"] = bool(opt.use_rs_bucket_balance)
         res["ag_overlap"] = bool(opt.use_ag_overlap)
         res["zero1_adam"] = bool(opt.zero1_adam is not None)
         res["dual_pg"] = bool(opt.use_dual_pg)
         res["num_buckets"] = int(opt._rs_mgr.num_buckets) if opt._rs_mgr is not None else 0
         res["layers_per_bucket"] = int(opt._rs_mgr.layers_per_bucket) if opt._rs_mgr is not None else 0
+        res["rs_slab_gib"] = (
+            round(float(opt._rs_mgr.total_slab_bytes) / float(2 ** 30), 4) if opt._rs_mgr is not None else 0.0
+        )
+        res["rs_slab_ratio"] = (
+            round(float(opt._rs_mgr.total_slab_bytes) / float(max(1, opt._rs_mgr.stock_rs_bytes)), 4)
+            if opt._rs_mgr is not None
+            else 0.0
+        )
     finally:
         opt.close()
 
@@ -1051,6 +1064,8 @@ def compare_pair(shape_name: str, base_res: dict, opt_res: dict, arm_label: str 
         "after_mem_gb": opt_res["peak_mem_gb"],
         "num_buckets": opt_res["num_buckets"],
         "layers_per_bucket": opt_res["layers_per_bucket"],
+        "rs_slab_gib": opt_res["rs_slab_gib"],
+        "rs_slab_ratio": opt_res["rs_slab_ratio"],
         "step1_loss_base": round(lg_b[0], 6),
         "step1_loss_opt": round(lg_o[0], 6),
         "step1_dloss": round(diffs_g[0], 8),

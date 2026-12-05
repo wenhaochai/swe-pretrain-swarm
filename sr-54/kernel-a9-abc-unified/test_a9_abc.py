@@ -249,10 +249,11 @@ def test_triton_kernels_interpret():
 
 def _audit_four_ladder_shapes():
     shapes = {
-        "130m": (12, 512, 576, 8, 2, 64, 3),
+        "130m_v1": (9, 576, 1536, 9, 3, 64, 3),
+        "130m": (12, 512, 576, 8, 2, 64, 4),
         "300m": (12, 768, 2688, 12, 4, 64, 4),
-        "520m": (24, 1024, 3328, 16, 4, 64, 7),
-        "1.2b": (18, 2048, 5696, 16, 4, 128, 7),
+        "520m": (24, 1024, 3328, 16, 4, 64, 5),
+        "1.2b": (18, 2048, 5696, 16, 4, 128, 5),
     }
     world = 8
     for name, (L, D, I, H, KV, hd, exp_nb) in shapes.items():
@@ -265,28 +266,15 @@ def _audit_four_ladder_shapes():
             heads=H,
             kv_heads=KV,
             head_dim=hd,
-            loop_start=3,
+            loop_start=min(3, L),
             loop_end=L,
             loop_num_passes=1,
         )
         with torch.device("meta"):
             mod = M.Inkling2Mini(cfg)
         muon_params = [p for blk in mod.layers for _, p in blk.named_parameters() if p.ndim == 2]
-        total_fp32_bytes = sum(p.numel() * 4 for p in muon_params)
-        if total_fp32_bytes >= 2_000_000_000:
-            lpb = 3
-        elif total_fp32_bytes >= 200_000_000:
-            lpb = 4
-        else:
-            lpb = max(1, min(6, (L + 1) // 2))
-        ranges = []
-        hi = L - 1
-        while hi >= 1:
-            lo = max(1, hi - lpb + 1)
-            ranges.append((lo, hi))
-            hi = lo - 1
-        ranges.append((0, 0))
-        assert len(ranges) == exp_nb and ranges[-1] == (0, 0), f"{name}: bad ranges {ranges}"
+        lpb, ranges = sr54_comm_rs.compute_rs_layer_ranges(L, None)
+        assert len(ranges) == exp_nb and ranges[-1] == (0, 0), f"{name}: bad ranges {ranges} (lpb={lpb})"
         non_2d = [p for p in mod.parameters() if p.ndim != 2]
         assert sum(p.numel() for p in muon_params + [mod.lm_head.weight, mod.embed.weight] + non_2d) == sum(
             p.numel() for p in mod.parameters()
@@ -303,6 +291,29 @@ def _audit_four_ladder_shapes():
         for i, p in enumerate(muon_params):
             key = (min(p.shape), max(p.shape))
             groups.setdefault(key, []).append(i)
+
+        # Verify `Part A v4` bucket-balanced ZeRO-1 layout eliminates RS slab padding bloat (`<= 1.12x` Stock across all shapes!)
+        bal = sr54_comm_rs.compute_bucket_balanced_layout(mod, muon_params, groups, world=world, layers_per_bucket=None)
+        oi_lh = sr54_comm_rs.map_muon_params_to_layers(mod, muon_params)
+        layer_to_b = {li: bi for bi, (lo, hi) in enumerate(ranges) for li in range(lo, hi + 1)}
+        b_ois = [[] for _ in ranges]
+        for oi, (li, _) in enumerate(oi_lh):
+            b_ois[layer_to_b[li]].append(oi)
+        tot_slab_bytes = 0
+        for oi_list in b_ois:
+            if not oi_list:
+                continue
+            r_cols = [0] * world
+            for oi in oi_list:
+                k, bal_slot = bal["param_to_slot"][oi]
+                per_k = len(bal["padded_idx"][k]) // world
+                r_own = bal_slot // per_k
+                r_cols[r_own] = ((r_cols[r_own] + 3) & ~3) + (k[0] * k[1])
+            b_cols = max(256, ((max(r_cols) + 255) // 256) * 256)
+            tot_slab_bytes += world * b_cols * 4
+        stock_rs_bytes = sum(len(bal["padded_idx"][k]) * k[0] * k[1] * 4 for k in groups)
+        slab_ratio = tot_slab_bytes / max(1, stock_rs_bytes)
+        assert slab_ratio <= 1.12, f"{name}: excessive RS slab bloat {slab_ratio:.3f}x ({tot_slab_bytes} vs {stock_rs_bytes})"
         order = sorted(
             groups.keys(),
             key=lambda k: (((len(groups[k]) + world - 1) // world) * world * k[0] * k[1]),
@@ -425,7 +436,9 @@ def _assert_close_models_and_opts(tag: str, rank: int, mod_a, opt_a, hist_a, mod
         assert ad <= (5e-7 if is_step0 else tol), f"[{tag} r{rank} step {s_i}] aux_ar diff={ad}"
 
     for k in opt_a.P_sh:
-        d = (opt_a.P_sh[k] - opt_b.P_sh[k]).abs().max().item()
+        pa_s = opt_a.to_stock_shard(opt_a.P_sh[k], k)
+        pb_s = opt_b.to_stock_shard(opt_b.P_sh[k], k)
+        d = (pa_s - pb_s).abs().max().item()
         assert d <= tol, f"[{tag} r{rank}] P_sh[{k}] diff={d}"
     hd = (opt_a.head_sh - opt_b.head_sh).abs().max().item()
     assert hd <= tol, f"[{tag} r{rank}] head_sh diff={hd}"
@@ -482,11 +495,19 @@ def _worker(rank: int, world: int, init_file: str):
                 if rank == 0 and world > 1:
                     print(f"    [w={world}] {mode_name}: state_dict & cross-resume...", flush=True)
 
-                # Verify identical `rank_state_dict` schema across `base` and `part_abc`
+                # Verify identical `rank_state_dict` schema & canonical Stock-ordered values across `base` and `part_abc`
                 sd_b = opt_b.rank_state_dict()
                 sd_abc = opt_abc.rank_state_dict()
                 assert set(sd_b.keys()) == set(sd_abc.keys()), f"state_dict keys mismatch on rank {rank}"
+                for dkey in ("P_sh", "pn_init", "buf_sh", "v_bufs", "swa_P_sh", "swa_late_P_sh", "ema_fast_P_sh", "ema_slow_P_sh"):
+                    assert set(sd_b[dkey].keys()) == set(sd_abc[dkey].keys())
+                    for k in sd_b[dkey]:
+                        s_diff = float((sd_b[dkey][k].float() - sd_abc[dkey][k].float()).abs().max().item())
+                        assert s_diff <= (0.0 if dkey == "pn_init" else 1e-4), f"[r{rank} {dkey}[{k}]] diff={s_diff}"
                 if rank == 0:
+                    for k in sd_b["w_act_tot"]:
+                        wd_tot = float((sd_b["w_act_tot"][k].float() - sd_abc["w_act_tot"][k].float()).abs().max().item())
+                        assert wd_tot <= 1e-4, f"[w_act_tot[{k}]] diff={wd_tot}"
                     assert set(sd_b["adam_state"].keys()) == set(sd_abc["adam_state"].keys())
                     assert len(sd_b["swa_adam"]) == len(sd_abc["swa_adam"])
                     for arm_sd in (sd_b, sd_abc):
