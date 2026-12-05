@@ -1480,7 +1480,10 @@ class FusedDenseBF16CE(torch.autograd.Function):
             ws._acc_zeroed = True
 
         gh = torch.empty_like(h) if need_grad else None
-        if do_wgrad and not accum_wgrad and (not ws.use_mm_fp32_out or kern_info is None or N == 0):
+        use_fp32_wgrad_gemm = bool(
+            ws.use_mm_fp32_out and h.is_cuda and h.dtype == torch.bfloat16 and W_bf16.dtype == torch.bfloat16
+        )
+        if do_wgrad and not accum_wgrad and (not use_fp32_wgrad_gemm or N == 0):
             ws.gW_fp32.zero_()
 
         W_t = W_bf16.t()
@@ -1555,7 +1558,7 @@ class FusedDenseBF16CE(torch.autograd.Function):
                 torch.mm(buf_c, W_bf16, out=gh[i : i + m])
 
             if do_wgrad:
-                if ws.use_mm_fp32_out and k_use is not None:
+                if use_fp32_wgrad_gemm:
                     if i == 0 and not accum_wgrad:
                         torch.mm(buf_c.t(), hc, out=ws.gW_fp32, out_dtype=torch.float32)
                     elif ws.use_addmm_fp32_out:

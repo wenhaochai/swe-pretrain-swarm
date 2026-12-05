@@ -44,14 +44,13 @@ _PARTIAL_BUF_CACHE: dict[tuple[int, int], torch.Tensor] = {}
 def _ensure_cuda_include_dirs() -> list[str]:
     sp = os.path.dirname(os.path.dirname(torch.__file__))
     nv_rt = os.path.join(sp, "nvidia", "cuda_runtime")
-    if (not os.environ.get("CUDA_HOME") or not os.path.isdir(os.environ.get("CUDA_HOME", ""))) and os.path.isdir(nv_rt):
-        os.environ["CUDA_HOME"] = nv_rt
-        try:
-            import torch.utils.cpp_extension as _cext
-            _cext.CUDA_HOME = nv_rt
-        except Exception:
-            pass
-    inc = [p for p in (os.path.join(nv_rt, "include"), "/usr/local/cuda/include") if os.path.isdir(p)]
+    cuda_home = os.environ.get("CUDA_HOME", "")
+    cands = []
+    if cuda_home:
+        cands.append(os.path.join(cuda_home, "include"))
+    cands.append(os.path.join(nv_rt, "include"))
+    cands.append("/usr/local/cuda/include")
+    inc = [p for p in cands if os.path.isdir(p)]
     return inc or ["/usr/local/cuda/include"]
 
 
