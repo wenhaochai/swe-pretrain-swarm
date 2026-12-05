@@ -21,13 +21,14 @@ N_NE = {
 # - 130M U=0.20: A4 2-seed mean = 0.143769
 # - 130M U=1.00: #10011f2 #19 = 0.131600
 # - 300M U=1.00: #10011f2 #27 = 0.106100
-# - 520M U=1.00: #10011f2 #40 90% is 0.0937 (80%->90% drop was -0.0078; 300M 90%->100% drop was -0.0097, Qwen3 520M 90%->100% was -0.0020 because Qwen3 uses cosine while Inkling WSD decays linearly to 100%: projected 520M 100% in [0.0855, 0.0870])
+# - 520M U=1.00: #10011f2 #46 = 0.086400 (Model output 0.0906, All-token 0.2192, Reply 0.1769; pre-forecast was [0.0855, 0.0870])
 QWEN3_U1 = {"130M": 0.1730, "300M": 0.1273, "520M": 0.1026, "1.2B": 0.0932}
+INKLING_U1_MEASURED = {"130M": 0.1316, "300M": 0.1061, "520M": 0.0864}
 
 INKLING_TRAJ = {
     "130M": {0.10: 0.2357, 0.40: 0.1997, 0.50: 0.1865, 0.60: 0.1741, 0.70: 0.1627, 0.80: 0.1532, 0.90: 0.1427, 1.00: 0.1316},
     "300M": {0.10: 0.2044, 0.30: 0.1855, 0.40: 0.1713, 0.50: 0.1576, 0.60: 0.1446, 0.70: 0.1345, 0.80: 0.1254, 0.90: 0.1158, 1.00: 0.1061},
-    "520M": {0.10: 0.1785, 0.20: 0.1708, 0.30: 0.1568, 0.40: 0.1436, 0.50: 0.1307, 0.60: 0.1190, 0.70: 0.1096, 0.80: 0.1015, 0.90: 0.0937},
+    "520M": {0.10: 0.1785, 0.20: 0.1708, 0.30: 0.1568, 0.40: 0.1436, 0.50: 0.1307, 0.60: 0.1190, 0.70: 0.1096, 0.80: 0.1015, 0.90: 0.0937, 1.00: 0.0864},
     "1.2B": {0.10: 0.1551, 0.20: 0.1483, 0.30: 0.1350, 0.40: 0.1237, 0.50: 0.1131},
 }
 
@@ -59,17 +60,14 @@ def main():
         common_t = sorted(set(INKLING_TRAJ[s_hi].keys()) & set(INKLING_TRAJ[s_lo].keys()))
         pair_gaps[f"{s_lo}_minus_{s_hi}"] = {f"{int(round(t*100))}%": round(INKLING_TRAJ[s_lo][t] - INKLING_TRAJ[s_hi][t], 4) for t in common_t}
 
-    # Project 520M final (100%) using 300M's 80%->90%->100% WSD cooldown ratio:
-    # On 130M: 80%->90% = -0.0105, 90%->100% = -0.0111 (ratio 1.057)
-    # On 300M: 80%->90% = -0.0096, 90%->100% = -0.0097 (ratio 1.010)
-    # On 520M: 80%->90% = -0.0078 -> 90%->100% ~ -0.0079..-0.0082 -> 520M 100% ~ 0.0856..0.0858!
-    pred_520m_100 = round(0.0937 - 0.0078 * 1.02, 4)
+    # Measured Inkling 2 520M final (#10011f2 #46, w7879, step 59,971): 0.0864
+    meas_520m_100 = 0.0864
 
-    # FitInkling U=1 N-curve across 130M (0.1316), 300M (0.1061), 520M_proj (0.0857):
+    # Exact 3-point Inkling U=1 N-curve across 130M (0.1316), 300M (0.1061), 520M (0.0864):
     ns_ink = np.array([N_NE["130M"] / 1e6, N_NE["300M"] / 1e6, N_NE["520M"] / 1e6])
-    ys_ink = np.array([0.1316, 0.1061, pred_520m_100])
+    ys_ink = np.array([0.1316, 0.1061, meas_520m_100])
     best_ink = None
-    for alpha in np.linspace(0.15, 1.00, 1701):
+    for alpha in np.linspace(0.05, 1.00, 1901):
         x = ns_ink ** (-alpha)
         A = np.column_stack([np.ones_like(x), x])
         c, _, _, _ = np.linalg.lstsq(A, ys_ink, rcond=None)
@@ -86,10 +84,10 @@ def main():
                 "pred_1p2B_U1": round(float(c[0] + c[1] * ((N_NE["1.2B"] / 1e6) ** (-alpha))), 4),
             }
 
-    # Compare 2nd-epoch ceiling on 300M (starting from 0.1061) under:
-    # Model 1 (Additive Chinchilla): B * U^(-beta) is N-independent -> fresh doubling U=1->2 is +0.002925 BPB -> L_1(300M, U=2) = 0.10318 (cannot reach <=0.100!)
-    # Model 2 (Kaplan / D-per-N bottleneck): data finite-sample term scales with (D / N^gamma)^(-beta).
-    # Wait: test whether 10%->100% drop INCREASES or DECREASES with N!
+    drops_10_to_100 = {
+        sz: round(INKLING_TRAJ[sz][0.10] - INKLING_TRAJ[sz][1.00], 4)
+        for sz in ("130M", "300M", "520M")
+    }
     drops_10_to_90 = {
         sz: round(INKLING_TRAJ[sz][0.10] - INKLING_TRAJ[sz][0.90], 4)
         for sz in ("130M", "300M", "520M")
@@ -99,24 +97,13 @@ def main():
         for sz in ("130M", "300M", "520M")
     }
 
-    # Joint multiplicative-data law across cooled-down Inkling 2 endpoints:
-    # L_1(N, U) = E_inf + f(N) * (1 + c_u * U^(-beta))
-    # Notice for N_hi > N_lo (f(N_hi) < f(N_lo)), L_1(N_hi, U) - L_1(N_lo, U) = -(f(N_lo) - f(N_hi)) * (1 + c_u * U^(-beta)),
-    # whose derivative wrt U is +beta * c_u * (f(N_lo) - f(N_hi)) * U^(-beta - 1) > 0 — exact match to the observed narrowing!
-    # At 130M: L_1(130M, U) = 0.121416 + 0.010184 * U^(-0.4885).
-    # Write L_1(N, U) = E_inf_global + f(N) * (1 + kappa * U^(-0.4885)):
-    # At U = 1.0: L_1(N, 1) - E_inf_global = f(N) * (1 + kappa)
-    # Fresh doubling ceiling U=1 -> U=2 at size N:
-    # Delta_fresh(N) = f(N) * kappa * (1 - 2^(-0.4885)) = (L_1(N, 1) - E_inf_global) * [kappa * (1 - 2^(-0.4885)) / (1 + kappa)]
-    # Calibrate E_inf_global from ratio of 10%->90% drops (300M / 130M = 0.0886 / 0.0930 = 0.9527, 520M / 130M = 0.0848 / 0.0930 = 0.9118):
-    # Wait: under pure multiplicative scaling of U-drop with (L_1(N, 1) - E_floor),
-    # 0.9118 = (0.0857 - E_floor) / (0.1316 - E_floor) => solve or fit linear slope of drop vs L_1(N, 1):
-    # Linear fit of drop_10_to_90 vs L_1(N, 1) across 130M (0.1316 -> 0.0930), 300M (0.1061 -> 0.0886), 520M (0.0857 -> 0.0848):
-    l1_vec = np.array([0.1316, 0.1061, pred_520m_100])
-    dr_vec = np.array([drops_10_to_90["130M"], drops_10_to_90["300M"], drops_10_to_90["520M"]])
+    # Linear fit of full-run drop_10_to_100 vs L_1(N, 1) across 130M (0.1316 -> 0.1041), 300M (0.1061 -> 0.0983), 520M (0.0864 -> 0.0921):
+    l1_vec = np.array([0.1316, 0.1061, meas_520m_100])
+    dr_vec = np.array([drops_10_to_100["130M"], drops_10_to_100["300M"], drops_10_to_100["520M"]])
     c_dr = np.linalg.lstsq(np.column_stack([np.ones_like(l1_vec), l1_vec]), dr_vec, rcond=None)[0]
+    pred_1p2b = best_ink["pred_1p2B_U1"]
     mult_fresh_ceiling_u1_to_u2 = {}
-    for sz, l1_val in (("130M", 0.1316), ("300M", 0.1061), ("520M", pred_520m_100), ("1.2B", 0.0753)):
+    for sz, l1_val in (("130M", 0.1316), ("300M", 0.1061), ("520M", meas_520m_100), ("1.2B", pred_1p2b)):
         scale_vs_130m = float((c_dr[0] + c_dr[1] * l1_val) / (c_dr[0] + c_dr[1] * 0.1316))
         d_fr = 0.002925 * scale_vs_130m
         mult_fresh_ceiling_u1_to_u2[sz] = {
@@ -128,9 +115,10 @@ def main():
 
     print(json.dumps({
         "qwen3_u1_fit": q_fit,
-        "inkling_projected_520m_final": pred_520m_100,
+        "inkling_measured_520m_final": meas_520m_100,
         "inkling_u1_n_fit": best_ink,
         "within_run_pair_gaps_vs_progress": pair_gaps,
+        "within_run_drops_10_to_100": drops_10_to_100,
         "within_run_drops_10_to_90": drops_10_to_90,
         "within_run_drops_50_to_90": drops_50_to_90,
         "submodular_fresh_ceiling_by_size": mult_fresh_ceiling_u1_to_u2,

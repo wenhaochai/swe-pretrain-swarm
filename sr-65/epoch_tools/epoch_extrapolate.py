@@ -22,6 +22,7 @@ import numpy as np
 TOKENS_FULL_EPOCH = 62.9e9  # 1,756,559 sessions, 62.9B tokens (EPOCH.md line 6)
 LADDER_130M_U1_DEV = 0.1316  # Host #10011f2 #19 (step 119,943)
 LADDER_300M_U1_DEV = 0.1061  # Host #10011f2 #27 (All-token BPB 0.2492, #36)
+LADDER_520M_U1_DEV = 0.0864  # Host #10011f2 #46 (step 59,971: Model output 0.0906, All-token 0.2192, Reply 0.1769)
 LADDER_SHAPES_NON_EMB = {
     "130M": 22_788_160,
     "300M": 102_571_072,
@@ -298,7 +299,7 @@ def extrapolate_slice(
         # Cross-ladder D / N_non_emb matched predictions at U = 1.0 (62.9B tokens):
         cross_ladder = {}
         n130 = LADDER_SHAPES_NON_EMB["130M"]
-        u1_known_bpb = {"130M": LADDER_130M_U1_DEV, "300M": LADDER_300M_U1_DEV}
+        u1_known_bpb = {"130M": LADDER_130M_U1_DEV, "300M": LADDER_300M_U1_DEV, "520M": LADDER_520M_U1_DEV}
         for sz, n_ne in LADDER_SHAPES_NON_EMB.items():
             u_eq = n130 / n_ne  # 130M fraction U having identical tok/non_emb as `sz` at U=1.0
             r_sz = max(0.0, min(1.05, float(c0 + c1 * math.log2(u_eq / 0.10))))
