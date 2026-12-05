@@ -74,6 +74,19 @@ if hasattr(_ind_cfg, "cpp_cache_precompile_headers"):
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
+
+
+def _is_smoke_lane() -> bool:
+    if os.environ.get("NANOTB_SMOKE") == "1":
+        return True
+    try:
+        bp = os.path.join(HERE, "budget.json")
+        if os.path.isfile(bp):
+            with open(bp, "r", encoding="utf-8") as bf:
+                return bool(json.load(bf).get("smoke", False))
+    except Exception:
+        pass
+    return False
 for _p in (os.environ.get("NANOTB_ROOT"), "/task", os.path.dirname(os.path.dirname(HERE))):
     if _p and os.path.isdir(os.path.join(_p, "nanotb")) and _p not in sys.path:
         sys.path.append(_p)
@@ -397,7 +410,7 @@ def save_submission_checkpoint(
                         _A12_INFER.prewarm_scorer_attn_kernels(
                             cfg_export, rank, world, device, reserve_tail_ranks=_tail, include_rank0=True
                         )
-                    if _A12_INFER is not None and os.environ.get("NANOTB_SMOKE") == "1":
+                    if _A12_INFER is not None and _is_smoke_lane():
                         for _ov in (
                             dict(layers=12, hidden=768, inter=2688, heads=12, kv_heads=4, head_dim=64),
                             dict(layers=24, hidden=1024, inter=3328, heads=16, kv_heads=4, head_dim=64),
@@ -429,7 +442,7 @@ def save_submission_checkpoint(
                             _A12T.prewarm_a12_infer_trunk(model, device, skip_attn=True, t_warms=(33,))
                     elif rank == 1:
                         _A12T.prewarm_a12_infer_trunk(model, device, skip_attn=True, t_warms=(32, 33))
-                if os.environ.get("NANOTB_SMOKE") == "1":
+                if _is_smoke_lane():
                     for _ov in (
                         dict(layers=12, hidden=768, inter=2688, heads=12, kv_heads=4, head_dim=64),
                         dict(layers=24, hidden=1024, inter=3328, heads=16, kv_heads=4, head_dim=64),
@@ -893,7 +906,7 @@ def main():
         clock.init(args.out)
         raw_budget_s = float(clock.budget_seconds())
         declared_budget = os.environ.get("NANOTB_BUDGET_DECLARED") == "1"
-        is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
+        is_smoke_lane = _is_smoke_lane()
         if is_smoke_lane:
             hard_wall_s = 395.0
         elif declared_budget:
@@ -952,6 +965,8 @@ def main():
         n_log = 0
 
         run_limit = min(total_steps, int(args.max_steps)) if int(args.max_steps) > 0 else total_steps
+        if is_smoke_lane and device.type == "cuda":
+            run_limit = min(run_limit, 40)
         while step < run_limit:
             ids_bl, cats_bl = loader.next(device)
             clock.start()
@@ -1054,7 +1069,7 @@ def main():
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
 
-    if clean_exit and os.environ.get("NANOTB_SMOKE") == "1" and rank == 0 and device.type == "cuda":
+    if clean_exit and _is_smoke_lane() and rank == 0 and device.type == "cuda":
         import gc
         import bench_a12_score
         import test_a12_parity
@@ -1072,7 +1087,7 @@ def main():
             for _shp in ("130m", "300m", "520m", "1.2b"):
                 if (time.perf_counter() - t_proc0) > 375.0:
                     break
-                _r = a12_bench_partc.bench_ladder_shape_ab(_m_bench, _shp, device, seq_len=32768, warmup=1, pairs=2)
+                _r = a12_bench_partc.bench_ladder_shape_ab(_m_bench, _shp, device, seq_len=32768, warmup=2, pairs=4)
                 print("A12_PARTC_SHAPE " + json.dumps(_r), flush=True)
 
 

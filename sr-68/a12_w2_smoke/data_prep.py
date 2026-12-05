@@ -976,6 +976,14 @@ def build_sandbox_frac_store(
     tok_json = resolve_tokenizer_json(data_dir)
     ctok_out_path = os.path.join(out_dir, "custom_tok.json")
     is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
+    if not is_smoke_lane:
+        _bp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "budget.json")
+        if os.path.isfile(_bp):
+            try:
+                with open(_bp, "r", encoding="utf-8") as _bf:
+                    is_smoke_lane = bool(json.load(_bf).get("smoke", False))
+            except Exception:
+                is_smoke_lane = False
 
     if rank == 0:
         os.makedirs(out_dir, exist_ok=True)
@@ -1011,7 +1019,7 @@ def build_sandbox_frac_store(
     fit_s = float(meta_bcast[1])
     ctok = M.CopyTikTok.load(ctok_out_path)
 
-    eff_frac = min(frac, 0.02) if (is_smoke_lane and frac > 0.02) else frac
+    eff_frac = min(frac, 0.04) if (is_smoke_lane and frac > 0.04) else frac
     sources = discover_all_sources(train_dir, include_extra=(not is_cpu_only and not is_smoke_lane))
     src_counts = [int(s["sessions"]) for s in sources]
     N_sess = int(sum(src_counts))
