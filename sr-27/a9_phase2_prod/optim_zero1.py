@@ -1216,6 +1216,13 @@ class ShardedInklingMuonH:
 
             all_rs_in_flight = (self._rs_mgr._next_bucket >= self._rs_mgr.num_buckets)
             if use_z1 and all_rs_in_flight:
+                # Area A9 Part C v3.1 (`sr-36`): Launch `_adam_stream` IMMEDIATELY ahead of `lm_head` AdamH & `sq_muon` AR
+                # so `pg_adam` norm + SM90 Triton AdamW + coalesced AG get a head start before Stage-0 `PolarExpress` & Muon AG!
+                self.zero1_adam.step_and_launch_ag(
+                    adam_lr=adam_lr, b1=self.b1, b2_eff=b2_head_eff, stats=stats
+                )
+                zero1_adam_stepped = True
+
                 sq_head = self.g_head_sh.float().square().sum()
                 if use_dist:
                     dist.all_reduce(sq_head, op=dist.ReduceOp.SUM, group=self.pg_ctrl)
@@ -1388,9 +1395,8 @@ class ShardedInklingMuonH:
             stats["gnorm_muon"] = gnorm_muon
             clip_muon = torch.clamp(self.mgn / gnorm_muon.clamp(min=1e-12), max=1.0)
 
-        # 5b. Area A9 Part C v3 (`sr-36`): Launch async `_adam_stream` norm + SM90 Triton AdamW + coalesced AG
-        # right after Muon RS completes so 100% of Part C executes inside Stage-0 `PolarExpress` (`0` main_stream wait)!
-        if use_z1:
+        # 5b. Area A9 Part C v3.1 (`sr-36`): Fallback async `_adam_stream` launch when `not (use_rs_overlap and all_rs_in_flight)`
+        if use_z1 and not zero1_adam_stepped:
             self.zero1_adam.step_and_launch_ag(
                 adam_lr=adam_lr, b1=self.b1, b2_eff=b2_head_eff, stats=stats
             )
