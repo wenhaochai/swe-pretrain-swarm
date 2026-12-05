@@ -17,5 +17,6 @@
   "notes": "[KERNEL][A9] Unified 3-Way SM90 Stack: Part A v2 (sr-54@0dd28b8b1) + Part B v6 (sr-27: automatic b2 64x64 zero-smem 1D v4.b32 fast + 16x64 v4.b32 tail sub-plan split, SM90 128-bit v4.b32 + L1::evict_first b1/b0 unpack, 1-warp v4.b32 DualSurface fold, dual-regime step_has_sync_barrier) + Part C v2 (sr-36@a88529d59: 3 SM90 Triton kernels for deterministic FP64 2-group grad norm + fused clipped AdamW + backward _on_emb_grad_ready dual RS + async _unpack_stream AG unpack) + standalone scorer /tmp JIT guard + zero-RAM 1.2B reset + InklingLoader drain.",
   "prev_bench_v5c2_sha256": "df84cd5162ead4e6ac1ee2594ab5e58d9d343eeb758a9bb825ce75973f132084",
   "prev_smoke_v5c2_sha256": "2e1488993b9ff164f98bbeffc3515d51046f62a0f477fce0fcce4fc7b22c5e55",
-  "smoke_v6c2_sha256": "36aa3ab1f80a8d0d1475f7399e75f0d8bf6cc0341debea5d94efd4ca2f2247a9"
+  "smoke_v6c2_sha256": "36aa3ab1f80a8d0d1475f7399e75f0d8bf6cc0341debea5d94efd4ca2f2247a9",
+  "queued_smoke_job_id": 10
 }
