@@ -483,6 +483,7 @@ def verify_abc_static_meta_preseed(device: torch.device):
 
 def verify_gpu_quick(device: torch.device):
     """Fast (< 1.2s) on-device verification run on rank 0 before training to assert 0-diff + 0 cache misses."""
+    saved_gl = dict(getattr(IAF, "_GL_STATE", {}))
     try:
         verify_cu_and_bounds(device)
         verify_fp32_sublayer_fwd_bwd(device)
@@ -490,8 +491,12 @@ def verify_gpu_quick(device: torch.device):
         verify_loader_bit_exact(device)
         verify_abc_static_meta_preseed(device)
     finally:
-        IAF._GL_STATE.clear()
+        if hasattr(IAF, "_GL_STATE"):
+            IAF._GL_STATE.clear()
+            IAF._GL_STATE.update(saved_gl)
         IAF._BOUNDS_CACHE.clear()
+        IAF._BOUNDS_DOC = None
+    return {"status": "ok"}
 
 
 def main():

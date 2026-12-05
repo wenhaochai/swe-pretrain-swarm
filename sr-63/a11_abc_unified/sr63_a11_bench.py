@@ -14,6 +14,7 @@ from __future__ import annotations
 import copy
 import gc
 import json
+import os
 import time
 
 import numpy as np
@@ -152,8 +153,6 @@ def run_shape_pair(
         head_wd=0.0,
         head_row_eq=0.15,
     )
-    if args.compile:
-        opt.warmup_compiled_helpers()
 
     mtp_cap_micro = max(16, min(int(args.mtp_cap) // n_micro, N_micro))
     mtp_mod = train_hooks.ToolCallMTPAdapter(mcfg["hidden"], eps=mcfg["eps"]).to(device)
@@ -433,13 +432,36 @@ def run_shape_pair(
     sample_cu, _ = M.doc_boundaries(sample_ids_2d, eos_id=eos_id)
     sample_ids_1d = sample_ids_2d.reshape(-1)
     if args.compile:
+        if world > 1:
+            if rank == 0:
+                try:
+                    gl_names = SC.preselect_gl_state_rank0(
+                        IA, model, M, sample_ids_2d.contiguous(), mcfg, device
+                    )
+                    opt.warmup_compiled_helpers()
+                    gl_payload = [gl_names, os.environ.get("TRITON_CACHE_DIR", ""), None]
+                except BaseException as exc:  # noqa: BLE001
+                    import traceback
+
+                    traceback.print_exc()
+                    gl_payload = [{}, "", f"bench Stage-1 preselect error: {exc!r}"]
+            else:
+                opt.warmup_compiled_helpers()
+                gl_payload = [None, "", None]
+            dist.broadcast_object_list(gl_payload, src=0)
+            gl_rx, r0_tc, r0_err = gl_payload
+            if r0_err:
+                raise RuntimeError(r0_err)
+            if rank != 0:
+                if isinstance(gl_rx, dict):
+                    SC.import_gl_state_names(IA, gl_rx)
+                my_tc = os.environ.get("TRITON_CACHE_DIR", "")
+                if r0_tc and my_tc:
+                    SC._hardlink_seed_tree(r0_tc, my_tc)
+        else:
+            opt.warmup_compiled_helpers()
         run_step(b_ids_warm, b_cats_warm, step_1idx=1, zero_lr=True)
         torch.cuda.synchronize()
-        if world > 1:
-            gl_payload = [SC.export_gl_state_names(IA) if rank == 0 else None]
-            dist.broadcast_object_list(gl_payload, src=0)
-            if rank != 0 and isinstance(gl_payload[0], dict):
-                SC.import_gl_state_names(IA, gl_payload[0])
     del b_ids_warm, b_cats_warm
 
     cpu_pg = getattr(train_hooks, "cpu_pg", None)

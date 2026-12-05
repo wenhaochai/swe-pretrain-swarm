@@ -441,7 +441,7 @@ def main():
             _budget_smoke = False
         is_smoke_lane = (os.environ.get("NANOTB_SMOKE") == "1") or _budget_smoke
         if is_smoke_lane:
-            hard_wall_s = 720.0
+            hard_wall_s = 900.0
         elif declared_budget:
             hard_wall_s = raw_budget_s
         else:
@@ -603,8 +603,6 @@ def main():
             head_wd=0.0,
             head_row_eq=0.15,
         )
-        if args.compile and device.type == "cuda":
-            opt.warmup_compiled_helpers()
 
         mtp_cap_micro = max(16, min(int(args.mtp_cap) // n_micro, N_micro))
         mtp_mod = ToolCallMTPAdapter(mcfg["hidden"], eps=mcfg["eps"]).to(device)
@@ -900,7 +898,15 @@ def main():
         cg_segments = 0
         if args.cuda_graphs and device.type == "cuda" and sample_ids_2d is not None:
             t_cg0 = time.perf_counter()
-            sample_cu, _ = M.doc_boundaries(sample_ids_2d, eos_id=eos_id)
+            if A11.ENABLED:
+                sample_cu = A11.build_preseed_cu_gpu(
+                    sample_ids_2d,
+                    eos_id=eos_id,
+                    window=mcfg["sliding_window_size"],
+                    rel_ext=mcfg["rel_extent"],
+                )
+            else:
+                sample_cu, _ = M.doc_boundaries(sample_ids_2d, eos_id=eos_id)
             cg_eng = CG.install_graphed_trunk(
                 M,
                 model,
@@ -912,6 +918,7 @@ def main():
             )
             cg_segments = len(cg_eng.segments)
             opt.zero_grads()
+            del sample_cu
             torch.cuda.reset_peak_memory_stats(device)
             cg_capture_s = round(time.perf_counter() - t_cg0, 2)
         del sample_ids_2d

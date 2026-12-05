@@ -369,6 +369,7 @@ def test_compiled_donated_buffers_cpu() -> None:
             import inkling_attn_fused as _iaf_clean
             _iaf_clean._GL_STATE.clear()
             _iaf_clean._BOUNDS_CACHE.clear()
+            _iaf_clean._BOUNDS_DOC = None
         except Exception:
             pass
         torch._dynamo.reset()
@@ -482,6 +483,7 @@ def verify_gpu_quick(device: torch.device) -> dict:
             import inkling_attn_fused as _iaf_clean
             _iaf_clean._GL_STATE.clear()
             _iaf_clean._BOUNDS_CACHE.clear()
+            _iaf_clean._BOUNDS_DOC = None
         except Exception:
             pass
         torch._dynamo.reset()
