@@ -3,7 +3,8 @@
 Base: /opt/start/mainline/v1_130m + sr-53/v2-g1-hd128-w8@5e97c0e45 (issue #8ed854e, Part B).
 Adds `sr70_attn_dkv128._bwd_dkv_kernel_s70` as extra `_gl_check("dkv")` candidates at HD == 128 only
 (`s70_n8m32`, `s70_n4m32`, `s70_n4m16`, `s70_n8m16`, and `*k` = K / V held in registers as the S^T / dP^T
-A operand: `s70_n8m16k`, `s70_n4m16k`); HD == 64 is untouched.
+A operand: `s70_n8m16k`, `s70_n4m16k`). All fetch the Pwin window once per query block (PWH, shared by its GQA heads);
+`s70_n8m32_nopwh` is the per-head fetch for comparison. HD == 64 is untouched.
 
 - warps_per_cta=[NW, 1], BN = 16 * NW keys per CTA: P^T / dS^T go from the wgmma accumulator to the next wgmma's
   A operand in registers. `_dkv_w8` needs two shared-memory `convert_layout` round trips per tile for this.

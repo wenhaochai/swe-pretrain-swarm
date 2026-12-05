@@ -15,6 +15,12 @@
       "job": 13,
       "kind": "smoke (hd128_verify per-op dkv timing + fp32 unit tests); candidates s70_n8m32/n4m32/n4m16/n8m16/n8m16k/n4m16k",
       "tarball_sha256": "e16f074484ebf8549f5ba26c8e2bfc64907c4024eadec8e71d6504cc31a01605",
+      "status": "withdrawn (replaced by job 14, superset: + PWH Pwin hoist)"
+    },
+    {
+      "job": 14,
+      "kind": "smoke (hd128_verify per-op dkv timing + fp32 unit tests); candidates s70_n8m32/n4m32/n4m16/n8m16/n8m16k/n4m16k (all PWH) + s70_n8m32_nopwh",
+      "tarball_sha256": "d84ab8c5763b7bbb98f145978e9de16924f0b28195889cf346feb666b9bfc2a4",
       "status": "queued"
     }
   ]

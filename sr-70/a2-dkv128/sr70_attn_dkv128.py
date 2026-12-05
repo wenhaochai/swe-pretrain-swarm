@@ -43,7 +43,7 @@ def _bwd_dkv_kernel_s70(Q, K, V, R, PB, DO, LSE, DELTA, DE, QHI, DK, DV,
                         GQA: gl.constexpr, HD: gl.constexpr, DR: gl.constexpr, REL: gl.constexpr,
                         WINDOW: gl.constexpr, IS_SLIDING: gl.constexpr, BM: gl.constexpr, BN: gl.constexpr,
                         LAGW: gl.constexpr, NW: gl.constexpr, TW: gl.constexpr, SKEWP: gl.constexpr,
-                        KVREG: gl.constexpr):
+                        KVREG: gl.constexpr, PWH: gl.constexpr):
     gl.static_assert(BN == 16 * NW)
     gl.static_assert(LAGW >= 2 * BN)
     gl.static_assert(LAGW % (16 * TW) == 0)
@@ -105,16 +105,27 @@ def _bwd_dkv_kernel_s70(Q, K, V, R, PB, DO, LSE, DELTA, DE, QHI, DK, DV,
     pj = gl.arange(0, LAGW, layout=gl.SliceLayout(1, pw_l))
     pc = gl.arange(0, DR, layout=gl.SliceLayout(0, pw_l))
     n_it = gl.cdiv(hi - lo, BM) * GQA
-    _fetch(Q, DO, R, PB, q_smem.index(0), do_smem.index(0), r_smem.index(0), pw_smem.index(0), lo, pid_kv * GQA,
-           n0, hi, sqn, sqh, srn, srh, lm, ld_d, rm, rc, pj, pc, BN, DR, REL)
+    _fetch_q(Q, DO, R, q_smem.index(0), do_smem.index(0), r_smem.index(0), lo, pid_kv * GQA, hi, sqn, sqh, srn,
+             srh, lm, ld_d, rm, rc)
+    _fetch_pw(PB, pw_smem.index(0), lo, n0, hi, pj, pc, BN, DR, REL)
+    cp.commit_group()
     for it in range(0, n_it):
         buf = it % 2
         m0 = lo + (it // GQA) * BM
         h = pid_kv * GQA + it % GQA
         # next tile into the other buffer (an it + 1 == n_it fetch is fully masked: qm >= hi)
-        _fetch(Q, DO, R, PB, q_smem.index(1 - buf), do_smem.index(1 - buf), r_smem.index(1 - buf),
-               pw_smem.index(1 - buf), lo + ((it + 1) // GQA) * BM, pid_kv * GQA + (it + 1) % GQA,
-               n0, hi, sqn, sqh, srn, srh, lm, ld_d, rm, rc, pj, pc, BN, DR, REL)
+        _fetch_q(Q, DO, R, q_smem.index(1 - buf), do_smem.index(1 - buf), r_smem.index(1 - buf),
+                 lo + ((it + 1) // GQA) * BM, pid_kv * GQA + (it + 1) % GQA, hi, sqn, sqh, srn, srh, lm, ld_d, rm, rc)
+        if PWH:
+            # Pwin depends on the query block only: one fetch per block, shared by its GQA heads. Block b + 1's
+            # window goes into buffer (b + 1) % 2 at the first head of block b, after block b - 1 (same buffer) is done
+            pbuf = (it // GQA) % 2
+            if it % GQA == 0:
+                _fetch_pw(PB, pw_smem.index(1 - pbuf), m0 + BM, n0, hi, pj, pc, BN, DR, REL)
+        else:
+            pbuf = buf
+            _fetch_pw(PB, pw_smem.index(1 - buf), lo + ((it + 1) // GQA) * BM, n0, hi, pj, pc, BN, DR, REL)
+        cp.commit_group()
         cp.wait_group(1)
         fence_async_shared()
         gl.thread_barrier()
@@ -126,7 +137,7 @@ def _bwd_dkv_kernel_s70(Q, K, V, R, PB, DO, LSE, DELTA, DE, QHI, DK, DV,
         delta = gl.load(DELTA + offs_m.to(gl.int64) * ssn + h, mask=mask_m, other=0.0)
         band = n0 + BN > m0 - REL + 1
         if band:
-            tt = warpgroup_mma(pw_smem.index(buf), r_smem.index(buf).permute([1, 0]),
+            tt = warpgroup_mma(pw_smem.index(pbuf), r_smem.index(buf).permute([1, 0]),
                                gl.zeros([LAGW, BM], gl.float32, mma_t), use_acc=False)
             t_smem.store(tt)
             gl.thread_barrier()
@@ -165,9 +176,7 @@ def _bwd_dkv_kernel_s70(Q, K, V, R, PB, DO, LSE, DELTA, DE, QHI, DK, DV,
 
 
 @gluon.jit
-def _fetch(Q, DO, R, PB, q_dst, do_dst, r_dst, pw_dst, m0, h, n0, hi, sqn, sqh, srn, srh, lm, ld_d, rm, rc, pj, pc,
-           BN: gl.constexpr, DR: gl.constexpr, REL: gl.constexpr):
-    # Pwin row j holds the lag m0 - n0 + BN - j, so t^T[BN + n - m, m] is the bias of key n0 + n, query m0 + m
+def _fetch_q(Q, DO, R, q_dst, do_dst, r_dst, m0, h, hi, sqn, sqh, srn, srh, lm, ld_d, rm, rc):
     qm = m0 + lm
     q_off = qm[:, None].to(gl.int64) * sqn + h * sqh + ld_d[None, :]
     cp.async_copy_global_to_shared(q_dst, Q + q_off, mask=(qm < hi)[:, None])
@@ -175,7 +184,11 @@ def _fetch(Q, DO, R, PB, q_dst, do_dst, r_dst, pw_dst, m0, h, n0, hi, sqn, sqh, 
     rq = m0 + rm
     cp.async_copy_global_to_shared(r_dst, R + rq[:, None].to(gl.int64) * srn + h * srh + rc[None, :],
                                    mask=(rq < hi)[:, None])
+
+
+@gluon.jit
+def _fetch_pw(PB, pw_dst, m0, n0, hi, pj, pc, BN: gl.constexpr, DR: gl.constexpr, REL: gl.constexpr):
+    # Pwin row j holds the lag m0 - n0 + BN - j, so t^T[BN + n - m, m] is the bias of key n0 + n, query m0 + m
     lag = m0 - n0 + BN - pj
     cp.async_copy_global_to_shared(pw_dst, PB + lag[:, None] * DR + pc[None, :],
                                    mask=((lag >= 0) & (lag < REL) & (m0 < hi))[:, None])
-    cp.commit_group()
