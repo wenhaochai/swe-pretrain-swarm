@@ -923,6 +923,9 @@ def install_a10_g8_bridge() -> None:
                 )
                 residual_g = IAR.g8_tap(residual, tap_r)
                 if mlp_ckpt:
+                    cb_a9 = getattr(sac, "_fire_a9_pre_mlp_cb", None)
+                    if callable(cb_a9):
+                        cb_a9(blk.gate_proj.weight)
                     m_f32 = _torch_ckpt(
                         M_mod._MLP_POST_NORMED,
                         m_h, blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
@@ -984,6 +987,86 @@ def install_a10_g8_bridge() -> None:
                 return out, normed_br
             _a5_g8_full_block_post_sac._a5_g8_wrapped = True
             sac.full_block_post_sac = _a5_g8_full_block_post_sac
+
+        orig_sfap = getattr(sac, "sac_full_attn_post", None)
+        if orig_sfap is not None and not getattr(orig_sfap, "_a5_g8_wrapped", False):
+            def _a5_g8_sac_full_attn_post(
+                M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta,
+                mode: str = "sac_mm", _orig=orig_sfap,
+            ):
+                if mode in ("fused_split", "legacy_split") or not _a5_g8_ready(M_mod, blk, hidden_states, messages):
+                    return _orig(
+                        M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta, mode=mode
+                    )
+                IAR = M_mod._IAR2
+                dtype = hidden_states.dtype
+                _, _, _, same1, same2, same3, _, _, _ = meta
+                save_sc = mode in ("sac_full", "sac_mm_ns")
+                sc_kw = {"save_sc": save_sc} if has_save_sc else {"sconv_ckpt": not save_sc}
+                residual, mlp_blocks, normed_br = sac._sac_attn_post_and_residual(
+                    M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, same1, same2, same3, dtype, True, **sc_kw
+                )
+                if blk.is_block_boundary and normed_br is not None:
+                    normed_br = IAR.g8_sink(normed_br)
+                    mlp_blocks = [*normed_blocks, normed_br]
+                tap_r = IAR.G8Tap()
+                mlp_dt = dtype if (getattr(ic, "FORCE_FP32_MLP", False) or not residual.is_cuda) else torch.bfloat16
+                m_h = IAR.block_attn_res_rms_norm(
+                    mlp_blocks, residual, blk.mlp_res_query, blk.post_attention_layernorm, blk.eps, mlp_dt, dp_tap=tap_r
+                )
+                residual_g = IAR.g8_tap(residual, tap_r)
+                if mode == "mlp_only":
+                    cb_a9 = getattr(sac, "_fire_a9_pre_mlp_cb", None)
+                    if callable(cb_a9):
+                        cb_a9(blk.gate_proj.weight)
+                    m_f32 = _torch_ckpt(
+                        M_mod._MLP_POST_NORMED,
+                        m_h, blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
+                        blk.post_mlp_sconv, same1, same2, same3, blk.gate_cap, blk.up_cap, blk.post_mlp_scale,
+                        use_reentrant=False, preserve_rng_state=False,
+                    )
+                    return (residual_g + m_f32).to(dtype), normed_br
+                out = sac._sac_mlp_sac_mm_exec(
+                    M_mod, blk, m_h, residual_g, same1, same2, same3, dtype, **sc_kw
+                )
+                return out, normed_br
+            _a5_g8_sac_full_attn_post._a5_g8_wrapped = True
+            sac.sac_full_attn_post = _a5_g8_sac_full_attn_post
+
+        orig_sr63_fbps = getattr(sac, "sr63_full_block_post_sac", None)
+        if orig_sr63_fbps is not None and not getattr(orig_sr63_fbps, "_a5_g8_wrapped", False):
+            def _a5_g8_sr63_full_block_post_sac(
+                M_mod, blk, attn_out, q_in, hidden_states, normed_blocks: list, meta: tuple,
+                save_sc: bool = False, _orig=orig_sr63_fbps,
+            ):
+                if not _a5_g8_ready(M_mod, blk, hidden_states, None):
+                    return _orig(
+                        M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, meta, save_sc=save_sc
+                    )
+                IAR = M_mod._IAR2
+                dtype = hidden_states.dtype
+                _, _, _, same1, same2, same3, _, _, _ = meta
+                sc_kw = {"save_sc": save_sc} if has_save_sc else {"sconv_ckpt": not save_sc}
+                residual, mlp_blocks, normed_br = sac._sac_attn_post_and_residual(
+                    M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, same1, same2, same3, dtype, True, **sc_kw
+                )
+                if blk.is_block_boundary and normed_br is not None:
+                    normed_br = IAR.g8_sink(normed_br)
+                    mlp_blocks = [*normed_blocks, normed_br]
+                tap_r = IAR.G8Tap()
+                mlp_dt = dtype if (getattr(ic, "FORCE_FP32_MLP", False) or not residual.is_cuda) else torch.bfloat16
+                m_h = IAR.block_attn_res_rms_norm(
+                    mlp_blocks, residual, blk.mlp_res_query, blk.post_attention_layernorm, blk.eps, mlp_dt, dp_tap=tap_r
+                )
+                residual_g = IAR.g8_tap(residual, tap_r)
+                out = sac._sac_mlp_sac_mm_exec(
+                    M_mod, blk, m_h, residual_g, same1, same2, same3, dtype, **sc_kw
+                )
+                if normed_br is not None:
+                    normed_blocks = [*normed_blocks, normed_br]
+                return out, normed_blocks
+            _a5_g8_sr63_full_block_post_sac._a5_g8_wrapped = True
+            sac.sr63_full_block_post_sac = _a5_g8_sr63_full_block_post_sac
 
 
 def configure_kernel_set(kernel_set: str = "auto", size: str | None = None) -> str:
