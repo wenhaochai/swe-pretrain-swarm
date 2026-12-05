@@ -513,15 +513,15 @@ def main():
 
         mtp_opt = _make_mtp_opt()
         fused_mtp_opt = MK.FusedMTPAdamW(mtp_mod, mtp_params, mtp_flat_buf, mtp_opt)
-        mtp_ws = CK.DenseBF16CEWorkspace(
-            chunk=2 * mtp_cap_micro, vocab=ctok.vocab_size, hidden=mcfg["hidden"],
-            device=device, world=1, alloc_wgrad=False, alloc_z_cat=True,
-        )
-
         ce_chunk_eff = min(int(args.ce_chunk), N_micro)
         ce_ws = CK.DenseBF16CEWorkspace(
             chunk=ce_chunk_eff, vocab=ctok.vocab_size, hidden=mcfg["hidden"], device=device, world=world,
             surf_rows=model.head_surface_rows,
+        )
+        mtp_ws = CK.DenseBF16CEWorkspace(
+            chunk=2 * mtp_cap_micro, vocab=ctok.vocab_size, hidden=mcfg["hidden"],
+            device=device, world=1, alloc_wgrad=False, alloc_z_cat=False,
+            shared_buf_bf16=ce_ws.buf_bf16, alloc_gz_cat=True,
         )
         head_works: list = []
         mtp_works: list = []
@@ -597,6 +597,7 @@ def main():
             head_works.clear()
             mtp_works.clear()
             ce_ws.reset_step_stats()
+            mtp_ws.release_step_buffers()
 
             W_det = opt.head_act.detach() if mtp_active else None
             e_step_all = None
@@ -642,7 +643,6 @@ def main():
                         (m_i > 0), is_last, True, 0, True,
                     )
 
-                    tot_m = loss_m
                     if do_m2 or do_m3:
                         e_all = (
                             e_step_all[m_i * emb_stride_step : (m_i + 1) * emb_stride_step]
@@ -670,8 +670,9 @@ def main():
                                 z2, z3, W_det, tgt2_pre, tgt3_pre, w2_sel, w3_sel, w_stats,
                                 lam2_cur, lam3_cur, 8.0, mtp_ws, True, True,
                             )
-                            tot_m = tot_m + loss_mtp
+                            torch.autograd.backward((loss_m, loss_mtp), ce_ws.one_pair)
                         else:
+                            tot_m = loss_m
                             if do_m2:
                                 z2 = mtp_mod.head2(h2_in, e_all[:m2])
                                 loss2 = CK.FusedDenseBF16CE.apply(
@@ -688,12 +689,13 @@ def main():
                                     None, 0.0, False, 0.0, False, False, True, 2,
                                 )
                                 tot_m = tot_m + lam3_cur * loss3
-
-                    tot_m.backward()
+                            tot_m.backward()
+                    else:
+                        torch.autograd.backward((loss_m,), ce_ws.one_single)
             finally:
                 LEX.finish_step_embed_grad()
 
-            loss_step, args_nll_sum, args_cnt_sum = ce_ws.read_step_stats()
+            loss_step, args_nll_t = ce_ws.read_and_reset_step_stats()
 
             mtp_work = mtp_works[0] if mtp_works else None
             if mtp_work is None and mtp_active and world > 1:
@@ -717,7 +719,6 @@ def main():
                     fused_mtp_opt.clip_and_step(mtp_lr, zero_grad_after_step=True)
                     _mtp_buf_dirty[0] = False
 
-            args_nll_t = (args_nll_sum / args_cnt_sum.clamp(min=1.0)).detach()
             return loss_step, args_nll_t, lr_cur / max(1e-12, peak_lr), st
 
         t_comp0 = time.perf_counter()
