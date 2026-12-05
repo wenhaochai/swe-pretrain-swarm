@@ -99,7 +99,7 @@ def test_nvrtc_sm90_zero_spills() -> dict:
     for line in log_text.splitlines():
         if "spill stores" in line:
             assert "0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads" in line, f"Spill detected: {line}"
-    assert len(MK._KERNEL_NAMES) == 44, f"Expected 44 Gen-3 kernels, got {len(MK._KERNEL_NAMES)}"
+    assert len(MK._KERNEL_NAMES) == 45, f"Expected 45 Gen-4 kernels, got {len(MK._KERNEL_NAMES)}"
     return {"kernels": len(MK._KERNEL_NAMES), "zero_spill": True}
 
 
@@ -620,10 +620,14 @@ def test_fused_mtp_adamw_parity(device: torch.device) -> dict:
     return {"max_param_diff": max_p_diff, "max_exp_avg_diff": max_m_diff}
 
 
-def bench_a7_part3_subsystems(device: torch.device, warmup: int = 5, iters: int = 15) -> dict:
+def bench_a7_part3_subsystems(device: torch.device, warmup: int = 10, iters: int = 30) -> dict:
     """Measures isolated Part 3 GPU `ms/step` (prep + fork/gather + head2/head3 fwd&bwd + mtp_opt) across all 4 shapes."""
     if device.type != "cuda":
         return {}
+    try:
+        import v14_mtp_kernels as MK14
+    except ImportError:
+        MK14 = None
     shapes = [
         ("130M", 512, 2, 1, 32768, 3072),
         ("300M", 768, 2, 1, 32768, 3072),
@@ -677,6 +681,21 @@ def bench_a7_part3_subsystems(device: torch.device, warmup: int = 5, iters: int 
         opt_base = torch.optim.AdamW(params, lr=0.001, betas=(0.9, 0.98), eps=1e-8, weight_decay=0.01)
         opt_fus = MK.FusedMTPAdamW(mod, params, flat_buf, opt_base)
         ws = MK.StepMTPPrepWorkspace(n_micro, micro, T, cap_m, phi_lut_gpu, conj_cat_lut, mtp_cat_lut, eos_id, device)
+        if MK14 is not None:
+            mod14 = _Adapter(D).to(device)
+            mod14.load_state_dict(mod.state_dict())
+            params14 = list(mod14.parameters())
+            flat_buf14 = torch.zeros_like(flat_buf)
+            off14 = 0
+            for p14 in params14:
+                nm14 = p14.numel()
+                p14.grad = flat_buf14[off14 : off14 + nm14].view_as(p14)
+                off14 += nm14
+            opt_base14 = torch.optim.AdamW(params14, lr=0.001, betas=(0.9, 0.98), eps=1e-8, weight_decay=0.01)
+            opt_fus14 = MK14.FusedMTPAdamW(mod14, params14, flat_buf14, opt_base14)
+            ws14 = MK14.StepMTPPrepWorkspace(n_micro, micro, T, cap_m, phi_lut_gpu, conj_cat_lut, mtp_cat_lut, eos_id, device)
+        else:
+            mod14 = flat_buf14 = opt_base14 = opt_fus14 = ws14 = None
 
         def _stock_step():
             flat_buf.zero_()
@@ -755,7 +774,32 @@ def bench_a7_part3_subsystems(device: torch.device, warmup: int = 5, iters: int 
                 torch.autograd.backward([h_main, z2, z3], [gh_mains[m_i], dz2s[m_i], dz3s[m_i]])
             opt_fus.clip_and_step(0.001, zero_grad_after_step=True)
 
-        for fn_key, fn in (("stock_ms", _stock_step), ("fused_ms", _fused_step)):
+        def _v14_step():
+            m_in, _ = ws14.run_prep(ids_bl, cats_bl, w_lut_9, 0.10, 0.12, 0.06, M.doc_boundaries, defer_doc_sync=True)
+            emb_stride = int(m_in[0][13].numel())
+            tok_ids_step = ws14.tok_emb_ids_all.view(-1)[: n_micro * emb_stride]
+            e_step_all = emb_det.index_select(0, tok_ids_step)
+            m_in = ws14.resolve_doc_slices(m_in)
+            for m_i, item in enumerate(m_in):
+                _, _, _, _, _, _, _, idx2, _, _, idx3, _, _, _ = item
+                h = hs[m_i]
+                h.grad = None
+                h_main, h2_in, h3_in = MK14.MTPForkGather.apply(h, idx2, idx3, True)
+                e_all = e_step_all[m_i * emb_stride : (m_i + 1) * emb_stride]
+                k2 = idx2.numel()
+                k3 = idx3.numel()
+                z2, z3 = MK14.horizon_heads_dual_forward(
+                    mod14, h2_in, h3_in,
+                    e_all[:k2], e_all[k2 : k2 + k3], e_all[k2 + k3 : k2 + 2 * k3],
+                )
+                torch.autograd.backward([h_main, z2, z3], [gh_mains[m_i], dz2s[m_i], dz3s[m_i]])
+            opt_fus14.clip_and_step(0.001, zero_grad_after_step=True)
+
+        arms = [("stock_ms", _stock_step)]
+        if MK14 is not None:
+            arms.append(("v14_ms", _v14_step))
+        arms.append(("fused_ms", _fused_step))
+        for fn_key, fn in arms:
             for _ in range(warmup):
                 fn()
             torch.cuda.synchronize(device)
@@ -774,11 +818,142 @@ def bench_a7_part3_subsystems(device: torch.device, warmup: int = 5, iters: int 
         f_ms = results[name]["fused_ms"]
         results[name]["delta_ms"] = round(s_ms - f_ms, 3)
         results[name]["speedup"] = round(s_ms / max(1e-6, f_ms), 2)
+        if MK14 is not None:
+            v14_ms = results[name]["v14_ms"]
+            results[name]["gen4_vs_gen3_saved_ms"] = round(v14_ms - f_ms, 3)
+            results[name]["gen4_vs_gen3_x"] = round(v14_ms / max(1e-6, f_ms), 3)
         del ids_bl, cats_bl, emb_det, hs, gh_mains, dz2s, dz3s, mod, flat_buf, ws, opt_stock, opt_base, opt_fus
+        del mod14, flat_buf14, opt_base14, opt_fus14, ws14
         torch.cuda.empty_cache()
 
     print(f"[bench_a7_part3] isolated Part 3 H100 medians: {results}", flush=True)
     return results
+
+
+def test_topk_radix_and_determinism(device: torch.device) -> dict:
+    """Verifies `mtp_topk_radix_idx_kernel`, run-to-run bit-exact determinism (`0` FP32 atomics), & `no_grad` 0-saved-tensor safety."""
+    # 1. Verify zero saved tensors under both `torch.no_grad()` and `torch.inference_mode()`
+    D = 512
+    K2, K3 = 32, 32
+    mod = _RefMTPHorizonHead(D, n_ctx_toks=1).to(device)
+    mod3 = _RefMTPHorizonHead(D, n_ctx_toks=2).to(device)
+
+    class _Dual:
+        def __init__(self, a, b):
+            self.head2 = a
+            self.head3 = b
+
+    dual = _Dual(mod, mod3)
+    h_full = torch.randn((128, D), dtype=torch.bfloat16, device=device, requires_grad=True)
+    idx2 = torch.arange(K2, dtype=torch.long, device=device)
+    idx3 = torch.arange(16, 16 + K3, dtype=torch.long, device=device)
+    e_all = torch.randn((K2 + 2 * K3, D), dtype=torch.float32, device=device, requires_grad=True)
+
+    saved_cnt = [0]
+    with torch.autograd.graph.saved_tensors_hooks(
+        lambda t: (saved_cnt.__setitem__(0, saved_cnt[0] + 1), t)[1],
+        lambda t: t,
+    ):
+        with torch.no_grad():
+            hm, h2, h3 = MK.MTPForkGather.apply(h_full, idx2, idx3, True)
+            z2_s = MK.horizon_head_forward(mod, h2, e_all[:K2])
+            z2_d, z3_d = MK.horizon_heads_dual_forward(
+                dual, h2, h3, e_all[:K2], e_all[K2 : K2 + K3], e_all[K2 + K3 :]
+            )
+            assert hm.grad_fn is None and z2_s.grad_fn is None and z2_d.grad_fn is None and z3_d.grad_fn is None
+    assert saved_cnt[0] == 0, f"Expected 0 saved tensors under no_grad, got {saved_cnt[0]}"
+
+    # 2. Verify `K2 == K3` (`_accum_wproj_pair_wgrad` strided `baddbmm` path) + run-to-run bit-exact determinism
+    all_p = list(mod.parameters()) + list(mod3.parameters())
+    flat1 = torch.zeros(sum(p.numel() for p in all_p), dtype=torch.float32, device=device)
+    flat2 = torch.zeros_like(flat1)
+    dy2 = torch.randn((K2, D), dtype=torch.bfloat16, device=device)
+    dy3 = torch.randn((K3, D), dtype=torch.bfloat16, device=device)
+
+    for run_i, flat_g in enumerate((flat1, flat2)):
+        off = 0
+        for p in all_p:
+            nm = p.numel()
+            p.grad = flat_g[off : off + nm].view_as(p)
+            off += nm
+        h_in = h_full.detach().clone().requires_grad_(True)
+        hm_r, h2_r, h3_r = MK.MTPForkGather.apply(h_in, idx2, idx3, True)
+        z2_r, z3_r = MK.horizon_heads_dual_forward(
+            dual, h2_r, h3_r, e_all[:K2].detach(), e_all[K2 : K2 + K3].detach(), e_all[K2 + K3 :].detach()
+        )
+        torch.autograd.backward([z2_r, z3_r], [dy2, dy3])
+        if run_i == 0:
+            z2_0, z3_0, dh_0 = z2_r.detach().clone(), z3_r.detach().clone(), h_in.grad.detach().clone()
+        else:
+            assert torch.equal(z2_0, z2_r.detach()) and torch.equal(z3_0, z3_r.detach())
+            assert torch.equal(dh_0, h_in.grad.detach())
+    assert torch.equal(flat1, flat2), "Non-deterministic parameter gradient detected across runs!"
+
+    # Also verify `K2 == K3` `baddbmm` matches reference `_RefMTPHorizonHead`
+    ref_p_grads = []
+    for p in all_p:
+        p.grad = torch.zeros_like(p)
+    z2_ref = mod(h_full.detach()[idx2], e_all[:K2].detach())
+    z3_ref = mod3(h_full.detach()[idx3], e_all[K2 : K2 + K3].detach(), e_all[K2 + K3 :].detach())
+    torch.autograd.backward([z2_ref, z3_ref], [dy2, dy3])
+    off = 0
+    max_baddbmm_wgrad_diff = 0.0
+    for p in all_p:
+        nm = p.numel()
+        fg = flat1[off : off + nm].view_as(p)
+        max_baddbmm_wgrad_diff = max(max_baddbmm_wgrad_diff, float((fg - p.grad.float()).abs().max().item()))
+        off += nm
+
+    # 3. Direct GPU `mtp_topk_radix_idx_kernel` stress test across misaligned S, +/-0, ties, negatives, k2 != k3
+    topk_cases = 0
+    if device.type == "cuda":
+        kerns = MK.get_mtp_kernels()
+        assert kerns is not None
+        for S_c, k2_c, k3_c in ((65, 17, 16), (511, 64, 63), (2048, 256, 256), (32767, 768, 768)):
+            n_m = 4
+            k_str = max(k2_c, k3_c)
+            scores = torch.empty((2 * n_m, S_c), dtype=torch.float32, device=device)
+            scores[0].fill_(0.0)
+            scores[0, 1::2] = -0.0  # mixed +0.0f / -0.0f early-exit path
+            scores[1].copy_(torch.randint(0, 4, (S_c,), device=device).float() * 0.5)  # heavy pivot ties
+            scores[2].uniform_(-5.0, 5.0)  # mixed negatives + positives
+            scores[3].copy_((torch.randint(0, 3, (S_c,), device=device).float() * 0.5) + torch.rand((S_c,), device=device) * 1e-4)
+            scores[4:].copy_(scores[:4])
+            scores[4:, -1] = -1.0
+
+            out2_a = torch.full((n_m, k2_c), -1, dtype=torch.long, device=device)
+            out3_a = torch.full((n_m, k3_c), -1, dtype=torch.long, device=device)
+            out2_b = torch.full((n_m, k2_c), -1, dtype=torch.long, device=device)
+            out3_b = torch.full((n_m, k3_c), -1, dtype=torch.long, device=device)
+            for o2, o3 in ((out2_a, out3_a), (out2_b, out3_b)):
+                tp = MK.TopkRadixParams()
+                tp.score2 = int(scores[:n_m].data_ptr())
+                tp.score3 = int(scores[n_m:].data_ptr())
+                tp.idx2 = int(o2.data_ptr())
+                tp.idx3 = int(o3.data_ptr())
+                tp.n_micro = n_m
+                tp.stride2 = S_c
+                tp.stride3 = S_c
+                tp.S2 = S_c
+                tp.S3 = max(1, S_c - 1)
+                tp.k2 = k2_c
+                tp.k3 = k3_c
+                tp.do_m2 = 1
+                kerns["mtp_topk_radix_idx_kernel"]((2 * n_m, 1, 1), (512, 1, 1), [tp])
+            assert torch.equal(out2_a, out2_b) and torch.equal(out3_a, out3_b), "mtp_topk_radix_idx_kernel must be 100% deterministic!"
+            for r_i in range(n_m):
+                for s_row, idx_r, S_eff, K_eff in (
+                    (scores[r_i], out2_a[r_i], S_c, k2_c),
+                    (scores[n_m + r_i], out3_a[r_i], max(1, S_c - 1), k3_c),
+                ):
+                    assert int(idx_r.min().item()) >= 0 and int(idx_r.max().item()) < S_eff
+                    assert idx_r.unique().numel() == K_eff
+                    ref_vals, _ = torch.topk(s_row[:S_eff], k=K_eff, largest=True, sorted=True)
+                    got_vals, _ = s_row[:S_eff].index_select(0, idx_r).sort(descending=True)
+                    assert torch.equal(ref_vals, got_vals)
+                    topk_cases += 1
+
+    return {"no_grad_saved": 0, "deterministic": True, "max_baddbmm_wgrad_diff": max_baddbmm_wgrad_diff, "topk_gpu_cases": topk_cases}
 
 
 def run_all_a7_part3_tests(device: torch.device | str | None = None, verbose: bool = True) -> dict:
@@ -794,6 +969,7 @@ def run_all_a7_part3_tests(device: torch.device | str | None = None, verbose: bo
     r_fork = test_fork_gather_fp32_and_bf16(dev)
     r_prep = test_step_prep_workspace_bit_exact(dev)
     r_adam = test_fused_mtp_adamw_parity(dev)
+    r_det = test_topk_radix_and_determinism(dev)
     summary = {
         "device": str(dev),
         "nvrtc_sm90": r_nvrtc,
@@ -801,6 +977,7 @@ def run_all_a7_part3_tests(device: torch.device | str | None = None, verbose: bo
         "fork_gather": r_fork,
         "step_prep": r_prep,
         "fused_adamw": r_adam,
+        "gen4_det": r_det,
     }
     if verbose:
         print(f"[test_a7_part3_fp32] PASS on {dev}: {summary}", flush=True)
