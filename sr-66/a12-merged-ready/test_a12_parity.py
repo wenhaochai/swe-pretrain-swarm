@@ -161,14 +161,17 @@ def check_sm90_zero_spills():
 
 
 def _randomize_nontrivial_params(mdl: torch.nn.Module, gen: torch.Generator):
-    """Populate zero-initialized sconv/smear/attnres parameters so every tap and gate is exercised."""
+    """Populate zero-initialized sconv/smear/attnres parameters while preserving q_scale/rel_scale 1/sqrt(hd) scale."""
     with torch.no_grad():
         for name, p in mdl.named_parameters():
             if any(k in name for k in ("smear_proj", "smear_bias", "sconv", "res_query", "scale", "layernorm", "norm")):
                 z = torch.randn(p.shape, generator=gen, dtype=torch.float32, device="cpu") * 0.25
-                if "scale" in name or "norm" in name:
-                    z = 1.0 + z
-                p.copy_(z.to(device=p.device, dtype=p.dtype))
+                if "q_scale" in name or "rel_scale" in name:
+                    p.mul_((1.0 + z).to(device=p.device, dtype=p.dtype))
+                elif "scale" in name or "norm" in name:
+                    p.copy_((1.0 + z).to(device=p.device, dtype=p.dtype))
+                else:
+                    p.copy_(z.to(device=p.device, dtype=p.dtype))
 
 
 def _ref_bf16_block_forward(M, blk, hidden_states, normed_blocks, meta):
@@ -292,6 +295,7 @@ def run_kernel_and_block_parity(device: torch.device):
             mdl.init_weights(2026)
         else:
             mdl = M.Inkling2Mini(cfg).to(device).eval()
+            mdl.init_weights(2026)
         _randomize_nontrivial_params(mdl, gen)
 
         for T in seq_lens:

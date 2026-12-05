@@ -370,18 +370,27 @@ def save_submission_checkpoint(
             with open(tmp_cfg, "w", encoding="utf-8") as f:
                 json.dump({"model": cfg_export, "meta": meta_dict}, f, indent=2)
             os.replace(tmp_cfg, os.path.join(out_dir, "config.json"))
-            if world == 1 and device is not None and device.type == "cuda":
-                if _A12_INFER is not None:
-                    _A12_INFER.prewarm_scorer_attn_kernels(cfg_export, rank, world, device)
-                if _A12T is not None and model is not None:
-                    _A12T.prewarm_a12_infer_trunk(model, device, skip_attn=(_A12_INFER is not None))
+            if device is not None and device.type == "cuda":
+                if world == 1:
+                    if _A12_INFER is not None:
+                        _A12_INFER.prewarm_scorer_attn_kernels(cfg_export, rank, world, device)
+                    if _A12T is not None and model is not None:
+                        _A12T.prewarm_a12_infer_trunk(model, device, skip_attn=(_A12_INFER is not None))
+                elif _A12_INFER is not None:
+                    _tail = 2 if (_A12T is not None and model is not None and world >= 4) else 0
+                    _A12_INFER.prewarm_scorer_attn_kernels(
+                        cfg_export, rank, world, device, reserve_tail_ranks=_tail, include_rank0=True
+                    )
         except Exception:
             traceback.print_exc()
             local_err = 1
     elif device is not None and device.type == "cuda":
         try:
             if _A12_INFER is not None:
-                _A12_INFER.prewarm_scorer_attn_kernels(mcfg, rank, world, device)
+                _tail = 2 if (_A12T is not None and model is not None and world >= 4) else 0
+                _A12_INFER.prewarm_scorer_attn_kernels(
+                    mcfg, rank, world, device, reserve_tail_ranks=_tail, include_rank0=True
+                )
                 if _A12T is not None and model is not None:
                     if world >= 4:
                         if rank == world - 2:
@@ -965,7 +974,9 @@ def main():
                     dict(layers=18, hidden=2048, inter=5696, heads=16, kv_heads=4, head_dim=128, qk_l2_clip_threshold=16.0),
                 ):
                     _cfg_sh = dict(mcfg, **_ov)
-                    _A12_INFER.prewarm_scorer_attn_kernels(_cfg_sh, rank, world, device)
+                    _A12_INFER.prewarm_scorer_attn_kernels(
+                        _cfg_sh, rank, world, device, reserve_tail_ranks=0, include_rank0=True
+                    )
             except Exception:
                 traceback.print_exc()
                 pw_err = 1
