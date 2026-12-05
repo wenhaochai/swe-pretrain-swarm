@@ -220,7 +220,6 @@ def _run_one_shape(
         if obj_ns[2] is not None:
             raise RuntimeError(f"rank 0 select_ns_impl failed on {shape_key}: {obj_ns[2]}")
         ns_impl_choice_shape = obj_ns[0]
-        SR52.NS_IMPL.clear()
         SR52.NS_IMPL.update(ns_impl_choice_shape)
         if rank == 0:
             for line in obj_ns[1]:
@@ -576,7 +575,7 @@ def _run_one_shape(
         _empty_dev()
         return out
 
-    is_4arm_baab = (shape_key == "1_2b")
+    is_4arm_baab = True
     ref2 = None
     cand2 = None
     try:

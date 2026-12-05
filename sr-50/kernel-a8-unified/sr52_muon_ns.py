@@ -1055,11 +1055,11 @@ def _pick_ns_impl(B: int, M: int, N: int, allow_tf32: bool) -> str:
         return choice
     if not allow_tf32:
         return "syrk_ieee32"
-    if M > 1024:
-        return "cublas_pp"
+    if M <= 256:
+        return "hybrid_q64"
     if M >= 1024 and (M % 128 == 0):
         return "syrk_128_s3"
-    return "syrk_64_s2"
+    return "syrk_64_s3"
 
 
 def bucket_shapes_for_model(model, world: int) -> list[tuple[int, int, int]]:
