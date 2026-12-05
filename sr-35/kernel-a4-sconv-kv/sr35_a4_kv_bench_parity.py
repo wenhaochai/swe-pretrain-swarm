@@ -448,7 +448,7 @@ def run_shape_arm(
     eot_tok = ctok.token_to_id("<|eot_id|>")
     eot_id = -1 if eot_tok is None else int(eot_tok)
     loop_start = min(3, max(0, layers - 1))
-    qk_clip = 16.0 if head_dim == 64 else round(2.0 * math.sqrt(float(head_dim)), 6)
+    qk_clip = 16.0
 
     mcfg = dict(
         M.CONFIG,
