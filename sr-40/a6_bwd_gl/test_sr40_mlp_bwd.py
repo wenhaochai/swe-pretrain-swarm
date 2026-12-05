@@ -88,6 +88,33 @@ def test_rule6_path_import_and_ckpt_keys():
         assert logits_inf.shape == (2, 32, 256)
         assert torch.isfinite(logits_inf).all()
 
+    # Also test 1.2B inkling_ckpt.patch(mod) (split_block) + compile_blocks(backend="aot_eager")
+    import inkling_ckpt
+
+    inkling_ckpt.STATS["split_visits"] = 0
+    inkling_ckpt.patch(mod)
+    cfg_split = dict(cfg, checkpoint_loop=True)
+    m_split0 = mod.Inkling2Mini(cfg_split)
+    m_split0.init_weights(0)
+    m_split1 = mod.Inkling2Mini(cfg_split)
+    m_split1.init_weights(0)
+
+    mod.compile_blocks(also_stock=True, backend="aot_eager")
+    mod.set_sr40_bwd_enabled(False)
+    l_s0 = (m_split0.hidden(ids.reshape(-1), cu, mx) ** 2).mean()
+    l_s0.backward()
+    mod.set_sr40_bwd_enabled(True)
+    l_s1 = (m_split1.hidden(ids.reshape(-1), cu, mx) ** 2).mean()
+    l_s1.backward()
+    assert inkling_ckpt.STATS["split_visits"] > 0, "split_block was not exercised!"
+    assert abs(float(l_s1.item() - l_s0.item())) <= 1e-5
+    for k in keys_stock:
+        p0 = dict(m_split0.named_parameters()).get(k)
+        p1 = dict(m_split1.named_parameters()).get(k)
+        if p0 is not None and p0.grad is not None:
+            diff = float((p1.grad - p0.grad).abs().max().item())
+            assert diff <= 2e-5, f"split_block grad mismatch on {k}: {diff:.3e}"
+
 
 def main():
     sm90_recs = sr40_mlp_bwd_gl.verify_offline_sm90a_zero_spill()
