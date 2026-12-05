@@ -573,8 +573,10 @@ def _dkv_w8(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, windo
     return dk, dv
 
 
-def _dkv_s70(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext, BM=32, NW=8):
-    # sr-70 A2 Part B: warps_per_cta=[NW, 1], BN = 16 * NW keys / CTA, BM-query tiles (sr70_attn_dkv128)
+def _dkv_s70(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext, BM=32, NW=8,
+             KVREG=False):
+    # sr-70 A2 Part B: warps_per_cta=[NW, 1], BN = 16 * NW keys / CTA, BM-query tiles, KVREG: K / V as register
+    # A operands of the S^T / dP^T wgmmas (sr70_attn_dkv128)
     N, H, HD = q.shape
     KV, DR = k.shape[1], r.shape[-1]
     BN = 16 * NW
@@ -585,7 +587,7 @@ def _dkv_s70(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, wind
         q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
         N, HD ** -0.5,
         GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN, LAGW=2 * BN,
-        NW=NW, TW=4, SKEWP=8, num_warps=NW)
+        NW=NW, TW=4, SKEWP=8, KVREG=KVREG, num_warps=NW)
     return dk, dv
 
 
@@ -599,6 +601,18 @@ def _dkv_s70_n4m32(*args):
 
 def _dkv_s70_n4m16(*args):
     return _dkv_s70(*args, BM=16, NW=4)
+
+
+def _dkv_s70_n8m16(*args):
+    return _dkv_s70(*args, BM=16, NW=8)
+
+
+def _dkv_s70_n8m16k(*args):
+    return _dkv_s70(*args, BM=16, NW=8, KVREG=True)
+
+
+def _dkv_s70_n4m16k(*args):
+    return _dkv_s70(*args, BM=16, NW=4, KVREG=True)
 
 
 def _band_bwd(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
@@ -681,7 +695,8 @@ _GL_IMPLS = {"fwd": (_band_fwd_v3, _band_fwd_gl, _band_fwd_gl2, _band_fwd_gl2p, 
                      _band_fwd_gl2h_tf, _band_fwd_gl2p_tf),
              "dq": (_dq_v3, _dq_gl, _dq_gl2, _dq_gl2p, _dq_gl2h, _dq_w8),
              "dkv": (_dkv_v3, _dkv_gl, _dkv_gl2, None, _dkv_gl2h, _dkv_gl2s, _dkv_w8,
-                     _dkv_s70_n8m32, _dkv_s70_n4m32, _dkv_s70_n4m16)}
+                     _dkv_s70_n8m32, _dkv_s70_n4m32, _dkv_s70_n4m16, _dkv_s70_n8m16, _dkv_s70_n8m16k,
+                     _dkv_s70_n4m16k)}
 
 
 def _gl_pick(op, args):
@@ -738,6 +753,9 @@ def _gl_check(op, args):
                     ("s70_n8m32", impls[7], _S70, is128 and A.S70_DKV and DR == 16),
                     ("s70_n4m32", impls[8], _S70, is128 and A.S70_DKV and DR == 16),
                     ("s70_n4m16", impls[9], _S70, is128 and A.S70_DKV and DR == 16),
+                    ("s70_n8m16", impls[10], _S70, is128 and A.S70_DKV and DR == 16),
+                    ("s70_n8m16k", impls[11], _S70, is128 and A.S70_DKV and DR == 16),
+                    ("s70_n4m16k", impls[12], _S70, is128 and A.S70_DKV and DR == 16),
                 ]
             cands = [(name, f) for name, f, mod, on in cand_specs if mod is not None and on and f is not None]
             if not cands:
@@ -971,7 +989,7 @@ class InklingAttnFused(torch.autograd.Function):
     GL2H = True     # gl2h candidates (gl2 with per-row mask bounds)
     GL2S = True     # gl2s dkv candidate (separate dK / dV CTAs)
     GL128 = True    # sr-53 zero-spill 8-warp/SM HD=128 candidates (gl2h_tf, gl2p_tf, dq_w8, dkv_w8)
-    S70_DKV = True  # sr-70 HD=128 dK/dV candidates (s70_n8m32, s70_n4m32, s70_n4m16)
+    S70_DKV = True  # sr-70 HD=128 dK/dV candidates (s70_n8m32/n4m32/n4m16/n8m16/n8m16k/n4m16k)
     GL_REPS = 5     # timed calls per candidate in _gl_check
 
     @staticmethod

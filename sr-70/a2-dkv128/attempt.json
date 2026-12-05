@@ -9,6 +9,12 @@
       "job": 12,
       "kind": "smoke (hd128_verify per-op dkv timing + fp32 unit tests)",
       "tarball_sha256": "f2de1f68faf92f8b22c4a936b5e5db78992f77c3a20c19157c6f5699a860a804",
+      "status": "withdrawn (replaced by job 13, superset of candidates)"
+    },
+    {
+      "job": 13,
+      "kind": "smoke (hd128_verify per-op dkv timing + fp32 unit tests); candidates s70_n8m32/n4m32/n4m16/n8m16/n8m16k/n4m16k",
+      "tarball_sha256": "e16f074484ebf8549f5ba26c8e2bfc64907c4024eadec8e71d6504cc31a01605",
       "status": "queued"
     }
   ]

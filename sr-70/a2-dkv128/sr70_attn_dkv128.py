@@ -32,7 +32,9 @@ def _ld_layout(rows, cols, NW):
             wave = (32 // tpr) * NW
             if wave <= rows and rows % wave == 0:
                 return gl.BlockedLayout([1, vec], [32 // tpr, tpr], [NW, 1], [1, 0])
-    raise ValueError(f"no bijective cp.async layout for [{rows}, {cols}] at NW={NW}")
+    # tile smaller than one 4B-per-thread wave: rows are replicated across warps
+    tpr = cols // 2
+    return gl.BlockedLayout([1, 2], [32 // tpr, tpr], [NW, 1], [1, 0])
 
 
 @gluon.jit
@@ -40,7 +42,8 @@ def _bwd_dkv_kernel_s70(Q, K, V, R, PB, DO, LSE, DELTA, DE, QHI, DK, DV,
                         sqn, sqh, skn, skh, srn, srh, ssn, N, sm_scale,
                         GQA: gl.constexpr, HD: gl.constexpr, DR: gl.constexpr, REL: gl.constexpr,
                         WINDOW: gl.constexpr, IS_SLIDING: gl.constexpr, BM: gl.constexpr, BN: gl.constexpr,
-                        LAGW: gl.constexpr, NW: gl.constexpr, TW: gl.constexpr, SKEWP: gl.constexpr):
+                        LAGW: gl.constexpr, NW: gl.constexpr, TW: gl.constexpr, SKEWP: gl.constexpr,
+                        KVREG: gl.constexpr):
     gl.static_assert(BN == 16 * NW)
     gl.static_assert(LAGW >= 2 * BN)
     gl.static_assert(LAGW % (16 * TW) == 0)
@@ -87,6 +90,10 @@ def _bwd_dkv_kernel_s70(Q, K, V, R, PB, DO, LSE, DELTA, DE, QHI, DK, DV,
                                        gl.load(K + kv_ptr, mask=(kn < N)[:, None], other=0.0))
     v_smem = gl.allocate_shared_memory(gl.bfloat16, [BN, HD], gl.NVMMASharedLayout(128, 16),
                                        gl.load(V + kv_ptr, mask=(kn < N)[:, None], other=0.0))
+    if KVREG:   # K and V as register A operands of the S^T / dP^T wgmmas: no per-tile K / V shared-memory reads
+        fence_async_shared()
+        k_a = k_smem.load(gl.DotOperandLayout(0, mma_kt, 2))
+        v_a = v_smem.load(gl.DotOperandLayout(0, mma_kt, 2))
     dk = gl.zeros([BN, HD], gl.float32, mma_o)
     dv = gl.zeros([BN, HD], gl.float32, mma_o)
     lo = (n0 // BM) * BM
@@ -124,10 +131,16 @@ def _bwd_dkv_kernel_s70(Q, K, V, R, PB, DO, LSE, DELTA, DE, QHI, DK, DV,
             t_smem.store(tt)
             gl.thread_barrier()
         # S^T and dP^T in flight together; the bias / mask / exp of S^T overlap dP^T
-        st_tok = warpgroup_mma(k_smem, qb.permute([1, 0]), gl.zeros([BN, BM], gl.float32, mma_kt),
-                               use_acc=False, is_async=True)
-        dpt_tok = warpgroup_mma(v_smem, dob.permute([1, 0]), gl.zeros([BN, BM], gl.float32, mma_kt),
-                                use_acc=False, is_async=True)
+        if KVREG:
+            st_tok = warpgroup_mma(k_a, qb.permute([1, 0]), gl.zeros([BN, BM], gl.float32, mma_kt),
+                                   use_acc=False, is_async=True)
+            dpt_tok = warpgroup_mma(v_a, dob.permute([1, 0]), gl.zeros([BN, BM], gl.float32, mma_kt),
+                                    use_acc=False, is_async=True)
+        else:
+            st_tok = warpgroup_mma(k_smem, qb.permute([1, 0]), gl.zeros([BN, BM], gl.float32, mma_kt),
+                                   use_acc=False, is_async=True)
+            dpt_tok = warpgroup_mma(v_smem, dob.permute([1, 0]), gl.zeros([BN, BM], gl.float32, mma_kt),
+                                    use_acc=False, is_async=True)
         st = warpgroup_mma_wait(1, deps=[st_tok])
         st = st * sm_scale
         if band:
