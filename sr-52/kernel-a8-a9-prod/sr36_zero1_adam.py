@@ -35,22 +35,13 @@ except Exception:
     _HAS_TRITON = False
 
 _PG_CACHE: dict[tuple, tuple] = {}
-_C_INCREMENT_VERSION = getattr(torch._C, "_increment_version", None)
 
 
-def _bump_param_versions(params) -> None:
-    """Increment `TensorImpl::_version` in C++ (`0` GPU kernels, `data_ptr()`-invariant, `inference_mode`-safe)
-    so zero-copy `non_2d` / `emb` slab `AllGather` updates invalidate any `_version`-keyed weight caches."""
-    if _C_INCREMENT_VERSION is not None and params:
-        _C_INCREMENT_VERSION(params)
-
-
-def get_a9_process_groups(world: int, use_dual_pg: bool | None = None):
+def get_a9_process_groups(world: int):
     """Return `(pg_adam, pg_ctrl)` secondary ProcessGroups (cached per process lifetime to bound NCCL memory)."""
     if not (dist.is_initialized() and world > 1):
         return None, None
-    if use_dual_pg is None:
-        use_dual_pg = os.environ.get("OTINK_DUAL_PG", "1") != "0"
+    use_dual_pg = os.environ.get("OTINK_DUAL_PG", "1") != "0"
     if not use_dual_pg:
         return dist.group.WORLD, dist.group.WORLD
     backend = dist.get_backend()
@@ -403,6 +394,7 @@ class ZeRO1AdamController:
         self._dummy_f32 = torch.zeros(1, dtype=torch.float32, device=dev)
         self._step0_count = 0
         self._step1_count = 0
+        self._all_adam_params = [self.emb] + list(self.non_2d)
 
         # Dedicated CUDA `_adam_stream` so RS wait + 2-group FP64 norm + async `pg_adam` 16B AR +
         # 1-launch SM90 clipped AdamW + coalesced `(emb, non2d)` AllGather run 100% concurrently with `PolarExpress`!
@@ -427,8 +419,6 @@ class ZeRO1AdamController:
         self._pending_unpack_event = False
         self._ag_keepalive = []
         self._needs_unpack = False
-        self._all_adam_params = [self.emb] + self.non_2d
-        self._pending_version_bump = False
 
         self._sync_shards_from_model()
         self.init_adam()
@@ -438,6 +428,13 @@ class ZeRO1AdamController:
 
     def _use_triton_kernels(self) -> bool:
         return _HAS_TRITON and self._enable_triton_fused and (self.use_cuda or self._cpu_triton_interpret)
+
+    def _bump_adam_param_versions(self):
+        """Increment `TensorImpl::_version` on `embed.weight` + all `non_2d` params (`~5 us` C++, `0` GPU kernels,
+        `100% data_ptr()`-invariant for A11 CUDA graphs, `0` Dynamo recompiles) so A6/A7/A12 version-keyed caches refresh!
+        """
+        if self._all_adam_params and not self._all_adam_params[0].is_inference():
+            torch._C._increment_version(self._all_adam_params)
 
     @torch.no_grad()
     def _bind_non2d_param_storage(self):
@@ -456,13 +453,13 @@ class ZeRO1AdamController:
                         src_view.copy_(p.detach())
                     if p.data is not src_view:
                         p.data = src_view
-                        if prev_ver > 0 and not p.is_inference():
+                        if prev_ver > 0:
                             rebound.append((p, prev_ver))
                 else:
                     copy_dsts.append(p.data)
                     copy_srcs.append(src_view)
             for p_rb, prev_ver in rebound:
-                for _ in range(min(prev_ver + 1, 8)):
+                for _ in range(min(prev_ver, 8)):
                     torch._C._increment_version([p_rb])
             self._non2d_copy_dsts = copy_dsts
             self._non2d_copy_srcs = copy_srcs
@@ -516,8 +513,6 @@ class ZeRO1AdamController:
                 self.non2d_sh_param[: self.n2d_valid].copy_(
                     self.non2d_full_pad[self.n2d_r0 : self.n2d_r1]
                 )
-        self._pending_version_bump = False
-        _bump_param_versions(self._all_adam_params)
 
     def init_adam(self):
         opt_cls = torch.optim.AdamW if self.emb_wd > 0.0 else torch.optim.Adam
@@ -724,6 +719,7 @@ class ZeRO1AdamController:
     def reset_from_model(self):
         self.drain_pending_comm_without_unpack()
         self._sync_shards_from_model()
+        self._bump_adam_param_versions()
         self.init_adam()
         self.zero_grads()
 
@@ -1094,7 +1090,7 @@ class ZeRO1AdamController:
             self._ag_keepalive = keepalive
             self._pending_unpack_event = True
             self._needs_unpack = False
-            self._pending_version_bump = True
+            self._bump_adam_param_versions()
             stats["gnorm_emb"] = self._gnorm_pair_f32[0]
             stats["gnorm_adam"] = self._gnorm_pair_f32[1]
             return
@@ -1233,8 +1229,6 @@ class ZeRO1AdamController:
                     if self._non2d_copy_dsts:
                         torch._foreach_copy_(self._non2d_copy_dsts, self._non2d_copy_srcs)
                 self._needs_unpack = False
-                self._pending_version_bump = False
-                _bump_param_versions(self._all_adam_params)
             else:
                 ag_works = self._launch_ag_on_current_stream(emb_dst)
                 if self._enable_async_unpack and self.use_cuda and self._adam_stream is not None:
@@ -1249,11 +1243,9 @@ class ZeRO1AdamController:
                         self._ev_ag_ready.record(self._adam_stream)
                     self._pending_unpack_event = True
                     self._needs_unpack = False
-                    self._pending_version_bump = True
                 else:
                     self._pending_ag_works.extend(ag_works)
                     self._needs_unpack = (not self.emb_exact_div) or bool(self._non2d_copy_dsts)
-                    self._pending_version_bump = True
         else:
             self.emb.data.copy_(self.emb_sh_param.data[: self.V])
             if self.has_non2d:
@@ -1263,8 +1255,7 @@ class ZeRO1AdamController:
                 if self._non2d_copy_dsts:
                     torch._foreach_copy_(self._non2d_copy_dsts, self._non2d_copy_srcs)
             self._needs_unpack = False
-            self._pending_version_bump = False
-            _bump_param_versions(self._all_adam_params)
+        self._bump_adam_param_versions()
 
     @torch.no_grad()
     def wait_all_gather(self):
@@ -1284,9 +1275,6 @@ class ZeRO1AdamController:
             if self.has_non2d and self._non2d_copy_dsts:
                 torch._foreach_copy_(self._non2d_copy_dsts, self._non2d_copy_srcs)
             self._needs_unpack = False
-        if self._pending_version_bump:
-            self._pending_version_bump = False
-            _bump_param_versions(self._all_adam_params)
 
     # ------------------------------------------------------------------
     # Sharded SWA / EMA Helpers (8x less HBM + exact rank-0 full export)
