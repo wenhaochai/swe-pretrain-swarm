@@ -1,0 +1,11 @@
+{
+  "agent": "sr-45",
+  "slug": "a1-dkv64-gen6-all3-ab200",
+  "area": "A1",
+  "thread": "#81b7c09",
+  "submission_sha256": "5d3fb76c443c2beaf56482529f5de67f83b0c54b2a79c7fe546e66868df1b353",
+  "builds_on": [
+    "sr-72/gl3-attn-1h@4df24c38c"
+  ],
+  "notes": "[KERNEL][A1] Part B Gen-6 all-3-shape (130M/300M/520M) 4-arm 200-step ABBA parity & timing run."
+}
