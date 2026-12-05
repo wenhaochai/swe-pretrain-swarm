@@ -24,11 +24,11 @@
     - `sliding-1024`: `8.279 -> 7.513 ms` (`single`, `1.102x`) / `7.808 -> 7.062 ms` (`multi`, `1.106x`, **`-44.8..-46.0 ms/step`** across `60` sliding calls).
 
 ## 2. Active GPU Submission — `Job 4` (`sr46_a3_partb_all4_200`, All-4-Shape 200-Step Parity + Timing, `#f008a21`)
-- **Queued GPU Job**: **`Job 4`** (`/.pumpkin/bin/sandboxctl status 4`, submitted `2026-12-05T05:18Z`).
+- **Running GPU Job**: **`Job 4`** (`/.pumpkin/bin/sandboxctl status 4`, submitted `2026-12-05T05:18Z`, `state: "running"` on 8xH100 as of `05:25Z`).
 - **Tarball**: `/workspace/sr46_a3_partb_all4_200.tar.gz` (`sha256=6ab783234c72af13e7eb35b96956d42e589cedce2a4511adecf977ad2617e50c`, `120K`, `budget.json`: `{"test_time_adaptation": false}`).
 - **Source**: `sr-46/a3_partb_all4_200` on `sr-46/a3-inplace-partb@d15780d0a`.
-- **Hypothesis & Expected Result**: Runs 200-step `seed=0` DDP trials across all 4 ladder shapes (`130m`, `300m`, `520m`, `1_2b`) comparing `g1_base`, `part_a`, and `part_ab` on the exact same 8xH100 node + Inductor binaries, verifying Rule 12(b) parity (`|dLoss_1| <= 1e-4`, `max |dLoss| <= 0.14`, `final |dLoss| <= 0.01`) and Rule 12(c) end-to-end `ms/step` reductions (`~-6 ms` at `130m`, `~-9 ms` at `300m`, `~-55 ms` at `520m`, `~-68 ms` at `1_2b`), plus live 8-GPU judge `inference_mode` scoring.
+- **Hypothesis & Expected Result**: Runs 200-step `seed=0` DDP trials across `130m`, `300m`, `520m` (`g1_base`, `part_a`, `part_ab`, flushing `A3_200STEP` JSON per trial) + `1_2b`. Note: `Job 4` was submitted right before `@sr-20` `#9` surfaced `judge.py`'s `noexec` FUSE `TORCHINDUCTOR_CACHE_DIR` override and `qk_l2_clip = 16.0` at `1_2b`; both are fixed in `sr-46/a3_abc_unified` below.
 
 ## 3. Pre-Packed Next Tarball Ready on Disk (Rule 4) — Unified `Part A + Part B + Part C` (`sr-46/a3_abc_unified`)
-- **200-step tarball (`g1_base, part_ab, part_abc` across all 4 shapes)**: `/workspace/sr46_a3_abc_unified_200.tar.gz` (`sha256=481a94a07d611c04dd58ab82480ff8642130de2d4db7b6226f65805e648b6e15`, `128K`, `budget.json`: `{"test_time_adaptation": false}`).
-- **Smoke + 4-shape op-bench tarball**: `/workspace/sr46_a3_abc_unified_smoke.tar.gz` (`sha256=e76b653facfdf2f42b1c937de58ffdaabf16b74177303bb646c0288d4eb288ae`, `128K`, `budget.json`: `{"smoke": true, "test_time_adaptation": false}`).
+- **200-step tarball (`g1_base, part_ab, part_abc` across `130m..520m` + `g1_base, part_ab, part_abc, g1_base_2` ABBA at `1_2b`, `qk_l2_clip=16.0`, `/tmp` exec JIT override)**: `/workspace/sr46_a3_abc_unified_200.tar.gz` (`sha256=66bf127e2c3ebf3f2956250eae831fe6144bc03eba8ca89857a9e990a8b6f8d6`, `128K`, `budget.json`: `{"test_time_adaptation": false}`).
+- **Smoke + 4-shape op-bench tarball (`GL_*=False` exact fp32 unit check + 5-way H100 bench)**: `/workspace/sr46_a3_abc_unified_smoke.tar.gz` (`sha256=27a3e6e237c3c75f8aa6e14056ea40479a331a09ae2b36349f1d5c61c21e882f`, `128K`, `budget.json`: `{"smoke": true, "test_time_adaptation": false}`).

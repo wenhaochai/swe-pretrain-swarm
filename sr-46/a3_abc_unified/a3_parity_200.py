@@ -47,8 +47,8 @@ _SCONV_CACHE: dict[tuple[int, tuple[int, ...]], dict] = {}
 SUITE_MODES = [
     # (mode_name, far_inplace, partb_fused, partc_on, reset_compile)
     ("g1_base", False, False, False, True),
-    ("part_ab", True, True, False, False),
-    ("part_abc", True, True, True, False),
+    ("part_ab", True, True, False, True),
+    ("part_abc", True, True, True, True),
 ]
 
 
@@ -185,7 +185,7 @@ def run_trial(
         heads=spec["heads"],
         kv_heads=spec["kv_heads"],
         head_dim=spec["head_dim"],
-        qk_l2_clip=2.0 * math.sqrt(float(spec["head_dim"])),
+        qk_l2_clip=16.0,
         seq_len=T,
         act_ckpt=spec["act_ckpt"],
     )
@@ -539,6 +539,8 @@ def run_trial(
         "a3_partc": bool(partc_on),
         "peak_mem_gb": peak_mem_gb,
         "wall_s": round(time.perf_counter() - t_trial0, 2),
+        "fwd_plans": {str(k): v for k, v in _SR20._FWD_PLAN_CACHE.items()} if partc_on else {},
+        "bwd_plans": {str(k): v for k, v in _SR20._BWD_PLAN_CACHE.items()} if partc_on else {},
     })
 
     del losses_gpu, losses_vec, ms_vec, mem_vec
@@ -586,14 +588,18 @@ def run_preclock_suite(
             break
 
         spec = LADDER_SPECS[size_name]
+        modes = list(SUITE_MODES)
+        if size_name == "1_2b":
+            modes.append(("g1_base_2", False, False, False, True))
         base_losses: list[float] | None = None
         base_summary: dict | None = None
         parta_losses: list[float] | None = None
         parta_summary: dict | None = None
         partab_losses: list[float] | None = None
         partab_summary: dict | None = None
+        cand_trials: list[tuple[str, list[float], dict]] = []
 
-        for mode_name, far_ip, pb_on, pc_on, reset_c in SUITE_MODES:
+        for mode_name, far_ip, pb_on, pc_on, reset_c in modes:
             w_flag = torch.tensor(
                 [1 if (rank == 0 and (time.perf_counter() - t_proc0) >= max_wall_s) else 0],
                 dtype=torch.int32,
@@ -628,9 +634,37 @@ def run_preclock_suite(
             )
             if mode_name == "g1_base":
                 base_losses, base_summary = losses_avg, summ
+            elif mode_name == "g1_base_2":
+                assert base_losses is not None and base_summary is not None
+                self_cmp = compare_against_ref(base_losses, base_summary, losses_avg, summ)
+                summ["vs_g1_base"] = self_cmp
+                abba_losses = [0.5 * (a + b) for a, b in zip(base_losses, losses_avg)]
+                abba_summary = {
+                    "med_ms": round(0.5 * (float(base_summary["med_ms"]) + float(summ["med_ms"])), 3)
+                }
+                abba_cmp_by_mode = {}
+                self_band = max(0.14, float(self_cmp["dloss_max"]))
+                for c_name, c_losses, c_summ in cand_trials:
+                    c_vs_abba = compare_against_ref(abba_losses, abba_summary, c_losses, c_summ)
+                    c_vs_b2 = compare_against_ref(losses_avg, summ, c_losses, c_summ)
+                    c_vs_abba["within_self_rerun_band"] = bool(
+                        c_vs_abba["dloss_step1"] <= 1e-4 and c_vs_abba["dloss_max"] <= self_band
+                    )
+                    c_summ["vs_g1_base_2"] = c_vs_b2
+                    c_summ["vs_abba_mean"] = c_vs_abba
+                    abba_cmp_by_mode[c_name] = {
+                        "vs_abba_mean": c_vs_abba,
+                        "vs_g1_base_2": c_vs_b2,
+                    }
+                summ["abba_summary"] = {
+                    "abba_base_med_ms": abba_summary["med_ms"],
+                    "base_self_spread": self_cmp,
+                    "candidates": abba_cmp_by_mode,
+                }
             else:
                 assert base_losses is not None and base_summary is not None
                 summ["vs_g1_base"] = compare_against_ref(base_losses, base_summary, losses_avg, summ)
+                cand_trials.append((mode_name, losses_avg, summ))
                 if mode_name == "part_a":
                     parta_losses, parta_summary = losses_avg, summ
                 elif mode_name == "part_ab":

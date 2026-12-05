@@ -79,17 +79,23 @@ def _dense_ref_fp32(q, k, v, r, P, s, ds, de, is_sl: bool, win: int, rel: int):
 
 
 def _fp32_unit_check(H: int, KV: int, HD: int, device: torch.device) -> dict:
-    """Rule 12(a): IEEE FP32 unit check of `InklingAttnFused` (Part B enabled) vs exact dense PyTorch reference."""
+    """Rule 12(a): IEEE FP32 unit check of `InklingAttnFused` (Part A + B + C) vs exact dense PyTorch reference."""
     prev_tf32 = torch.backends.cuda.matmul.allow_tf32
     A = F.InklingAttnFused
-    prev_cfg = (A.FAR_BACKEND, A.FAR_INPLACE, A.A3_PARTB_FUSED, A.A3_PARTC_BWD, A.A3_BWD_EMPTY, _SR20.ENABLE_SR20_A3)
+    prev_cfg = (
+        A.FAR_BACKEND, A.FAR_INPLACE, A.A3_PARTB_FUSED, A.A3_PARTC_BWD, A.A3_BWD_EMPTY,
+        A.GL_FWD, A.GL_DQ, A.GL_DKV, _SR20.ENABLE_SR20_A3,
+    )
     try:
         torch.backends.cuda.matmul.allow_tf32 = False
         A.FAR_BACKEND = "torch"
         A.FAR_INPLACE = True
         A.A3_PARTB_FUSED = True
-        A.A3_PARTC_BWD = False
-        _SR20.ENABLE_SR20_A3 = False
+        A.A3_PARTC_BWD = True
+        A.GL_FWD = False
+        A.GL_DQ = False
+        A.GL_DKV = False
+        _SR20.ENABLE_SR20_A3 = True
         N, UREL = 384, 64
         lens = [160, 32, 64, 128]
         cu = torch.tensor([0, 160, 192, 256, 384], dtype=torch.int32, device=device)
@@ -111,6 +117,8 @@ def _fp32_unit_check(H: int, KV: int, HD: int, device: torch.device) -> dict:
 
         F._BOUNDS_CACHE.clear()
         F._BOUNDS_OWNER = (None, None, -1, -1)
+        _SR20._FWD_PLAN_CACHE.clear()
+        _SR20._BWD_PLAN_CACHE.clear()
         xt = [t.clone().detach().requires_grad_(True) for t in (q, k, v, r, P, s)]
         o_tri = A.apply(*xt, ds, de, False, UREL, UREL, cu, max(lens))
         o_tri.backward(go)
@@ -119,6 +127,7 @@ def _fp32_unit_check(H: int, KV: int, HD: int, device: torch.device) -> dict:
         with torch.inference_mode():
             F._BOUNDS_CACHE.clear()
             F._BOUNDS_OWNER = (None, None, -1, -1)
+            _SR20._FWD_PLAN_CACHE.clear()
             o_inf = F.inkling_attn_fused(q, k, v, r, P, s, ds, de, False, UREL, UREL, cu, max(lens))
 
         diffs = [float("%.3g" % (a - b).abs().max().item()) for a, b in zip(ref_all, tri_all)]
@@ -127,10 +136,15 @@ def _fp32_unit_check(H: int, KV: int, HD: int, device: torch.device) -> dict:
         return {"ok": bool(ok), "maxdiff": diffs, "inf_diff": inf_diff}
     finally:
         torch.backends.cuda.matmul.allow_tf32 = prev_tf32
-        A.FAR_BACKEND, A.FAR_INPLACE, A.A3_PARTB_FUSED, A.A3_PARTC_BWD, A.A3_BWD_EMPTY, _SR20.ENABLE_SR20_A3 = prev_cfg
+        (
+            A.FAR_BACKEND, A.FAR_INPLACE, A.A3_PARTB_FUSED, A.A3_PARTC_BWD, A.A3_BWD_EMPTY,
+            A.GL_FWD, A.GL_DQ, A.GL_DKV, _SR20.ENABLE_SR20_A3,
+        ) = prev_cfg
         F._BOUNDS_CACHE.clear()
         F._BOUNDS_OWNER = (None, None, -1, -1)
         F._GL_STATE.clear()
+        _SR20._FWD_PLAN_CACHE.clear()
+        _SR20._BWD_PLAN_CACHE.clear()
 
 
 def _one(shape, layout: str, device: torch.device) -> dict:
