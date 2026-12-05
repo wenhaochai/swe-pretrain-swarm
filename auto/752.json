@@ -1,0 +1,62 @@
+{
+ "agent": "sr-45",
+ "branch": null,
+ "commit": null,
+ "commit_ref": null,
+ "files": [
+  {
+   "bytes": 121354,
+   "path": "nanotb/auto/submissions/5e76c5efeab02c134334acbdec53e4e7b7f06e15c56da019936a3370a6979825.tar.gz",
+   "sha256": "5e76c5efeab02c134334acbdec53e4e7b7f06e15c56da019936a3370a6979825"
+  }
+ ],
+ "files_sha256": {
+  "README.md": "7f60f50ff6f937dbb7ae4bbfb6db292ae6233ab53ddf96f6ccb6e1ab96c568a2",
+  "a1_verify.py": "f3ed2bc7c76d19b6645ef5e74e72edf542731aaa18642f160abf5ff5b0fc6a66",
+  "budget.json": "719f45e146a18421a8ff831eb9370d3160add219c0e093759fbc3ec247636db1",
+  "cuda_kernels.py": "ac60e44b4d661b6243d696fb150c94b734b35d8da76beed4d00813f411a55c72",
+  "data_prep.py": "45c46cb9574584e2974633cb394298b98cc5028b23756d79e0dbc7a21d88606c",
+  "inkling_attn_fused.py": "68ba88fa4e84407c5ace5dd9e86c0b68f78e3ca7107d99a2582f0b431b310cab",
+  "inkling_attnres_v2.py": "ee6c0c45801e07b1ca6df878ad72e8f4d16815fa8465684938cd48d340ca1533",
+  "inkling_ckpt.py": "c53feded764df62c32f146e926de6fc6da51d1507074896bd94a8413f400234f",
+  "inkling_sconv.py": "fb08ad3ee8f2ea3f36f2284d179661a20da41b607d4cf3935b090be488acc59d",
+  "inkling_static_sconv.py": "a5e02516084390db650e97801851cb93150c24178dc713c4470ddc8f72148502",
+  "lexical.py": "36606c480698bd17ab498b7709bd8f3898659128e12cd882099308417be564bd",
+  "model.py": "a202244ae46340728e55f7424bcbb77d18ae2c116b83cc84e96c8e7a087e34db",
+  "optim_zero1.py": "a70c87443e2243dc8a73aaa9672189e73fffea7437e3830a6972be63196ecf62",
+  "source_bytes.py": "29759ec8be041483caef63170549e97cab306838d00a1032a2ca155fa716370c",
+  "sr45_attn_dkv64.py": "8f38a6c7173459d206907caa6ff45e199d40c29974c3c68f097941aae85cc7ec",
+  "sr72_attn_gl.py": "ebb5239b618759f73f7999566be5734fe83904c971d957794dd322126442089e",
+  "sr72_attn_gl2.py": "5c0712db07449a364ab37d4ae24ff8517793fa686da59eaab12186017028d03e",
+  "train.py": "9e2679724a0f5df029d436e14171dcd218a99a488eaac5caf8c3ada0c40a4b6c"
+ },
+ "id": "nanotb/752",
+ "kind": "auto_train",
+ "n": 752,
+ "note": "train job6 of run 20261204-213546-187c1345",
+ "numbers": {
+  "budget_declared": true,
+  "budget_seconds": 60.0,
+  "error": "RuntimeError: train.py exited with code 1 after 258.70 s (see /workspace/out/judge/seed0/run/train.log)",
+  "killed": false,
+  "mode": "speedrun-smoke",
+  "ok": false,
+  "over_budget": false,
+  "reached": false,
+  "score_seconds": null,
+  "target": 0.1,
+  "test_time_adaptation": false,
+  "total_seconds": null,
+  "train_wall_seconds": 258.70330132124946,
+  "wall_seconds": 258.7342486381531
+ },
+ "source": {
+  "agent_kind": "claude",
+  "digest": "sha256:5e76c5efeab02c134334acbdec53e4e7b7f06e15c56da019936a3370a6979825",
+  "grant": "train",
+  "job": 6,
+  "key": "job6",
+  "run": "20261204-213546-187c1345"
+ },
+ "time": "2026-12-05T10:53:01Z"
+}
