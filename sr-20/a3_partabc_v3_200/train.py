@@ -477,7 +477,7 @@ def main():
                 step_wsd_fn=step_wsd_schedule,
                 aux_sched_fn=compute_aux_schedules,
             )
-            a3_parity_200.set_a3_mode(far_inplace=True, partb_fused=True, enable_sr20=True, use_v2=True)
+            a3_parity_200.set_a3_mode(far_inplace=True, partb_fused=True, enable_sr20=True, use_v2=True, use_v3=True)
 
         sconv_bwd_choice = {}
         if device.type == "cuda":
@@ -958,7 +958,14 @@ def main():
             if world > 1:
                 dist.all_reduce(ms_vec, op=dist.ReduceOp.MAX)
             ms_130_max = [float(x) for x in ms_vec.cpu().tolist()]
-            mem_vec = torch.tensor([torch.cuda.max_memory_allocated(device) / (2 ** 30)], dtype=torch.float64, device=device)
+            mem_vec = torch.tensor(
+                [
+                    torch.cuda.max_memory_allocated(device) / (2 ** 30),
+                    torch.cuda.max_memory_reserved(device) / (2 ** 30),
+                ],
+                dtype=torch.float64,
+                device=device,
+            )
             if world > 1:
                 dist.all_reduce(mem_vec, op=dist.ReduceOp.MAX)
             bwd_plans_130 = {
@@ -992,7 +999,8 @@ def main():
                 "far_inplace": True,
                 "partb_fused": True,
                 "enable_sr20": True,
-                "peak_mem_gb": round(float(mem_vec.item()), 2),
+                "peak_mem_gb": round(float(mem_vec[0].item()), 2),
+                "peak_reserved_gb": round(float(mem_vec[1].item()), 2),
                 "wall_s": round(float(clock.total()), 2),
                 "fwd_plans": fwd_plans_130,
                 "bwd_plans": bwd_plans_130,
@@ -1020,7 +1028,7 @@ def main():
                     "vs_base2_dfinal": vs_b2["dloss_final"],
                     "host_rule13_pass": bool(c_d1 <= 1e-4 and c_dmax <= max(0.14, float(b_band["dloss_max"]) * 1.35)),
                 }
-            for p_tag in ("part_ab", "part_ab_v2", "part_ac", "part_abc_v1"):
+            for p_tag in ("part_ab", "part_ab_v2", "part_ab_v3", "part_ac", "part_abc_v1"):
                 if p_tag in ref_130m_modes:
                     p_ms = float(ref_130m_modes[p_tag]["med_ms"])
                     c_ms = float(summ_130["med_ms"])

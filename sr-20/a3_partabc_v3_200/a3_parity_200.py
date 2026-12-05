@@ -32,11 +32,13 @@ import torch.nn.functional as F
 
 import cuda_kernels as CK
 import inkling_attn_fused as F_attn
+import inkling_ckpt
 import inkling_static_sconv
 import lexical as LEX
 import model as M
 import optim_zero1 as OZ
 import sr20_full_attn_bwd as _SR20
+import sr43_sac_ckpt
 import sr46_a3_inplace_fusions as _SR46
 
 LADDER_SPECS = {
@@ -49,14 +51,18 @@ LADDER_SPECS = {
 _SCONV_CACHE: dict[tuple[int, tuple[int, ...]], dict] = {}
 
 
-def set_a3_mode(far_inplace: bool, partb_fused: bool, enable_sr20: bool, use_v2: bool = True) -> None:
+def set_a3_mode(
+    far_inplace: bool, partb_fused: bool, enable_sr20: bool, use_v2: bool = True, use_v3: bool = True
+) -> None:
     F_attn.InklingAttnFused.FAR_INPLACE = bool(far_inplace)
     F_attn.InklingAttnFused.A3_PARTB_FUSED = bool(partb_fused)
     F_attn.InklingAttnFused.A3_BWD_EMPTY = bool(partb_fused)
     F_attn.InklingAttnFused.A3_PARTC_BWD = bool(enable_sr20)
     F_attn.InklingAttnFused.FAR_PACK_GQA = None
     _SR46.USE_V2 = bool(use_v2)
+    _SR46.USE_V3 = bool(use_v3)
     _SR20.ENABLE_SR20_A3 = bool(enable_sr20)
+    _SR20.ENABLE_BWD_SCRATCH = False
     _SR20.ENABLE_DUAL_FWD = False
     _SR20.STATIC_HOPPER_PLAN = False
     _SR20.AUTOTUNE_HOPPER = False
@@ -69,7 +75,60 @@ def set_a3_mode(far_inplace: bool, partb_fused: bool, enable_sr20: bool, use_v2:
     _SR20._BWD_SCRATCH.clear()
 
 
+def _clone_cpu_tree(obj):
+    if torch.is_tensor(obj):
+        return obj.detach().cpu().clone()
+    if isinstance(obj, dict):
+        return {k: _clone_cpu_tree(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_clone_cpu_tree(x) for x in obj]
+    if isinstance(obj, tuple):
+        return tuple(_clone_cpu_tree(x) for x in obj)
+    return obj
+
+
+@torch.no_grad()
+def _capture_warm_ckpt(model, opt, mtp_mod, mtp_opt) -> dict:
+    """Capture exact per-rank + replicated optimizer/model state on CPU RAM for warm-checkpoint ABBA."""
+    return {
+        "model_sd": {k: v.detach().cpu().clone() for k, v in model.state_dict().items()},
+        "rank_sd": opt.rank_state_dict(),
+        "shared_sd": {
+            "w_act_tot": _clone_cpu_tree(opt.w_act_tot),
+            "head_act_pad": opt.head_act_pad.detach().cpu().clone(),
+            "adam_state": _clone_cpu_tree(opt.adam.state_dict()),
+            "swa_adam": _clone_cpu_tree(opt.swa_adam),
+            "swa_late_adam": _clone_cpu_tree(opt.swa_late_adam),
+            "ema_fast_adam": _clone_cpu_tree(opt.ema_fast_adam),
+            "ema_slow_adam": _clone_cpu_tree(opt.ema_slow_adam),
+        },
+        "mtp_sd": {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()},
+        "mtp_opt_sd": _clone_cpu_tree(mtp_opt.state_dict()),
+    }
+
+
+@torch.no_grad()
+def _restore_warm_ckpt(model, opt, mtp_mod, mtp_opt, ckpt: dict) -> float:
+    """Restore exact warm checkpoint onto `opt.dev` (deep-cloning CPU state so `ckpt` is never mutated across arms)."""
+    model.load_state_dict(ckpt["model_sd"])
+    opt.load_rank_state_dict(_clone_cpu_tree(ckpt["rank_sd"]), _clone_cpu_tree(ckpt["shared_sd"]))
+    mtp_mod.load_state_dict(ckpt["mtp_sd"])
+    mtp_opt.load_state_dict(_clone_cpu_tree(ckpt["mtp_opt_sd"]))
+    for st_val in mtp_opt.state.values():
+        for k, v in list(st_val.items()):
+            if torch.is_tensor(v):
+                st_val[k] = v.to(opt.dev)
+    max_diff = max(
+        float((v.detach().cpu().float() - ckpt["model_sd"][k].float()).abs().max().item())
+        for k, v in model.state_dict().items()
+    )
+    return max_diff
+
+
 def ensure_sconv_impl(hidden: int, kv_heads: int, head_dim: int, N_micro: int, rank: int, world: int, device: torch.device) -> dict:
+    if device.type != "cuda":
+        inkling_static_sconv.BWD_IMPL.clear()
+        return {}
     cs_list = tuple(sorted({int(hidden), int(kv_heads) * int(head_dim)}))
     key = (int(N_micro), cs_list)
     if key not in _SCONV_CACHE:
@@ -115,6 +174,7 @@ def compare_against_base(base_losses: list[float], base_summary: dict, cand_loss
     d1 = diffs[0] if diffs else 0.0
     dmax = max(diffs) if diffs else 0.0
     dmax_step = (diffs.index(dmax) + 1) if diffs else 0
+    drms = math.sqrt(sum(d * d for d in diffs) / n) if n else 0.0
     dfinal = diffs[-1] if diffs else 0.0
     b_ms = float(base_summary["med_ms"])
     c_ms = float(cand_summary["med_ms"])
@@ -122,6 +182,7 @@ def compare_against_base(base_losses: list[float], base_summary: dict, cand_loss
         "dloss_step1": float(f"{d1:.6g}"),
         "dloss_max": float(f"{dmax:.6g}"),
         "dloss_max_step": int(dmax_step),
+        "dloss_rms": float(f"{drms:.6g}"),
         "dloss_final": float(f"{dfinal:.6g}"),
         "parity_pass": bool(d1 <= 1e-4 and dmax <= 0.14 and dfinal <= 0.01),
         "delta_med_ms": round(b_ms - c_ms, 3),
@@ -138,6 +199,13 @@ def run_trial(
     partb_fused: bool,
     enable_sr20: bool,
     use_v2: bool = True,
+    use_v3: bool = True,
+    attn_ks: str = "gd_joint_opt",
+    ckpt_mode: str = "legacy_split",
+    start_step: int = 0,
+    warmup: int = 20,
+    warm_ckpt_in: dict | None = None,
+    capture_warm_out: list | None = None,
     steps: int,
     base_args,
     ctok,
@@ -154,7 +222,15 @@ def run_trial(
     aux_sched_fn,
 ) -> tuple[list[float], list[float], dict]:
     t_trial0 = time.perf_counter()
-    set_a3_mode(far_inplace=far_inplace, partb_fused=partb_fused, enable_sr20=enable_sr20, use_v2=use_v2)
+    F_attn.set_kernel_set(attn_ks)
+    inkling_ckpt.set_kernel_set(
+        "gd_a2_a10" if ckpt_mode != "legacy_split" else "gd_joint_opt",
+        legacy_sets={"v2_base", "gd_joint_opt", "gd_g1h128"},
+    )
+    inkling_ckpt.set_mode(ckpt_mode)
+    set_a3_mode(
+        far_inplace=far_inplace, partb_fused=partb_fused, enable_sr20=enable_sr20, use_v2=use_v2, use_v3=use_v3
+    )
     torch._dynamo.reset()
 
     T = int(base_args.seq_len)
@@ -169,7 +245,7 @@ def run_trial(
     N_micro = micro * T
 
     ensure_sconv_impl(spec["hidden"], spec["kv_heads"], spec["head_dim"], N_micro, rank, world, device)
-    if base_args.compile:
+    if base_args.compile and device.type == "cuda":
         M.compile_blocks()
         OZ.compile_optim_helpers()
 
@@ -223,7 +299,7 @@ def run_trial(
         head_wd=0.0,
         head_row_eq=0.15,
     )
-    if base_args.compile:
+    if base_args.compile and device.type == "cuda":
         opt.warmup_compiled_helpers()
 
     mtp_cap_micro = max(16, min(int(base_args.mtp_cap) // n_micro, N_micro))
@@ -243,7 +319,7 @@ def run_trial(
 
     def _make_mtp_opt():
         return torch.optim.AdamW(
-            mtp_params, lr=0.0, betas=(0.9, 0.98), eps=1e-8, weight_decay=0.01, fused=True
+            mtp_params, lr=0.0, betas=(0.9, 0.98), eps=1e-8, weight_decay=0.01, fused=(device.type == "cuda")
         )
 
     mtp_opt = _make_mtp_opt()
@@ -464,43 +540,64 @@ def run_trial(
         return loss_step
 
     model.train()
-    if base_args.compile:
-        init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-        init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
-        warm_loader = loader_cls(stream, B, rank, world, 42 + seed, start_step=0, pin=True)
+    pin_flag = device.type == "cuda"
+    if base_args.compile and device.type == "cuda":
+        init_sd = None if warm_ckpt_in is not None else {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        init_mtp_sd = (
+            None if warm_ckpt_in is not None else {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
+        )
+        warm_loader = loader_cls(stream, B, rank, world, 42 + seed, start_step=start_step, pin=pin_flag)
         b_ids, b_cats = warm_loader.next(device)
         warm_loader.stop()
-        run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
+        run_step(b_ids, b_cats, step_1idx=start_step + 1, zero_lr=True)
         torch.cuda.synchronize()
-        model.load_state_dict(init_sd)
-        mtp_mod.load_state_dict(init_mtp_sd)
-        del init_sd, init_mtp_sd, b_ids, b_cats
+        del b_ids, b_cats
+        if warm_ckpt_in is None:
+            assert init_sd is not None and init_mtp_sd is not None
+            model.load_state_dict(init_sd)
+            mtp_mod.load_state_dict(init_mtp_sd)
+            del init_sd, init_mtp_sd
+            mtp_opt = _make_mtp_opt()
+            mtp_flat_buf.zero_()
+            opt.reset_from_model()
+            opt.zero_grads()
+
+    sd_l1_match = True
+    if warm_ckpt_in is not None:
         mtp_opt = _make_mtp_opt()
         mtp_flat_buf.zero_()
-        opt.reset_from_model()
+        sd_diff = _restore_warm_ckpt(model, opt, mtp_mod, mtp_opt, warm_ckpt_in)
+        sd_l1_match = bool(sd_diff == 0.0)
         opt.zero_grads()
 
-    torch.manual_seed(133700 + seed * 100 + rank)
-    np.random.seed(133700 + seed * 100 + rank)
-    torch.cuda.manual_seed(133700 + seed * 100 + rank)
-    torch.cuda.reset_peak_memory_stats(device)
+    rng_seed = 133700 + seed * 100 + rank + (start_step * 10007 if start_step > 0 else 0)
+    torch.manual_seed(rng_seed)
+    np.random.seed(rng_seed)
+    if device.type == "cuda":
+        torch.cuda.manual_seed(rng_seed)
+        torch.cuda.reset_peak_memory_stats(device)
     if world > 1:
         dist.barrier()
 
-    loader = loader_cls(stream, B, rank, world, 42 + seed, start_step=0, pin=True)
+    loader = loader_cls(stream, B, rank, world, 42 + seed, start_step=start_step, pin=pin_flag)
     losses_gpu: list[torch.Tensor] = []
     step_ms_local: list[float] = []
     try:
         for s_idx in range(steps):
             ids_bl, cats_bl = loader.next(device)
-            torch.cuda.synchronize()
+            if device.type == "cuda":
+                torch.cuda.synchronize()
             t0 = time.perf_counter()
-            loss_t = run_step(ids_bl, cats_bl, step_1idx=s_idx + 1, zero_lr=False)
-            torch.cuda.synchronize()
+            loss_t = run_step(ids_bl, cats_bl, step_1idx=start_step + s_idx + 1, zero_lr=False)
+            if device.type == "cuda":
+                torch.cuda.synchronize()
             step_ms_local.append((time.perf_counter() - t0) * 1000.0)
             losses_gpu.append(loss_t.detach())
     finally:
         loader.stop()
+
+    if capture_warm_out is not None:
+        capture_warm_out.append(_capture_warm_ckpt(model, opt, mtp_mod, mtp_opt))
 
     losses_vec = torch.stack(losses_gpu).float()
     if world > 1:
@@ -514,10 +611,22 @@ def run_trial(
         dist.all_reduce(ms_vec, op=dist.ReduceOp.MAX)
     step_ms_max = [float(x) for x in ms_vec.cpu().tolist()]
 
-    mem_vec = torch.tensor([torch.cuda.max_memory_allocated(device) / (2 ** 30)], dtype=torch.float64, device=device)
+    if device.type == "cuda":
+        mem_vec = torch.tensor(
+            [
+                torch.cuda.max_memory_allocated(device) / (2 ** 30),
+                torch.cuda.max_memory_reserved(device) / (2 ** 30),
+            ],
+            dtype=torch.float64,
+            device=device,
+        )
+    else:
+        mem_vec = torch.zeros(2, dtype=torch.float64, device=device)
     if world > 1:
         dist.all_reduce(mem_vec, op=dist.ReduceOp.MAX)
-    peak_mem_gb = round(float(mem_vec.item()), 2)
+    peak_mem_gb = round(float(mem_vec[0].item()), 2)
+    peak_reserved_gb = round(float(mem_vec[1].item()), 2)
+    scratch_entries = int(len(_SR20._BWD_SCRATCH))
 
     h_cur, hd_cur = int(spec["heads"]), int(spec["head_dim"])
     bwd_plans_cur = (
@@ -552,14 +661,22 @@ def run_trial(
         if enable_sr20
         else {}
     )
-    summary = summarize_steps(losses_avg, step_ms_max, warmup=20)
+    summary = summarize_steps(losses_avg, step_ms_max, warmup=warmup)
     summary.update({
         "size": size_name,
         "mode": mode_name,
         "far_inplace": bool(far_inplace),
         "partb_fused": bool(partb_fused),
         "enable_sr20": bool(enable_sr20),
+        "use_v2": bool(use_v2),
+        "use_v3": bool(use_v3),
+        "attn_ks": attn_ks,
+        "ckpt_mode": ckpt_mode,
+        "start_step": int(start_step),
         "peak_mem_gb": peak_mem_gb,
+        "peak_reserved_gb": peak_reserved_gb,
+        "scratch_entries": scratch_entries,
+        "sd_l1_match": sd_l1_match,
         "wall_s": round(time.perf_counter() - t_trial0, 2),
         "fwd_plans": fwd_plans_cur,
         "bwd_plans": bwd_plans_cur,
@@ -570,7 +687,8 @@ def run_trial(
     del opt, model, surf_rows_all, phi_lut_gpu
     _SR20._BWD_SCRATCH.clear()
     gc.collect()
-    torch.cuda.empty_cache()
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
     if world > 1:
         dist.barrier()
     return losses_avg, step_ms_max, summary
@@ -595,13 +713,20 @@ def run_preclock_suite(
     step_wsd_fn,
     aux_sched_fn,
 ) -> tuple[list[dict], tuple[list[float], dict] | None, dict[str, dict]]:
-    """Runs 200-step ABBA trials across all four ladder shapes (`130m`, `300m`, `520m`, `1_2b`):
-    `g1_base`, `part_ab_v2`, (`part_abc_v3` on 300m/520m/1_2b), `g1_base_2`, while `130m` `part_abc_v3`
-    runs as the main clocked loop in `train.py` (`~5360s` total wall-clock `< 8400s`).
+    """Runs:
+    1) Part I: 200-step cold ABBA trials across all four ladder shapes (`130m`, `300m`, `520m`, `1_2b`) on
+       `gd_joint_opt + legacy_split` (`g1_base`, `part_ab_v3`, [`part_abc_v3` on 300m/520m/1_2b], `g1_base_2`),
+       capturing the post-step-200 `1_2b` warm checkpoint on CPU RAM while `130m` `part_abc_v3` runs as the
+       main clocked loop in `train.py`.
+    2) Part II: 40-step warm-checkpoint `ABBA` (`steps 201..240`, `warmup=10`) on the live `1_2b` ladder stack
+       `gd_a2 + sac_full` (`gda2_sac_base_1 -> gda2_sac_a3v3_1 -> gda2_sac_a3v3_2 -> gda2_sac_base_2`), verifying
+       `0.00 GiB` reserved overhead, `sd_l1_match=True`, warm `|dLoss|` vs self-rerun noise band, and paired
+       4-arm `ABBA` `ms/step` (`~5,570s << 8,400s` total wall-clock).
     """
     records: list[dict] = []
     ref_130m_base: tuple[list[float], dict] | None = None
     ref_130m_modes: dict[str, dict] = {}
+    warm_12b_holder: list[dict] = []
 
     for size_name in ("130m", "300m", "520m", "1_2b"):
         w_flag = torch.tensor(
@@ -616,19 +741,19 @@ def run_preclock_suite(
 
         spec = LADDER_SPECS[size_name]
         modes = [
-            ("g1_base", False, False, False, False),
-            ("part_ab_v2", True, True, False, True),
+            ("g1_base", False, False, False, False, False),
+            ("part_ab_v3", True, True, False, True, True),
         ]
         if size_name != "130m":
-            modes.append(("part_abc_v3", True, True, True, True))
-        modes.append(("g1_base_2", False, False, False, False))
+            modes.append(("part_abc_v3", True, True, True, True, True))
+        modes.append(("g1_base_2", False, False, False, False, False))
 
         base_losses: list[float] | None = None
         base_summary: dict | None = None
         prior_summaries: dict[str, dict] = {}
         size_cand_records: list[tuple[list[float], dict]] = []
 
-        for mode_name, far_ip, pb_f, en_sr20, u_v2 in modes:
+        for mode_name, far_ip, pb_f, en_sr20, u_v2, u_v3 in modes:
             w_flag = torch.tensor(
                 [1 if (rank == 0 and (time.perf_counter() - t_proc0) >= max_wall_s) else 0],
                 dtype=torch.int32,
@@ -638,6 +763,7 @@ def run_preclock_suite(
                 dist.broadcast(w_flag, src=0)
             if bool(w_flag.item()):
                 break
+            cap_out = warm_12b_holder if (size_name == "1_2b" and mode_name == "g1_base_2") else None
             losses_avg, _ms_max, summ = run_trial(
                 size_name=size_name,
                 spec=spec,
@@ -646,6 +772,12 @@ def run_preclock_suite(
                 partb_fused=pb_f,
                 enable_sr20=en_sr20,
                 use_v2=u_v2,
+                use_v3=u_v3,
+                attn_ks="gd_joint_opt",
+                ckpt_mode="legacy_split",
+                start_step=0,
+                warmup=min(20, max(1, steps // 10)),
+                capture_warm_out=cap_out,
                 steps=steps,
                 base_args=base_args,
                 ctok=ctok,
@@ -684,8 +816,10 @@ def run_preclock_suite(
                             "delta_med_ms": round(abba_ms - c_ms, 3),
                             "speedup_pct": round(100.0 * (abba_ms - c_ms) / max(1e-6, abba_ms), 3),
                             "base_rerun_dmax": b_band["dloss_max"],
+                            "base_rerun_drms": b_band["dloss_rms"],
                             "base_rerun_dfinal": b_band["dloss_final"],
                             "vs_base2_dmax": vs_b2["dloss_max"],
+                            "vs_base2_drms": vs_b2["dloss_rms"],
                             "vs_base2_dfinal": vs_b2["dloss_final"],
                             "host_rule13_pass": bool(c_d1 <= 1e-4 and c_dmax <= max(0.14, float(b_band["dloss_max"]) * 1.35)),
                         }
@@ -695,7 +829,7 @@ def run_preclock_suite(
                     if size_name == "130m":
                         ref_130m_modes[mode_name] = summ
                     if mode_name in ("part_abc", "part_abc_v1", "part_abc_v2", "part_abc_v3"):
-                        for p_tag in ("part_ab", "part_ab_v2", "part_ac", "part_abc_v1", "part_abc_v2"):
+                        for p_tag in ("part_ab", "part_ab_v2", "part_ab_v3", "part_ac", "part_abc_v1", "part_abc_v2"):
                             if p_tag != mode_name and p_tag in prior_summaries:
                                 p_ms = float(prior_summaries[p_tag]["med_ms"])
                                 c_ms = float(summ["med_ms"])
@@ -708,8 +842,121 @@ def run_preclock_suite(
             if rank == 0:
                 print("A3_200STEP " + json.dumps(summ, separators=(",", ":")), flush=True)
 
-    # Restore Unified Part A + Part B v2 + Part C v3 active state & reset Dynamo before `train.py` builds the main clocked 130m model
-    set_a3_mode(far_inplace=True, partb_fused=True, enable_sr20=True, use_v2=True)
+    # Part II: 40-step warm-checkpoint ABBA (`steps+1 .. steps+40`, `warmup=10`) on live `1_2b` `gd_a2 + sac_full`
+    if warm_12b_holder:
+        w_flag = torch.tensor(
+            [1 if (rank == 0 and (time.perf_counter() - t_proc0) >= max_wall_s) else 0],
+            dtype=torch.int32,
+            device=device,
+        )
+        if world > 1:
+            dist.broadcast(w_flag, src=0)
+        if not bool(w_flag.item()):
+            warm_ckpt_12b = warm_12b_holder[0]
+            sr43_sac_ckpt.install(inkling_ckpt, compile_helpers=(bool(base_args.compile) and device.type == "cuda"))
+            warm_steps = min(40, max(2, steps // 5))
+            warm_skip = min(10, max(1, warm_steps // 4))
+            spec_12b = LADDER_SPECS["1_2b"]
+            live_arms = [
+                ("gda2_sac_base_1", False, False, False, False, False),
+                ("gda2_sac_a3v3_1", True, True, True, True, True),
+                ("gda2_sac_a3v3_2", True, True, True, True, True),
+                ("gda2_sac_base_2", False, False, False, False, False),
+            ]
+            live_results: dict[str, tuple[list[float], dict]] = {}
+            for arm_name, far_ip, pb_f, en_sr20, u_v2, u_v3 in live_arms:
+                w_flag = torch.tensor(
+                    [1 if (rank == 0 and (time.perf_counter() - t_proc0) >= max_wall_s) else 0],
+                    dtype=torch.int32,
+                    device=device,
+                )
+                if world > 1:
+                    dist.broadcast(w_flag, src=0)
+                if bool(w_flag.item()):
+                    break
+                w_losses, _w_ms, w_summ = run_trial(
+                    size_name="1_2b",
+                    spec=spec_12b,
+                    mode_name=arm_name,
+                    far_inplace=far_ip,
+                    partb_fused=pb_f,
+                    enable_sr20=en_sr20,
+                    use_v2=u_v2,
+                    use_v3=u_v3,
+                    attn_ks="gd_a2",
+                    ckpt_mode="sac_full",
+                    start_step=steps,
+                    warmup=warm_skip,
+                    warm_ckpt_in=warm_ckpt_12b,
+                    steps=warm_steps,
+                    base_args=base_args,
+                    ctok=ctok,
+                    stream=stream,
+                    phi_arr=phi_arr,
+                    canon_lut=canon_lut,
+                    rank=rank,
+                    world=world,
+                    device=device,
+                    build_model_config_fn=build_model_config_fn,
+                    loader_cls=loader_cls,
+                    mtp_cls=mtp_cls,
+                    step_wsd_fn=step_wsd_fn,
+                    aux_sched_fn=aux_sched_fn,
+                )
+                w_summ["suite"] = "live_12b_warm40"
+                live_results[arm_name] = (w_losses, w_summ)
+                if arm_name != "gda2_sac_base_1" and "gda2_sac_base_1" in live_results:
+                    b1_l, b1_s = live_results["gda2_sac_base_1"]
+                    w_summ["vs_gda2_sac_base_1"] = compare_against_base(b1_l, b1_s, w_losses, w_summ)
+
+                if arm_name == "gda2_sac_base_2" and all(
+                    k in live_results for k in ("gda2_sac_base_1", "gda2_sac_a3v3_1", "gda2_sac_a3v3_2")
+                ):
+                    b1_l, b1_s = live_results["gda2_sac_base_1"]
+                    c1_l, c1_s = live_results["gda2_sac_a3v3_1"]
+                    c2_l, c2_s = live_results["gda2_sac_a3v3_2"]
+                    b_band_w = w_summ["vs_gda2_sac_base_1"]
+                    c_band_w = compare_against_base(c1_l, c1_s, c2_l, c2_s)
+                    abba_b_ms = round(0.5 * (float(b1_s["med_ms"]) + float(w_summ["med_ms"])), 3)
+                    abba_c_ms = round(0.5 * (float(c1_s["med_ms"]) + float(c2_s["med_ms"])), 3)
+                    b_res_gb = max(float(b1_s["peak_reserved_gb"]), float(w_summ["peak_reserved_gb"]))
+                    c_res_gb = max(float(c1_s["peak_reserved_gb"]), float(c2_s["peak_reserved_gb"]))
+                    w_summ["abba_base_med_ms"] = abba_b_ms
+                    for c_l, c_s in ((c1_l, c1_s), (c2_l, c2_s)):
+                        vs_b2_w = compare_against_base(w_losses, w_summ, c_l, c_s)
+                        c_d1_w = max(float(c_s["vs_gda2_sac_base_1"]["dloss_step1"]), float(vs_b2_w["dloss_step1"]))
+                        c_dmax_w = min(float(c_s["vs_gda2_sac_base_1"]["dloss_max"]), float(vs_b2_w["dloss_max"]))
+                        c_s["vs_abba_live"] = {
+                            "abba_base_med_ms": abba_b_ms,
+                            "abba_cand_med_ms": abba_c_ms,
+                            "delta_med_ms": round(abba_b_ms - abba_c_ms, 3),
+                            "speedup_pct": round(100.0 * (abba_b_ms - abba_c_ms) / max(1e-6, abba_b_ms), 3),
+                            "base_rerun_dmax": b_band_w["dloss_max"],
+                            "base_rerun_drms": b_band_w["dloss_rms"],
+                            "base_rerun_dfinal": b_band_w["dloss_final"],
+                            "cand_rerun_dmax": c_band_w["dloss_max"],
+                            "vs_base2_dmax": vs_b2_w["dloss_max"],
+                            "vs_base2_drms": vs_b2_w["dloss_rms"],
+                            "vs_base2_dfinal": vs_b2_w["dloss_final"],
+                            "peak_reserved_delta_gb": round(c_res_gb - b_res_gb, 2),
+                            "warm_parity_pass": bool(
+                                c_d1_w <= 1e-4 and c_dmax_w <= max(0.02, float(b_band_w["dloss_max"]) * 1.35)
+                            ),
+                        }
+
+                records.append(w_summ)
+                if rank == 0:
+                    print("A3_LIVE12B_WARM40 " + json.dumps(w_summ, separators=(",", ":")), flush=True)
+
+            del warm_ckpt_12b
+        warm_12b_holder.clear()
+        gc.collect()
+
+    # Restore `gd_joint_opt + legacy_split` & Unified Part A + Part B v3 + Part C v3.1 before `train.py` builds 130m
+    F_attn.set_kernel_set("gd_joint_opt")
+    inkling_ckpt.set_kernel_set("gd_joint_opt", legacy_sets={"v2_base", "gd_joint_opt", "gd_g1h128"})
+    inkling_ckpt.set_mode("legacy_split")
+    set_a3_mode(far_inplace=True, partb_fused=True, enable_sr20=True, use_v2=True, use_v3=True)
     torch._dynamo.reset()
     return records, ref_130m_base, ref_130m_modes
 
@@ -717,30 +964,59 @@ def run_preclock_suite(
 def _compact_cmp(c: dict | None) -> dict | None:
     if not isinstance(c, dict):
         return c
-    return {k: v for k, v in c.items() if k != "speedup_pct"}
+    drop_cmp = {"speedup_pct", "dloss_max_step", "parity_pass", "base_rerun_drms", "vs_base2_drms"}
+    return {k: v for k, v in c.items() if k not in drop_cmp}
 
 
 def _compact_rec(r: dict) -> dict:
+    is_live = r.get("suite") == "live_12b_warm40"
     drop = {
         "steps",
         "warmup_steps_skipped",
+        "mean_ms",
+        "p10_ms",
         "far_inplace",
         "partb_fused",
         "enable_sr20",
+        "use_v2",
+        "use_v3",
         "loss_step50",
         "loss_step100",
+        "suite",
     }
     out = {}
     for k, v in r.items():
         if k in drop:
             continue
-        if k in ("bwd_plans", "fwd_plans") and not v:
+        if k in ("bwd_plans", "fwd_plans") and (not v or r.get("mode") == "gda2_sac_a3v3_2"):
             continue
-        if k in ("vs_g1_base", "vs_part_ab", "vs_part_ab_v2", "vs_part_ac", "vs_part_abc_v1", "vs_abba_base"):
+        if k == "vs_abba_live" and r.get("mode") == "gda2_sac_a3v3_2" and isinstance(v, dict):
+            v = {sk: sv for sk, sv in v.items() if sk in ("vs_base2_dmax", "vs_base2_dfinal", "warm_parity_pass")}
+        elif k in (
+            "vs_g1_base",
+            "vs_part_ab",
+            "vs_part_ab_v2",
+            "vs_part_ab_v3",
+            "vs_part_ac",
+            "vs_part_abc_v1",
+            "vs_abba_base",
+            "vs_gda2_sac_base_1",
+            "vs_abba_live",
+        ):
             v = _compact_cmp(v)
+        if k == "scratch_entries" and v == 0 and not is_live:
+            continue
+        if k == "sd_l1_match" and v is True and not is_live:
+            continue
+        if k in ("attn_ks", "ckpt_mode", "start_step") and not is_live:
+            continue
         out[k] = v
     return out
 
 
 def lines(records: list[dict]) -> list[str]:
-    return ["A3_200STEP " + json.dumps(_compact_rec(r), separators=(",", ":")) for r in records]
+    out_lines = []
+    for r in records:
+        tag = "A3_LIVE12B_WARM40 " if r.get("suite") == "live_12b_warm40" else "A3_200STEP "
+        out_lines.append(tag + json.dumps(_compact_rec(r), separators=(",", ":")))
+    return out_lines

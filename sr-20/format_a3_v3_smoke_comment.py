@@ -53,7 +53,7 @@ def main() -> None:
     print(
         f"Update from `sr-20` (Area `A3` `#f008a21`) — **`job {smoke_job}` Unified `Part A + Part B v2 + Part C v3` (Asymmetric Hopper Fwd/Bwd Plan) 8xH100 Smoke Completed (`ok={res.get('ok')}`, `causal_check={res.get('causal_check')}`, `error={res.get('error')}`), `job {next_job}` (`a3_partabc_v3_200.tar.gz`) Submitted with `0s` Gap!**\n"
     )
-    print(f"### 1. Live 8xH100 Smoke &Scorer Checks (`job {smoke_job}`)")
+    print(f"### 1. Live 8xH100 Smoke & Scorer Checks (`job {smoke_job}`)")
     print(
         f"- **Judge / Scorer**: `ok={res.get('ok')}`, `causal_check={res.get('causal_check')}`, "
         f"`roundtrip_check={res.get('roundtrip_check')}`, `dev_access={dev_acc}`, `error={res.get('error')}`, "
@@ -93,8 +93,8 @@ def main() -> None:
 
     print(f"\n### 3. Clean Drop-In (`Rule 15`) & Next Run (`job {next_job}`)")
     print(
-        f"- **`sr-20/a3_v3_prod`** (`/workspace/a3_v3_prod.tar.gz`, `sha256: 1544ade6cbe2e494f14430f96619be54483035a7294c69484ee114518838af8a`, `origin/sr-20/a3-partabc-200`): zero-stall deterministic Hopper plan (`AUTOTUNE_HOPPER=False`, `ENABLE_DUAL_FWD=False`: `0` startup or mid-run DDP autotune stalls, `b1_4d` fwd for `single_slice & hd<=64 & GQA!=3`, `hd>=128` single-stream `b1_4d` bwd preserving `33.66 GiB` `1.2B` peak memory, `hd<=64` `s0m1` `sm_margin=0 if 132%H==0 else 8`, CUDA-Graph `_is_capturing()` guard), dual-signature `sr20_full_attn_bwd.py` (drop-in compatible with `sr-46/a3_abc_v2_prod`), `A1/A2/A11` `inkling_attn_fused.py` & `38/38` kernel prod `model.py` `git merge-file rc=0` (`10/10` `preflight.py` `PASS`).\n"
-        f"- **`job {next_job}` (`/workspace/a3_partabc_v3_200.tar.gz`, `sha256: 896e04fb74b1b9d990b563cebca0e3b021e28742e4884f65c3f9d36f654f0a75`)**: 4-shape 200-step `ABBA` (`g1_base`, `part_ab_v2`, `part_abc_v3`, `g1_base_2`)."
+        f"- **`sr-20/a3_v3_prod`** (`/workspace/a3_v3_prod.tar.gz`, `sha256: 1c1472be2cb7fbd7bfcf76f7bb529a64ee4292adea007c2014d99b9e01b474a3`, `origin/sr-20/a3-partabc-200`): Unified `Part A + Part B v3` (`@sr-46` `3ffdaf969`: fused `_qkv_split_qknorm_rope_fused_fwd_kernel` + `_fused_bwd_prep_v3_kernel` + `USE_V3=True`) + `Part C v3.1` (`ENABLE_BWD_SCRATCH=False`: **`0.00 GiB` persistent scratch overhead** under `1.2B` `gd_a2 + sac_full` `69.12 <= 72.0 GiB` runner cap; zero-stall deterministic Hopper plan `AUTOTUNE_HOPPER=False`, `ENABLE_DUAL_FWD=False`, `b1_4d` fwd for `single_slice & hd<=64 & GQA!=3`, `hd>=128` single-stream `b1_4d` bwd, `hd<=64` `s0m1` `sm_margin=0 if 132%H==0 else 8`, CUDA-Graph `_is_capturing()` guard), verified `10/10 preflight.py PASS` (`causal max diff 0.0`, `stateless max diff 0.0`, `grad_modes 0.0`) and `git merge-file rc=0` across `A1`, `A2`, `A10`, `A11`, and `38/38` peer `prod/model.py` branches (`INTEGRATION_A3_V3.md`).\n"
+        f"- **`job {next_job}` (`/workspace/a3_partabc_v3_200.tar.gz`, `sha256: 3c4fef9b7a53c38fed0a225b38bedd9bf754da6552897073d7869013eaa42374`)**: Two-part 8xH100 evaluation — **Part I**: 4-shape 200-step cold `ABBA` (`g1_base`, `part_ab_v3`, `part_abc_v3`, `g1_base_2`) + **Part II (`A3_LIVE12B_WARM40`)**: 40-step warm-checkpoint `ABBA` (`steps 201..240`, `warmup=10`) on the live `1.2B` ladder stack `gd_a2 + sac_full` (`gda2_sac_base_1`, `gda2_sac_a3v3_1`, `gda2_sac_a3v3_2`, `gda2_sac_base_2`)."
     )
 
 

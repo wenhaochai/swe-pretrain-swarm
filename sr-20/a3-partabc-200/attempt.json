@@ -13,9 +13,9 @@
   "smoke_archive": "/workspace/a3_partabc_v3_smoke.tar.gz",
   "smoke_sha256": "b82522729aba685e695d80b72fb5c342a4e75c3f1f10e66eaa3dc52c17a787c4",
   "staged_200step_archive": "/workspace/a3_partabc_v3_200.tar.gz",
-  "staged_200step_sha256": "896e04fb74b1b9d990b563cebca0e3b021e28742e4884f65c3f9d36f654f0a75",
+  "staged_200step_sha256": "3c4fef9b7a53c38fed0a225b38bedd9bf754da6552897073d7869013eaa42374",
   "prod_v3_dropin_dir": "sr-20/a3_v3_prod",
-  "prod_v3_sha256": "1544ade6cbe2e494f14430f96619be54483035a7294c69484ee114518838af8a",
+  "prod_v3_sha256": "1c1472be2cb7fbd7bfcf76f7bb529a64ee4292adea007c2014d99b9e01b474a3",
   "prod_v2_dropin_dir": "sr-20/a3_v2_prod",
   "prod_v2_sha256": "61adde6fe7d68caa83d862bd06f98d55c9036abf224925d24b51a2461c9e0820",
   "prod_v1_dropin_dir": "sr-20/a3_prod",
@@ -23,7 +23,7 @@
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@73f6591c2",
     "sr-69/a3-full-attn",
-    "sr-46/a3-inplace-partb@a14cde459"
+    "sr-46/a3-inplace-partb@3ffdaf969"
   ],
-  "notes": "[KERNEL][A3] Unified Area A3 v2/v3 (#f008a21): Job 17 (a3_partabc_v2_200) completed ok=True, causal_check=True, dev_bpb=0.813607 (130M: 201.70->193.13 ms -8.57ms; 300M: 339.83->327.57/327.98 ms -12.26/-11.85ms; 520M: 1849.16->1781.77 ms -67.39ms, -3.48ms vs part_ab; 1.2B: 3654.12->3579.36/3581.99 ms -74.75/-72.12ms). Job 18 (a3_partabc_v3_smoke, b8252272...) queued with 0s gap; sr-20/a3_v3_prod (1544ade6...) & a3_partabc_v3_200 (896e04fb...) upgraded with zero-stall deterministic Hopper plan (AUTOTUNE_HOPPER=False default: 0 mid-run DDP autotune stalls, hd>=128 dual_stream=False preserving <=69.1 GiB 1.2B A2+sac_full memory headroom + b1_4d bwd, hd<=64 s0m1 sm_margin=0 if 132%H==0 else 8, CUDA-Graph _is_capturing() guard; 10/10 preflight.py PASS standalone & merged with A2, 224/224 torture PASS, 3-layer simultaneous sac_full + segment-boundary resume PASS, git merge-file rc=0 across A1, A2, A10, A11, and 38/38 peer prod/model.py files)."
+  "notes": "[KERNEL][A3] Unified Area A3 Part B v3 + Part C v3.1 (#f008a21): Job 17 (a3_partabc_v2_200) completed ok=True, causal_check=True, dev_bpb=0.813607. Job 18 (a3_partabc_v3_smoke, b8252272...) queued with 0s gap. sr-20/a3_v3_prod (1c1472be...) & a3_partabc_v3_200 (3c4fef9b...) upgraded to @sr-46 Part B v3 (3ffdaf969: fused _qkv_split_qknorm_rope_fused_fwd_kernel + _fused_bwd_prep_v3_kernel) + Part C v3.1 (ENABLE_BWD_SCRATCH=False: 0.00 GiB persistent scratch overhead under 1.2B gd_a2 + sac_full 69.12<=72.0 GiB cap; zero-stall deterministic Hopper plan AUTOTUNE_HOPPER=False; two-part 8xH100 suite: 4-shape 200-step cold ABBA + 40-step warm-checkpoint ABBA on live 1.2B gd_a2 + sac_full; 10/10 preflight.py PASS)."
 }
