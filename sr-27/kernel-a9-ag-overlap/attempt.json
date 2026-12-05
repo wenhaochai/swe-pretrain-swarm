@@ -10,5 +10,5 @@
   "total_seconds": 1139.5337762269191,
   "budget_seconds": 9000,
   "reached": false,
-  "notes": "[KERNEL][A9] Part B v1 (job 3) completed ok=True (130M -1.34 ms, 300M -1.22 ms, 1.2B -14.77 ms, SM90 unit 0.0 diff, resume 0.0 diff, roundtrip/offsets/causal/stateless=True). Queued job 4 (sr27_a9_v2_and_ab_bench.tar.gz): Part B v2 4-phase pipeline + gd_g1h128 + paired-batch 3-way ABC-CBA (stock vs Part B v2 vs Part A + Part B v2) across 130M/300M/520M/1.2B + 200-step global/logged parity."
+  "notes": "[KERNEL][A9] Part B v1 (job 3) completed ok=True (130M -1.34 ms, 300M -1.22 ms, 1.2B -14.77 ms, SM90 unit 0.0 diff, resume 0.0 diff, roundtrip/offsets/causal/stateless=True). Queued job 5 (Rule-9 swap of job 4 -> sr27_a9_v2_and_ab_bench_fix.tar.gz): Part B v2 4-phase pipeline + gd_g1h128 + paired-batch 3-way ABC-CBA (stock vs Part B v2 vs Part A + Part B v2) across 130M/300M/520M/1.2B + 200-step global/logged parity."
 }
