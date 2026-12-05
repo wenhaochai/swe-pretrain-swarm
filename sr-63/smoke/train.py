@@ -489,15 +489,25 @@ def main():
         clock.init(args.out)
         raw_budget_s = float(clock.budget_seconds())
         declared_budget = os.environ.get("NANOTB_BUDGET_DECLARED") == "1"
-        is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
+        _budget_smoke = False
+        try:
+            _bp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "budget.json")
+            if os.path.isfile(_bp):
+                with open(_bp, "r", encoding="utf-8") as _bf:
+                    _budget_smoke = bool(json.load(_bf).get("smoke", False))
+        except Exception:
+            _budget_smoke = False
+        is_smoke_lane = (os.environ.get("NANOTB_SMOKE") == "1") or _budget_smoke
         if is_smoke_lane:
-            hard_wall_s = 420.0
-        elif declared_budget:
-            hard_wall_s = raw_budget_s
+            hard_wall_s = 405.0
+            wall_stop_s = 355.0
         else:
-            job_s = float(os.environ.get("NANOTB_JOB_SECONDS") or (10800.0 if raw_budget_s <= 9000.0 else 23400.0))
-            hard_wall_s = max(raw_budget_s, job_s - 600.0)
-        wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
+            if declared_budget:
+                hard_wall_s = raw_budget_s
+            else:
+                job_s = float(os.environ.get("NANOTB_JOB_SECONDS") or (10800.0 if raw_budget_s <= 9000.0 else 23400.0))
+                hard_wall_s = max(raw_budget_s, job_s - 600.0)
+            wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
 
         inkling_sconv.patch(M)
         inkling_static_sconv.patch(M)
@@ -569,6 +579,14 @@ def main():
                 os.makedirs(args.out, exist_ok=True)
                 with open(os.path.join(args.out, "sr63_a11_bench.json"), "w", encoding="utf-8") as f:
                     json.dump(bench_records, f, indent=2)
+            torch._dynamo.reset()
+            try:
+                import inkling_attn_fused as _iaf_clean
+                _iaf_clean._GL_STATE.clear()
+                _iaf_clean._BOUNDS_CACHE.clear()
+                _iaf_clean._BOUNDS_DOC = None
+            except Exception:
+                pass
 
         size_key = args.shape if args.shape else "130m"
         kernel_set = M.configure_kernel_set(args.kernel_set, size=size_key)
@@ -1116,6 +1134,13 @@ def main():
             if bench_records:
                 print("SR63_A11_BENCH_FINAL " + json.dumps(bench_records), flush=True)
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+        if loader is not None:
+            loader.stop()
+            loader = None
+        if stream is not None:
+            stream.toks.clear()
+            stream.cats.clear()
+            stream = None
         if use_ddp and dist.is_initialized():
             dist.barrier()
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
