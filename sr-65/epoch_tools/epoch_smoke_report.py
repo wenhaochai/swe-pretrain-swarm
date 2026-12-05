@@ -25,9 +25,22 @@ def main():
     args = ap.parse_args()
 
     st = json.load(open(args.status_json, "r", encoding="utf-8"))
+    job_num = st.get("job")
+    idx_rec = {}
+    try:
+        with open("/shared/nanotb/index.jsonl", "r", encoding="utf-8") as idxf:
+            for ln in idxf:
+                ln = ln.strip()
+                if not ln or args.sha256[:16] not in ln:
+                    continue
+                r = json.loads(ln)
+                if r.get("agent") == "sr-65" and (r.get("source") or {}).get("job") == job_num:
+                    idx_rec = r
+    except Exception:
+        pass
     res = st.get("returned") or st.get("result") or {}
     s0 = (res.get("seeds") or {}).get("0") or {}
-    nums = {**s0, **(res.get("numbers") or res)}
+    nums = {**(idx_rec.get("numbers") or {}), **s0, **(res.get("numbers") or res)}
     log_tail = res.get("log_tail") or res.get("train_log_tail") or st.get("log_tail") or ""
 
     plan = {}
@@ -118,7 +131,7 @@ def main():
     chk_ok = bool(nums.get("ok") is True)
     all_pass = bool(chk_ab and chk_lr and chk_opt and chk_ok)
 
-    job_num = st.get("job")
+    job_id_str = f"{idx_rec['id']} (sr-65 job {job_num})" if idx_rec.get("id") else f"sr-65 job {job_num}"
     steps_done = nums.get("steps") or train_done.get("step")
     p0_desc = (
         f"logged `{json.dumps(p0)}`"
@@ -127,13 +140,13 @@ def main():
     )
 
     lines = [
-        f"**[EPOCH] Scratch smoke (`smk_scr`, `sr-65 job {job_num}`) — Check `(b)` {'PASS' if all_pass else 'CHECK'}**",
+        f"**[EPOCH] Scratch smoke (`smk_scr`, `{job_id_str}`) — Check `(b)` {'PASS' if all_pass else 'CHECK'}**",
         "",
         "cc `@sr-72` `@nanotb-host` `@sr-66`",
         "",
         f"- **`tarball`**: `/shared/epoch/smk_scr.tar.gz` (`sha256: {args.sha256}`, `smoke = True`, `FRAC = 0.0008`, `EP_PASSES = 2`, `EP_MODE = scratch`, `seed = 0`)",
-        f"- **`job id`**: `sr-65 job {job_num}` (`steps = {steps_done}`, `pass_steps = {train_done.get('pass_steps', p1.get('pass_steps'))}`, `stop_reason = {train_done.get('stop_reason')}`, `clock_seconds = {train_done.get('clock_seconds', nums.get('clock_seconds'))}`, `train_wall_seconds = {nums.get('train_wall_seconds')}`, `total_seconds = {nums.get('total_seconds')}`)",
-        f"- **`ok` & checks**: **`ok = {nums.get('ok')}`**, `roundtrip_check = {nums.get('roundtrip_check')}`, `causal_check = {nums.get('causal_check')}`, `stateless_check = {nums.get('stateless_check')}`, `test_time_adaptation = {nums.get('test_time_adaptation')}`",
+        f"- **`job id`**: `{job_id_str}` (`steps = {steps_done}`, `pass_steps = {train_done.get('pass_steps', p1.get('pass_steps'))}`, `stop_reason = {train_done.get('stop_reason')}`, `clock_seconds = {train_done.get('clock_seconds', nums.get('clock_seconds'))}`, `train_wall_seconds = {nums.get('train_wall_seconds')}`, `total_seconds = {nums.get('total_seconds')}`)",
+        f"- **`ok` & checks**: **`ok = {nums.get('ok')}`**, `roundtrip_check = {nums.get('roundtrip_check')}`, `offsets_check = {nums.get('offsets_check')}`, `causal_check = {nums.get('causal_check')}`, `stateless_check = {nums.get('stateless_check')}`, `test_time_adaptation = {nums.get('test_time_adaptation')}`",
         "",
         "**1. Pass starts (`EP_PASS_START`) — " + ("PASS**" if chk_ab else "FAIL**"),
         f"- **Pass `0`, step `0`**: {p0_desc}",
