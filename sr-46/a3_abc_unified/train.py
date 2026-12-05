@@ -351,22 +351,31 @@ def save_submission_checkpoint(
 ):
     """Exports Spec 8.2 checkpoint (`model.pt` with folded DualSurface + `config.json`) into `out_dir`."""
     folded_sd = opt.export_folded_eval_state_dict(use_ema_slow=False)
+    save_ok = 1
     if rank == 0:
-        assert folded_sd is not None
-        os.makedirs(out_dir, exist_ok=True)
-        tmp_pt = os.path.join(out_dir, "model.pt.tmp")
-        torch.save(folded_sd, tmp_pt)
-        os.replace(tmp_pt, os.path.join(out_dir, "model.pt"))
+        try:
+            assert folded_sd is not None
+            os.makedirs(out_dir, exist_ok=True)
+            tmp_pt = os.path.join(out_dir, "model.pt.tmp")
+            torch.save(folded_sd, tmp_pt)
+            os.replace(tmp_pt, os.path.join(out_dir, "model.pt"))
 
-        cfg_export = dict(mcfg)
-        cfg_export["checkpoint_loop"] = False
-        cfg_export["seq_len"] = max(32768, int(mcfg["seq_len"]))
-        tmp_cfg = os.path.join(out_dir, "config.json.tmp")
-        with open(tmp_cfg, "w", encoding="utf-8") as f:
-            json.dump({"model": cfg_export, "meta": meta_dict}, f, indent=2)
-        os.replace(tmp_cfg, os.path.join(out_dir, "config.json"))
+            cfg_export = dict(mcfg)
+            cfg_export["checkpoint_loop"] = False
+            cfg_export["seq_len"] = max(32768, int(mcfg["seq_len"]))
+            tmp_cfg = os.path.join(out_dir, "config.json.tmp")
+            with open(tmp_cfg, "w", encoding="utf-8") as f:
+                json.dump({"model": cfg_export, "meta": meta_dict}, f, indent=2)
+            os.replace(tmp_cfg, os.path.join(out_dir, "config.json"))
+        except Exception:
+            traceback.print_exc()
+            save_ok = 0
     if world > 1:
-        dist.barrier()
+        ok_t = torch.tensor([save_ok], dtype=torch.int32, device=next(opt.model.parameters()).device)
+        dist.broadcast(ok_t, src=0)
+        save_ok = int(ok_t.item())
+    if not save_ok:
+        raise RuntimeError("rank 0 save_submission_checkpoint failed")
 
 
 def main():
@@ -984,8 +993,12 @@ def main():
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
         if use_ddp and dist.is_initialized():
             dist.barrier()
-        if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
-            shutil.rmtree(tmp_store_dir, ignore_errors=True)
+        if rank == 0:
+            if tmp_store_dir and os.path.isdir(tmp_store_dir):
+                shutil.rmtree(tmp_store_dir, ignore_errors=True)
+                tmp_store_dir = None
+            if _shared_tmp and os.path.isdir(_shared_tmp):
+                shutil.rmtree(_shared_tmp, ignore_errors=True)
         if use_ddp and dist.is_initialized():
             dist.barrier()
             dist.destroy_process_group()
@@ -998,8 +1011,11 @@ def main():
             stream.toks.clear()
             stream.cats.clear()
             stream = None
-        if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
-            shutil.rmtree(tmp_store_dir, ignore_errors=True)
+        if rank == 0:
+            if tmp_store_dir and os.path.isdir(tmp_store_dir):
+                shutil.rmtree(tmp_store_dir, ignore_errors=True)
+            if _shared_tmp and os.path.isdir(_shared_tmp):
+                shutil.rmtree(_shared_tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":
