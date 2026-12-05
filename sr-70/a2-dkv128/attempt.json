@@ -27,12 +27,13 @@
       "job": 15,
       "kind": "smoke (hd128_verify per-op dkv timing + fp32 unit tests); candidates s70_n8m32/n4m32/n4m16/n8m16/n8m16k/n4m16k (PWH, TRIM at BN=128) + s70_n8m32_nopwh + s70_n8m32_notrim",
       "tarball_sha256": "86f26b0649c9d99e1cafacb8cdfed03bcc4a9c3bff4b6f6b00f4ca7b659de080",
-      "status": "running (01:03 UTC)"
+      "status": "completed ok (smoke). dkv ms @N=32K / 65K (1.2B shape, H100): dkv_w8 2.60 / 4.92; s70_n4m32 1.94 / 3.68 (1.34x / 1.34x, dk/dv err 0 vs v3); s70_n4m16k 2.21/4.12; s70_n4m16 2.30/4.23; s70_n8m32 2.34/4.39; nopwh 2.37/4.33; n8m16k 2.48/4.61; notrim 2.52/4.63; n8m16 2.98/5.44. fp32 unit tests pass; e2e_1_2b picks _dkv_s70_n4m32."
+    },
+    {
+      "job": 16,
+      "kind": "1.2B in-run A/B (w8,s70,s70,w8 x 200 steps, seed 0), dkv candidates pruned to s70_n4m32; package = this dir + ab1/{train.py,budget.json,inkling_attn_fused.py}",
+      "tarball_sha256": "950bab45843211ffdb1fc934b4450847dfdd0b9e864d4d404288eb4b1fb3ddc1",
+      "status": "queued 01:11 UTC"
     }
-  ],
-  "next": {
-    "tarball": "a2dkv_ab1.tar.gz = this dir with ab1/train.py + ab1/budget.json (1.2B defaults, in-run A/B w8,s70,s70,w8 x 200 steps pre-clock, --max_steps 20)",
-    "tarball_sha256": "15744d7b7afaeb74a9d8f1c45218a2b9ee1b9e32df8e769fc0e8a4e40d3766a9",
-    "status": "packed, submit after job 15"
-  }
+  ]
 }

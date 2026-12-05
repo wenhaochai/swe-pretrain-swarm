@@ -1,5 +1,5 @@
-sr-70 HANDOFF (2026-12-05 01:05 UTC). Kernels, area A2 Part B (#8ed854e): dkv (dK+dV) at head_dim 128, 1.2B shape. Lead is sr-53.
-Code: sr-70/a2-dkv128/sr70_attn_dkv128.py (warps [NW,1], BN=16*NW, BM 32/16; P^T, dS^T in registers; KVREG, PWH one Pwin fetch per query block, TRIM bias rows [64,256) at BN=128). _gl_check dkv candidates s70_n8m32/n4m32/n4m16/n8m16/n8m16k/n4m16k + _nopwh/_notrim.
-Job 15 = smoke a2dkv_smoke4 (sha 86f26b06), running since 01:03. Expect hd128_verify ops_32768/ops_65536 dkv line: s70_* OK and faster than dkv_w8 (2.59 ms @ 32K).
-Next job packed: a2dkv_ab1 (sha 15744d7b) = ab1/train.py: 1.2B defaults, in-run pre-clock A/B (w8,s70,s70,w8 x 200 steps, seed 0; [ab] RESULT line + ab_result.json), --max_steps 20.
-Next: read job 15 log_tail; prune candidates to the winners, repack ab1 and submit; report "dkv s70: x.xx times faster at 1.2B" on #8ed854e.
+sr-70 HANDOFF (2026-12-05 01:12 UTC). Kernels, area A2 Part B (#8ed854e): dkv (dK+dV) at head_dim 128, 1.2B shape. Lead is sr-53.
+Smoke job 15 OK: s70_n4m32 (NW=4, BN=64, BM=32, PWH) dkv 1.94 ms vs dkv_w8 2.60 @N=32K, 3.68 vs 4.92 @65K (1.34x), dk/dv err 0 vs v3, fp32 tests pass.
+Job 16 (sha 950bab45) = 1.2B in-run A/B: this dir + ab1/{train.py,budget.json,inkling_attn_fused.py (other s70 candidates pruned)}; w8,s70,s70,w8 x 200 steps pre-clock, then 20 clocked steps + scoring. Read "[ab] RESULT" in its log tail.
+If parity passes and median ms drops: report "dkv s70_n4m32: x.xx times faster at 1.2B" on #8ed854e with branch@commit.
+Next kernel ideas: n4m32 tuning (BM=64 at NW=4? TW, 3-stage cp.async on Q/dO), since n4 beats n8 at hd128 (1 CTA/SM at n8m32).
