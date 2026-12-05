@@ -95,6 +95,7 @@ LADDER_PRESETS = {
     "300m": dict(layers=12, hidden=768, inter=2688, heads=12, kv_heads=4, head_dim=64, qk_l2_clip=16.0, batch=16, micro=2, act_ckpt=0),
     "520m": dict(layers=24, hidden=1024, inter=3328, heads=16, kv_heads=4, head_dim=64, qk_l2_clip=16.0, batch=32, micro=1, act_ckpt=0),
     "1.2b": dict(layers=18, hidden=2048, inter=5696, heads=16, kv_heads=4, head_dim=128, qk_l2_clip=16.0, batch=32, micro=1, act_ckpt=1),
+    "1_2b": dict(layers=18, hidden=2048, inter=5696, heads=16, kv_heads=4, head_dim=128, qk_l2_clip=16.0, batch=32, micro=1, act_ckpt=1),
 }
 
 
@@ -121,8 +122,9 @@ def parse():
     ap.add_argument("--mtp_cap", type=int, default=3072)
     ap.add_argument("--log_every", type=int, default=50)
     ap.add_argument("--wall_reserve_s", type=float, default=90.0)
-    ap.add_argument("--ladder_shape", default="auto", choices=["auto", "130m", "300m", "520m", "1.2b"])
+    ap.add_argument("--ladder_shape", default="auto", choices=["auto", "none", "130m", "300m", "520m", "1.2b", "1_2b"])
     ap.add_argument("--a6_bench", type=int, default=1)
+    ap.add_argument("--a6_ladder_sweep", type=int, default=1)
     ap.add_argument("--a6_bench_steps", type=int, default=200)
     ap.add_argument("--a6_cand_mode", type=int, default=3)
     ap.add_argument(
@@ -433,12 +435,25 @@ def main():
 
     if args.ladder_shape == "auto":
         shape_key = "300m" if (use_cuda and os.environ.get("NANOTB_SMOKE") != "1") else "130m"
+    elif args.ladder_shape == "none":
+        shape_key = None
     else:
         shape_key = args.ladder_shape
-    for k_p, v_p in LADDER_PRESETS[shape_key].items():
-        flag = f"--{k_p}"
-        if not any(a == flag or a.startswith(flag + "=") for a in sys.argv[1:]):
-            setattr(args, k_p, v_p)
+    if shape_key is not None:
+        for k_p, v_p in LADDER_PRESETS[shape_key].items():
+            flag = f"--{k_p}"
+            if not any(a == flag or a.startswith(flag + "=") for a in sys.argv[1:]):
+                setattr(args, k_p, v_p)
+    if int(args.hidden) >= 2048 or int(args.head_dim) == 128:
+        size_tag = "1_2b"
+    elif int(args.hidden) >= 1024:
+        size_tag = "520m"
+    elif int(args.hidden) >= 768:
+        size_tag = "300m"
+    else:
+        size_tag = "130m"
+    if shape_key is None:
+        shape_key = size_tag
 
     T = int(args.seq_len)
     B = max(world, int(args.batch))
@@ -471,7 +486,7 @@ def main():
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
 
-        kernel_set = M.configure_kernel_set(args.kernel_set, size=shape_key)
+        kernel_set = M.configure_kernel_set(args.kernel_set, size=size_tag)
         OZ.ShardedInklingMuonH.TAIL_ONLY_ZERO = (kernel_set == "gd_joint_opt")
         inkling_sconv.patch(M)
         inkling_static_sconv.patch(M)
@@ -867,13 +882,9 @@ def main():
         bench_ids_cpu = None
         surf_rows_cpu = surf_rows_all.detach().cpu().clone()
 
-        # Untimed Triton/Inductor compile warmup (`lr=0`), restoring exact initial weights before `clock.init()`
+        # Untimed Triton/Inductor compile warmup (`lr=0`), restoring exact initial weights in-place (zero extra RAM/HBM)
         t_comp0 = time.perf_counter()
-        init_sd = None
-        init_mtp_sd = None
         if args.compile and device.type == "cuda":
-            init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-            init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
             warm_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
             b_ids, b_cats = warm_loader.next(device)
             warm_loader.stop()
@@ -881,9 +892,11 @@ def main():
 
             def _restore_initial():
                 nonlocal mtp_opt
-                model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
+                model.init_weights(args.seed)
+                LEX.zero_non_owner_(model.embed.weight.data, surf_rows_all)
+                LEX.zero_non_owner_(model.lm_head.weight.data, surf_rows_all)
                 model.mark_weights_dirty()
-                mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
+                mtp_mod.init_weights(args.seed)
                 mtp_opt = _make_mtp_opt()
                 mtp_flat_buf.zero_()
                 opt.reset_from_model()
@@ -971,8 +984,6 @@ def main():
                     ref_loader.stop()
                 _restore_initial()
 
-            init_sd = None
-            init_mtp_sd = None
             M.set_a6_mode(cand_mode if run_a6_bench else 3)
         compile_s = round(time.perf_counter() - t_comp0, 2)
 
@@ -1168,7 +1179,7 @@ def main():
         }
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
 
-        if run_a6_bench and bench_ids_cpu is not None:
+        if run_a6_bench and bool(args.a6_ladder_sweep) and bench_ids_cpu is not None:
             run_lad = torch.tensor(
                 [1 if (rank == 0 and (time.perf_counter() - t_proc0) + 180.0 < wall_stop_s) else 0],
                 dtype=torch.int32,

@@ -30,11 +30,18 @@
     - `TMPDIR=/tmp python3 /opt/start/tools/preflight.py`: static (`files` 0.14 MiB, `budget_json`, `budget_stop`, `lint` 21 files, `paths`, `nanotb_api`, `model_import`) + dynamic (`train` 2 ranks exit 0, `grad_modes` `0.0` diff) ALL PASS on both `a6_sr39_abc_smoke` and `a6_sr39_abc_parity200`.
     - 2-rank local distributed `FileStore` error-propagation test for `sr40 select_bwd_impl`: PASS.
   - **Tarball & Provenance**:
-    - Path: `/workspace/a6_sr39_abc_parity200.tar.gz` (`142 KiB`)
-    - SHA-256: `587e7608e2e8ecdfa71a646c01b27e2c1ab6df4536cc4e20fe296b5a0c0ff3cc`
+    - Next submission (`300M` 4-mode `ABCD-DCBA` + 200-step parity + 8-GPU 4-shape ladder sweep):
+      - Path: `/workspace/a6_sr39_abc_parity200.tar.gz` (`143 KiB`)
+      - SHA-256: `1bd16ddff3453f5ff29d8b89b4cbb624bc55f0a44caeaa3fe3fbeab3ab302d16`
+    - Follow-up `1.2B split` 4-mode `ABCD-DCBA` + 200-step parity tarball (zero-RAM `init_weights` reset):
+      - Path: `/workspace/a6_sr39_abc_parity200_1_2b.tar.gz` (`143 KiB`)
+      - SHA-256: `a98ff5ab36acfa482f08f7ec967d5f6f579deb2df0cdaab9463e4e17184951ce`
+    - Clean Rule-15 production drop-in directory & tarball (`sr-39/a6-merged-prod/`, matches `v1_130m` CLI flags across all 4 ladder shapes):
+      - Path: `/workspace/a6_merged_prod.tar.gz` (`140 KiB`)
+      - SHA-256: `9d0487e53a18059bafb15b2cccdb1cc683b3baccb482251bcccef2282785043a`
     - Branch: `sr-39/kernel-a6-fwd-gl`
 
 - **Next Steps**:
-  1. `Job 5` (`a6_sr39_abc_smoke_v2.tar.gz`) is queued with full 48h queue-age seniority preserved; branch `sr-39/kernel-a6-fwd-gl` + `sr-39/HANDOFF.md` pushed to `/shared/forum` and 3-way merge status posted on `#2562dc0`.
-  2. Poll `sandboxctl status 5` at >= 5 min intervals (Rule 8); submit pre-packed `a6_sr39_abc_parity200.tar.gz` (`sha256=587e7608e2e8ecdfa71a646c01b27e2c1ab6df4536cc4e20fe296b5a0c0ff3cc`) immediately after `Job 5` succeeds (`ok == True`).
+  1. `Job 5` (`a6_sr39_abc_smoke_v2.tar.gz`) is queued with full 48h queue-age seniority preserved; branch `sr-39/kernel-a6-fwd-gl` (`sr-39/kernel-a6-fwd-gl/` + `sr-39/a6-merged-prod/` + `sr-39/HANDOFF.md`) pushed to `/shared/forum` and 3-way merge status posted on `#2562dc0`.
+  2. Poll `sandboxctl status 5` at >= 5 min intervals (Rule 8); submit pre-packed `a6_sr39_abc_parity200.tar.gz` (`sha256=1bd16ddff3453f5ff29d8b89b4cbb624bc55f0a44caeaa3fe3fbeab3ab302d16`) immediately after `Job 5` succeeds (`ok == True`), followed by `a6_sr39_abc_parity200_1_2b.tar.gz` (`sha256=a98ff5ab36acfa482f08f7ec967d5f6f579deb2df0cdaab9463e4e17184951ce`).
   3. Once `a6_sr39_abc_parity200.tar.gz` reports 4-mode `300M` DDP `ABCD-DCBA` + 200-step parity + 8-GPU 4-shape ladder numbers, lock the winning mode (`0/1/2/3`) per shape if needed and post the full Rule-12 table on `#2562dc0` for host merge.
