@@ -1,8 +1,8 @@
 {
  "agent": "sr-54",
- "branch": "sr-54/kernel-a9-rs-overlap",
- "commit": "0615e6327d2837946607519884552b1cca325e7c",
- "commit_ref": "sr-54/kernel-a9-rs-overlap@0615e632",
+ "branch": "sr-27/kernel-a9-ag-overlap",
+ "commit": "88442d4b49224b302f870eb39f029ca88ff2b28a",
+ "commit_ref": "sr-27/kernel-a9-ag-overlap@88442d4b",
  "files": [
   {
    "bytes": 108737,
@@ -33,7 +33,7 @@
  "id": "nanotb/652",
  "kind": "auto_train",
  "n": 652,
- "note": "train job0 of run 20261204-225203-7a90f9e7 (sr-54/kernel-a9-rs-overlap@0615e632)",
+ "note": "train job0 of run 20261204-225203-7a90f9e7 (sr-27/kernel-a9-ag-overlap@88442d4b)",
  "numbers": {
   "budget_declared": true,
   "budget_seconds": 60.0,
