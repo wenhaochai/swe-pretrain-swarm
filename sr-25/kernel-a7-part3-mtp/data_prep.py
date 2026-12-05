@@ -975,60 +975,44 @@ def build_sandbox_frac_store(
     train_dir = os.path.join(data_dir, "train")
     tok_json = resolve_tokenizer_json(data_dir)
     ctok_out_path = os.path.join(out_dir, "custom_tok.json")
-    is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
-    if not is_smoke_lane:
-        _bpath = os.path.join(os.path.dirname(os.path.abspath(__file__)), "budget.json")
-        if os.path.isfile(_bpath):
-            try:
-                with open(_bpath, "r", encoding="utf-8") as _bf:
-                    is_smoke_lane = bool(json.load(_bf).get("smoke", False))
-            except Exception:
-                is_smoke_lane = False
 
     if rank == 0:
-        try:
-            os.makedirs(out_dir, exist_ok=True)
-            t_fit = time.perf_counter()
-            src_offs = np.load(os.path.join(train_dir, "offsets.npy"))
-            n_tr_toks = int(src_offs[-1, 1]) if len(src_offs) > 0 else 0
-            src_toks = np.memmap(os.path.join(train_dir, "tokens.bin"), dtype=np.uint32, mode="r", shape=(n_tr_toks,))
-            src_dec = SourceDecoder(tok_json)
-            extra_gz_p = [] if (is_cpu_only or is_smoke_lane) else discover_schema_matched_extra_gz(train_dir)
-            fit_docs = 256 if is_cpu_only else (512 if is_smoke_lane else 2800)
-            ctok_r0 = fit_copy_tokenizer(
-                src_toks,
-                src_offs,
-                src_dec,
-                target_vocab=32768,
-                fit_docs=fit_docs,
-                seed=0,
-                slice_toks=4096,
-                max_mb=48.0,
-                tc_frac=0.10,
-                extra_gz_paths=extra_gz_p,
-            )
-            ctok_r0.save(ctok_out_path)
-            fit_s = round(time.perf_counter() - t_fit, 2)
-            tmp_dir = tempfile.mkdtemp(prefix="nanotb_v2_store_")
-            meta_bcast = [tmp_dir, fit_s, None]
-        except BaseException:
-            import traceback
-            err_s = traceback.format_exc()
-            print(f"[build_sandbox_frac_store] rank-0 exception:\n{err_s}", flush=True)
-            meta_bcast = [None, 0.0, err_s]
+        os.makedirs(out_dir, exist_ok=True)
+        t_fit = time.perf_counter()
+        src_offs = np.load(os.path.join(train_dir, "offsets.npy"))
+        n_tr_toks = int(src_offs[-1, 1]) if len(src_offs) > 0 else 0
+        src_toks = np.memmap(os.path.join(train_dir, "tokens.bin"), dtype=np.uint32, mode="r", shape=(n_tr_toks,))
+        src_dec = SourceDecoder(tok_json)
+        extra_gz_p = [] if is_cpu_only else discover_schema_matched_extra_gz(train_dir)
+        fit_docs = 256 if is_cpu_only else 2800
+        ctok_r0 = fit_copy_tokenizer(
+            src_toks,
+            src_offs,
+            src_dec,
+            target_vocab=32768,
+            fit_docs=fit_docs,
+            seed=0,
+            slice_toks=4096,
+            max_mb=48.0,
+            tc_frac=0.10,
+            extra_gz_paths=extra_gz_p,
+        )
+        ctok_r0.save(ctok_out_path)
+        fit_s = round(time.perf_counter() - t_fit, 2)
+        tmp_dir = tempfile.mkdtemp(prefix="nanotb_v2_store_")
+        meta_bcast = [tmp_dir, fit_s]
     else:
-        meta_bcast = [None, 0.0, None]
+        meta_bcast = [None, 0.0]
 
     if use_ddp:
         dist.broadcast_object_list(meta_bcast, src=0)
-    if meta_bcast[2] is not None:
-        raise RuntimeError(f"build_sandbox_frac_store failed on rank 0:\n{meta_bcast[2]}")
     tmp_dir = str(meta_bcast[0])
     fit_s = float(meta_bcast[1])
     ctok = M.CopyTikTok.load(ctok_out_path)
 
-    eff_frac = min(frac, 0.01) if (is_smoke_lane and frac > 0.01) else frac
-    sources = discover_all_sources(train_dir, include_extra=(not is_cpu_only and not is_smoke_lane))
+    is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
+    eff_frac = min(frac, 0.02) if (is_smoke_lane and frac > 0.02) else frac
+    sources = discover_all_sources(train_dir, include_extra=(not is_cpu_only))
     src_counts = [int(s["sessions"]) for s in sources]
     N_sess = int(sum(src_counts))
     perm = np.random.default_rng(int(seed)).permutation(N_sess)
@@ -1042,41 +1026,31 @@ def build_sandbox_frac_store(
     g_bounds = np.concatenate([[0], np.cumsum(src_counts, dtype=np.int64)])
     per_source_plan: list[tuple[np.ndarray, np.ndarray]] = []
     tasks_all: list[dict] = []
-    want_err = [None]
-    try:
-        for s in sources:
-            sk = int(s["sk"])
-            g0, g1 = int(g_bounds[sk]), int(g_bounds[sk + 1])
-            mask = (sel >= g0) & (sel < g1)
-            perm_pos = np.flatnonzero(mask)
-            local_idx = sel[perm_pos] - g0
-            order = np.argsort(local_idx, kind="mergesort")
-            sorted_lines = local_idx[order].astype(np.int64)
-            perm_pos_sorted = perm_pos[order]
-            per_source_plan.append((perm_pos_sorted, sorted_lines))
+    for s in sources:
+        sk = int(s["sk"])
+        g0, g1 = int(g_bounds[sk]), int(g_bounds[sk + 1])
+        mask = (sel >= g0) & (sel < g1)
+        perm_pos = np.flatnonzero(mask)
+        local_idx = sel[perm_pos] - g0
+        order = np.argsort(local_idx, kind="mergesort")
+        sorted_lines = local_idx[order].astype(np.int64)
+        perm_pos_sorted = perm_pos[order]
+        per_source_plan.append((perm_pos_sorted, sorted_lines))
 
-            lines_npy = os.path.join(tmp_dir, f"want_{sk:02d}.npy")
-            if rank == 0:
-                np.save(lines_npy, sorted_lines)
-            tasks_all.append({
-                **s,
-                "ctok_path": ctok_out_path,
-                "tok_json": tok_json,
-                "tmp_dir": tmp_dir,
-                "lines_npy": lines_npy,
-                "n_want": int(len(sorted_lines)),
-            })
-    except BaseException:
-        import traceback
-        err_w = traceback.format_exc()
-        print(f"[build_sandbox_frac_store want_npy] rank-{rank} exception:\n{err_w}", flush=True)
+        lines_npy = os.path.join(tmp_dir, f"want_{sk:02d}.npy")
         if rank == 0:
-            want_err = [err_w]
+            np.save(lines_npy, sorted_lines)
+        tasks_all.append({
+            **s,
+            "ctok_path": ctok_out_path,
+            "tok_json": tok_json,
+            "tmp_dir": tmp_dir,
+            "lines_npy": lines_npy,
+            "n_want": int(len(sorted_lines)),
+        })
 
     if use_ddp:
-        dist.broadcast_object_list(want_err, src=0)
-    if want_err[0] is not None:
-        raise RuntimeError(f"build_sandbox_frac_store want_npy failed on rank 0:\n{want_err[0]}")
+        dist.barrier()
 
     # LPT load-balance non-empty source tasks across DDP ranks by compressed source size
     rank_loads = [0] * world
@@ -1088,35 +1062,23 @@ def build_sandbox_frac_store(
 
     my_tasks = rank_tasks[rank]
     my_stats: list[dict] = []
-    enc_err: str | None = None
-    try:
-        if my_tasks:
-            if is_cpu_only or len(my_tasks) == 1:
-                for t in my_tasks:
-                    my_stats.append(_encode_one_source_task(t))
-            else:
-                ctx = mp.get_context("spawn")
-                n_workers = min(len(my_tasks), 4)
-                with ProcessPoolExecutor(max_workers=n_workers, mp_context=ctx) as ex:
-                    for res in ex.map(_encode_one_source_task, my_tasks):
-                        my_stats.append(res)
-    except BaseException:
-        import traceback
-        enc_err = f"rank {rank}:\n{traceback.format_exc()}"
-        print(f"[build_sandbox_frac_store encode] {enc_err}", flush=True)
-        my_stats = [{"_err": enc_err}]
+    if my_tasks:
+        if is_cpu_only or len(my_tasks) == 1:
+            for t in my_tasks:
+                my_stats.append(_encode_one_source_task(t))
+        else:
+            ctx = mp.get_context("spawn")
+            n_workers = min(len(my_tasks), 4)
+            with ProcessPoolExecutor(max_workers=n_workers, mp_context=ctx) as ex:
+                for res in ex.map(_encode_one_source_task, my_tasks):
+                    my_stats.append(res)
 
     if use_ddp:
         gathered_stats: list[list[dict]] = [[] for _ in range(world)]
         dist.all_gather_object(gathered_stats, my_stats)
         all_stats = [x for sub_l in gathered_stats for x in sub_l]
-        errs = [x["_err"] for x in all_stats if "_err" in x]
-        if errs:
-            raise RuntimeError("build_sandbox_frac_store encode failed:\n" + "\n".join(errs))
         dist.barrier()
     else:
-        if enc_err is not None:
-            raise RuntimeError(f"build_sandbox_frac_store encode failed:\n{enc_err}")
         all_stats = my_stats
 
     all_stats.sort(key=lambda x: int(x["sk"]))
