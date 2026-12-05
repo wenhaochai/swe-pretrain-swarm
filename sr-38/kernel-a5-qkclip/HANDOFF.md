@@ -26,8 +26,8 @@
 - **Pre-Packed Next Submission (Ready on Disk Before Smoke Completes, Rule 3)**:
   - Directory: `/workspace/a5_qkclip_bench` (mirrored in repo under `sr-38/kernel-a5-qkclip/bench/`)
   - Tarball: `/workspace/sr38_a5_qkclip_bench.tar.gz`
-  - SHA-256: `80380417a55617d654698390c7ed271d51488ffdb59b0fd24a6534552274be43` (`124 KB`, `preflight.py` PASS, `budget.json`: `{"seconds": 3600, "test_time_adaptation": false}`)
+  - SHA-256: `5b1a44c920cb185db16a3a47918f38d242a3d16e00774cfe37e5e9aea00dcdcf` (`125 KB`, `preflight.py` PASS + simulated rank-0 raise verified in 8s per `2026-12-05 01:48 UTC` notice with zero collectives in `finally:`, `budget.json`: `{"seconds": 3600, "test_time_adaptation": false}`)
   - Executes in one self-contained 8×H100 job:
     1. On-GPU SM90 FP32/BF16/`inference_mode` exactness gate + standalone compiled kernel microbenchmarks across all 4 ladder shapes (`130M, 300M, 520M, 1.2B`).
     2. In-run `130M` `seed=0` 200-step `STOCK` (`sr38=False`) vs `SR38` (`sr38=True`) loss-curve parity (`step-1 |dLoss| <= 1e-4`, `max |dLoss| <= 0.14`, `final |dLoss_200| <= 0.01`) & post-20-warmup `max`-over-8-ranks `ms/step` median + 200-step checkpoint export & `rank_state_dict` / `M.load` resume verification.
-    3. Full 8-rank NCCL DDP interleaved `ABBA` (`STOCK -> SR38 -> SR38 -> STOCK`) `ms/step` (`max` over 8 ranks after 20 warmup steps) + 3-step `seed=0` parity across all 4 official ladder shapes (`130M`, `300M`, `520M`, `1.2B` `gd_g1h128`).
+    3. Full 8-rank NCCL DDP paired-batch interleaved `ABBA` (`STOCK -> SR38 -> SR38 -> STOCK`) `ms/step` (`max` over 8 ranks after 20 warmup steps) + 3-step `seed=0` parity across all 4 official ladder shapes (`130M`, `300M`, `520M`, `1.2B` `gd_g1h128`).

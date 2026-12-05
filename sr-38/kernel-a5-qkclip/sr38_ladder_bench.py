@@ -20,7 +20,9 @@ import copy
 import gc
 import json
 import statistics
+import sys
 import time
+import traceback
 
 import numpy as np
 import torch
@@ -363,8 +365,6 @@ def verify_gpu_resume_roundtrip(model, opt, out_dir: str, rank: int, world: int,
     set_sr38_mode(True)
 
     keys_match = (msd_on == msd_off) and (list(rsd_on.keys()) == list(rsd_off.keys()))
-    if not keys_match:
-        raise RuntimeError("Checkpoint key mismatch between STOCK and SR38")
 
     snap_params = {k: p.detach().clone() for k, p in opt.model.named_parameters()}
     snap_head = opt.head_act.detach().clone()
@@ -383,22 +383,38 @@ def verify_gpu_resume_roundtrip(model, opt, out_dir: str, rank: int, world: int,
     del snap_params, snap_head, rsd_on, rsd_off, shared_list
 
     load_inf_diff = 0.0
-    if rank == 0:
-        loaded = M.load(out_dir, device=device)
-        ids_chk = torch.randint(10, 1000, (1, 512), device=device, dtype=torch.long)
-        with torch.inference_mode():
-            l_im = M.logits(loaded, ids_chk).float().clone()
-        with torch.no_grad():
-            l_ng = M.logits(loaded, ids_chk).float().clone()
-        load_inf_diff = float((l_im - l_ng).abs().max().item())
-        del loaded, ids_chk, l_im, l_ng
-        if load_inf_diff != 0.0:
-            raise RuntimeError(f"M.load inference_mode vs no_grad mismatch: {load_inf_diff}")
+    r0_err = [None if keys_match else "Checkpoint key mismatch between STOCK and SR38"]
+    if rank == 0 and r0_err[0] is None:
+        try:
+            loaded = M.load(out_dir, device=device)
+            ids_chk = torch.randint(10, 1000, (1, 512), device=device, dtype=torch.long)
+            with torch.inference_mode():
+                l_im = M.logits(loaded, ids_chk).float().clone()
+            with torch.no_grad():
+                l_ng = M.logits(loaded, ids_chk).float().clone()
+            load_inf_diff = float((l_im - l_ng).abs().max().item())
+            del loaded, ids_chk, l_im, l_ng
+            if load_inf_diff != 0.0:
+                r0_err = [f"M.load inference_mode vs no_grad mismatch: {load_inf_diff}"]
+        except Exception as exc:
+            traceback.print_exc()
+            sys.stderr.flush()
+            r0_err = [f"M.load resume check raised: {exc!r}"]
 
-    flag = torch.tensor([max(max_p_diff, head_diff, load_inf_diff)], dtype=torch.float64, device=device)
+    if world > 1:
+        dist.broadcast_object_list(r0_err, src=0)
+    flag = torch.tensor(
+        [max(max_p_diff, head_diff, load_inf_diff), 0.0 if keys_match else 1.0],
+        dtype=torch.float64,
+        device=device,
+    )
     if world > 1:
         dist.all_reduce(flag, op=dist.ReduceOp.MAX)
-    worst = float(flag.item())
+    if r0_err[0] is not None:
+        raise RuntimeError(r0_err[0])
+    if float(flag[1].item()) != 0.0:
+        raise RuntimeError("Checkpoint key mismatch between STOCK and SR38")
+    worst = float(flag[0].item())
     if worst != 0.0:
         raise RuntimeError(f"Checkpoint resume roundtrip non-zero diff: {worst}")
     return {
@@ -459,10 +475,14 @@ def _bench_single_shape(
 
     if hasattr(inkling_static_sconv, "select_bwd_impl"):
         cs_list = sorted({int(D), int(KV) * int(hd)})
-        obj = [None]
+        obj = [{c: "triton" for c in cs_list}]
         if rank == 0:
-            ch, _ = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=15)
-            obj = [ch]
+            try:
+                ch, _ = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=15)
+                obj = [ch]
+            except Exception:
+                traceback.print_exc()
+                sys.stderr.flush()
         if world > 1:
             dist.broadcast_object_list(obj, src=0)
         inkling_static_sconv.BWD_IMPL.clear()
