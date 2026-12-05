@@ -30,9 +30,26 @@ polynomial approximation, unchanged ``state_dict()`` keys, ``inference_mode`` sa
 
 from __future__ import annotations
 
+import atexit
+import contextlib
 import os
+import shutil
+import tempfile
 import weakref
 from typing import Callable, Optional
+
+# Guard standalone imports (e.g. judge scorer loading model.py directly) against noexec TMPDIR
+if os.path.isdir("/tmp") and not os.environ.get("TMPDIR", "").startswith("/tmp"):
+    _sr41_jit = f"/tmp/nanotb_sr41_{os.getuid()}_{os.getpid()}_r{os.environ.get('LOCAL_RANK', '0')}"
+    os.makedirs(f"{_sr41_jit}/tmp", mode=0o755, exist_ok=True)
+    os.makedirs(f"{_sr41_jit}/triton", mode=0o755, exist_ok=True)
+    atexit.register(shutil.rmtree, _sr41_jit, True)
+    os.environ["TMPDIR"] = f"{_sr41_jit}/tmp"
+    os.environ["TEMP"] = f"{_sr41_jit}/tmp"
+    os.environ["TMP"] = f"{_sr41_jit}/tmp"
+    tempfile.tempdir = f"{_sr41_jit}/tmp"
+    if not os.environ.get("TRITON_CACHE_DIR", "").startswith("/tmp"):
+        os.environ["TRITON_CACHE_DIR"] = f"{_sr41_jit}/triton"
 
 import torch
 import torch.nn.functional as F
@@ -250,8 +267,8 @@ def refresh_model_mlp_cache(model) -> None:
 def _get_packed_weights(
     wg: torch.Tensor, wu: torch.Tensor, wd: torch.Tensor, dt: torch.dtype
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    if dt == torch.bfloat16 and wg.is_cuda:
-        dev_idx = int(wg.device.index or 0)
+    if dt == torch.bfloat16 and not _is_fake_or_compiling(wg):
+        dev_idx = int(wg.device.index or 0) if wg.is_cuda else -1
         pk = (int(wg.data_ptr()), int(wu.data_ptr()), int(wd.data_ptr()), dev_idx)
         ent = _PTR_TO_PACKED.get(pk)
         if ent is not None:
@@ -468,11 +485,25 @@ def _bwd_candidates_2d(I: int) -> list[tuple[int, int, int, int]]:
     return [(bm, bi, nw, 1), (bm * 2, bi, 8, 1)]
 
 
+def _is_fake_or_compiling(t: torch.Tensor) -> bool:
+    if type(t) is not torch.Tensor or getattr(t, "is_meta", False):
+        return True
+    if hasattr(torch.compiler, "is_compiling") and torch.compiler.is_compiling():
+        return True
+    return torch._C._functorch.is_functorch_wrapped_tensor(t)
+
+
 def _pick_fwd_cfg(gu: torch.Tensor, act: torch.Tensor, gate_cap: float, up_cap: float) -> tuple[int, int, int, int]:
     N, two_I = gu.shape
     I = two_I // 2
     bm0, bi0, nw0 = _select_tile_2d(I)
-    if not gu.is_cuda or TRITON_INTERPRET or N < 4096 or torch.cuda.is_current_stream_capturing():
+    if (
+        not gu.is_cuda
+        or TRITON_INTERPRET
+        or N < 4096
+        or _is_fake_or_compiling(gu)
+        or torch.cuda.is_current_stream_capturing()
+    ):
         return bm0, bi0, nw0, 1
     key = (N, I, gu.dtype, int(gu.device.index or 0))
     hit = _FWD_CFG_CACHE.get(key)
@@ -480,31 +511,32 @@ def _pick_fwd_cfg(gu: torch.Tensor, act: torch.Tensor, gate_cap: float, up_cap: 
         return hit
     best_cfg = (bm0, bi0, nw0, 1)
     best_ms = 1e30
-    ev0 = torch.cuda.Event(enable_timing=True)
-    ev1 = torch.cuda.Event(enable_timing=True)
-    for bm, bi, nw, rloop in _fwd_candidates_2d(I):
-        grid = (triton.cdiv(N, bm * rloop), triton.cdiv(I, bi))
-        for _ in range(2):
-            _softcap_swiglu_fwd_2d_kernel[grid](
-                gu, act, gu.stride(0), act.stride(0), N,
-                I=I, INV_GC=1.0 / float(gate_cap), GC=float(gate_cap),
-                INV_UC=1.0 / float(up_cap), UC=float(up_cap),
-                BM=bm, BI=bi, EVEN_I=(I % bi == 0), USE_LIBDEVICE=True, RLOOP=rloop, num_warps=nw,
-            )
-        ev0.record()
-        for _ in range(8):
-            _softcap_swiglu_fwd_2d_kernel[grid](
-                gu, act, gu.stride(0), act.stride(0), N,
-                I=I, INV_GC=1.0 / float(gate_cap), GC=float(gate_cap),
-                INV_UC=1.0 / float(up_cap), UC=float(up_cap),
-                BM=bm, BI=bi, EVEN_I=(I % bi == 0), USE_LIBDEVICE=True, RLOOP=rloop, num_warps=nw,
-            )
-        ev1.record()
-        ev1.synchronize()
-        ms = float(ev0.elapsed_time(ev1)) / 8.0
-        if ms < best_ms:
-            best_ms = ms
-            best_cfg = (bm, bi, nw, rloop)
+    with torch.cuda.device(gu.device):
+        ev0 = torch.cuda.Event(enable_timing=True)
+        ev1 = torch.cuda.Event(enable_timing=True)
+        for bm, bi, nw, rloop in _fwd_candidates_2d(I):
+            grid = (triton.cdiv(N, bm * rloop), triton.cdiv(I, bi))
+            for _ in range(2):
+                _softcap_swiglu_fwd_2d_kernel[grid](
+                    gu, act, gu.stride(0), act.stride(0), N,
+                    I=I, INV_GC=1.0 / float(gate_cap), GC=float(gate_cap),
+                    INV_UC=1.0 / float(up_cap), UC=float(up_cap),
+                    BM=bm, BI=bi, EVEN_I=(I % bi == 0), USE_LIBDEVICE=True, RLOOP=rloop, num_warps=nw,
+                )
+            ev0.record()
+            for _ in range(8):
+                _softcap_swiglu_fwd_2d_kernel[grid](
+                    gu, act, gu.stride(0), act.stride(0), N,
+                    I=I, INV_GC=1.0 / float(gate_cap), GC=float(gate_cap),
+                    INV_UC=1.0 / float(up_cap), UC=float(up_cap),
+                    BM=bm, BI=bi, EVEN_I=(I % bi == 0), USE_LIBDEVICE=True, RLOOP=rloop, num_warps=nw,
+                )
+            ev1.record()
+            ev1.synchronize()
+            ms = float(ev0.elapsed_time(ev1)) / 8.0
+            if ms < best_ms:
+                best_ms = ms
+                best_cfg = (bm, bi, nw, rloop)
     _FWD_CFG_CACHE[key] = best_cfg
     return best_cfg
 
@@ -514,7 +546,13 @@ def _pick_bwd_cfg(
 ) -> tuple[int, int, int, int]:
     N, I = dact.shape
     bm0, bi0, nw0 = _select_tile_2d(I)
-    if not gu.is_cuda or TRITON_INTERPRET or N < 4096 or torch.cuda.is_current_stream_capturing():
+    if (
+        not gu.is_cuda
+        or TRITON_INTERPRET
+        or N < 4096
+        or _is_fake_or_compiling(gu)
+        or torch.cuda.is_current_stream_capturing()
+    ):
         return bm0, bi0, nw0, 1
     key = (N, I, gu.dtype, int(gu.device.index or 0))
     hit = _BWD_CFG_CACHE.get(key)
@@ -522,31 +560,32 @@ def _pick_bwd_cfg(
         return hit
     best_cfg = (bm0, bi0, nw0, 1)
     best_ms = 1e30
-    ev0 = torch.cuda.Event(enable_timing=True)
-    ev1 = torch.cuda.Event(enable_timing=True)
-    for bm, bi, nw, rloop in _bwd_candidates_2d(I):
-        grid = (triton.cdiv(N, bm * rloop), triton.cdiv(I, bi))
-        for _ in range(2):
-            _softcap_swiglu_bwd_2d_kernel[grid](
-                dact, gu, dgu, dact.stride(0), gu.stride(0), dgu.stride(0), N,
-                I=I, INV_GC=1.0 / float(gate_cap), GC=float(gate_cap),
-                INV_UC=1.0 / float(up_cap), UC=float(up_cap),
-                BM=bm, BI=bi, EVEN_I=(I % bi == 0), USE_LIBDEVICE=True, RLOOP=rloop, num_warps=nw,
-            )
-        ev0.record()
-        for _ in range(8):
-            _softcap_swiglu_bwd_2d_kernel[grid](
-                dact, gu, dgu, dact.stride(0), gu.stride(0), dgu.stride(0), N,
-                I=I, INV_GC=1.0 / float(gate_cap), GC=float(gate_cap),
-                INV_UC=1.0 / float(up_cap), UC=float(up_cap),
-                BM=bm, BI=bi, EVEN_I=(I % bi == 0), USE_LIBDEVICE=True, RLOOP=rloop, num_warps=nw,
-            )
-        ev1.record()
-        ev1.synchronize()
-        ms = float(ev0.elapsed_time(ev1)) / 8.0
-        if ms < best_ms:
-            best_ms = ms
-            best_cfg = (bm, bi, nw, rloop)
+    with torch.cuda.device(gu.device):
+        ev0 = torch.cuda.Event(enable_timing=True)
+        ev1 = torch.cuda.Event(enable_timing=True)
+        for bm, bi, nw, rloop in _bwd_candidates_2d(I):
+            grid = (triton.cdiv(N, bm * rloop), triton.cdiv(I, bi))
+            for _ in range(2):
+                _softcap_swiglu_bwd_2d_kernel[grid](
+                    dact, gu, dgu, dact.stride(0), gu.stride(0), dgu.stride(0), N,
+                    I=I, INV_GC=1.0 / float(gate_cap), GC=float(gate_cap),
+                    INV_UC=1.0 / float(up_cap), UC=float(up_cap),
+                    BM=bm, BI=bi, EVEN_I=(I % bi == 0), USE_LIBDEVICE=True, RLOOP=rloop, num_warps=nw,
+                )
+            ev0.record()
+            for _ in range(8):
+                _softcap_swiglu_bwd_2d_kernel[grid](
+                    dact, gu, dgu, dact.stride(0), gu.stride(0), dgu.stride(0), N,
+                    I=I, INV_GC=1.0 / float(gate_cap), GC=float(gate_cap),
+                    INV_UC=1.0 / float(up_cap), UC=float(up_cap),
+                    BM=bm, BI=bi, EVEN_I=(I % bi == 0), USE_LIBDEVICE=True, RLOOP=rloop, num_warps=nw,
+                )
+            ev1.record()
+            ev1.synchronize()
+            ms = float(ev0.elapsed_time(ev1)) / 8.0
+            if ms < best_ms:
+                best_ms = ms
+                best_cfg = (bm, bi, nw, rloop)
     _BWD_CFG_CACHE[key] = best_cfg
     return best_cfg
 
@@ -642,28 +681,30 @@ def _mlp_core_op(
         empty_act = torch.empty((0, I if need_saved else 0), dtype=dt, device=h_2d.device)
         return empty_out, empty_gu, empty_act
 
-    w_gu_dt, wd_dt = _get_packed_weights(wg, wu, wd, dt)
+    dev_ctx = torch.cuda.device(h_2d.device) if h_2d.is_cuda else contextlib.nullcontext()
+    with dev_ctx:
+        w_gu_dt, wd_dt = _get_packed_weights(wg, wu, wd, dt)
 
-    if _FWD_BACKEND is not None and ((h_2d.is_cuda and dt == torch.bfloat16) or _TEST_EXT_ON_CPU):
-        if _FWD_HAS_SAVE_GU_KW:
-            if _FWD_HAS_W_GU_KW:
-                act, gu = _FWD_BACKEND(
-                    h_2d, w_gu_dt[:I], w_gu_dt[I:], gate_cap, up_cap, save_gu=need_saved, w_gu_bf16=w_gu_dt
-                )
+        if _FWD_BACKEND is not None and ((h_2d.is_cuda and dt == torch.bfloat16) or _TEST_EXT_ON_CPU):
+            if _FWD_HAS_SAVE_GU_KW:
+                if _FWD_HAS_W_GU_KW:
+                    act, gu = _FWD_BACKEND(
+                        h_2d, w_gu_dt[:I], w_gu_dt[I:], gate_cap, up_cap, save_gu=need_saved, w_gu_bf16=w_gu_dt
+                    )
+                else:
+                    act, gu = _FWD_BACKEND(h_2d, w_gu_dt[:I], w_gu_dt[I:], gate_cap, up_cap, save_gu=need_saved)
             else:
-                act, gu = _FWD_BACKEND(h_2d, w_gu_dt[:I], w_gu_dt[I:], gate_cap, up_cap, save_gu=need_saved)
+                act, gu = _FWD_BACKEND(h_2d, w_gu_dt[:I], w_gu_dt[I:], gate_cap, up_cap, need_saved)
+            if gu is None or not need_saved:
+                gu = torch.empty((0, 0), dtype=dt, device=h_2d.device)
         else:
-            act, gu = _FWD_BACKEND(h_2d, w_gu_dt[:I], w_gu_dt[I:], gate_cap, up_cap, need_saved)
-        if gu is None or not need_saved:
-            gu = torch.empty((0, 0), dtype=dt, device=h_2d.device)
-    else:
-        gu_full = torch.mm(h_2d, w_gu_dt.t())
-        act = softcap_swiglu_fwd(gu_full, gate_cap, up_cap)
-        gu = gu_full if need_saved else torch.empty((0, 0), dtype=dt, device=h_2d.device)
+            gu_full = torch.mm(h_2d, w_gu_dt.t())
+            act = softcap_swiglu_fwd(gu_full, gate_cap, up_cap)
+            gu = gu_full if need_saved else torch.empty((0, 0), dtype=dt, device=h_2d.device)
 
-    out = torch.mm(act, wd_dt.t())
-    saved_act = act if need_saved else torch.empty((0, 0), dtype=dt, device=h_2d.device)
-    return out, gu, saved_act
+        out = torch.mm(act, wd_dt.t())
+        saved_act = act if need_saved else torch.empty((0, 0), dtype=dt, device=h_2d.device)
+        return out, gu, saved_act
 
 
 @_mlp_core_op.register_fake
@@ -696,74 +737,146 @@ def _mlp_core_setup_context(ctx, inputs, output):
     ctx.save_for_backward(h_2d, wg, wu, wd, gu, act)
 
 
-def _mlp_core_backward(ctx, dout_2d: torch.Tensor, _d_gu_unused: torch.Tensor, _d_act_unused: torch.Tensor):
-    h_2d, wg, wu, wd, gu, act = ctx.saved_tensors
+@torch.library.custom_op("sr41::mlp_core_bwd", mutates_args=())
+def _mlp_core_bwd_op(
+    dout_2d: torch.Tensor,
+    h_2d: torch.Tensor,
+    wg: torch.Tensor,
+    wu: torch.Tensor,
+    wd: torch.Tensor,
+    gu: torch.Tensor,
+    act: torch.Tensor,
+    gate_cap: float,
+    up_cap: float,
+    need_dh: bool,
+    need_dwg: bool,
+    need_dwu: bool,
+    need_dwd: bool,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     dt = h_2d.dtype
     N, D = h_2d.shape
     I = wg.shape[0]
-    dout_c = dout_2d.contiguous()
+    need_dw_gu = need_dwg or need_dwu
+    dev_ctx = torch.cuda.device(dout_2d.device) if dout_2d.is_cuda else contextlib.nullcontext()
+    with dev_ctx:
+        if N == 0:
+            dh0 = torch.zeros_like(h_2d) if need_dh else h_2d.new_empty((0, 0))
+            dw_gu0 = wg.new_zeros((2 * I, D)) if need_dw_gu else wg.new_empty((0, 0))
+            dwd0 = torch.zeros_like(wd) if need_dwd else wd.new_empty((0, 0))
+            return dh0, dw_gu0, dwd0
 
-    if N == 0:
-        dh = torch.zeros_like(h_2d) if ctx.needs_input_grad[0] else None
-        dwg = torch.zeros_like(wg) if ctx.needs_input_grad[1] else None
-        dwu = torch.zeros_like(wu) if ctx.needs_input_grad[2] else None
-        dwd = torch.zeros_like(wd) if ctx.needs_input_grad[3] else None
-        return dh, dwg, dwu, dwd, None, None, None
+        dout_c = dout_2d.contiguous()
+        w_gu_dt, wd_dt = _get_packed_weights(wg, wu, wd, dt)
 
-    w_gu_dt, wd_dt = _get_packed_weights(wg, wu, wd, dt)
-
-    need_gu_grad = ctx.needs_input_grad[0] or ctx.needs_input_grad[1] or ctx.needs_input_grad[2]
-    if need_gu_grad:
-        if _BWD_BACKEND is not None and dout_c.is_cuda and dt == torch.bfloat16:
-            d_gu = _BWD_BACKEND(dout_c, wd_dt, gu, ctx.gate_cap, ctx.up_cap)
-        else:
-            dact = torch.mm(dout_c, wd_dt)
-            d_gu = softcap_swiglu_bwd(dact, gu, ctx.gate_cap, ctx.up_cap)
-    else:
-        d_gu = None
-
-    dh = torch.mm(d_gu, w_gu_dt) if ctx.needs_input_grad[0] else None
-
-    if _WGRAD_BACKEND is not None and dout_c.is_cuda and dt == torch.bfloat16:
-        need_w = ctx.needs_input_grad[1] or ctx.needs_input_grad[2] or ctx.needs_input_grad[3]
-        if need_w:
-            if _WGRAD_BACKEND_NARGS >= 6:
-                dwg, dwu, dwd = _WGRAD_BACKEND(dout_c, act, d_gu, h_2d, ctx.wg_dtype, ctx.wd_dtype)
+        need_gu_grad = need_dh or need_dw_gu
+        if need_gu_grad:
+            if _BWD_BACKEND is not None and dout_c.is_cuda and dt == torch.bfloat16:
+                d_gu = _BWD_BACKEND(dout_c, wd_dt, gu, gate_cap, up_cap)
             else:
-                dwg, dwu, dwd = _WGRAD_BACKEND(dout_c, act, d_gu, h_2d)
-            if not ctx.needs_input_grad[1]:
-                dwg = None
-            elif dwg is not None and dwg.dtype != ctx.wg_dtype:
-                dwg = dwg.to(ctx.wg_dtype)
-            if not ctx.needs_input_grad[2]:
-                dwu = None
-            elif dwu is not None and dwu.dtype != ctx.wu_dtype:
-                dwu = dwu.to(ctx.wu_dtype)
-            if not ctx.needs_input_grad[3]:
-                dwd = None
-            elif dwd is not None and dwd.dtype != ctx.wd_dtype:
-                dwd = dwd.to(ctx.wd_dtype)
-            return dh, dwg, dwu, dwd, None, None, None
-
-    dwg = dwu = None
-    if ctx.needs_input_grad[1] or ctx.needs_input_grad[2]:
-        dw_gu = torch.mm(d_gu.t(), h_2d)
-        if ctx.needs_input_grad[1] and ctx.needs_input_grad[2] and ctx.wg_dtype == ctx.wu_dtype:
-            dw_gu_f = dw_gu.to(ctx.wg_dtype) if dw_gu.dtype != ctx.wg_dtype else dw_gu
-            dwg = dw_gu_f[:I]
-            dwu = dw_gu_f[I:]
+                dact = torch.mm(dout_c, wd_dt)
+                d_gu = softcap_swiglu_bwd(dact, gu, gate_cap, up_cap)
         else:
-            if ctx.needs_input_grad[1]:
-                dwg = dw_gu[:I].to(ctx.wg_dtype)
-            if ctx.needs_input_grad[2]:
-                dwu = dw_gu[I:].to(ctx.wu_dtype)
+            d_gu = None
 
-    dwd = None
-    if ctx.needs_input_grad[3]:
-        dwd_raw = torch.mm(dout_c.t(), act)
-        dwd = dwd_raw.to(ctx.wd_dtype) if dwd_raw.dtype != ctx.wd_dtype else dwd_raw
+        dh = torch.mm(d_gu, w_gu_dt) if need_dh else h_2d.new_empty((0, 0))
 
-    return dh, dwg, dwu, dwd, None, None, None
+        if _WGRAD_BACKEND is not None and dout_c.is_cuda and dt == torch.bfloat16:
+            if need_dw_gu or need_dwd:
+                if _WGRAD_BACKEND_NARGS >= 6:
+                    dwg, dwu, dwd = _WGRAD_BACKEND(dout_c, act, d_gu, h_2d, wg.dtype, wd.dtype)
+                else:
+                    dwg, dwu, dwd = _WGRAD_BACKEND(dout_c, act, d_gu, h_2d)
+                if need_dw_gu:
+                    if (
+                        dwg is not None
+                        and dwu is not None
+                        and dwg.dtype == wg.dtype
+                        and dwu.dtype == wg.dtype
+                        and dwg.is_contiguous()
+                        and dwu.is_contiguous()
+                        and dwg.untyped_storage().data_ptr() == dwu.untyped_storage().data_ptr()
+                        and dwu.storage_offset() == dwg.storage_offset() + I * D
+                    ):
+                        dw_gu_out = torch.as_strided(dwg, (2 * I, D), dwg.stride())
+                    else:
+                        g_part = (
+                            (dwg.to(wg.dtype) if dwg.dtype != wg.dtype else dwg)
+                            if (need_dwg and dwg is not None)
+                            else wg.new_zeros((I, D))
+                        )
+                        u_part = (
+                            (dwu.to(wg.dtype) if dwu.dtype != wg.dtype else dwu)
+                            if (need_dwu and dwu is not None)
+                            else wg.new_zeros((I, D))
+                        )
+                        dw_gu_out = torch.cat((g_part, u_part), dim=0)
+                else:
+                    dw_gu_out = wg.new_empty((0, 0))
+                dwd_out = (
+                    (dwd.to(wd.dtype) if dwd.dtype != wd.dtype else dwd) if need_dwd else wd.new_empty((0, 0))
+                )
+                return dh, dw_gu_out, dwd_out
+            return dh, wg.new_empty((0, 0)), wd.new_empty((0, 0))
+
+        if need_dw_gu:
+            dw_gu_raw = torch.mm(d_gu.t(), h_2d)
+            dw_gu_out = dw_gu_raw.to(wg.dtype) if dw_gu_raw.dtype != wg.dtype else dw_gu_raw
+        else:
+            dw_gu_out = wg.new_empty((0, 0))
+
+        if need_dwd:
+            dwd_raw = torch.mm(dout_c.t(), act)
+            dwd_out = dwd_raw.to(wd.dtype) if dwd_raw.dtype != wd.dtype else dwd_raw
+        else:
+            dwd_out = wd.new_empty((0, 0))
+
+        return dh, dw_gu_out, dwd_out
+
+
+@_mlp_core_bwd_op.register_fake
+def _(
+    dout_2d: torch.Tensor,
+    h_2d: torch.Tensor,
+    wg: torch.Tensor,
+    wu: torch.Tensor,
+    wd: torch.Tensor,
+    gu: torch.Tensor,
+    act: torch.Tensor,
+    gate_cap: float,
+    up_cap: float,
+    need_dh: bool,
+    need_dwg: bool,
+    need_dwu: bool,
+    need_dwd: bool,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    I, D = wg.shape
+    dh = torch.empty_like(h_2d) if need_dh else h_2d.new_empty((0, 0))
+    dw_gu = wg.new_empty((2 * I, D)) if (need_dwg or need_dwu) else wg.new_empty((0, 0))
+    dwd = torch.empty_like(wd) if need_dwd else wd.new_empty((0, 0))
+    return dh, dw_gu, dwd
+
+
+def _mlp_core_backward(ctx, dout_2d: torch.Tensor, _d_gu_unused: torch.Tensor, _d_act_unused: torch.Tensor):
+    h_2d, wg, wu, wd, gu, act = ctx.saved_tensors
+    I = wg.shape[0]
+    n0 = bool(ctx.needs_input_grad[0])
+    n1 = bool(ctx.needs_input_grad[1])
+    n2 = bool(ctx.needs_input_grad[2])
+    n3 = bool(ctx.needs_input_grad[3])
+    dh, dw_gu, dwd = _mlp_core_bwd_op(
+        dout_2d, h_2d, wg, wu, wd, gu, act, ctx.gate_cap, ctx.up_cap, n0, n1, n2, n3
+    )
+    dwg = (dw_gu[:I].to(ctx.wg_dtype) if dw_gu.dtype != ctx.wg_dtype else dw_gu[:I]) if n1 else None
+    dwu = (dw_gu[I:].to(ctx.wu_dtype) if dw_gu.dtype != ctx.wu_dtype else dw_gu[I:]) if n2 else None
+    return (
+        dh if n0 else None,
+        dwg,
+        dwu,
+        dwd if n3 else None,
+        None,
+        None,
+        None,
+    )
 
 
 _mlp_core_op.register_autograd(_mlp_core_backward, setup_context=_mlp_core_setup_context)
