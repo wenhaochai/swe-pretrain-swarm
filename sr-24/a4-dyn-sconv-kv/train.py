@@ -118,7 +118,7 @@ LADDER_CONFIGS = {
     "130m": dict(layers=12, hidden=512,  inter=576,  heads=8,  kv_heads=2, head_dim=64,  qk_l2_clip=16.0,               batch=16, micro=2, act_ckpt=0),
     "300m": dict(layers=12, hidden=768,  inter=2688, heads=12, kv_heads=4, head_dim=64,  qk_l2_clip=16.0,               batch=16, micro=2, act_ckpt=0),
     "520m": dict(layers=24, hidden=1024, inter=3328, heads=16, kv_heads=4, head_dim=64,  qk_l2_clip=16.0,               batch=32, micro=1, act_ckpt=0),
-    "1_2b": dict(layers=18, hidden=2048, inter=5696, heads=16, kv_heads=4, head_dim=128, qk_l2_clip=22.627416997969522, batch=32, micro=1, act_ckpt=1),
+    "1_2b": dict(layers=18, hidden=2048, inter=5696, heads=16, kv_heads=4, head_dim=128, qk_l2_clip=16.0, batch=32, micro=1, act_ckpt=1),
 }
 LADDER_DYN_SHAPES = [
     (65536, 2, 64),   # 130M

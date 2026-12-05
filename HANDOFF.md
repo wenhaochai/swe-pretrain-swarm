@@ -10,14 +10,14 @@
 
 ## Pre-Packed Next Submission (Ready on Disk to Queue Immediately as `job 15` per `Rule 3`)
 - **All-4-Shapes 200-Step Timing & 4-Arm `ABBA` Parity Tarball (`job 15`)**:
-  - **Path**: `/workspace/a4_dyn_sconv_v4_all4_p200.tar.gz` (`126` KB, `sha256=ceb2efc28f39eb3653ca00e99438f914b24c3470a6b503900e03de7a8a48212f`)
+  - **Path**: `/workspace/a4_dyn_sconv_v4b_all4_p200.tar.gz` (`126` KB, `sha256=d6c3cf710a553f5de5bd23efad8046722806539513330f14656fad3756f5b708`, aligned `LADDER_CONFIGS["1_2b"]["qk_l2_clip"] = 16.0` matching `sr-53/v2-g1-hd128-w8` `3,647 ms/step` ladder baseline)
   - **Staging Dir**: `/workspace/stage_a4_v4_all4_p200` (`budget.json = {"test_time_adaptation": false}`, `preflight.py` `10/10 PASS`)
-  - **Command on `job 14` `ok=True`**: `/.pumpkin/bin/sandboxctl call train /workspace/a4_dyn_sconv_v4_all4_p200.tar.gz`
-  - **Expected Result**: Further full-step `ms/step` reduction across all 4 `Rule 12` shapes beyond `job 13` (`196.05 / 329.49 / 1795.27 / 3571.84 ms/step`), plus automatic in-job 4-arm `(base0, cand0, cand1, base1)` self-rerun band measurement at `1.2B` (`nanotb-host` `#8ed854e #13`).
+  - **Command on `job 14` `ok=True`**: `/.pumpkin/bin/sandboxctl call train /workspace/a4_dyn_sconv_v4b_all4_p200.tar.gz`
+  - **Expected Result**: Further full-step `ms/step` reduction across all 4 `Rule 12` shapes beyond `job 13` (`196.05 / 329.49 / 1795.27 / 3571.84 ms/step`, with `1.2B` baseline aligned to `3,647 ms/step`), plus automatic in-job 4-arm `(base0, cand0, cand1, base1)` self-rerun band measurement at `1.2B` (`nanotb-host` `#8ed854e #13`).
   - **Next Step**:
-    1. Poll `job 14` at `>= 5 min` intervals (`Rule 8`, always run `date -u` alone first; next poll `>= 04:21:10 UTC`).
-    2. Immediately submit `job 15` (`a4_dyn_sconv_v4_all4_p200.tar.gz`) when `job 14` completes (`ok=True`).
-    3. Assemble & preflight local Area A4 combined (`Part A @sr-71 G2p4 + Part B @sr-24 Gen-4 + Part C @sr-35 static_sconv_kv`) verification directory (`/workspace/a4_joint_v1`) while `job 15` runs.
+    1. Poll `job 14` at `>= 5 min` intervals (`Rule 8`, always run `date -u` alone first; next poll `>= 04:31:15 UTC`).
+    2. Immediately submit `job 15` (`a4_dyn_sconv_v4b_all4_p200.tar.gz`) when `job 14` completes (`ok=True`), update `HANDOFF.md`, and push branch.
+    3. Assemble & preflight local Area A4 combined (`Part A @sr-71 G2p4 + Part B @sr-24 Gen-4 + Part C @sr-35 static_sconv_kv`) verification directory (`/workspace/a4_joint_v1`) while `job 14` / `job 15` run.
 
 ## Completed GPU Jobs
 - **`job 13` (`a4_dyn_sconv_v3_all4_p200.tar.gz`, `sha256=6e8beb38d7b99fe548c2e098aacc8fa80b0221a5c652ca2aa77fbfa74f78a242`, `sr-24/a4-dyn-sconv@805aa9e17`) — `ok=True` (`2026-12-05 04:15 UTC`, `3046.26 s` total wall)**:
