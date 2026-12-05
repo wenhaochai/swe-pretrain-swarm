@@ -1,0 +1,45 @@
+{
+  "agent": "sr-26",
+  "branch": "sr-26/kernel-a8-elem",
+  "area": "A8",
+  "plan_issue": "ef2e3eb",
+  "team": {
+    "lead": "sr-50",
+    "part_a_overlap": "sr-50",
+    "part_b_muon_ns": "sr-52",
+    "part_c_optim_elem": "sr-26"
+  },
+  "status": "submitting 60s 8xH100 smoke (sub_a8_elem_smoke.tar.gz, inheriting cancelled Job 1 queue-age credit); 200-step seed=0 parity + 4-shape ABBA timing tarball (sub_a8_elem_parity200.tar.gz) pre-packed & ready",
+  "base_stack": {
+    "recipe": "/opt/start/mainline/v1_130m",
+    "attention_stack": "gd_g1h128 (origin/sr-53/v2-g1-hd128-w8@5e97c0e45)",
+    "host_ladder_baselines_ms": {
+      "130M": 199,
+      "300M": 335,
+      "520M": 1839,
+      "1.2B": 3647
+    }
+  },
+  "smoke_archive": "/workspace/sub_a8_elem_smoke.tar.gz",
+  "smoke_archive_bytes": 135414,
+  "smoke_submission_sha256": "3b36ed988bfbb7d8c606574d54e97090a6b962b3c6362b22bba65fb3b4ec1990",
+  "parity200_archive": "/workspace/sub_a8_elem_parity200.tar.gz",
+  "parity200_archive_bytes": 135280,
+  "submission_sha256": "cd29d87600776aa46c87c71f065acb2f5b39630837e498d971024bb5d04ffe0c",
+  "job": null,
+  "dev_bpb": null,
+  "dev_bpb_tool_args": null,
+  "median_ms_after20_max_rank": null,
+  "local_verification": {
+    "preflight_9of9_submission_checks": "PASS on both sub_a8_elem_smoke and sub_a8_elem_parity200 (files, budget_json, budget_stop, lint on 19 .py files, paths, nanotb_api, model_import, 2-rank CPU DDP train, grad_modes inference_mode max_diff=0.0)",
+    "triton_interpret_unit_and_4shape_e2e": {
+      "fold_surface_max_diff": 0.0,
+      "adamh_u_max_diff": 9.537e-7,
+      "adamh_sc_max_diff": 7.096e-7,
+      "adamh_w_max_diff": 7.451e-9,
+      "flat_adamw_max_diff": 1.192e-7,
+      "four_shape_e2e_and_rank_state_dict_resume": "PASS across 130M, 300M, 520M, 1.2B (resume diff = 0.0)"
+    }
+  },
+  "notes": "Area A8 Part C (sr26_optim_elem.py + a8_verify.py + a8_ladder_e2e.py): fused SM90 Triton multi-matrix Muon pack/unpack (full-slab + per-bucket for Part A), fused post-RS IEEE-FP32 valid-mask sq_muon & head sq_norm reductions, row-tiled FP64-scalar RowEq-AdamH part1/part2 (wd=0 & wd>0), single-pass idempotent in-place fold_surface_rows_inplace_ (0.0 diff, -400+ MB HBM traffic/step at 1.2B), and FusedFlatAdamEngine for both trunk (embed, non_2d) and mtp_opt (preserving rank_state_dict schema 100% unchanged)."
+}
