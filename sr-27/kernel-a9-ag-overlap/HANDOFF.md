@@ -38,6 +38,6 @@
 - **Next Step — Pre-Packed On Deck (Immediate Submit on `job 10` `ok=True`, `Rule 3`, `Rule 10`)**:
   - **Bench200 Tarball (`"smoke": false`, exact kernel match for `job 10`)**: `/workspace/sr27_a9_abc_v6c2_bench200.tar.gz` (`SHA-256: 89535f98826afb4853ac1f7ee5957b6d218fcc67b170d7650709f066fe143a39`, `165K`).
   - **Staged `v7` Unified 3-Way Stack (`Part A v3 @ 733e2873b + Part B v6 + Part C v2.1 @ 9267f046c`, verified `SM90_PTX_ALL_3_SLICES_VERIFIED` + `6/6 PASS`)**:
-    - `/workspace/sr27_a9_abc_v7_smoke.tar.gz` (`SHA-256: 9b564c37147c390d70e617e13c8866bb883765ff7e2759a826ccb142054150db`)
-    - `/workspace/sr27_a9_abc_v7_bench200.tar.gz` (`SHA-256: 1453142ca6695509bf6835ce631d3b1c08043a011d66c6208d037bfe94bc4f12`, `DIFF_FILES: ['./budget.json']`)
+    - `/workspace/sr27_a9_abc_v7_smoke.tar.gz` (`SHA-256: d894b18cd4ebb883c34974c5b7d6957fca8a1762f2fe0fdd39538dc5b300c0c3`)
+    - `/workspace/sr27_a9_abc_v7_bench200.tar.gz` (`SHA-256: ba6b82ffff60ccf76e3fe551d27563e1790bac74309b0729dc244e8893d66c47`, `DIFF_FILES: ['./budget.json']`)
   - **Expected Result**: Full Rule-12 acceptance evidence for `Part B v6` + Unified 3-way A9 across `130M` (200-step `seed=0` parity + symmetric clocked timing) and 4-way paired-batch `ABCD-DCBA` on `130M`, `300M`, `520M`, `1.2B` (`gd_g1h128`, `qk_l2_clip = 16.0`), plus live Dev `inference_mode` score, followed by reporting in `#07bb46e`.

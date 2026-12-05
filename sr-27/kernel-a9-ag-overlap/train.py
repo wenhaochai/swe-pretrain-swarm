@@ -1171,21 +1171,34 @@ def main():
                     sys.stderr.flush()
 
         if rank == 0:
-            print("TRAIN_DONE", json.dumps(meta_end), flush=True)
-            if final_report is not None:
-                print("===== sr-27 A9-Part-B FINAL REPORT =====", flush=True)
-                print("SR27_UNIT", json.dumps(final_report["unit_sm90"]), flush=True)
-                print("SR27_RESUME", json.dumps(final_report["resume_roundtrip"]), flush=True)
-                print("SR27_PARITY_200", json.dumps(final_report["parity_130m_200step"]), flush=True)
-                print("SR27_TIMING_200", json.dumps(final_report["timing_130m_200step"]), flush=True)
-                for lr_item in final_report["ladder_abba_8gpu"]:
-                    print("SR27_LADDER", json.dumps(lr_item), flush=True)
-                print("===== END sr-27 A9-Part-B FINAL REPORT =====", flush=True)
+            try:
+                print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+                if final_report is not None:
+                    print("===== sr-27 A9-Part-B FINAL REPORT =====", flush=True)
+                    print("SR27_UNIT", json.dumps(final_report["unit_sm90"]), flush=True)
+                    print("SR27_RESUME", json.dumps(final_report["resume_roundtrip"]), flush=True)
+                    print("SR27_PARITY_200", json.dumps(final_report["parity_130m_200step"]), flush=True)
+                    print("SR27_TIMING_200", json.dumps(final_report["timing_130m_200step"]), flush=True)
+                    for lr_item in final_report["ladder_abba_8gpu"]:
+                        print("SR27_LADDER", json.dumps(lr_item), flush=True)
+                    print("===== END sr-27 A9-Part-B FINAL REPORT =====", flush=True)
+            except Exception:
+                traceback.print_exc()
+                sys.stderr.flush()
+        # Stop background loader and close memmaps across all ranks before rank 0 deletes tmp_store_dir
+        if loader is not None:
+            loader.stop()
+            loader = None
+        if stream is not None:
+            stream.toks.clear()
+            stream.cats.clear()
+            stream = None
         # Normal synchronized DDP teardown ONLY when all ranks reach clean completion (never put collectives in finally!)
         if use_ddp and dist.is_initialized():
             dist.barrier()
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
+            tmp_store_dir = None
         if use_ddp and dist.is_initialized():
             dist.barrier()
             dist.destroy_process_group()
