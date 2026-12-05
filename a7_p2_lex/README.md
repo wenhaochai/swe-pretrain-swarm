@@ -1,24 +1,7 @@
-# `v1_130m`: Frozen Main Line v1 (130M) Baseline Submission
+# Area A7 Part 2 (`sr-48`) — SM90 Gen-4 DualSurface `lexical.py`
 
-Standard `nanotb.judge --mode speedrun` submission implementing the frozen **Main Line v1** 130M recipe with a single dataset-fraction knob `FRAC` (`train.py`, default `FRAC = 0.1`).
+Exact-math SM90 Gen-4 DualSurface vocabulary composition, `embed` forward/backward, `lm_head` surface scatter, `fold_surface_into_embed_`, and `gather_mtp` kernels (`0.0 ULP` bit-for-bit identical vs Gen-3 across all 7 kernels; `30–40` regs/thread and `0` spills on `sm_90a`):
 
-## Key Properties
-
-- **Architecture (`model.py`)**: 12-layer Inkling 2 Mini (`hidden=512`, `inter=576`, `heads=8`, `kv_heads=2`, `head_dim=64`, `qk_l2_clip_threshold=16.0`, `5:1` sliding-1024 : full-32K attention at L3 & L9, 4-tap K/V + post-sublayer short conv, `1,024`-lag relative bias, `BlockAttnRes` every 3 layers, `SmearGate`, `SublayerScale(2.0, 0.5)`, `56,341,505` total / `22,787,073` non-embedding parameters).
-- **Kernels (`gd_joint_opt` default; `v2_base` selectable via `--kernel_set v2_base`)**: `inkling_attn_fused` (`SPLIT_FAR=True`, `sr-72` v3 register-tiled band bias `BIAS_MODE="tile"`), `inkling_attnres_v2` (fused BlockAttnRes + RMSNorm), `inkling_static_sconv` (`sr-71` 2-pass backward auto-selector `select_bwd_impl`), `inkling_sconv`, `inkling_ckpt`, `sr-53` `tail_only_zero` in `optim_zero1`, and SM90 396-CTA `FusedDenseBF16CE`.
-- **Tokenizer & Lexical Surface (`data_prep.py`, `lexical.py`)**: Deterministic `SystemBodyMacro + IsoHomoCopyTikTok` (`V=32,768`, `seed=0`) fitted from `--data/train` + `--data/tokenizer`, plus 4-channel `DualSurface` (`InSurface` + `SurfHead`) folded into `embed.weight` and `lm_head.weight` on checkpoint export.
-- **Data Stream & `FRAC` Knob (`data_prep.py`, `train.py`)**:
-  - Reads all 21 sandbox-mounted sources (`--data/train` + natural-sorted `--data/train/extra/{a,b1..b5,c1..c12,d1,d2}`: `1,756,559` sessions, `254.97 GB` UTF-8).
-  - Permutes all `1,756,559` sessions with `perm = np.random.default_rng(seed).permutation(N_sess)` and pre-tokenizes + 9-category tags the first `round(FRAC * N_sess)` sessions in parallel across all 8 DDP ranks into `$TMPDIR` memmaps before `clock.init()`.
-  - At `FRAC = 1.0`: `1,756,559` sessions, `62,884,999,458` `CopyTikTok` tokens, `119,943` steps (`B=16`, `T=32,768`, `524,288` tok/step).
-  - At `FRAC = 0.1` (default ablation budget): `175,656` sessions, `~6.29B` `CopyTikTok` tokens, `~11,994` steps, with the full Linear WSD (`wsd_decay=0.78`, `min_lr_frac=0.015`, `mom_cooldown=True`) and auxiliary (`HomoConj-CE`, `TF-MTP-{2,3}`, 9-category loss weights, `head_drop`) schedules compressed to `total_steps`.
-
-## Running Preflight & Ablations
-
-```bash
-# Static + 2-step CPU preflight
-python3 /opt/start/tools/preflight.py /path/to/v1_130m \
-  --train-args "--seq_len 1024 --layers 2 --batch 2 --micro 1"
-```
-
-See `../README.md` and `../CANDIDATES.md` for the single-factor ablation and merge protocol.
+1. **Multi-Row CTA Tiling (`ROWS_PER_CTA=8`)** across `_lex_embed_fwd_kernel` (with vectorized 8-wide `PACK_ptr` writes on `pid_d == 0`), `_lex_compose_vocab_kernel`, `_lex_fold_inplace_kernel` (`21,329 -> 2,667` CTAs/tile), `_lex_gather_mtp1_kernel`, and `_lex_gather_mtp2_kernel`.
+2. **LPT Wave-0 + `MLP=4` + Heavy/Light-Split CSR `scatter_surface_grad_`**: sorts multi-owner groups descending by length so heavy groups (`max_len = 798, 797, 575` on real `V = 32,768` tokenizer) launch in Wave 0 with `4x` unrolled row prefetch (`(((acc + v0) + v1) + v2) + v3`), while light groups (`len <= 16`) pack `8` groups per CTA (`13,011 -> ~2,025` CTAs).
+3. **Wide-Tile (`BLOCK_D=512, num_warps=8`) + `MLP=4` Sorted `embed` Backward** + step-scoped `begin_step_embed_grad` / `finish_step_embed_grad` (`n_micro -> 1` CSR scatter per optimizer step).

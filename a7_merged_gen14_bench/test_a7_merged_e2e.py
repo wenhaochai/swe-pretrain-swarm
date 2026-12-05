@@ -83,11 +83,14 @@ def _run_three_way_suite(device: torch.device, vocab: int, dtype: torch.dtype):
             for _ in range(n_micro)
         ]
 
-        # Check torch.inference_mode() safety on all 3 parts
+        # Check torch.inference_mode() safety & mixed `(h: bf16, e: fp32)` parity on all 3 parts
         with torch.inference_mode():
             e_inf = LEX.embed(ids_bl[0], emb_mrg, surf_rows)
             z_inf = mtp_mrg.head2(h_raw_list[0][:8], e_inf[:8])
+            z_inf_ref = mtp_ref.head2(h_raw_list[0][:8], e_inf[:8])
             assert z_inf.shape == (8, D)
+            inf_diff = float((z_inf.float() - z_inf_ref.float()).abs().max().item())
+            assert inf_diff < (2e-2 if is_bf16 else 1e-5), f"inference_mode MTP diff={inf_diff}"
 
         # --- Reference stock v1_130m path ---
         torch.manual_seed(12345 + D)
@@ -140,7 +143,7 @@ def _run_three_way_suite(device: torch.device, vocab: int, dtype: torch.dtype):
         loss_step_ref = torch.zeros((), device=device)
         anll_ref = torch.zeros((), device=device)
         acnt_ref = torch.zeros((), device=device)
-        emb_det_ref = LEX.compose_vocab(emb_ref.detach(), surf_rows).to(dtype=dtype)
+        emb_det_ref = LEX.compose_vocab(emb_ref.detach(), surf_rows)
         h_in_refs = []
 
         for m_i, (ids_1d, tgt_1d, w_m, a_mask_m, conj_m, idx2, w2_sel, idx3, w3_sel) in enumerate(micro_ref):
@@ -204,9 +207,29 @@ def _run_three_way_suite(device: torch.device, vocab: int, dtype: torch.dtype):
             chunk=2 * mtp_cap_micro, vocab=V, hidden=D, device=device, world=1, alloc_wgrad=False, alloc_z_cat=True
         )
         g_head_mrg = torch.zeros((V, D), dtype=torch.float32, device=device)
-        emb_mrg.grad = torch.zeros_like(emb_mrg)
         ws_mrg.reset_step_stats()
+        emb_mrg.grad = torch.zeros_like(emb_mrg)
+        # Exercise BOTH standalone parameter `.grad` (`D in (512, 2048)`) AND `mtp_flat_buf` `.grad` (`D in (768, 1024)`)
+        if D in (768, 1024):
+            mtp_params_m = list(mtp_mrg.parameters())
+            mtp_flat_m = torch.zeros(sum(p.numel() for p in mtp_params_m), dtype=torch.float32, device=device)
+            off_m = 0
+            for p in mtp_params_m:
+                nm = p.numel()
+                p.grad = mtp_flat_m[off_m : off_m + nm].view_as(p)
+                off_m += nm
+        else:
+            for p in mtp_mrg.parameters():
+                p.grad = torch.zeros_like(p)
         h_in_mrgs = []
+
+        t0_ids = micro_mrg[0][13]
+        emb_stride = int(t0_ids.numel())
+        if t0_ids.data_ptr() == prep_ws.tok_emb_ids_all.data_ptr():
+            tok_ids_step = prep_ws.tok_emb_ids_all.view(-1)[: n_micro * emb_stride]
+        else:
+            tok_ids_step = torch.cat([mi[13] for mi in micro_mrg], dim=0)
+        e_step_all = LEX.embed(tok_ids_step, emb_mrg.detach(), surf_rows)
 
         LEX.begin_step_embed_grad(emb_mrg, surf_rows)
         try:
@@ -229,7 +252,7 @@ def _run_three_way_suite(device: torch.device, vocab: int, dtype: torch.dtype):
                     conj_m, 0.10, True, 0.0,
                     (m_i > 0), is_last, True, 0, True,
                 )
-                e_all = LEX.embed(tok_ids_m, emb_mrg.detach(), surf_rows).to(dtype=dtype)
+                e_all = e_step_all[m_i * emb_stride : (m_i + 1) * emb_stride]
                 m2, m3 = idx2.numel(), idx3.numel()
                 z2 = mtp_mrg.head2(h2_in, e_all[:m2])
                 z3 = mtp_mrg.head3(h3_in, e_all[m2 : m2 + m3], e_all[m2 + m3 : m2 + 2 * m3])
@@ -251,10 +274,16 @@ def _run_three_way_suite(device: torch.device, vocab: int, dtype: torch.dtype):
         gW_diff = float((g_head_mrg - g_head_ref).abs().max().item())
         gEmb_diff = float((emb_mrg.grad - emb_ref.grad).abs().max().item())
         gh_diff = max(float((hm.grad - hr.grad).abs().max().item()) for hm, hr in zip(h_in_mrgs, h_in_refs))
-        gmtp_diff = max(
-            float((pm.grad - pr.grad).abs().max().item())
-            for pm, pr in zip(mtp_mrg.parameters(), mtp_ref.parameters())
-        )
+        if is_bf16:
+            gmtp_diff = max(
+                float((pm.grad - pr.grad).norm() / pr.grad.norm().clamp(min=1e-8))
+                for pm, pr in zip(mtp_mrg.parameters(), mtp_ref.parameters())
+            )
+        else:
+            gmtp_diff = max(
+                float((pm.grad - pr.grad).abs().max().item())
+                for pm, pr in zip(mtp_mrg.parameters(), mtp_ref.parameters())
+            )
         tol_loss = 2e-2 if is_bf16 else 1e-5
         tol_grad = 5e-2 if is_bf16 else 2e-5
         assert loss_diff < tol_loss, f"D={D} ({device}/{dtype}): loss_diff={loss_diff}"
@@ -272,11 +301,18 @@ def _run_three_way_suite(device: torch.device, vocab: int, dtype: torch.dtype):
 
 
 def test_three_way_a7_e2e():
-    _run_three_way_suite(torch.device("cpu"), vocab=1024, dtype=torch.float32)
+    prev_tf32 = torch.backends.cuda.matmul.allow_tf32 if torch.cuda.is_available() else False
     if torch.cuda.is_available():
-        dev = torch.device("cuda", torch.cuda.current_device())
-        _run_three_way_suite(dev, vocab=1024, dtype=torch.float32)
-        _run_three_way_suite(dev, vocab=32768, dtype=torch.bfloat16)
+        torch.backends.cuda.matmul.allow_tf32 = False
+    try:
+        _run_three_way_suite(torch.device("cpu"), vocab=1024, dtype=torch.float32)
+        if torch.cuda.is_available():
+            dev = torch.device("cuda", torch.cuda.current_device())
+            _run_three_way_suite(dev, vocab=1024, dtype=torch.float32)
+            _run_three_way_suite(dev, vocab=32768, dtype=torch.bfloat16)
+    finally:
+        if torch.cuda.is_available():
+            torch.backends.cuda.matmul.allow_tf32 = prev_tf32
 
 
 if __name__ == "__main__":

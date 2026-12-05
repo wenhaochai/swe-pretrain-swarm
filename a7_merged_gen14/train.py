@@ -31,8 +31,6 @@ os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
 # Default `FRAC = 0.1` (~11,994 steps, ~6.29B CopyTikTok tokens, ~1.4 h on 8xH100).
 FRAC = float(os.environ.get("V2_FRAC", "0.1"))
-A7_BENCH_SHAPES = os.environ.get("A7_BENCH_SHAPES", "130m,520m,1_2b,300m")
-A7_BENCH_STEPS = int(os.environ.get("A7_BENCH_STEPS", "200"))
 
 import argparse
 import datetime
@@ -101,8 +99,6 @@ def parse():
         choices=["auto", "gd_joint_opt", "v2_base"],
         help="Kernel set switch: 'auto' uses M.SIZE_KERNEL_SET['130m'] (default 'gd_joint_opt'); 'v2_base' selects legacy set.",
     )
-    ap.add_argument("--a7_bench_shapes", default=A7_BENCH_SHAPES)
-    ap.add_argument("--a7_bench_steps", type=int, default=A7_BENCH_STEPS)
     return ap.parse_args()
 
 
@@ -395,66 +391,6 @@ def main():
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
 
-        if (
-            bool(str(args.a7_bench_shapes).strip())
-            and int(args.a7_bench_steps) > 0
-            and device.type == "cuda"
-            and os.environ.get("NANOTB_SMOKE") != "1"
-            and int(args.seq_len) == 32768
-        ):
-            clock.init(args.out)
-            raw_b_s = float(clock.budget_seconds())
-            if raw_b_s >= 1200.0:
-                import a7_bench_suite
-
-                decl_b = os.environ.get("NANOTB_BUDGET_DECLARED") == "1"
-                if decl_b:
-                    hw_s = raw_b_s
-                else:
-                    js = float(os.environ.get("NANOTB_JOB_SECONDS") or (10800.0 if raw_b_s <= 9000.0 else 23400.0))
-                    hw_s = max(raw_b_s, js - 600.0)
-                w_stop_s = max(60.0, hw_s - float(args.wall_reserve_s))
-                surf_specials_b = (
-                    *ctok.special_tokens.values(),
-                    *getattr(ctok, "system_bodies", {}).values(),
-                    ctok.bos_id,
-                    ctok.eos_id,
-                )
-                surf_rows_b = LEX.surface_rows(ctok.pb, canon_lut, specials=surf_specials_b).to(
-                    device=device, dtype=torch.long
-                )
-                meta_end = a7_bench_suite.run_all_shapes_suite(
-                    args=args,
-                    ctok=ctok,
-                    ctok_path=ctok_path,
-                    stream=stream,
-                    phi_arr=phi_arr,
-                    canon_lut=canon_lut,
-                    surf_rows_all=surf_rows_b,
-                    device=device,
-                    rank=rank,
-                    world=world,
-                    use_ddp=use_ddp,
-                    t_proc0=t_proc0,
-                    wall_stop_s=w_stop_s,
-                    ToolCallMTPAdapterCls=ToolCallMTPAdapter,
-                    build_model_config_fn=build_model_config,
-                    InklingLoaderCls=InklingLoader,
-                    step_wsd_schedule_fn=step_wsd_schedule,
-                    compute_aux_schedules_fn=compute_aux_schedules,
-                    save_submission_checkpoint_fn=save_submission_checkpoint,
-                )
-                if rank == 0:
-                    print("TRAIN_DONE", json.dumps(meta_end), flush=True)
-                if use_ddp and dist.is_initialized():
-                    dist.barrier()
-                if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
-                    shutil.rmtree(tmp_store_dir, ignore_errors=True)
-                if use_ddp and dist.is_initialized():
-                    dist.barrier()
-                    dist.destroy_process_group()
-                return
-
         kernel_set = M.configure_kernel_set(args.kernel_set, size="130m")
         OZ.ShardedInklingMuonH.TAIL_ONLY_ZERO = (kernel_set == "gd_joint_opt")
         inkling_sconv.patch(M)
@@ -628,7 +564,7 @@ def main():
                 beta_conj_cur,
                 lam2_cur,
                 lam3_cur,
-                M.doc_boundaries,
+                M.doc_boundaries_no_max,
             )
             w_work = dist.all_reduce(w_stats, op=dist.ReduceOp.AVG, async_op=True) if world > 1 else None
 
@@ -745,24 +681,26 @@ def main():
                     mtp_lr = peak_mtp_lr * (lr_cur / max(1e-12, peak_lr))
                     fused_mtp_opt.clip_and_step(mtp_lr)
 
-            args_nll = float((args_nll_sum / args_cnt_sum.clamp(min=1.0)).item())
-            return loss_step, args_nll, lr_cur / max(1e-12, peak_lr), st
+            args_nll_t = (args_nll_sum / args_cnt_sum.clamp(min=1.0)).detach()
+            return loss_step, args_nll_t, lr_cur / max(1e-12, peak_lr), st
 
         # Untimed Triton/Inductor compile warmup (`lr=0`), restoring exact initial weights before `clock.init()`
         t_comp0 = time.perf_counter()
         if args.compile and device.type == "cuda":
-            init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-            init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
             warm_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
             b_ids, b_cats = warm_loader.next(device)
             warm_loader.stop()
             run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
             torch.cuda.synchronize()
-            model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
+            del b_ids, b_cats
+            model.init_weights(args.seed)
+            LEX.zero_non_owner_(model.embed.weight.data, surf_rows_all)
+            LEX.zero_non_owner_(model.lm_head.weight.data, surf_rows_all)
             if hasattr(model, "mark_weights_dirty"):
                 model.mark_weights_dirty()
-            mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
-            del init_sd, init_mtp_sd
+            mtp_mod.init_weights(args.seed)
+            mtp_mod.head2._bf16_ver = None
+            mtp_mod.head3._bf16_ver = None
             mtp_opt = _make_mtp_opt()
             fused_mtp_opt = MK.FusedMTPAdamW(mtp_mod, mtp_params, mtp_flat_buf, mtp_opt)
             mtp_flat_buf.zero_()
@@ -843,7 +781,7 @@ def main():
             ids_bl, cats_bl = loader.next(device)
             t_s0 = time.perf_counter()
             clock.start()
-            loss, args_nll, lr_fac, st = run_step(ids_bl, cats_bl, step_1idx=step + 1, zero_lr=False)
+            loss, args_nll_t, lr_fac, st = run_step(ids_bl, cats_bl, step_1idx=step + 1, zero_lr=False)
             go = clock.stop()
             step_wall_ms.append((time.perf_counter() - t_s0) * 1000.0)
             step += 1
@@ -854,6 +792,7 @@ def main():
 
             if step % args.log_every == 0 or step <= 3 or step == total_steps or not go:
                 ls = torch.stack(losses).float().mean().item()
+                args_nll = float(args_nll_t.item())
                 dt = (time.perf_counter() - t_log) / max(1, n_log)
                 if rank == 0:
                     mem_gb = (torch.cuda.max_memory_allocated(device) / (2 ** 30)) if device.type == "cuda" else 0.0

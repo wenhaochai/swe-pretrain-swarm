@@ -518,6 +518,21 @@ def doc_boundaries(ids_2d: torch.Tensor, eos_id: int = EOS_ID):
     return cu, max_len
 
 
+def doc_boundaries_no_max(ids_2d: torch.Tensor, eos_id: int = EOS_ID):
+    """Sync-free `cu_seqlens` builder for `model.hidden` (which never consumes `max_seqlen`)."""
+    B, T = ids_2d.shape
+    N = B * T
+    if N == 0:
+        return torch.zeros(1, dtype=torch.int32, device=ids_2d.device), 0
+    starts = torch.zeros(B, T, dtype=torch.bool, device=ids_2d.device)
+    starts[:, 0] = True
+    if T > 1:
+        starts[:, 1:] = ids_2d[:, :-1] == int(eos_id)
+    pos = torch.nonzero(starts.reshape(-1)).reshape(-1).to(torch.int32)
+    cu = F.pad(pos, (0, 1), value=int(N))
+    return cu, 0
+
+
 def doc_boundaries_and_pos(ids_2d: torch.Tensor, eos_id: int = EOS_ID):
     """ids [B, T] -> (cu_seqlens int32, max_len int, pos_ids long [B*T], doc_keep bool [B*T])."""
     B, T = ids_2d.shape

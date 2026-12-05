@@ -333,15 +333,15 @@ def run_full_a7_microbench(
                             hw_s.append(dist.reduce_scatter_tensor(g_head_sh, gW_acc_s, op=dist.ReduceOp.AVG, async_op=True))
                         elif world > 1:
                             hw_s.append(dist.all_reduce(gW_acc_s, op=dist.ReduceOp.AVG, async_op=True))
-                z2 = mtp_mod.head2(hm.index_select(0, idx2), emb_det.index_select(0, tgt_1d.index_select(0, idx2)).to(act_dt))
+                z2 = mtp_mod.head2(hm.index_select(0, idx2), emb_det.index_select(0, tgt_1d.index_select(0, idx2)))
                 l2 = CK_STOCK.FusedDenseBF16CE.apply(
                     z2, W_det, tgt_1d.index_select(0, idx2 + 1), w2_s, zero_am_s, w_stats[1], None, 8.0, mtp_ws_s,
                     None, None, None, None, 0.0, False, 0.0,
                 )
                 z3 = mtp_mod.head3(
                     hm.index_select(0, idx3),
-                    emb_det.index_select(0, tgt_1d.index_select(0, idx3)).to(act_dt),
-                    emb_det.index_select(0, tgt_1d.index_select(0, idx3 + 1)).to(act_dt),
+                    emb_det.index_select(0, tgt_1d.index_select(0, idx3)),
+                    emb_det.index_select(0, tgt_1d.index_select(0, idx3 + 1)),
                 )
                 l3 = CK_STOCK.FusedDenseBF16CE.apply(
                     z3, W_det, tgt_1d.index_select(0, idx3 + 2), w3_s, zero_am_s, w_stats[2], None, 8.0, mtp_ws_s,
@@ -403,11 +403,11 @@ def run_full_a7_microbench(
                     (g_head_sh if is_last else None), (hw_p1 if is_last else None), None,
                     conj_m, 0.10, True, 0.0, (m_i > 0), is_last, True, 0, True,
                 )
-                z2 = mtp_mod.head2(hm.index_select(0, idx2), emb_det.index_select(0, tgt_1d.index_select(0, idx2)).to(act_dt))
+                z2 = mtp_mod.head2(hm.index_select(0, idx2), emb_det.index_select(0, tgt_1d.index_select(0, idx2)))
                 z3 = mtp_mod.head3(
                     hm.index_select(0, idx3),
-                    emb_det.index_select(0, tgt_1d.index_select(0, idx3)).to(act_dt),
-                    emb_det.index_select(0, tgt_1d.index_select(0, idx3 + 1)).to(act_dt),
+                    emb_det.index_select(0, tgt_1d.index_select(0, idx3)),
+                    emb_det.index_select(0, tgt_1d.index_select(0, idx3 + 1)),
                 )
                 l_mtp = CK.FusedBatchedMTPDenseBF16CE.apply(
                     z2, z3, W_det,
@@ -464,7 +464,7 @@ def run_full_a7_microbench(
                 p.grad = fv
             ws_c.reset_step_stats()
 
-            micro_in, w_stats = prep_ws.run_prep(ids_bl, cats_bl, w_lut_9, 0.10, 0.12, 0.06, M.doc_boundaries)
+            micro_in, w_stats = prep_ws.run_prep(ids_bl, cats_bl, w_lut_9, 0.10, 0.12, 0.06, M.doc_boundaries_no_max)
             w_work = dist.all_reduce(w_stats, op=dist.ReduceOp.AVG, async_op=True) if world > 1 else None
             W_det = W_act.detach()
             emb_det_raw = emb_w.detach()
@@ -474,7 +474,7 @@ def run_full_a7_microbench(
                 tok_ids_step = prep_ws.tok_emb_ids_all.view(-1)[: n_micro * emb_stride_step]
             else:
                 tok_ids_step = torch.cat([mi[13] for mi in micro_in], dim=0)
-            e_step_all = LEX.embed(tok_ids_step, emb_det_raw, surf_rows_all).to(act_dt)
+            e_step_all = LEX.embed(tok_ids_step, emb_det_raw, surf_rows_all)
 
             LEX.begin_step_embed_grad(emb_w, surf_rows_all)
             try:
@@ -759,7 +759,7 @@ def _run_single_mode_200(
             )
             micro_inputs, w_stats = mtp_prep_ws.run_prep(
                 ids_bl, cats_bl, w_lut_9_np.tolist(),
-                beta_conj_cur, lam2_cur, lam3_cur, M.doc_boundaries,
+                beta_conj_cur, lam2_cur, lam3_cur, M.doc_boundaries_no_max,
             )
             w_work = dist.all_reduce(w_stats, op=dist.ReduceOp.AVG, async_op=True) if world > 1 else None
 
@@ -1092,23 +1092,27 @@ def _run_single_mode_200(
                         grp["lr"] = mtp_lr
                     mtp_opt.step()
 
-        args_nll = float((args_nll_sum / args_cnt_sum.clamp(min=1.0)).item())
-        return loss_step, args_nll, lr_cur / max(1e-12, peak_lr), st
+        args_nll_out = (
+            (args_nll_sum / args_cnt_sum.clamp(min=1.0)).detach()
+            if use_p2_p3
+            else float((args_nll_sum / args_cnt_sum.clamp(min=1.0)).item())
+        )
+        return loss_step, args_nll_out, lr_cur / max(1e-12, peak_lr), st
 
     t_comp0 = time.perf_counter()
     if s_args.compile and device.type == "cuda":
-        init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-        init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
         warm_loader = InklingLoaderCls(stream, B, rank, world, 42 + s_args.seed, start_step=0, pin=True)
         b_ids, b_cats = warm_loader.next(device)
         warm_loader.stop()
         run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
         torch.cuda.synchronize(device)
-        model.load_state_dict({k: v.to(device) for k, v in init_sd.items()})
+        del b_ids, b_cats
+        model.init_weights(s_args.seed)
+        lex_cur.zero_non_owner_(model.embed.weight.data, surf_rows_all)
+        lex_cur.zero_non_owner_(model.lm_head.weight.data, surf_rows_all)
         if hasattr(model, "mark_weights_dirty"):
             model.mark_weights_dirty()
-        mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_sd.items()})
-        del init_sd, init_mtp_sd, b_ids, b_cats
+        mtp_mod.init_weights(s_args.seed)
         mtp_opt = _make_mtp_opt()
         if use_p2_p3:
             fused_mtp_opt = MK.FusedMTPAdamW(mtp_mod, mtp_params, mtp_flat_buf, mtp_opt)
@@ -1143,16 +1147,17 @@ def _run_single_mode_200(
             torch.cuda.synchronize(device)
         t_s0 = time.perf_counter()
         clock.start()
-        loss_t, args_nll, _, _ = run_step(ids_bl, cats_bl, step_1idx=step_idx + 1, zero_lr=False)
+        loss_t, args_nll_raw, _, _ = run_step(ids_bl, cats_bl, step_1idx=step_idx + 1, zero_lr=False)
         if device.type == "cuda":
             torch.cuda.synchronize(device)
         _ = clock.stop()
         dt_ms = (time.perf_counter() - t_s0) * 1000.0
         step_wall_ms.append(dt_ms)
         loss_tensors.append(loss_t.detach())
-        last_args_nll = args_nll
 
         if (step_idx + 1) in (1, 50, 100, 150, n_steps):
+            args_nll = float(args_nll_raw.item()) if isinstance(args_nll_raw, torch.Tensor) else float(args_nll_raw)
+            last_args_nll = args_nll
             lv_t = loss_t.detach().float().clone()
             if use_ddp and dist.is_initialized() and world > 1:
                 dist.all_reduce(lv_t, op=dist.ReduceOp.AVG)
@@ -1253,7 +1258,7 @@ def _run_single_mode_200(
         resume_diff = float((lv_live - lv_res).abs().item())
         if resume_diff > 1e-5:
             raise RuntimeError(f"Rule 12(e) rank_state_dict resume mismatch: |dLoss|={resume_diff}")
-        del sd_snap, mtp_snap, mtp_opt_snap, rsd_snap, shared_snap, shared_obj, ids_next, cats_next
+        del sd_snap, mtp_snap, mtp_opt_snap, rsd_snap, ids_next, cats_next
 
     loader.stop()
     del loader, model, opt, mtp_mod, mtp_opt, fused_mtp_opt, mtp_prep_ws, mtp_flat_buf, mtp_flat_views, ce_ws, mtp_ws, gW_acc
@@ -1484,7 +1489,7 @@ def run_all_shapes_suite(
         )
         mrg_sum, mrg_line = _build_pair_summary(
             sname, n_steps, res_stock, res_mrg, a7_iso_results.get(sname),
-            "Area A7 3-Way Gen-13 Merged (Part1 Gen-12c + Part2 Gen-3 DirectGrad DualSurface + Part3 SM90 MTP)",
+            "Area A7 3-Way Merged (Part1 Gen-12c + Part2 Gen-3 DualSurface + Part3 SM90 MTP)",
         )
         mrg_sum["p1_med_ms_post20"] = res_p1["med_step_ms_post20"]
         mrg_sum["delta_vs_p1_ms"] = round(res_p1["med_step_ms_post20"] - res_mrg["med_step_ms_post20"], 3)
