@@ -149,13 +149,17 @@ def verify_sm90a_ptxas() -> list[dict]:
         from triton.experimental.gluon._runtime import GluonASTSource
 
         gl_target = GPUTarget("cuda", 90, 32)
+        gl_specs = (
+            [(K._gl_dual_tma_fwd_kernel, cfg[:8]) for cfg in K._GL_CANDIDATES]
+            + [(K._gl_pers_dual_tma_fwd_kernel, cfg[:8]) for cfg in getattr(K, "_GL_PERS_CANDIDATES", ())]
+        )
         for save_gu in (True, False):
-            for cname, bm, bn_half, bk, nw, stg, sub, gm in K._GL_CANDIDATES:
+            for kfn, (cname, bm, bn_half, bk, nw, stg, sub, gm) in gl_specs:
                 a_sl = K._get_gl_nvmma_bf16_layout(bm, bk)
                 wh_sl = K._get_gl_nvmma_bf16_layout(bn_half, bk)
                 out_sl = K._get_gl_nvmma_bf16_layout(bm, bn_half)
                 gl_src = GluonASTSource(
-                    fn=K._gl_dual_tma_fwd_kernel,
+                    fn=kfn,
                     signature={
                         "h_desc": f"tensordesc<bf16[{bm}, {bk}], {a_sl!r}>",
                         "wg_desc": f"tensordesc<bf16[{bn_half}, {bk}], {wh_sl!r}>",
@@ -191,6 +195,7 @@ def verify_sm90a_ptxas() -> list[dict]:
                     f"Expected m64n{exp_n}k16 wgmma in {cname}"
                 )
                 assert "cp.async.bulk.tensor.2d.global.shared::cta.bulk_group" in ptx
+                assert "tanh.approx" not in ptx, f"Rule-2 violation: tanh.approx found in {cname}"
                 with tempfile.NamedTemporaryFile(suffix=".ptx", mode="w", delete=False) as tf:
                     tf.write(ptx)
                     ptx_path = tf.name
