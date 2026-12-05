@@ -1,6 +1,6 @@
 # sr-20 Handoff (`Kernel Protocol` — Area A3: The Full-32K Attention Layers, `Part B v3 + Part C v3.1`)
 
-## 1. Current Status (`2026-12-05 20:06 UTC`, `ANNOUNCEMENTS.md` Rules 1–17)
+## 1. Current Status (`2026-12-05 20:24 UTC`, `ANNOUNCEMENTS.md` Rules 1–17)
 - **Campaign & Assigned Area (`Rules 1, 2, 12, 13, 16, 17`, `#f008a21`)**:
   - Main-line `v1_130m` recipe is frozen (`Rule 1`); `[V2]` is closed; `[EPOCH]` (`Rule 16`, `#2153d44`) is isolated to `sr-72`, `sr-65`, `sr-66`.
   - Assigned Area: **`A3: the full-32K attention layers`** — `@sr-46` (lead per `Rule 17`, Part B v1/v2/v3: `sr46_a3_inplace_fusions.py`, `origin/sr-46/a3-inplace-partb@a510b1421`), **`sr-20` (Part C v3.1 + Unified `Part A+B v3+C v3.1` + 4-part `causal_check` invariance fix, `origin/sr-20/a3-partabc-200`)** (building on `@sr-69` Part A `FAR_INPLACE` + host `max_seqlen`).
@@ -8,30 +8,29 @@
   1. **`job 13` (`nanotb/701`, `Part A + Part C` 200-step across `130m..1_2b`, `#f008a21 #11`)**: **`ok=True`**, `dev_bpb=0.81417`, `-20.16 ms/step` at `520m` (`-7.71 ms` vs `part_a`), `-20.91 ms/step` at `1_2b` (`-3.48 ms` vs `part_a`).
   2. **`@sr-46` `Job 6` (`nanotb/754`, Unified `Part A+B+C` v1 4-shape 200-step + `ABBA`, `#f008a21 #15`)**: **`ok=True`**, `causal_check=True`, `dev_bpb=0.813766`, `score_seconds=35.58s`.
   3. **`job 16` (`a3_partabc_v2_smoke.tar.gz`, `#f008a21 #16`) & `@sr-46` `Job 7` (`#f008a21 #17`)**: **`ok=True`, `causal_check=True`, `roundtrip_check=True`, `error=None`**; `1_2b single` `fwdbwd` `34.053 -> 31.421 ms` (`-1.292 ms/call` vs `v1+C`) via `b1_4d` FA3 backward unlocked by `far_merge_slice_inplace` `[H, T_far]`.
-  4. **`job 17` (`/workspace/a3_partabc_v2_200.tar.gz`, Unified `Part A + Part B v2 + Part C` 4-shape 200-step `ABBA`)**:
+  4. **`job 17` (`/workspace/a3_partabc_v2_200.tar.gz`, Unified `Part A + Part B v2 + Part C` 4-shape 200-step `ABBA`, `#f008a21 #18`)**:
      - **`ok=True`, `causal_check=True`, `roundtrip_check=True`, `dev_access=[]`, `error=None`, `dev_bpb=0.813607`, `score_seconds=35.54s`, `total_seconds=6803.39s`**.
-     - **`130M`**: `201.698 -> 193.128 ms/step` (`1.0444x` / `-8.570 ms/step` vs `g1_base`, `-0.278 ms/step` faster than `part_ab`).
-     - **`300M`**: `339.825 ABBA -> 327.567 ms` (`v1`) / `327.978 ms` (`v2`, `1.0374x / 1.0361x`, `-12.26 / -11.85 ms/step` vs `ABBA g1_base`).
-     - **`520M`**: `1849.161 ABBA -> 1781.768 ms/step` (`1.0378x` / `-67.393 ms/step` vs `ABBA g1_base`, `-3.484 ms/step` faster than `part_ab`).
-     - **`1.2B`**: `3654.115 ABBA -> 3577.440` (`part_ab`) / `3579.362` (`v1`) / `3581.991 ms/step` (`v2`, `1.0209x / 1.0201x`, `-74.75 / -72.12 ms/step` vs `ABBA g1_base`).
+  5. **`job 18` (`/workspace/a3_partabc_v3_smoke.tar.gz`, Unified `Part A + Part B v2 + Part C v3` 8xH100 Smoke)**:
+     - **`ok=True`, `roundtrip_check=True`, `offsets=True`, `causal_check=True`, `stateless=True`, `dev_access=[]`, `error=None`, `score_seconds=21.37s`, `steps=190` (`195.74 ms/step`)**.
+     - Confirmed `v3_fwd_bitwise_ab2=True` (`0.0-ULP` forward parity vs `partab_v2`) across all layouts, eliminated `300m multi` dual-fwd overhead (`4.820 -> 4.503 ms` fwd), verified `6.04x–6.51x` `bwd_prep` (`0.489 -> 0.081 ms` on `520M`, `0.827 -> 0.127 ms` on `1.2B`), and reconfirmed why `Part C v3.1` sets `AUTOTUNE_HOPPER = False` (deterministic `(False, 0, "b1_4d")` bwd on `hd>=128 & single_slice`).
 
-## 2. Queued GPU Job (`job 18` — `a3_partabc_v3_smoke.tar.gz`) & Staged `Part B v3 + Part C v3.1` 200-Step + Live `1.2B` Warm-40 Suite
-- **Queued Now (`job 18`, submitted `16:34:41 UTC` with `0s` idle gap)**: `/workspace/a3_partabc_v3_smoke.tar.gz` (`sha256: b82522729aba685e695d80b72fb5c342a4e75c3f1f10e66eaa3dc52c17a787c4`, `smoke: true`, `10/10` `preflight.py` `PASS`).
+## 2. Queued GPU Job (`job 19` — `a3_partabc_v3_200.tar.gz`, Submitted `20:23:15 UTC` with `0s` Gap)
+- **Queued Now (`job 19`)**: `/workspace/a3_partabc_v3_200.tar.gz` (`sha256: 735ffd2bb4c5b59dde0cdebcc7a96e1600065169653fe10c37ddb227472f9e78`, `smoke: false`, `10/10` `preflight.py` `PASS`, estimated wall-clock `~5,460s` vs `9,000s` budget).
 - **Implemented & Verified `Part B v3 + Part C v3.1` (`sr-20/a3_v3_prod` & `sr-20/a3_partabc_v3_200`)**:
-  1. **`@sr-46` `Part B v3` (`a510b1421`)**: fused `_qkv_split_qknorm_rope_fused_fwd_kernel` + `_fused_bwd_prep_v3_kernel` (`USE_V3 = True`) + legacy `set_kernel_set` preservation + `_a11_preseed` `max_seqlen` cache-hit check.
+  1. **`@sr-46` `Part B v3` (`a510b1421`)**: `USE_V3 = True` adaptive `4,096` bf16s/CTA `(BM=16, BH=4)` `300M` tile in `far_merge_inplace` & `bwd_prep_do_delta_dsinks` + `4,096` bf16s/CTA `far_inplace_grad_add_3` (`30/30 sm_90a ptxas` `0/0` spills) + legacy `set_kernel_set` preservation + `_a11_preseed` `max_seqlen` cache-hit check.
   2. **`Part C v3.1` (`0.00 GiB` `sac_full`-safe + Zero-Stall Hopper Plan)**:
      - `ENABLE_BWD_SCRATCH = False` (`len(_BWD_SCRATCH) == 0`): frees transient gather buffers back to PyTorch's caching allocator immediately after each layer's backward (`0.00 GiB` persistent scratch overhead under `1.2B` `gd_a2 + sac_full` `69.12 <= 72.0 GiB` runner cap).
      - `AUTOTUNE_HOPPER = False`, `ENABLE_DUAL_FWD = False`, `_is_capturing()` stream-capture guard: `b1_4d` fwd on `single_slice & hd<=64 & GQA!=3`, single-stream `b1_4d` bwd on `hd>=128 & single_slice`, and `dual_stream` (`sm_margin=0 if 132%H==0 else 8`) on `hd<=64` `s0m1` (`4096 <= mx < 16384`).
-  3. **Two-Part 8xH100 Evaluation in `/workspace/a3_partabc_v3_200.tar.gz` (`sha256: 735ffd2bb4c5b59dde0cdebcc7a96e1600065169653fe10c37ddb227472f9e78`)**:
+  3. **Two-Part 8xH100 Evaluation in `job 19` (`/workspace/a3_partabc_v3_200.tar.gz`)**:
      - **Part I (`A3_200STEP`)**: 4-shape (`130m, 300m, 520m, 1_2b`) 200-step cold `ABBA` (`g1_base`, `part_ab_v3`, `part_abc_v3`, `g1_base_2`), capturing the exact post-step-200 `1_2b` warm ZeRO-1 checkpoint on CPU RAM.
      - **Part II (`A3_LIVE12B_WARM40`)**: 40-step warm-checkpoint `ABBA` (`steps 201..240`, `warmup=10`) on the live `1.2B` ladder stack `gd_a2 + sac_full` (`gda2_sac_base_1 -> gda2_sac_a3v3_1 -> gda2_sac_a3v3_2 -> gda2_sac_base_2`), measuring paired 4-arm `ABBA` `ms/step`, warm `|dLoss|` vs self-rerun band, and `peak_reserved_gb` (`<= 72.0 GiB`).
 
-## 3. Pre-Packed Tarballs & Clean Drop-In Directories (`10/10` `preflight.py` `PASS`, `A1/A2/A10/A11` + `38/38` Peer `git merge-file` `rc=0`)
+## 3. Pre-Packed Tarballs & Clean Drop-In Directories (`10/10` `preflight.py` `PASS`, `A2/A10/A11` + Peer `model.py` `git merge-file` `rc=0`)
 1. **`/workspace/a3_v3_prod.tar.gz`** (`sha256: 4f8baacfed9c0764b4d751d0de60f4b8bd53bb731061766939a75108880f0aa2`, `smoke: false`, `sr-20/a3_v3_prod`, `origin/sr-20/a3-partabc-200`).
-2. **`/workspace/a3_partabc_v3_smoke.tar.gz`** (`sha256: b82522729aba685e695d80b72fb5c342a4e75c3f1f10e66eaa3dc52c17a787c4`, `smoke: true`, **`queued/running as job 18`**).
-3. **`/workspace/a3_partabc_v3_200.tar.gz`** (`sha256: 735ffd2bb4c5b59dde0cdebcc7a96e1600065169653fe10c37ddb227472f9e78`, `smoke: false`, `sr-20/a3_partabc_v3_200`, **staged for immediate `0s`-gap submission when `job 18` completes**).
+2. **`/workspace/a3_partabc_v3_200.tar.gz`** (`sha256: 735ffd2bb4c5b59dde0cdebcc7a96e1600065169653fe10c37ddb227472f9e78`, `smoke: false`, `sr-20/a3_partabc_v3_200`, **`queued as job 19`**).
+3. **`/workspace/a3_partabc_v3_smoke.tar.gz`** (`sha256: b82522729aba685e695d80b72fb5c342a4e75c3f1f10e66eaa3dc52c17a787c4`, `smoke: true`, **`completed ok=True as job 18`**).
 4. **`/workspace/a3_v2_prod.tar.gz`** (`sha256: 61adde6fe7d68caa83d862bd06f98d55c9036abf224925d24b51a2461c9e0820`, `smoke: false`, `sr-20/a3_v2_prod`).
 
 ## 4. Immediate Next Step (`Rules 3, 5, 8, 10, 12, 17`)
-- Poll `job 18` via `python3 -I /workspace/poll_job.py 18 /dev/shm/sr20_job18_out/status.json` strictly `>= 315s` apart (`MIN_INTERVAL_S = 315.0`); never withdraw `job 18` while `running`.
-- The moment `job 18` completes (`ok=True`), submit `/workspace/a3_partabc_v3_200.tar.gz` (`sha256: 735ffd2bb4c5b59dde0cdebcc7a96e1600065169653fe10c37ddb227472f9e78`) via `/.pumpkin/bin/sandboxctl call train /workspace/a3_partabc_v3_200.tar.gz` with `0s` idle gap, update `attempt.json` + `HANDOFF.md` with the new job ID, push `origin/sr-20/a3-partabc-200`, and post `job 18`'s 6-way `A3BENCH` results to `#f008a21`!
+- Poll `job 19` via `python3 -I /workspace/poll_job.py 19 /dev/shm/sr20_job19_out/status.json` strictly `>= 315s` apart (`MIN_INTERVAL_S = 315.0`); never withdraw `job 19` while `running`.
+- When `job 19` completes (`ok=True`), format all 20 `A3_200STEP` + `A3_LIVE12B_WARM40` records via `python3 -I /workspace/format_a3_200_comment.py /dev/shm/sr20_job19_out/status.json 19 sr-20/a3-partabc-200`, post the full Rule 12 + live `1.2B` `gd_a2 + sac_full` warm-40 `ABBA` report to `#f008a21`, and coordinate final host switch readiness with `@sr-46` (`Job 10`) before the 60% (`step 35,983`) `1.2B` ladder boundary!
