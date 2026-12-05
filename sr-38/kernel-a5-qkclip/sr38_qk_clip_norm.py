@@ -76,28 +76,14 @@ def _pick_het_fwd_cfg(N: int, H: int, KV: int, HD: int, is_cuda: bool) -> tuple[
     bm = 4 if HD <= 64 else (2 if HD == 128 else 1)
     mkv = 16 if HD <= 64 else (8 if HD == 128 else 4)
 
-    total_kv = max(1, N * KV)
     if (not is_cuda) or _INTERP:
         return bm, bh, 1, mkv, 1
 
-    if N <= 4 * bm:
-        q_tiles = 1
-    elif N <= 8192:
-        q_tiles = 2
-    else:
-        q_tiles = 4 if HD <= 64 else 8
-
-    if total_kv <= 4 * mkv:
-        kv_tiles = 1
-    elif total_kv <= 16384:
-        kv_tiles = 2
-    else:
-        kv_tiles = 4
-    return bm, bh, q_tiles, mkv, kv_tiles
+    return bm, bh, (4 if HD <= 64 else 8), mkv, 4
 
 
 def _pick_het_bwd_cfg(N: int, H: int, KV: int, HD: int, is_cuda: bool) -> tuple[int, int, int, int]:
-    """Return `(BH, ROWS_Q, MKV, KV_TILES)` for `_het_qkv_rel_bwd_kernel` (`num_warps=4`, `<= 54` regs)."""
+    """Return `(BH, ROWS_Q, MKV, KV_TILES)` for `_het_qkv_rel_bwd_kernel` (`num_warps=4`, `<= 56` regs)."""
     if HD <= 64 and H >= 8:
         bh = 8
     elif H >= 4:
@@ -112,22 +98,16 @@ def _pick_het_bwd_cfg(N: int, H: int, KV: int, HD: int, is_cuda: bool) -> tuple[
         return bh, min(max(1, N), 4), mkv, 1
 
     if N <= 2048:
-        rows_q = min(max(1, N), 8)
+        raw_rows = min(max(1, N), 8)
+        rows_q = 1 if raw_rows <= 1 else (1 << (raw_rows - 1).bit_length())
     else:
         grid_h = (H + bh - 1) // bh
         target_splits = (2048 // grid_h) if grid_h <= 2 else 1024
-        rows_q = max(4, (N + target_splits - 1) // target_splits)
-        # Round up to even row count for clean `loop_unroll_factor=2`.
-        if rows_q > 1 and (rows_q & 1):
-            rows_q += 1
+        raw_rows = max(4, (N + target_splits - 1) // target_splits)
+        rows_q = 1 << (raw_rows - 1).bit_length()
 
     total_kv = max(1, N * KV)
-    if total_kv <= 4 * mkv:
-        kv_tiles = 1
-    elif total_kv <= 16384:
-        kv_tiles = 2
-    else:
-        kv_tiles = 4
+    kv_tiles = 1 if total_kv <= 4 * mkv else 4
     return bh, rows_q, mkv, kv_tiles
 
 
@@ -145,14 +125,13 @@ def _pick_q_rel_2d_cfg(N: int, H: int, HD: int, is_cuda: bool, is_bwd: bool) -> 
     if (not is_cuda) or _INTERP:
         return bh, min(max(1, N), 4), nw
     if N <= 2048:
-        return bh, min(max(1, N), 8), nw
+        raw_r = min(max(1, N), 8)
+        return bh, (1 if raw_r <= 1 else (1 << (raw_r - 1).bit_length())), nw
 
     gh = (H + bh - 1) // bh
     target_splits = (2048 // gh) if gh <= 2 else 1024
-    rows = max(4, (N + target_splits - 1) // target_splits)
-    if rows > 1 and (rows & 1):
-        rows += 1
-    return bh, rows, nw
+    raw_r = max(4, (N + target_splits - 1) // target_splits)
+    return bh, (1 << (raw_r - 1).bit_length()), nw
 
 
 def _pick_kv_2d_cfg(total_rows: int, HD: int, is_cuda: bool) -> tuple[int, int, int]:
@@ -160,8 +139,6 @@ def _pick_kv_2d_cfg(total_rows: int, HD: int, is_cuda: bool) -> tuple[int, int, 
     mkv = 16 if HD <= 64 else (8 if HD <= 128 else 4)
     if (not is_cuda) or _INTERP or total_rows <= 4 * mkv:
         return mkv, 1, 4
-    if total_rows <= 16384:
-        return mkv, 2, 4
     return mkv, 4, 4
 
 
@@ -291,12 +268,11 @@ def _cpu_kv_clip_norm_bwd(
 # ----------------------------------------------------------------------------- SM90 Zero-Barrier Triton Kernels
 if _HAS_TRITON:
 
-    @triton.jit
+    @triton.jit(do_not_specialize=["N", "total_kv_rows", "Q_CTAS"])
     def _het_qkv_rel_fwd_kernel(
         Q_ptr, QS_ptr, R_ptr, RS_ptr, LS_ptr, K_ptr, V_ptr,
         QO_ptr, RO_ptr, KO_ptr, VO_ptr,
-        N, total_kv_rows, qk_clip, rel_clip, eps, inv_hd,
-        Q_CTAS: tl.constexpr,
+        N, total_kv_rows, qk_clip, rel_clip, eps, inv_hd, Q_CTAS,
         GRID_H: tl.constexpr,
         H: tl.constexpr,
         HD: tl.constexpr,
@@ -393,13 +369,12 @@ if _HAS_TRITON:
                 vy = vf * v_rstd[:, None]
                 tl.store(VO_ptr + kv_off, vy.to(VO_ptr.dtype.element_ty), mask=mask_kvm[:, None])
 
-    @triton.jit
+    @triton.jit(do_not_specialize=["N", "total_kv_rows", "Q_CTAS"])
     def _het_qkv_rel_bwd_kernel(
         DQ_ptr, DR_ptr, DK_ptr, DV_ptr,
         Q_ptr, QS_ptr, R_ptr, RS_ptr, LS_ptr, K_ptr, V_ptr,
         DQX_ptr, DRX_ptr, DKX_ptr, DVX_ptr, DS_PART_ptr,
-        N, total_kv_rows, qk_clip, rel_clip, eps, inv_hd,
-        Q_CTAS: tl.constexpr,
+        N, total_kv_rows, qk_clip, rel_clip, eps, inv_hd, Q_CTAS,
         GRID_H: tl.constexpr,
         H: tl.constexpr,
         HD: tl.constexpr,
@@ -534,7 +509,7 @@ if _HAS_TRITON:
                 dvx = gv * v_rstd[:, None] - v_coeff[:, None] * vf
                 tl.store(DVX_ptr + kv_off, dvx.to(DVX_ptr.dtype.element_ty), mask=mask_kvm[:, None])
 
-    @triton.jit
+    @triton.jit(do_not_specialize=["N"])
     def _fused_q_rel_clip_fwd_kernel(
         Q_ptr, QS_ptr, R_ptr, RS_ptr, LS_ptr,
         QO_ptr, RO_ptr,
@@ -601,7 +576,7 @@ if _HAS_TRITON:
                 ry = ry * ls
             tl.store(RO_ptr + r_off, ry.to(RO_ptr.dtype.element_ty), mask=mask_mh)
 
-    @triton.jit
+    @triton.jit(do_not_specialize=["N"])
     def _fused_q_rel_clip_bwd_kernel(
         DQ_ptr, DR_ptr, Q_ptr, QS_ptr, R_ptr, RS_ptr, LS_ptr,
         DQX_ptr, DRX_ptr, DS_PART_ptr,
@@ -698,7 +673,7 @@ if _HAS_TRITON:
         tl.store(DS_PART_ptr + part_base + qs_idx, acc_dqs, mask=mask_h[:, None])
         tl.store(DS_PART_ptr + part_base + (H * HD) + rs_idx, acc_drs, mask=mask_h[:, None])
 
-    @triton.jit
+    @triton.jit(do_not_specialize=["num_splits"])
     def _reduce_q_rel_scales_kernel(
         DS_PART_ptr, DQS_ptr, DRS_ptr,
         num_splits,
@@ -727,7 +702,7 @@ if _HAS_TRITON:
         r_offs = tl.maximum(offs_e - Q_ELEMS, 0)
         tl.store(DRS_ptr + r_offs, out.to(DRS_ptr.dtype.element_ty), mask=mask_r)
 
-    @triton.jit
+    @triton.jit(do_not_specialize=["total_rows"])
     def _fused_kv_clip_norm_fwd_kernel(
         K_ptr, V_ptr, KO_ptr, VO_ptr,
         total_rows, qk_clip, eps, inv_hd,
@@ -758,7 +733,7 @@ if _HAS_TRITON:
             vy = vf * v_rstd[:, None]
             tl.store(VO_ptr + off, vy.to(VO_ptr.dtype.element_ty), mask=mask_m[:, None])
 
-    @triton.jit
+    @triton.jit(do_not_specialize=["total_rows"])
     def _fused_kv_clip_norm_bwd_kernel(
         DK_ptr, DV_ptr, K_ptr, V_ptr, DKX_ptr, DVX_ptr,
         total_rows, qk_clip, eps, inv_hd,
@@ -842,8 +817,7 @@ def _launch_het_qkv_rel_fwd(
     kfn[(q_ctas + kv_ctas,)](
         q_c, qs_c, r_c, rs_c, ls_c, k_c, v_c,
         q_out, r_out, k_out, v_out,
-        N, total_kv, float(qk_clip), float(rel_clip), float(eps), float(1.0 / HD),
-        Q_CTAS=q_ctas,
+        N, total_kv, float(qk_clip), float(rel_clip), float(eps), float(1.0 / HD), q_ctas,
         GRID_H=grid_h,
         H=H,
         HD=HD,
@@ -915,8 +889,7 @@ def _launch_het_qkv_rel_bwd(
         dq_c, dr_c, dk_c, dv_c,
         q_c, qs_c, r_c, rs_c, ls_c, k_c, v_c,
         dq_out, dr_out, dk_out, dv_out, ds_part,
-        N, total_kv, float(qk_clip), float(rel_clip), float(eps), float(1.0 / HD),
-        Q_CTAS=q_ctas,
+        N, total_kv, float(qk_clip), float(rel_clip), float(eps), float(1.0 / HD), q_ctas,
         GRID_H=grid_h,
         H=H,
         HD=HD,
