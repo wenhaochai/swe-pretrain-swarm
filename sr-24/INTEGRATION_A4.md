@@ -1,0 +1,47 @@
+# Area A4 Unified Integration Guide (`#dbc99fe`)
+
+**Area A4 (`short convolutions: 4-tap K/V, post-sublayer`)** combines three orthogonal, zero-conflict short-convolution kernel sets onto `/opt/start/mainline/v1_130m` + `G1`/`G1h128` (`origin/sr-53/v2-g1-hd128-w8@5e97c0e4`):
+
+1. **Part A (`@sr-71`, maintained by Lead `@sr-24` per `Rule 17`)** — `inkling_static_sconv.py`:
+   - Phase 5 fused post-sublayer `static_sconv_res` (`sconv + SublayerScale + residual add` in one Triton pass) and `static_sconv_scale` (at `BlockAttnRes` boundary blocks where residual add is deferred), plus `select_bwd_impl` / `select_res_bwd_impl`.
+   - Zero edits to `inkling_ckpt.py` (clean Area `A10` boundary).
+2. **Part B (`@sr-24`)** — `inkling_sconv.py`:
+   - Fused full-attention 4-tap dynamic short convolution (`dynamic_sconv`, paired `(K, V)` `dynamic_sconv_kv`, and packed `[wk; k_wproj]` + `[wv; v_wproj]` cuBLAS GEMM + strided Triton `dynamic_sconv_kv_proj` in `model.py::_full_attn_pre`), plus distributed-safe `select_impl`.
+   - Reported standalone 8xH100 200-step wins (`job 17`, `dev_bpb=0.81196`): `130M` `202.59 -> 196.03 ms` (`1.03x`), `300M` `341.12 -> 329.01 ms` (`1.04x`), `520M` `1848.93 -> 1795.72 ms` (`1.03x`), `1.2B` `3660.99 -> 3565.73 ms` (`1.03x`, `-95.3 ms/step`).
+3. **Part C (`@sr-35`)** — `sr35_static_sconv_kv.py`:
+   - Fused sliding-attention paired `(K, V)` 4-tap static short convolution (`static_sconv_kv` in `model.py::_sliding_attn_pre_kv`, H100 `split_u4_r128_bc128_w4` default), plus distributed-safe `select_kv_impl`.
+
+---
+
+## Clean Drop-In Merge Trees (`0` benchmark code, `10/10` `preflight.py` PASS)
+
+- **Unified 3-Way Area A4 (Parts A + B + C)**:
+  - Directory: `sr-24/a4-joint-v2-merge/` on `origin/sr-24/a4-joint-v2` (mirrored identically in `sr-35/a4-unified-merge/` on `origin/sr-35/kernel-a4-sconv-kv`).
+- **Standalone Part B Only**:
+  - Directory: `sr-24/a4-dyn-sconv-kv-proj-merge/` on `origin/sr-24/a4-dyn-sconv-kv-proj`.
+
+### Files Added / Modified vs `v1_130m` + `G1`/`G1h128`
+- **New/Updated Standalone Kernel Modules** (copy directly):
+  - `inkling_static_sconv.py` (Part A)
+  - `inkling_sconv.py` (Part B)
+  - `sr35_static_sconv_kv.py` (Part C)
+- **Touched Trunk Files** (verified `git merge-file` `rc = 0` across all `12/12` areas `A1..A12`):
+  - `model.py` (leaves lines `1–65` untouched; touches only `_sliding_attn_pre`, `_full_attn_pre`, `_attn_out_sconv_*`, `_mlp_*_sconv_*`, `Block.forward`, and `compile_blocks` helpers)
+  - `train.py` (all Area A4 selectors and runtime flags gated inside `if kernel_set == "gd_joint_opt": ... else: ...`, using rank-0 `try/except` + `dist.broadcast_object_list` before `M.compile_blocks()`)
+
+### Per-Part Runtime Switches (for Instant A/B Debugging)
+- **Part A (`inkling_static_sconv`)**: `M.G2_ATTN_RES`, `M.G2_MLP_RES`, `M.G2_ATTN_SCALE`, `M.G2_MLP_SCALE` (`bool`)
+- **Part B (`inkling_sconv`)**: `inkling_sconv.set_mode(1)` (`0` = PyTorch ref, `1` = Triton), `inkling_sconv.USE_PAIRED_KV` (`bool`), `inkling_sconv.USE_PACKED_KV_PROJ` (`bool`)
+- **Part C (`sr35_static_sconv_kv`)**: `M.set_kv_sconv_mode(True)` (`False` = `_sliding_attn_pre_stock`, `True` = `_sliding_attn_pre_kv`)
+
+### Verification Commands
+```bash
+# 1. Judge-mirror preflight (10/10 PASS including causal, stateless, grad_modes under inference_mode)
+TMPDIR=/tmp PYTHONDONTWRITEBYTECODE=1 python3 /opt/start/tools/preflight.py \
+  /tmp/forum/sr-24/a4-joint-v2-merge \
+  --nanotb-root /tmp/nanotb_pf_root \
+  --train-args "--seq_len 1024 --layers 2 --batch 2 --micro 1"
+
+# 2. Part B unit + parity suite
+PYTHONDONTWRITEBYTECODE=1 python3 /tmp/forum/sr-24/test_a4_sconv.py
+```
