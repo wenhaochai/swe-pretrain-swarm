@@ -854,9 +854,9 @@ def _bench_single_shape(
     t_shape0 = time.perf_counter()
 
     torch._dynamo.reset()
-    torch._dynamo.config.cache_size_limit = 256
+    torch._dynamo.config.cache_size_limit = 1024
     if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
-        torch._dynamo.config.accumulated_cache_size_limit = 512
+        torch._dynamo.config.accumulated_cache_size_limit = 4096
     gc.collect()
     torch.cuda.empty_cache()
     torch.cuda.reset_peak_memory_stats(device)
@@ -892,11 +892,12 @@ def _bench_single_shape(
         inkling_static_sconv.BWD_IMPL.update(obj[0])
         torch.cuda.empty_cache()
 
-    if getattr(M, "_FA", None) is not None:
-        if hasattr(M._FA, "_GL_STATE"):
-            M._FA._GL_STATE.clear()
-        if hasattr(M._FA, "_BOUNDS_CACHE"):
-            M._FA._BOUNDS_CACHE.clear()
+    for _iaf in (getattr(M, "inkling_attn_fused", None), getattr(M, "_FA", None)):
+        if _iaf is not None:
+            if hasattr(_iaf, "_GL_STATE"):
+                _iaf._GL_STATE.clear()
+            if hasattr(_iaf, "_BOUNDS_CACHE"):
+                _iaf._BOUNDS_CACHE.clear()
     if base_args.compile:
         try:
             torch._dynamo.reset()

@@ -16,61 +16,6 @@ import os
 import re
 import sys
 
-# Ensure `TMPDIR`/`TORCHINDUCTOR_CACHE_DIR`/`TORCH_EXTENSIONS_DIR`/`CUDA_CACHE_PATH` point to node-local
-# executable `/tmp` or `/dev/shm` (`A11` `sr64_startup_compile`), while preserving `TRITON_CACHE_DIR`
-# across `A12` (`publish_prewarm_triton_cache` `<sd>/tmp/triton`) and `A11` (`/dev/shm/.../triton`) whenever
-# mounted on an executable (`ST_NOEXEC == 0`) filesystem, redirecting `noexec` GPFS/FUSE mounts to `/tmp`.
-import atexit as _atexit
-import shutil as _shutil
-import tempfile as _tempfile
-
-def _is_local_exec_dir(_p: str, _allow_any_exec: bool = False) -> bool:
-    if not _p or "/.claude-code/" in _p:
-        return False
-    if _p.startswith(("/tmp/", "/dev/shm/")):
-        return True
-    if not _allow_any_exec:
-        return False
-    try:
-        _pr = _p
-        while _pr and not os.path.exists(_pr):
-            _nx = os.path.dirname(_pr)
-            if _nx == _pr:
-                break
-            _pr = _nx
-        return bool(_pr) and (os.statvfs(_pr).f_flag & getattr(os, "ST_NOEXEC", 8)) == 0
-    except OSError:
-        return False
-
-_m_jit_root = f"/tmp/nanotb_mjit_{os.getuid()}_p{os.getpid()}"
-_m_created = False
-if not _is_local_exec_dir(os.environ.get("TMPDIR") or ""):
-    os.makedirs(f"{_m_jit_root}/tmp", mode=0o755, exist_ok=True)
-    os.environ["TMPDIR"] = f"{_m_jit_root}/tmp"
-    os.environ["TEMP"] = f"{_m_jit_root}/tmp"
-    os.environ["TMP"] = f"{_m_jit_root}/tmp"
-    _tempfile.tempdir = f"{_m_jit_root}/tmp"
-    _m_created = True
-if not _is_local_exec_dir(os.environ.get("TORCHINDUCTOR_CACHE_DIR") or ""):
-    os.makedirs(f"{_m_jit_root}/inductor", mode=0o755, exist_ok=True)
-    os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_m_jit_root}/inductor"
-    _m_created = True
-if not _is_local_exec_dir(os.environ.get("TORCH_EXTENSIONS_DIR") or ""):
-    os.makedirs(f"{_m_jit_root}/torch_ext", mode=0o755, exist_ok=True)
-    os.environ["TORCH_EXTENSIONS_DIR"] = f"{_m_jit_root}/torch_ext"
-    _m_created = True
-if not _is_local_exec_dir(os.environ.get("CUDA_CACHE_PATH") or ""):
-    os.makedirs(f"{_m_jit_root}/nvrtc", mode=0o755, exist_ok=True)
-    os.environ["CUDA_CACHE_PATH"] = f"{_m_jit_root}/nvrtc"
-    _m_created = True
-_tc_cur = os.environ.get("TRITON_CACHE_DIR") or ""
-if not _is_local_exec_dir(_tc_cur, _allow_any_exec=True):
-    os.makedirs(f"{_m_jit_root}/triton", mode=0o755, exist_ok=True)
-    os.environ["TRITON_CACHE_DIR"] = f"{_m_jit_root}/triton"
-    _m_created = True
-if _m_created:
-    _atexit.register(_shutil.rmtree, _m_jit_root, True)
-
 import numpy as np
 import torch
 import torch.nn as nn
@@ -770,7 +715,10 @@ def resolve_kernel_set(kernel_set: str = "auto", size: str | None = None) -> str
             ks = SIZE_KERNEL_SET[size]
         else:
             ks = DEFAULT_KERNEL_SET
-    if ks in ("gd_g1", "gd_g1h128"):
+    iaf_sets = getattr(inkling_attn_fused, "KERNEL_SETS", None)
+    if iaf_sets is not None and ks in iaf_sets:
+        return ks
+    if ks in ("gd_g1", "gd_g1h128", "gd_a2", "a2", "gd_a5"):
         ks = "gd_joint_opt"
     if ks not in KERNEL_SETS:
         raise ValueError(f"Unknown kernel_set {ks!r}; expected 'auto' or one of {KERNEL_SETS}")
@@ -1091,16 +1039,20 @@ def install_a10_g8_bridge() -> None:
 
 
 def configure_kernel_set(kernel_set: str = "auto", size: str | None = None) -> str:
-    global _InklingTritonAttn, ACTIVE_KERNEL_SET
+    global _InklingTritonAttn, ACTIVE_KERNEL_SET, A5_EAGER_RMS, G2_EPILOGUE, G8_ACCUM
     resolved = resolve_kernel_set(kernel_set, size=size)
     inkling_attn_fused.set_kernel_set(resolved)
     _InklingTritonAttn = inkling_attn_fused.ACTIVE_ATTN_CLS
-    if resolved == "v2_base" and inkling_static_sconv is not None and hasattr(inkling_static_sconv, "BWD_IMPL"):
+    use_a5 = resolved != "v2_base"
+    if not use_a5 and inkling_static_sconv is not None and hasattr(inkling_static_sconv, "BWD_IMPL"):
         inkling_static_sconv.BWD_IMPL.clear()
+    A5_EAGER_RMS = use_a5
+    G2_EPILOGUE = use_a5
+    G8_ACCUM = use_a5
     if sr38_qk_clip_norm is not None:
-        sr38_qk_clip_norm.set_enabled(resolved != "v2_base")
+        sr38_qk_clip_norm.set_enabled(use_a5)
     if _SR37 is not None:
-        _SR37.ENABLED = (resolved != "v2_base")
+        _SR37.ENABLED = use_a5
     ACTIVE_KERNEL_SET = resolved
     install_a10_g8_bridge()
     return resolved
@@ -1465,7 +1417,9 @@ def compile_blocks(*args, **kw):
     """Compile dense projection/norm/short-conv/gate stages plus A5 G2_EPILOGUE residual stages."""
     try:
         import torch._dynamo as _dyn
-        _dyn.config.cache_size_limit = max(64, int(_dyn.config.cache_size_limit))
+        _dyn.config.cache_size_limit = max(256, int(_dyn.config.cache_size_limit))
+        if hasattr(_dyn.config, "accumulated_cache_size_limit"):
+            _dyn.config.accumulated_cache_size_limit = max(4096, int(_dyn.config.accumulated_cache_size_limit))
     except Exception:
         pass
     _a5_orig_compile_blocks(*args, **kw)

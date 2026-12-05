@@ -1,1 +1,4 @@
-{"smoke": true, "test_time_adaptation": false}
+{
+  "smoke": true,
+  "test_time_adaptation": false
+}

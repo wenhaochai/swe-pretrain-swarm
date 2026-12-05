@@ -770,7 +770,10 @@ def resolve_kernel_set(kernel_set: str = "auto", size: str | None = None) -> str
             ks = SIZE_KERNEL_SET[size]
         else:
             ks = DEFAULT_KERNEL_SET
-    if ks in ("gd_g1", "gd_g1h128"):
+    iaf_sets = getattr(inkling_attn_fused, "KERNEL_SETS", None)
+    if iaf_sets is not None and ks in iaf_sets:
+        return ks
+    if ks in ("gd_g1", "gd_g1h128", "gd_a2", "a2", "gd_a5"):
         ks = "gd_joint_opt"
     if ks not in KERNEL_SETS:
         raise ValueError(f"Unknown kernel_set {ks!r}; expected 'auto' or one of {KERNEL_SETS}")
@@ -1091,16 +1094,20 @@ def install_a10_g8_bridge() -> None:
 
 
 def configure_kernel_set(kernel_set: str = "auto", size: str | None = None) -> str:
-    global _InklingTritonAttn, ACTIVE_KERNEL_SET
+    global _InklingTritonAttn, ACTIVE_KERNEL_SET, A5_EAGER_RMS, G2_EPILOGUE, G8_ACCUM
     resolved = resolve_kernel_set(kernel_set, size=size)
     inkling_attn_fused.set_kernel_set(resolved)
     _InklingTritonAttn = inkling_attn_fused.ACTIVE_ATTN_CLS
-    if resolved == "v2_base" and inkling_static_sconv is not None and hasattr(inkling_static_sconv, "BWD_IMPL"):
+    use_a5 = resolved != "v2_base"
+    if not use_a5 and inkling_static_sconv is not None and hasattr(inkling_static_sconv, "BWD_IMPL"):
         inkling_static_sconv.BWD_IMPL.clear()
+    A5_EAGER_RMS = use_a5
+    G2_EPILOGUE = use_a5
+    G8_ACCUM = use_a5
     if sr38_qk_clip_norm is not None:
-        sr38_qk_clip_norm.set_enabled(resolved != "v2_base")
+        sr38_qk_clip_norm.set_enabled(use_a5)
     if _SR37 is not None:
-        _SR37.ENABLED = (resolved != "v2_base")
+        _SR37.ENABLED = use_a5
     ACTIVE_KERNEL_SET = resolved
     install_a10_g8_bridge()
     return resolved
@@ -1465,7 +1472,9 @@ def compile_blocks(*args, **kw):
     """Compile dense projection/norm/short-conv/gate stages plus A5 G2_EPILOGUE residual stages."""
     try:
         import torch._dynamo as _dyn
-        _dyn.config.cache_size_limit = max(64, int(_dyn.config.cache_size_limit))
+        _dyn.config.cache_size_limit = max(256, int(_dyn.config.cache_size_limit))
+        if hasattr(_dyn.config, "accumulated_cache_size_limit"):
+            _dyn.config.accumulated_cache_size_limit = max(4096, int(_dyn.config.accumulated_cache_size_limit))
     except Exception:
         pass
     _a5_orig_compile_blocks(*args, **kw)
