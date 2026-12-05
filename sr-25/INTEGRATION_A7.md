@@ -27,3 +27,9 @@ All four ladder shapes (`130M`, `300M`, `520M`, `1.2B`, `qk_l2_clip = 16.0`), ex
 - **`A11` (`sr-62` / `sr-63` / `sr-64`)**:
   - `StepMTPPrepWorkspace.prepare_step(...)` detects `ids_bl._a11_micro_cu_mx` and passes `(cu, mx)` (including `cu._a11_preseed`) through by object identity with `0` host syncs.
   - During `GraphedTrunkEngine` capture (`st.bwd_calls == 0`), `LEX.finish_step_embed_grad()` is an `O(1)` no-op.
+
+## 3. Mid-Run Ladder Checkpoint Save & Resume (`1.2B` Step `29,986` Switch)
+
+- **Checkpoint keys are 100% identical** (`model`: `embed.weight`, `lm_head.weight`, ...; `mtp_mod`: `head2.*`, `head3.*`; `mtp_opt`: standard `torch.optim.AdamW` `state_dict()`).
+- **Saving mid-run**: `FusedMTPAdamW` binds `mtp_opt.state[p]["exp_avg"]` and `["exp_avg_sq"]` as live zero-copy views into `exp_avg_flat` / `exp_avg_sq_flat`, and updates `step_count` in Python to avoid per-step GPU scalar launches. Call `fused_mtp_opt.sync_to_torch_opt()` right before `mtp_opt.state_dict()` so `state[p]["step"]` reflects `step_count`.
+- **Resuming mid-run from a stock or `gd_g1h128` checkpoint (e.g. `1.2B` at `step 29,986`)**: after `mtp_mod.load_state_dict(...)` and `mtp_opt.load_state_dict(...)`, call `fused_mtp_opt.sync_from_torch_opt()` once. This copies the loaded `exp_avg` / `exp_avg_sq` tensors and `step` counter into `FusedMTPAdamW`'s flat buffers, re-binds live views, and refreshes the dual-horizon BF16 weight caches (`resume_step201_abs_dloss = 0.0` verified in `job 5` `nanotb/739`).
