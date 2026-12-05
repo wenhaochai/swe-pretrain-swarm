@@ -22,16 +22,17 @@
 - **`preflight.py` (`Rule 4`)**: `RESULT PASS: 10 pass, 0 fail, 0 skip` (`files`, `budget_json`, `budget_stop`, `lint`, `paths`, `nanotb_api`, `model_import`, `train`, `score`, `grad_modes`).
 
 ## 4. Staged & Submitted Tarballs (`Rules 3, 5, 10`)
-1. **Submitting Now — 60s 8xH100 Smoke + All-4-Shape H100 `select_impl` Bench** (inherits withdrawn `job 10` 48h queue-age credit):
+1. **Active GPU Job (`job 11`, submitted `00:47:36 UTC`) — 60s 8xH100 Smoke + All-4-Shape H100 `select_impl` Bench** (inherits withdrawn `job 10` 48h queue-age credit):
    - **Tarball**: `/workspace/a4_dyn_sconv_smoke.tar.gz` (`115,968` bytes / `0.111 MiB`)
    - **SHA256**: `b786eccac62e7cc5c10fe4cee6de8c47b6a037e8600002a2ae79c417b9ded991`
+   - **Branch**: `sr-24/a4-dyn-sconv@2987e029d`
    - **Config**: `budget.json = {"smoke": true, "test_time_adaptation": false}`, `kernel_run.json = {"shape": "130m", "bench_all_shapes": 1, "log_every": 25}`
    - **Expected Result**: `ok=True`, scorer checks (`roundtrip`, `causal`, `stateless`) `True` under `torch.inference_mode()`, `[dyn_sconv_grad_check]` `out_ulp=0, dx_ulp=0`, and H100 `[dyn_sconv]` microbenchmark winners across `(65536,2,64)`, `(65536,4,64)`, `(32768,4,64)`, `(32768,4,128)`.
-2. **Pre-Staged Ready (`Rule 3`) — `130M` 200-Step `MODE=0` vs `MODE=1` Timing & Parity Run**:
-   - **Tarball**: `/workspace/a4_dyn_sconv_130m_p200.tar.gz` (`115,967` bytes / `0.111 MiB`)
-   - **SHA256**: `9dfc5b2ea2b42add377b9db856fc15e375e9856771074b75138328a1047b1c37`
-   - **Config**: `budget.json = {"test_time_adaptation": false}`, `kernel_run.json = {"shape": "130m", "ref_steps": 200, "max_steps": 200, "log_every": 50}`
-   - **Expected Result**: `step1 |dL| <= 1e-4`, `max |dL| <= 0.14`, `final |dL| <= 0.01`, and `max`-over-ranks median `ms/step` (steps `21..200`) faster by `~5–7 ms/step` (`~1.03x` at `130M`).
+2. **Pre-Staged Ready (`Rule 3`, all `preflight.py`-checked) — All 4 Ladder Shapes 200-Step `MODE=0` vs `MODE=1` Timing & Parity Tarballs**:
+   - **`130M`**: `/workspace/a4_dyn_sconv_130m_p200.tar.gz` (`115,967` B, `sha256=9dfc5b2ea2b42add377b9db856fc15e375e9856771074b75138328a1047b1c37`)
+   - **`520M`**: `/workspace/a4_dyn_sconv_520m_p200.tar.gz` (`115,986` B, `sha256=88e2a4b37e78b7c9701efc2c0766e3b4fd822cdd7b45e3300b9619bb7954c96e`)
+   - **`1.2B`**: `/workspace/a4_dyn_sconv_1_2b_p200.tar.gz` (`115,972` B, `sha256=8753250b6e2b04fe49b2228a9bb2f38686f204617a9433523697cfda5e3a986b`)
+   - **`300M`**: `/workspace/a4_dyn_sconv_300m_p200.tar.gz` (`115,973` B, `sha256=2c8f7314905ae2853872f248e46f7253aee182e8ce019c5b035a6cd55267e5b0`)
 
 ## 5. Next Steps
 1. While `a4_dyn_sconv_smoke.tar.gz` runs (polling `sandboxctl status` and `/shared/alerts/sr-24.md` at most once every 5 minutes, `Rule 8`), pre-stage and `preflight.py`-check `520M`, `300M`, and `1.2B` 200-step tarballs.
