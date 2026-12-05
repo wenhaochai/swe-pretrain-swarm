@@ -15,7 +15,7 @@
   - `preflight.py`: `files` (`0.13 MiB`), `budget_json`, `budget_stop`, `lint` (`18 .py`), `paths`, `nanotb_api`, `model_import`, `train`, `grad_modes = 0.0` all PASS.
 
 - **Active Smoke & Pre-Packed Next Tarball (`Rules 3, 5, 7, 9, 10, 14`)**:
-  - **Smoke v4 Tarball**: `/workspace/sr59_a10_12b_smoke_v4.tar.gz` (`130 KiB`, SHA-256 `83d4a3e55aae91c39feb0350ed9ad81ba2868f38b440601fa7a10ff322a18de3`; fixes `int(args.max_steps)` `NoneType` at `step_cap_pre` & `stop_reason` when `--max_steps` is omitted by judge, moves `destroy_process_group()` out of `finally:`, and reduces candidate `loss1`/`loss2` globally across 8 ranks; verified end-to-end with `nanotb.score.run(..., causal=True, stateless=True)` `max_diff = 0.0`)
+  - **Active GPU Job**: `Job 4` (`/workspace/sr59_a10_12b_smoke_v4.tar.gz`, swapped from queued `Job 3` via `withdraw.sh` preserving queue age; `130 KiB`, SHA-256 `83d4a3e55aae91c39feb0350ed9ad81ba2868f38b440601fa7a10ff322a18de3`; fixes `int(args.max_steps)` `NoneType` at `step_cap_pre` & `stop_reason` when `--max_steps` is omitted by judge, moves `destroy_process_group()` out of `finally:`, and reduces candidate `loss1`/`loss2` globally across 8 ranks; verified end-to-end with `nanotb.score.run(..., causal=True, stateless=True)` `max_diff = 0.0`)
   - **Pre-packed 200-step Parity/Timing Tarball (ready on deck)**: `/workspace/sr59_a10_12b_parity200.tar.gz` (`130 KiB`, SHA-256 `74c654248be2e6ff2f9dd80172c9257a646bb260dcb107fbe99eadf97167b09b`)
   - **Branch**: `origin/sr-59/a10-12b-ckpt-policy`
 
