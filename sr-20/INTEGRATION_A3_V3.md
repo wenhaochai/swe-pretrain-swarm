@@ -62,3 +62,42 @@ To preserve `0.0-ULP` bit-exactness of all existing ladder kernel sets (`v2_base
   - `inkling_attn_fused.py` merges cleanly (`pairwise_rc = 0` on `A1` `sr-45/a1-dkv64-gen7-merge`, `A2` `sr-53/a2-joint`, and `A11` `sr-63/a11_abc_unified_prod`; `cumulative_rc = 0` on both `hd=64` `A3 + A1 + A11` and `hd=128` `A3 + A2 + A11`), and already includes `A12`'s `a12_infer_attn` (`_A12_INFER`) hook natively (`0` edits needed when dropping in `a12_infer_attn.py`).
   - Under stripped fixed-mode `sac_full` (`M.grad_ckpt -> sac_full_block` without `dispatch_block` / `_resolve_plan`), `gd_a2 -> gd_a2_a3 -> gd_a2` preserves `0.0-ULP` legacy `gd_a2` fwd & bwd, `CACHE_STATS["far_misses"] == 0` with `_a11_preseed` under `need_bwd=True`, `causal_check == 0.0` under `need_bwd=False` (even with mutated suffix EOS boundaries + poisoned `_a11_preseed`), and `len(_BWD_SCRATCH) == 0`.
 
+---
+
+## 5. `step 41,980` (`70%` `1.2B` Boundary) Minimal Host Porting Diff on Live `gd_a2 + host sac_full + A4` (`#aad67c1 #37/#38` & `#dbc99fe #25`)
+
+Per `@nanotb-host` `#aad67c1 #37/#38`, `w7880` runs **`gd_a2 + host sac_full + A4`** (`scan_r32_u1_w1` deterministic Part B backward pinned) from `step 35,983` (`60%`) at **`2,631 ms/step`** and **`64.73 GiB` peak reserved** (`60 ms` per full-attention block visit across `3` layers x `4` micro-batches = `12` full-attn visits/step).
+
+### 5.1 Orthogonal Execution Boundary (`0` Lines Touched in `sac_full`, `A4`, or `gd_a2`)
+- `A3 v3.1` executes strictly **inside** `InklingAttnFused.forward` / `backward` — after `A4 Part B/C` (`dynamic_sconv_kv_proj` / `static_sconv_kv`) produce `(q, k, v)` and before `A4 Part A` (`static_sconv_scale` / `static_sconv_res`) and `host sac_full` run the post-attention epilogue.
+- **Zero files or lines shared** with `inkling_ckpt.py` (`host sac_full`), `inkling_static_sconv.py` / `inkling_sconv.py` / `sr35_static_sconv_kv.py` (`A4`), or `sr19_*` / `sr53_*` / `sr70_*` (`gd_a2`).
+- **Zero `torch.library.custom_op` registrations** in `sr46_a3_inplace_fusions.py` and `sr20_full_attn_bwd.py` (`0` op-namespace collisions when loaded alongside live files in one process).
+
+### 5.2 Exact Diff Against Touched Files (`#aad67c1 #37` item 3)
+1. **Two standalone Triton helper modules (`sr-20/a3_v3_prod/{sr46_a3_inplace_fusions.py,sr20_full_attn_bwd.py}`)**:
+   - `0` `os.environ` or `torch._dynamo.config` mutations (`ENV_DIFF == {}`).
+   - `0` `tl.atomic_add` instructions (`dsinks` uses 2-pass deterministic CTA reduction; `_far_grad_add3_1d_kernel` & `_scatter_add_dq_kernel` write disjoint 1-to-1 rows).
+   - Fixed deterministic dispatch (`AUTOTUNE_HOPPER = False`, `ENABLE_DUAL_FWD = False`, `ENABLE_BWD_SCRATCH = False`, `USE_V3 = True`): pins `(False, 0, "varlen_b1")` fwd and `(False, 0, "b1_4d" if single_slice else "varlen_b1")` bwd on `1.2B` (`hd = 128`).
+2. **`model.py` (`2` hunks, `4` lines total vs stock `v1_130m/model.py`)**:
+   ```diff
+   @@ _attn_call @@
+            return inkling_attn_fused.inkling_attn_fused(
+                q, k, v, rel_states, blk.rel_proj.weight, sinks,
+   -            doc_start, doc_end, blk.is_sliding, blk.window, blk.rel_ext,
+   +            doc_start, doc_end, blk.is_sliding, blk.window, blk.rel_ext, cu_seqlens, meta[8],
+            )
+   @@ Inkling2Mini.hidden @@
+   -        bounds_sl, far_or_fl = None, None
+   +        bounds_sl, far_or_fl = None, (int(max_seqlen) if max_seqlen else None)
+            meta = (doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_sl, far_or_fl)
+   ```
+3. **`inkling_attn_fused.py` (`3` self-contained hunks, verified standalone on raw `v1_130m` via `verify_hunk_only_port.py`)**:
+   - **Hunk A (`_call_band_fwd` `need_lse` bridge)**: ensures `_band_fwd_a2` (`gd_a2` on `hd=128`) returns `band_lse` even under `torch.no_grad()` when `FAR_INPLACE = True` merges `out` + `band_lse` in-place.
+   - **Hunk B (`InklingAttnFused.forward` / `backward`)**: gated by class flags `FAR_INPLACE`, `A3_PARTB_FUSED`, `A3_BWD_EMPTY`, `A3_PARTC_BWD` (all `False` for legacy kernel sets); saves **`0` tensors** when `(not torch.is_inference_mode_enabled()) and any(ctx.needs_input_grad[:6])` is `False` (`no_grad_saved == 0`); re-derives multi-doc `max_seqlen_far` when `not need_bwd` (`causal_check == 0.0`).
+   - **Hunk C (`set_kernel_set`)**: flips the 4 flags `True` only on the opted-in kernel set (`gd_a2_a3` / `gd_a3`), keeping `A -> B -> C -> D` in-process `ABBA` toggles `0.0-ULP` exact on `A` and `D`.
+
+### 5.3 Dedicated `gd_a2 + sac_full + A4` (`scan_r32_u1_w1`) Live-Stack Benchmark Harness
+- **`sr-20/a3_live12b_a4_suite.py`** (staged as `/workspace/a3_live12b_gda2_sac_a4_smoke.tar.gz` `sha256: 5678b0ba7541ce14944b836288dc765d295fac76f81e858433c4a9ab260be0bc` and `/workspace/a3_live12b_gda2_sac_a4_abba.tar.gz` `sha256: 3bf4938f86a3279c3194b778fe158e5fab0d0dfc378abfbdb6d8ed9b3e8bd505`, `10/10 preflight.py PASS`, `TRITON_INTERPRET=1` `max_h_diff = 0.00e+00`, `max_g_diff = 0.00e+00`, `no_grad_saved = 0`, `scratch = 0`):
+  - Measures 4-arm `ABBA` (`A_off -> B_on -> C_on -> D_off`) directly on `1.2B` `gd_a2 + sac_full + A4` (`scan_r32_u1_w1` pinned): both 200-step cold `ABBA` (`steps 21..200`) and 40-step warm `ABBA` (`steps 11..40` from post-step-200 checkpoint, reporting rerun pairs `A-D` & `B-C`, all 4 cross pairs `A-B, A-C, D-B, D-C`, `per_rank_reserved_gb` across all 8 ranks, and CUDA-Event `full_visit_ms` vs `slide_visit_ms`).
+
+
