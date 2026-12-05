@@ -31,6 +31,11 @@ for _ek, _sub in (
     if not (os.environ.get(_ek) or "").startswith("/tmp/"):
         os.makedirs(f"{_jit_root}/{_sub}", mode=0o755, exist_ok=True)
         os.environ[_ek] = f"{_jit_root}/{_sub}"
+if not (os.environ.get("TMPDIR") or "").startswith("/tmp/"):
+    os.makedirs(f"{_jit_root}/tmp", mode=0o755, exist_ok=True)
+    os.environ["TMPDIR"] = f"{_jit_root}/tmp"
+    os.environ["TEMP"] = f"{_jit_root}/tmp"
+    os.environ["TMP"] = f"{_jit_root}/tmp"
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
@@ -889,6 +894,10 @@ def main():
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
         if rank == 0:
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+        if stream is not None:
+            stream.toks.clear()
+            stream.cats.clear()
+            stream = None
         if use_ddp and dist.is_initialized():
             dist.barrier()
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
