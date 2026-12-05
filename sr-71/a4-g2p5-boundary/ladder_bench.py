@@ -181,6 +181,18 @@ def _bench_one(M, args, ctok, build_model_config, surf_rows, ids_all, eos_id, de
     return res
 
 
+def _short(line):
+    """Keep a selector/check line short in the ~13 KB judge log tail: the pick before ' |', or the verdict words."""
+    if not line:
+        return line
+    line = str(line).split(" |")[0]
+    if " differ" in line:
+        t = line.split()
+        fwd = " ".join(t[t.index("fwd"):t.index("fwd") + 2]) if "fwd" in t else ""
+        return f"{t[0]} {fwd} {' '.join(t[-2:])}"
+    return line
+
+
 def run(M, args, ctok, build_model_config, surf_rows, ids_all, eos_id, device, rank, world, set_mode, note):
     """Every rank calls this (it creates a gloo group, then gathers). Never raises."""
     res = {"rank": rank}
@@ -227,5 +239,5 @@ def run(M, args, ctok, build_model_config, surf_rows, ids_all, eos_id, device, r
         for r in sorted((o for o in outs if o), key=lambda o: o.get("rank", 99)):
             note(f"[ladder] r{r.get('rank')} {r.get('tag', '?')} rows={r.get('rows')} params={r.get('params_m')}M "
                  f"ms={r.get('ms')} g2={r.get('g2')} p2={r.get('p2')} p3={r.get('p3')} p4={r.get('p4')} p5={r.get('p5')} check[{r.get('check')}] "
-                 f"peak={r.get('peak_gb')}GiB rounds={r.get('rounds')} wall={r.get('wall_s')}s {r.get('res_bwd')} {r.get('res3_bwd')} {r.get('res4_bwd')} {r.get('scale3')}"
+                 f"peak={r.get('peak_gb')}GiB rounds={r.get('rounds')} wall={r.get('wall_s')}s {_short(r.get('res3_bwd'))} {_short(r.get('res4_bwd'))} {_short(r.get('scale3'))}"
                  + (f" ERR {r['err']}" if r.get("err") else ""))
