@@ -40,11 +40,11 @@ if _is_root_proc:
     os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
     os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
     atexit.register(shutil.rmtree, _jit_root, True)
-os.environ["TMPDIR"] = _shared_tmp
-os.environ["TEMP"] = _shared_tmp
-os.environ["TMP"] = _shared_tmp
+    os.environ["TMPDIR"] = _shared_tmp
+    os.environ["TEMP"] = _shared_tmp
+    os.environ["TMP"] = _shared_tmp
+    tempfile.tempdir = _shared_tmp
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
-tempfile.tempdir = _shared_tmp
 
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
 # Default `FRAC = 0.1` (~11,994 steps, ~6.29B CopyTikTok tokens, ~1.4 h on 8xH100).
@@ -994,6 +994,7 @@ def main():
             except BaseException:
                 traceback.print_exc()
 
+        SR52_NS.clear_workspaces()
         if opt is not None and getattr(opt, "_a8_overlap", None) is not None:
             opt._a8_overlap.destroy_comm_groups()
         if stream is not None:
