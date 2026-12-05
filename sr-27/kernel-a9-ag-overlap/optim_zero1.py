@@ -10,6 +10,7 @@ import torch
 import torch.distributed as dist
 
 import lexical as LEX
+import sr54_comm_rs
 from sr27_comm_ag import SR27AsyncAllGatherEngine
 
 PE_COEFFS = (
@@ -201,6 +202,7 @@ class ShardedInklingMuonH:
     """8x ZeRO-1 Canonical-Bucket PE-NorMuonH + Sharded `lm_head` RowEq-AdamH + Flat Adam/AdamW + SWA/EMA."""
 
     TAIL_ONLY_ZERO: bool = True
+    RS_OVERLAP: bool = True
 
     def __init__(
         self,
@@ -220,9 +222,20 @@ class ShardedInklingMuonH:
         head_wd: float = 0.0,
         head_row_eq: float = 0.0,
         tail_only_zero: bool | None = None,
+        rs_overlap: bool | None = None,
+        rs_layers_per_bucket: int | None = None,
     ):
         self.model = model
         self.tail_only_zero = ShardedInklingMuonH.TAIL_ONLY_ZERO if tail_only_zero is None else bool(tail_only_zero)
+        if rs_overlap is None:
+            env_rs = os.environ.get("OTINK_A9_RS_OVERLAP", "").strip()
+            self.use_rs_overlap = (
+                (env_rs.lower() not in ("0", "false", "no", "off"))
+                if env_rs
+                else bool(ShardedInklingMuonH.RS_OVERLAP)
+            )
+        else:
+            self.use_rs_overlap = bool(rs_overlap)
         self.rank, self.world = int(rank), int(world)
         self.m_target = float(momentum)
         self.b1, self.b2, self.eps, self.mgn = float(beta1), float(beta2), float(eps), float(max_grad_norm)
@@ -294,12 +307,20 @@ class ShardedInklingMuonH:
                 [_canon(p_idx[k]).detach().to(self.act_dtype) for k in range(tot)]
             ).contiguous()
             self.w_act_tot[key] = w_tot
-            self.g_tot_buf[key] = torch.zeros((tot, d_out, d_in), dtype=torch.float32, device=dev)
+            if not self.use_rs_overlap:
+                self.g_tot_buf[key] = torch.zeros((tot, d_out, d_in), dtype=torch.float32, device=dev)
             self.g_sh_buf[key] = torch.zeros((per, d_out, d_in), dtype=torch.float32, device=dev)
 
             for pos, oi in enumerate(idx):
                 self._param_copy_dsts.append(self.muon_params[oi].data)
                 self._param_copy_srcs.append(w_tot[pos].t() if self.is_transposed[oi] else w_tot[pos])
+
+        self._rs_layers_per_bucket = rs_layers_per_bucket
+        self._rs_mgr = (
+            sr54_comm_rs.ReverseLayerBucketedRS(self, layers_per_bucket=rs_layers_per_bucket)
+            if len(self.muon_params) > 0
+            else None
+        )
 
         # 8x ZeRO-1 Sharded `lm_head` Global-Frobenius RowEq-AdamH + DualSurface
         self.head = model.lm_head.weight
@@ -438,7 +459,14 @@ class ShardedInklingMuonH:
             _ = _adamh_sh2_wd_c(h_tmp, u_tmp, sc_tmp, zero, self.head_pn_init, self.head_wd, self.act_dtype)
         else:
             _ = _adamh_sh2_c(h_tmp, u_tmp, sc_tmp, zero, self.act_dtype)
+        if self._rs_mgr is not None:
+            self._rs_mgr.warmup_kernels()
         self._ag_engine.warmup()
+
+    def begin_backward_comm(self):
+        """Arm reverse-layer bucketed ZeRO-1 `reduce_scatter_tensor` hooks for the final microbatch backward."""
+        if self.use_rs_overlap and self._rs_mgr is not None:
+            self._rs_mgr.begin_backward()
 
     @torch.no_grad()
     def reset_from_model(self):
@@ -457,6 +485,9 @@ class ShardedInklingMuonH:
                 self.w_act_tot[key][k].copy_(src.to(self.act_dtype))
             self.buf_sh[key].zero_()
             self.v_bufs[key].zero_()
+            self.g_sh_buf[key].zero_()
+        if self._rs_mgr is not None:
+            self._rs_mgr.reset_state()
 
         self.head_act_pad.zero_()
         self.head_act_pad[:self.head_vocab].copy_(self.head.detach().to(self.act_dtype))
@@ -767,6 +798,7 @@ class ShardedInklingMuonH:
         mom_cd_frac: float = 0.0,
         batch_mult: float = 1.0,
         fball_radius_scale: float = 1.0,
+        aux_ar_buf: torch.Tensor | None = None,
     ):
         if self._ag_engine.has_pending():
             self._ag_engine.finish_all()
@@ -806,102 +838,158 @@ class ShardedInklingMuonH:
         bc2_h = self._sched_gpu[6]
         fball_scale_t = self._sched_gpu[7]
 
-        # 1. Zero-copy flat Adam async all_reduce
+        # 1. Ensure flat Adam views are bound
         adam_work = None
+        aux_ar_work = None
         for fv, p in zip(self._adam_flat_views, self.adam_params):
             if p.grad is not fv:
                 if p.grad is not None:
                     fv.copy_(p.grad)
                 p.grad = fv
-        if use_dist:
-            adam_work = dist.all_reduce(self.adam_flat_buf, op=dist.ReduceOp.AVG, async_op=True)
 
-        # 2. Pack FP32 trunk grads into canonical `(min(r, c), max(r, c))` `reduce_scatter` buffers
-        for key, idx in self.groups.items():
-            if self.tail_only_zero:
-                if self.has_padding[key]:
-                    self.g_tot_buf[key][len(idx):].zero_()
-                dsts, srcs = [], []
-                for pos, oi in enumerate(idx):
-                    pg = self.muon_params[oi].grad
-                    if pg is not None:
-                        dsts.append(self.g_tot_buf[key][pos])
-                        srcs.append(pg.t() if self.is_transposed[oi] else pg)
-                    else:
-                        self.g_tot_buf[key][pos].zero_()
-            else:
-                if self.has_padding[key]:
-                    self.g_tot_buf[key].zero_()
-                dsts, srcs = [], []
-                for pos, oi in enumerate(idx):
-                    pg = self.muon_params[oi].grad
-                    if pg is not None:
-                        dsts.append(self.g_tot_buf[key][pos])
-                        srcs.append(pg.t() if self.is_transposed[oi] else pg)
-                    elif not self.has_padding[key]:
-                        self.g_tot_buf[key][pos].zero_()
-            if dsts:
-                torch._foreach_copy_(dsts, srcs)
+        if self.use_rs_overlap and self._rs_mgr is not None:
+            # Area A9 Part A (sr-54): Reverse-layer bucketed `reduce_scatter_tensor` overlapped with `tot_m.backward()`
+            if head_works_list:
+                for wk in head_works_list:
+                    wk.wait()
+                head_works_list.clear()
+            if is_gloo and gW_full_or_pad is not None:
+                self.g_head_sh.zero_()
+                if self.head_valid_rows > 0:
+                    self.g_head_sh[:self.head_valid_rows].copy_(gW_full_or_pad[self.head_r0:self.head_r1])
+            elif not use_dist and gW_full_or_pad is not None and gW_full_or_pad.data_ptr() != self.g_head_sh.data_ptr():
+                self.g_head_sh[:self.head_vocab].copy_(gW_full_or_pad[:self.head_vocab])
 
-        # 3. Launch exact FP32 Muon `reduce_scatter_tensor` calls asynchronously
-        rs_works = []
-        for key in self.groups:
-            if use_dist and not is_gloo:
-                rs_works.append(
-                    dist.reduce_scatter_tensor(
-                        self.g_sh_buf[key], self.g_tot_buf[key], op=dist.ReduceOp.AVG, async_op=True
+            self._rs_mgr.finish_and_scatter_to_g_sh(use_dist=use_dist, is_gloo=is_gloo)
+
+            # Single fused 8-byte global norm reduction (`[sq_head, sq_muon]`) with zero bulk collectives ahead of it
+            sq_head = self.g_head_sh.float().square().sum()
+            sq_muon = torch.zeros((), dtype=torch.float32, device=dev)
+            for key in self.groups:
+                gm = self.g_sh_buf[key].float()
+                if self.has_padding[key]:
+                    gm = gm * self.valid_mask_sh[key]
+                sq_muon = sq_muon + gm.square().sum()
+            sq_both = torch.stack((sq_head, sq_muon))
+            if use_dist:
+                dist.all_reduce(sq_both, op=dist.ReduceOp.SUM)
+            gnorm_head = sq_both[0].sqrt()
+            gnorm_muon = sq_both[1].sqrt()
+            stats["gnorm_head"] = gnorm_head
+            stats["gnorm_muon"] = gnorm_muon
+            clip_head = torch.clamp(self.mgn / gnorm_head.clamp(min=1e-12), max=1.0)
+            clip_muon = torch.clamp(self.mgn / gnorm_muon.clamp(min=1e-12), max=1.0)
+
+            u_head_sh, head_scalars = _adamh_sh1_c(
+                self.head_sh, self.g_head_sh, self.h_mu_sh, self.h_nu_sh,
+                clip_head, self.b1, one_m_b2_h, bc1_h, bc2_h, self.eps,
+                self.head_row_eq_scale, self.head_r0_priv, self.head_priv_dim, self.head_valid_mask,
+            )
+            if use_dist:
+                dist.all_reduce(head_scalars, op=dist.ReduceOp.SUM)
+            head_sc_work = None
+
+            if use_dist:
+                adam_work = dist.all_reduce(self.adam_flat_buf, op=dist.ReduceOp.AVG, async_op=True)
+                if aux_ar_buf is not None:
+                    aux_ar_work = dist.all_reduce(aux_ar_buf, op=dist.ReduceOp.AVG, async_op=True)
+        else:
+            for key in self.groups:
+                if key not in self.g_tot_buf:
+                    tot = len(self.padded_idx[key])
+                    self.g_tot_buf[key] = torch.zeros((tot, key[0], key[1]), dtype=torch.float32, device=dev)
+
+            if use_dist:
+                if aux_ar_buf is not None:
+                    aux_ar_work = dist.all_reduce(aux_ar_buf, op=dist.ReduceOp.AVG, async_op=True)
+                adam_work = dist.all_reduce(self.adam_flat_buf, op=dist.ReduceOp.AVG, async_op=True)
+
+            # 2. Pack FP32 trunk grads into canonical `(min(r, c), max(r, c))` `reduce_scatter` buffers
+            for key, idx in self.groups.items():
+                if self.tail_only_zero:
+                    if self.has_padding[key]:
+                        self.g_tot_buf[key][len(idx):].zero_()
+                    dsts, srcs = [], []
+                    for pos, oi in enumerate(idx):
+                        pg = self.muon_params[oi].grad
+                        if pg is not None:
+                            dsts.append(self.g_tot_buf[key][pos])
+                            srcs.append(pg.t() if self.is_transposed[oi] else pg)
+                        else:
+                            self.g_tot_buf[key][pos].zero_()
+                else:
+                    if self.has_padding[key]:
+                        self.g_tot_buf[key].zero_()
+                    dsts, srcs = [], []
+                    for pos, oi in enumerate(idx):
+                        pg = self.muon_params[oi].grad
+                        if pg is not None:
+                            dsts.append(self.g_tot_buf[key][pos])
+                            srcs.append(pg.t() if self.is_transposed[oi] else pg)
+                        elif not self.has_padding[key]:
+                            self.g_tot_buf[key][pos].zero_()
+                if dsts:
+                    torch._foreach_copy_(dsts, srcs)
+
+            # 3. Launch exact FP32 Muon `reduce_scatter_tensor` calls asynchronously
+            rs_works = []
+            for key in self.groups:
+                if use_dist and not is_gloo:
+                    rs_works.append(
+                        dist.reduce_scatter_tensor(
+                            self.g_sh_buf[key], self.g_tot_buf[key], op=dist.ReduceOp.AVG, async_op=True
+                        )
                     )
-                )
-            elif is_gloo:
-                dist.all_reduce(self.g_tot_buf[key], op=dist.ReduceOp.AVG)
-                per = self.g_sh_buf[key].shape[0]
-                s0 = self.rank * per
-                self.g_sh_buf[key].copy_(self.g_tot_buf[key][s0:s0 + per])
-            else:
-                self.g_sh_buf[key].copy_(self.g_tot_buf[key])
+                elif is_gloo:
+                    dist.all_reduce(self.g_tot_buf[key], op=dist.ReduceOp.AVG)
+                    per = self.g_sh_buf[key].shape[0]
+                    s0 = self.rank * per
+                    self.g_sh_buf[key].copy_(self.g_tot_buf[key][s0:s0 + per])
+                else:
+                    self.g_sh_buf[key].copy_(self.g_tot_buf[key])
 
-        # 4. Overlap Window #1: Run 8x-sharded L2-resident `lm_head` AdamH while Muon RS + Adam AR fly
-        if head_works_list:
-            for wk in head_works_list:
+            # 4. Overlap Window #1: Run 8x-sharded L2-resident `lm_head` AdamH while Muon RS + Adam AR fly
+            if head_works_list:
+                for wk in head_works_list:
+                    wk.wait()
+                head_works_list.clear()
+            if is_gloo and gW_full_or_pad is not None:
+                self.g_head_sh.zero_()
+                if self.head_valid_rows > 0:
+                    self.g_head_sh[:self.head_valid_rows].copy_(gW_full_or_pad[self.head_r0:self.head_r1])
+            elif not use_dist and gW_full_or_pad is not None and gW_full_or_pad.data_ptr() != self.g_head_sh.data_ptr():
+                self.g_head_sh[:self.head_vocab].copy_(gW_full_or_pad[:self.head_vocab])
+
+            sq_head = self.g_head_sh.float().square().sum()
+            if use_dist:
+                dist.all_reduce(sq_head, op=dist.ReduceOp.SUM)
+            gnorm_head = sq_head.sqrt()
+            stats["gnorm_head"] = gnorm_head
+            clip_head = torch.clamp(self.mgn / gnorm_head.clamp(min=1e-12), max=1.0)
+
+            u_head_sh, head_scalars = _adamh_sh1_c(
+                self.head_sh, self.g_head_sh, self.h_mu_sh, self.h_nu_sh,
+                clip_head, self.b1, one_m_b2_h, bc1_h, bc2_h, self.eps,
+                self.head_row_eq_scale, self.head_r0_priv, self.head_priv_dim, self.head_valid_mask,
+            )
+            head_sc_work = dist.all_reduce(head_scalars, op=dist.ReduceOp.SUM, async_op=True) if use_dist else None
+
+            # 5. Wait for Muon `reduce_scatter` + compute exact global `gnorm_muon`
+            for wk in rs_works:
                 wk.wait()
-            head_works_list.clear()
-        if is_gloo and gW_full_or_pad is not None:
-            self.g_head_sh.zero_()
-            if self.head_valid_rows > 0:
-                self.g_head_sh[:self.head_valid_rows].copy_(gW_full_or_pad[self.head_r0:self.head_r1])
-        elif not use_dist and gW_full_or_pad is not None and gW_full_or_pad.data_ptr() != self.g_head_sh.data_ptr():
-            self.g_head_sh[:self.head_vocab].copy_(gW_full_or_pad[:self.head_vocab])
+            sq_muon = torch.zeros((), dtype=torch.float32, device=dev)
+            for key in self.groups:
+                gm = self.g_sh_buf[key].float()
+                if self.has_padding[key]:
+                    gm = gm * self.valid_mask_sh[key]
+                sq_muon = sq_muon + gm.square().sum()
+            if use_dist:
+                dist.all_reduce(sq_muon, op=dist.ReduceOp.SUM)
+            gnorm_muon = sq_muon.sqrt()
+            stats["gnorm_muon"] = gnorm_muon
+            clip_muon = torch.clamp(self.mgn / gnorm_muon.clamp(min=1e-12), max=1.0)
 
-        sq_head = self.g_head_sh.float().square().sum()
-        if use_dist:
-            dist.all_reduce(sq_head, op=dist.ReduceOp.SUM)
-        gnorm_head = sq_head.sqrt()
-        stats["gnorm_head"] = gnorm_head
-        clip_head = torch.clamp(self.mgn / gnorm_head.clamp(min=1e-12), max=1.0)
-
-        u_head_sh, head_scalars = _adamh_sh1_c(
-            self.head_sh, self.g_head_sh, self.h_mu_sh, self.h_nu_sh,
-            clip_head, self.b1, one_m_b2_h, bc1_h, bc2_h, self.eps,
-            self.head_row_eq_scale, self.head_r0_priv, self.head_priv_dim, self.head_valid_mask,
-        )
-        head_sc_work = dist.all_reduce(head_scalars, op=dist.ReduceOp.SUM, async_op=True) if use_dist else None
-
-        # 5. Wait for Muon `reduce_scatter` + compute exact global `gnorm_muon`
-        for wk in rs_works:
-            wk.wait()
-        sq_muon = torch.zeros((), dtype=torch.float32, device=dev)
-        for key in self.groups:
-            gm = self.g_sh_buf[key].float()
-            if self.has_padding[key]:
-                gm = gm * self.valid_mask_sh[key]
-            sq_muon = sq_muon + gm.square().sum()
-        if use_dist:
-            dist.all_reduce(sq_muon, op=dist.ReduceOp.SUM)
-        gnorm_muon = sq_muon.sqrt()
-        stats["gnorm_muon"] = gnorm_muon
-        clip_muon = torch.clamp(self.mgn / gnorm_muon.clamp(min=1e-12), max=1.0)
-
-        # 6–8. Largest-first PolarExpress + async `AllGather` + forward-prefetched SM90 Triton unpack & head fold
+        # 6–8. Area A9 Part B (sr-27): Phase-pipelined `lm_head` AG+fold + `(D, I)` PE->AG->SM90 Triton unpack + Adam overlap
         self._ag_engine.run_post_rs_phase(
             use_dist=use_dist,
             is_gloo=is_gloo,
@@ -922,6 +1010,7 @@ class ShardedInklingMuonH:
             adam_lr=adam_lr,
             b2_head_eff=b2_head_eff,
             stats=stats,
+            aux_ar_work=aux_ar_work,
         )
         return stats
 

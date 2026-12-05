@@ -32,14 +32,21 @@ import lexical as LEX
 import model as M
 import optim_zero1 as OZ
 import sr27_comm_ag as sr27
+import sr54_comm_rs as sr54
 
 # Official 4 ladder shapes:
 # (name, layers, hidden, inter, heads, kv_heads, head_dim, batch, micro, act_ckpt, qk_l2_clip, warmup_steps, leg_steps)
 OFFICIAL_LADDER = (
-    ("130M", 12,  512,  576,  8, 2,  64, 16, 2, 0, 16.0,      20, 15),
-    ("300M", 12,  768, 2688, 12, 4,  64, 16, 2, 0, 16.0,      20, 15),
-    ("520M", 24, 1024, 3328, 16, 4,  64, 32, 1, 0, 16.0,      20,  8),
-    ("1.2B", 18, 2048, 5696, 16, 4, 128, 32, 1, 1, 22.627417, 20,  6),
+    ("130M", 12,  512,  576,  8, 2,  64, 16, 2, 0, 16.0,      21, 20),
+    ("300M", 12,  768, 2688, 12, 4,  64, 16, 2, 0, 16.0,      21, 18),
+    ("520M", 24, 1024, 3328, 16, 4,  64, 32, 1, 0, 16.0,      21, 10),
+    ("1.2B", 18, 2048, 5696, 16, 4, 128, 32, 1, 1, 22.627417, 21,  8),
+)
+
+BENCH_MODES = (
+    ("stock", False, False),
+    ("part_b_v2", False, True),
+    ("part_ab_v2", True, True),
 )
 
 
@@ -137,29 +144,54 @@ def run_gpu_sm90_unit_tests(device: torch.device, surf_rows: torch.Tensor) -> di
             unpack_checked += 1
         del srcs, dsts_ref, dsts_tri
 
+    # Also verify sr-54 `_pack_grad_2d_kernel` on SM90 (`0.0` byte diff across contiguous + transposed shapes)
+    pack_checked = 0
+    for r, c, tr in ((512, 576, False), (512, 576, True), (2048, 5696, True), (127, 259, True)):
+        g_in = torch.randn((c, r) if tr else (r, c), generator=g, device=device, dtype=torch.float32)
+        ref_pk = (g_in.t() if tr else g_in).contiguous().reshape(-1)
+        out_pk = torch.full_like(ref_pk, -999.0)
+        sr54._launch_pack_grad_2d(out_pk, g_in, r, c, tr)
+        if not torch.equal(ref_pk, out_pk):
+            mx = float((ref_pk - out_pk).abs().max().item())
+            raise RuntimeError(f"SM90 sr54 _pack_grad_2d_kernel mismatch ({r},{c},tr={tr}): max|diff|={mx}")
+        pack_checked += 1
+        del g_in, ref_pk, out_pk
+
     torch.cuda.synchronize(device)
     torch.cuda.empty_cache()
-    return {"status": "PASS", "fold_cases": fold_checked, "unpack_cases": unpack_checked, "max_abs_diff": 0.0}
+    return {
+        "status": "PASS",
+        "fold_cases": fold_checked,
+        "unpack_cases": unpack_checked,
+        "rs_pack_cases": pack_checked,
+        "max_abs_diff": 0.0,
+    }
 
 
 def verify_gpu_resume_roundtrip(opt: OZ.ShardedInklingMuonH, rank: int, world: int, device: torch.device) -> dict:
-    """Verifies `rank_state_dict()` keys & values are identical across `OFF`/`ON` and `load_rank_state_dict()` round-trips."""
+    """Verifies `rank_state_dict()` keys & values are identical across `stock`/`part_b_v2`/`part_ab_v2` and round-trips."""
+    opt.use_rs_overlap = True
     opt._ag_engine.enable_async_overlap = True
-    rsd_on = opt.rank_state_dict()
+    rsd_ab = opt.rank_state_dict()
+    opt.use_rs_overlap = False
+    opt._ag_engine.enable_async_overlap = True
+    rsd_b = opt.rank_state_dict()
+    opt.use_rs_overlap = False
     opt._ag_engine.enable_async_overlap = False
     rsd_off = opt.rank_state_dict()
+    opt.use_rs_overlap = True
     opt._ag_engine.enable_async_overlap = True
 
-    keys_match = (list(rsd_on.keys()) == list(rsd_off.keys()))
+    keys_match = (list(rsd_ab.keys()) == list(rsd_off.keys())) and (list(rsd_b.keys()) == list(rsd_off.keys()))
     if not keys_match:
-        raise RuntimeError(f"rank_state_dict keys mismatch: {list(rsd_on.keys())} vs {list(rsd_off.keys())}")
+        raise RuntimeError(f"rank_state_dict keys mismatch: {list(rsd_ab.keys())} vs {list(rsd_off.keys())}")
 
     snap_params = {k: p.detach().clone() for k, p in opt.model.named_parameters()}
     snap_head = opt.head_act.detach().clone()
-    shared_list = [copy.deepcopy(rsd_on) if rank == 0 else None]
+    shared_list = [copy.deepcopy(rsd_ab) if rank == 0 else None]
     if world > 1:
         dist.broadcast_object_list(shared_list, src=0)
-    opt.load_rank_state_dict(copy.deepcopy(rsd_on), shared_list[0])
+    opt.load_rank_state_dict(copy.deepcopy(rsd_ab), shared_list[0])
     torch.cuda.synchronize(device)
 
     max_p_diff = 0.0
@@ -168,7 +200,7 @@ def verify_gpu_resume_roundtrip(opt: OZ.ShardedInklingMuonH, rank: int, world: i
         if d > max_p_diff:
             max_p_diff = d
     head_diff = float((opt.head_act.float() - snap_head.float()).abs().max().item())
-    del snap_params, snap_head, rsd_on, rsd_off, shared_list
+    del snap_params, snap_head, rsd_ab, rsd_b, rsd_off, shared_list
     flag = torch.tensor([max(max_p_diff, head_diff)], dtype=torch.float64, device=device)
     if world > 1:
         dist.all_reduce(flag, op=dist.ReduceOp.MAX)
@@ -458,21 +490,28 @@ def _bench_single_shape(
                         w_stats[2], None, 8.0, mtp_ws, None, None, None, None, 0.0, False, 0.0,
                     )
                     tot_m = tot_m + lam3_cur * loss3
+            if is_last:
+                opt.begin_backward_comm()
             tot_m.backward()
 
         mtp_work = None
+        aux_ar_buf = None
         if mtp_active and world > 1:
             for fv, p in zip(mtp_flat_views, mtp_params):
                 if p.grad is not fv:
                     if p.grad is not None:
                         fv.copy_(p.grad)
                     p.grad = fv
-            mtp_work = dist.all_reduce(mtp_flat_buf, op=dist.ReduceOp.AVG, async_op=True)
+            if getattr(opt, "use_rs_overlap", False):
+                aux_ar_buf = mtp_flat_buf
+            else:
+                mtp_work = dist.all_reduce(mtp_flat_buf, op=dist.ReduceOp.AVG, async_op=True)
 
         gW_src_for_gloo = gW_acc if (n_micro > 1) else ce_ws.gW_fp32_pad
         opt.step(
             lr_cur, adam_lr_cur, gW_src_for_gloo, head_works,
             mom_cd_frac=mom_cd_cur, batch_mult=batch_mult, fball_radius_scale=1.0,
+            aux_ar_buf=aux_ar_buf,
         )
         if mtp_active:
             if mtp_work is not None:
@@ -500,21 +539,37 @@ def _bench_single_shape(
         opt.reset_from_model()
         opt.zero_grads()
 
-    # 1. Compile warmup for BOTH modes (`OFF` and `ON`) before parity & timing
+    def _set_mode(m_name: str):
+        for mn, rs_on, ag_on in BENCH_MODES:
+            if mn == m_name:
+                if rs_on and opt.g_tot_buf:
+                    opt.g_tot_buf.clear()
+                    torch.cuda.empty_cache()
+                elif not rs_on and len(opt.g_tot_buf) < len(opt.groups):
+                    for key in opt.groups:
+                        if key not in opt.g_tot_buf:
+                            tot = len(opt.padded_idx[key])
+                            opt.g_tot_buf[key] = torch.zeros((tot, key[0], key[1]), dtype=torch.float32, device=device)
+                opt.use_rs_overlap = rs_on
+                opt._ag_engine.enable_async_overlap = ag_on
+                return
+        raise ValueError(f"Unknown mode {m_name}")
+
+    # 1. Compile warmup for ALL 3 modes (`stock`, `part_b_v2`, `part_ab_v2`) before parity & timing
     warm_ld = loader_cls(stream, B, rank, world, 42 + ns.seed, start_step=0, pin=True)
     w_ids, w_cats = warm_ld.next(device)
     warm_ld.stop()
-    for warm_on in (False, True):
-        opt._ag_engine.enable_async_overlap = warm_on
+    for m_name, _, _ in BENCH_MODES:
+        _set_mode(m_name)
         run_step_shape(w_ids, w_cats, step_1idx=1, zero_lr=True)
     del w_ids, w_cats
     _restore_exact()
 
-    # 2. Exact 3-step (`steps 1, 2, 3`) optimizer + `act_ckpt` parity check (`OFF` vs `ON` from identical `seed=0`)
-    parity_losses = {False: [], True: []}
-    for mode_on in (False, True):
+    # 2. Exact 3-step (`steps 1, 2, 3`) optimizer + `act_ckpt` parity check (`part_b_v2` & `part_ab_v2` vs `stock`)
+    parity_losses = {m_name: [] for m_name, _, _ in BENCH_MODES}
+    for m_name, _, _ in BENCH_MODES:
         _restore_exact()
-        opt._ag_engine.enable_async_overlap = mode_on
+        _set_mode(m_name)
         torch.manual_seed(133700 + ns.seed * 100 + rank)
         np.random.seed(133700 + ns.seed * 100 + rank)
         torch.cuda.manual_seed(133700 + ns.seed * 100 + rank)
@@ -522,27 +577,34 @@ def _bench_single_shape(
         for p_s in range(1, 4):
             p_ids, p_cats = p_ld.next(device)
             p_loss = run_step_shape(p_ids, p_cats, step_1idx=p_s, zero_lr=False)
-            parity_losses[mode_on].append(float(p_loss.item()))
+            parity_losses[m_name].append(float(p_loss.item()))
         p_ld.stop()
     del init_sd, init_mtp_sd
     torch.cuda.empty_cache()
 
-    d_steps = [abs(a - b) for a, b in zip(parity_losses[True], parity_losses[False])]
+    d_steps_b = [abs(a - b) for a, b in zip(parity_losses["part_b_v2"], parity_losses["stock"])]
+    d_steps_ab = [abs(a - b) for a, b in zip(parity_losses["part_ab_v2"], parity_losses["stock"])]
 
-    # 3. 20 warmup steps + interleaved `ABBA` (`OFF -> ON -> ON -> OFF`) timing (`max over all 8 ranks` per step)
+    # 3. 21 warmup steps + PAIRED-BATCH counterbalanced `ABC-CBA`
+    # Replaying identical `(b_ids, b_cats)` batches across `stock`, `part_b_v2`, and `part_ab_v2` cancels
+    # variable-document-length (`cu, mx`) FlashAttention variance (`~350 ms` spread at 520M/1.2B) to 0.0!
     t_ld = loader_cls(stream, B, rank, world, 42 + ns.seed, start_step=0, pin=True)
-    step_counter = 0
+    warm_batches = [t_ld.next(device) for _ in range(warm_n)]
+    fwd_batches = [t_ld.next(device) for _ in range(leg_n)]
+    rev_batches = [t_ld.next(device) for _ in range(leg_n)]
+    t_ld.stop()
+    del t_ld
 
-    def _timed_step(mode_on: bool) -> float:
-        nonlocal step_counter
-        opt._ag_engine.enable_async_overlap = mode_on
-        b_ids, b_cats = t_ld.next(device)
-        step_counter += 1
+    step_counter = 0
+    mode_names = [m[0] for m in BENCH_MODES]
+
+    def _timed_batch(m_name: str, b_ids: torch.Tensor, b_cats: torch.Tensor, s_idx: int) -> float:
+        _set_mode(m_name)
         if world > 1:
             dist.barrier()
         torch.cuda.synchronize(device)
         t0 = time.perf_counter()
-        run_step_shape(b_ids, b_cats, step_1idx=step_counter, zero_lr=False)
+        run_step_shape(b_ids, b_cats, step_1idx=s_idx, zero_lr=False)
         torch.cuda.synchronize(device)
         dt_ms = (time.perf_counter() - t0) * 1000.0
         dt_t = torch.tensor([dt_ms], dtype=torch.float64, device=device)
@@ -550,43 +612,51 @@ def _bench_single_shape(
             dist.all_reduce(dt_t, op=dist.ReduceOp.MAX)
         return float(dt_t.item())
 
-    for w_i in range(warm_n):
-        _timed_step(bool(w_i % 2))
+    for w_i, (wb_ids, wb_cats) in enumerate(warm_batches):
+        step_counter += 1
+        _timed_batch(mode_names[w_i % len(mode_names)], wb_ids, wb_cats, step_counter)
+    del warm_batches
 
-    ms_off: list[float] = []
-    ms_on: list[float] = []
-    for leg_mode in (False, True, True, False):
-        bucket = ms_on if leg_mode else ms_off
-        for _ in range(leg_n):
-            bucket.append(_timed_step(leg_mode))
+    ms_by_mode: dict[str, list[float]] = {m_name: [] for m_name in mode_names}
+    for leg_mode in ("stock", "part_b_v2", "part_ab_v2"):
+        bucket = ms_by_mode[leg_mode]
+        for j_i, (fb_ids, fb_cats) in enumerate(fwd_batches):
+            bucket.append(_timed_batch(leg_mode, fb_ids, fb_cats, warm_n + j_i + 1))
+    for leg_mode in ("part_ab_v2", "part_b_v2", "stock"):
+        bucket = ms_by_mode[leg_mode]
+        for j_i, (rb_ids, rb_cats) in enumerate(rev_batches):
+            bucket.append(_timed_batch(leg_mode, rb_ids, rb_cats, warm_n + leg_n + j_i + 1))
+    del fwd_batches, rev_batches
 
-    t_ld.stop()
     peak_gb = round(torch.cuda.max_memory_allocated(device) / (2 ** 30), 2)
     pc = model.param_counts()
 
-    run_step_shape = _restore_exact = _make_mtp_opt = _timed_step = None
+    run_step_shape = _restore_exact = _make_mtp_opt = _timed_batch = _set_mode = None
     del model, opt, mtp_mod, mtp_opt, mtp_ws, ce_ws, gW_acc, mtp_flat_buf, mtp_flat_views
     gc.collect()
     torch.cuda.empty_cache()
 
-    s_off = summarize_ms(ms_off)
-    s_on = summarize_ms(ms_on)
-    med_off = s_off["median"]
-    med_on = s_on["median"]
-    speedup = round(med_off / max(1e-6, med_on), 4)
-    delta_ms = round(med_on - med_off, 2)
+    s_stock = summarize_ms(ms_by_mode["stock"])
+    s_b = summarize_ms(ms_by_mode["part_b_v2"])
+    s_ab = summarize_ms(ms_by_mode["part_ab_v2"])
+    med_stock = s_stock["median"]
+    med_b = s_b["median"]
+    med_ab = s_ab["median"]
 
     return {
         "shape": name,
         "geom": f"L{L} D{D} I{I} H{H}/{KV} hd{hd} B{B} m{micro} nm{n_micro} ckpt={ckpt}",
         "params_m": round(pc["total_params"] / 1e6, 1),
-        "off_ms": s_off,
-        "on_ms": s_on,
-        "delta_ms": delta_ms,
-        "speedup_x": speedup,
-        "step1_abs_dloss": d_steps[0],
-        "step2_abs_dloss": d_steps[1],
-        "step3_abs_dloss": d_steps[2],
+        "stock_ms": s_stock,
+        "part_b_v2_ms": s_b,
+        "part_ab_v2_ms": s_ab,
+        "part_b_v2_delta_ms": round(med_b - med_stock, 2),
+        "part_b_v2_speedup_x": round(med_stock / max(1e-6, med_b), 4),
+        "part_ab_v2_delta_ms": round(med_ab - med_stock, 2),
+        "part_ab_v2_speedup_x": round(med_stock / max(1e-6, med_ab), 4),
+        "part_a_over_b_delta_ms": round(med_ab - med_b, 2),
+        "part_b_v2_dloss_123": [round(x, 8) for x in d_steps_b],
+        "part_ab_v2_dloss_123": [round(x, 8) for x in d_steps_ab],
         "peak_gb": peak_gb,
         "wall_s": round(time.perf_counter() - t_shape0, 1),
     }

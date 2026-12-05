@@ -69,12 +69,23 @@ warnings.filterwarnings("ignore", message=".*No device id is provided via.*")
 warnings.filterwarnings("ignore", message=".*barrier\\(\\) is using the device under current context.*")
 
 
+SHAPE_PRESETS = {
+    "130m": (12, 512, 576, 8, 2, 64, 16, 2, 0),
+    "300m": (12, 768, 2688, 12, 4, 64, 16, 2, 0),
+    "520m": (24, 1024, 3328, 16, 4, 64, 32, 1, 0),
+    "1.2b": (18, 2048, 5696, 16, 4, 128, 32, 1, 1),
+    "1_2b": (18, 2048, 5696, 16, 4, 128, 32, 1, 1),
+}
+
+
 def parse():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--frac", type=float, default=FRAC, help="Fraction of 1-epoch all-data session order (0 < frac <= 1)")
+    ap.add_argument("--shape", default=os.environ.get("OTINK_SHAPE") or None, choices=[None, "130m", "300m", "520m", "1.2b", "1_2b"])
+    ap.add_argument("--max_steps", type=int, default=int(os.environ.get("OTINK_MAX_STEPS", "0")))
     ap.add_argument("--lr_mult", type=float, default=0.90)
     ap.add_argument("--seq_len", type=int, default=32768)
     ap.add_argument("--layers", type=int, default=12)
@@ -98,7 +109,13 @@ def parse():
         choices=["auto", "gd_joint_opt", "v2_base"],
         help="Kernel set switch: 'auto' uses M.SIZE_KERNEL_SET['130m'] (default 'gd_joint_opt'); 'v2_base' selects legacy set.",
     )
-    return ap.parse_args()
+    args = ap.parse_args()
+    if args.shape:
+        L, D, I, H, KV, hd, B_p, mic_p, ckpt_p = SHAPE_PRESETS[args.shape]
+        args.layers, args.hidden, args.inter = L, D, I
+        args.heads, args.kv_heads, args.head_dim = H, KV, hd
+        args.batch, args.micro, args.act_ckpt = B_p, mic_p, ckpt_p
+    return args
 
 
 def build_model_config(args, ctok: M.CopyTikTok) -> dict:
@@ -672,21 +689,28 @@ def main():
                         )
                         tot_m = tot_m + lam3_cur * loss3
 
+                if is_last:
+                    opt.begin_backward_comm()
                 tot_m.backward()
 
             mtp_work = None
+            aux_ar_buf = None
             if mtp_active and world > 1:
                 for fv, p in zip(mtp_flat_views, mtp_params):
                     if p.grad is not fv:
                         if p.grad is not None:
                             fv.copy_(p.grad)
                         p.grad = fv
-                mtp_work = dist.all_reduce(mtp_flat_buf, op=dist.ReduceOp.AVG, async_op=True)
+                if getattr(opt, "use_rs_overlap", False):
+                    aux_ar_buf = mtp_flat_buf
+                else:
+                    mtp_work = dist.all_reduce(mtp_flat_buf, op=dist.ReduceOp.AVG, async_op=True)
 
             gW_src_for_gloo = gW_acc if (n_micro > 1) else ce_ws.gW_fp32_pad
             st = opt.step(
                 lr_cur, adam_lr_cur, gW_src_for_gloo, head_works,
                 mom_cd_frac=mom_cd_cur, batch_mult=batch_mult, fball_radius_scale=1.0,
+                aux_ar_buf=aux_ar_buf,
             )
 
             if mtp_active:
@@ -789,7 +813,8 @@ def main():
         t_log = time.perf_counter()
         n_log = 0
 
-        while step < total_steps:
+        run_target_steps = min(total_steps, int(args.max_steps)) if int(args.max_steps) > 0 else total_steps
+        while step < run_target_steps:
             ids_bl, cats_bl = loader.next(device)
             clock.start()
             loss, args_nll, lr_fac, st = run_step(ids_bl, cats_bl, step_1idx=step + 1, zero_lr=False)
@@ -798,7 +823,7 @@ def main():
             losses.append(loss)
             n_log += 1
 
-            if step % args.log_every == 0 or step <= 3 or step == total_steps or not go:
+            if step % args.log_every == 0 or step <= 3 or step == run_target_steps or not go:
                 ls = torch.stack(losses).float().mean().item()
                 dt = (time.perf_counter() - t_log) / max(1, n_log)
                 if rank == 0:
@@ -827,8 +852,8 @@ def main():
             if not go:
                 stop_reason = "clock_budget"
                 break
-            if step >= total_steps:
-                stop_reason = "completed_frac"
+            if step >= run_target_steps:
+                stop_reason = "max_steps" if (int(args.max_steps) > 0 and run_target_steps < total_steps) else "completed_frac"
                 break
             if step % 10 == 0:
                 w_flag = torch.tensor(
