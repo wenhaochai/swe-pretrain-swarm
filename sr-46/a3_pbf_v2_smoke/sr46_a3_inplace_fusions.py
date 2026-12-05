@@ -136,6 +136,79 @@ def _far_merge_inplace_kernel(
         tl.store(lse_hn_base + loc_m, l_hn, mask=mask_m)
 
 
+@triton.jit
+def _far_merge_inplace_bh_kernel(
+    OUT, LSE, O_F, LSE_F, DOC_START, LSE_HN,
+    son, soh, sln, slh, sofn, sofh, slfh, slfn, sds,
+    N, H: tl.constexpr, REL: tl.constexpr, BM: tl.constexpr, BH: tl.constexpr, HD: tl.constexpr,
+    SAVE_LSE_T: tl.constexpr, SINGLE_SLICE: tl.constexpr,
+):
+    pid_m = tl.program_id(0)
+    pid_hb = tl.program_id(1)
+    m0 = pid_m * BM
+    h0 = pid_hb * BH
+    loc_m = tl.arange(0, BM)
+    loc_h = tl.arange(0, BH)
+    offs_m = m0 + loc_m
+    offs_h = h0 + loc_h
+    mask_m = offs_m < N
+    mask_h = offs_h < H
+    mask_mh = mask_m[:, None] & mask_h[None, :]
+    mask_hm = mask_h[:, None] & mask_m[None, :]
+
+    lse_base = LSE + m0.to(tl.int64) * sln + h0 * slh
+    lse_off = loc_m[:, None] * sln + loc_h[None, :] * slh
+    lse_hn_base = LSE_HN + h0.to(tl.int64) * N + m0
+    lse_hn_off = loc_h[:, None].to(tl.int64) * N + loc_m[None, :]
+
+    if SINGLE_SLICE:
+        far_m = mask_m
+    else:
+        ds = tl.load(DOC_START + m0.to(tl.int64) * sds + loc_m * sds, mask=mask_m, other=N).to(tl.int32)
+        far_m = mask_m & ((offs_m - ds) >= REL)
+        if tl.sum(far_m.to(tl.int32), axis=0) == 0:
+            if SAVE_LSE_T:
+                l_b0 = tl.load(lse_base + lse_off, mask=mask_mh, other=0.0).to(tl.float32)
+                tl.store(lse_hn_base + lse_hn_off, tl.trans(l_b0), mask=mask_hm)
+            return
+
+    far_mh = far_m[:, None] & mask_h[None, :]
+    far_hm = mask_h[:, None] & far_m[None, :]
+    l_mask_mh = mask_mh if (SAVE_LSE_T or SINGLE_SLICE) else far_mh
+    l_b = tl.load(lse_base + lse_off, mask=l_mask_mh, other=0.0).to(tl.float32)
+
+    lsef_base = LSE_F + h0.to(tl.int64) * slfh + m0.to(tl.int64) * slfn
+    lsef_off = loc_h[:, None].to(tl.int64) * slfh + loc_m[None, :] * slfn
+    l_f_hm = tl.load(lsef_base + lsef_off, mask=far_hm, other=-float("inf")).to(tl.float32)
+    l_f = tl.trans(l_f_hm)
+
+    hi = tl.maximum(l_b, l_f)
+    lo = tl.minimum(l_b, l_f)
+    diff = tl.where(hi == lo, 0.0, lo - hi)
+    u = tl.exp(diff)
+    s = 1.0 + u
+    l_m = hi + (tl.log(s) + tl.where(s == 1.0, u, (u - (s - 1.0)) / s))
+
+    wb = tl.where(l_m == -float("inf"), 0.0, tl.exp(l_b - l_m))
+    wf = tl.where(l_m == -float("inf"), 0.0, tl.exp(l_f - l_m))
+
+    offs_d = tl.arange(0, HD)
+    mask_fhd = far_mh[:, :, None]
+    out_base = OUT + m0.to(tl.int64) * son + h0 * soh
+    of_base = O_F + m0.to(tl.int64) * sofn + h0 * sofh
+    out_off = loc_m[:, None, None] * son + loc_h[None, :, None] * soh + offs_d[None, None, :]
+    of_off = loc_m[:, None, None] * sofn + loc_h[None, :, None] * sofh + offs_d[None, None, :]
+    o_b = tl.load(out_base + out_off, mask=mask_fhd, other=0.0).to(tl.float32)
+    o_far = tl.load(of_base + of_off, mask=mask_fhd, other=0.0).to(tl.float32)
+    o_new = o_b * wb[:, :, None] + o_far * wf[:, :, None]
+
+    tl.store(out_base + out_off, o_new.to(OUT.dtype.element_ty), mask=mask_fhd)
+    tl.store(lse_base + lse_off, l_m, mask=far_mh)
+    if SAVE_LSE_T:
+        l_hn = l_m if SINGLE_SLICE else tl.where(far_mh, l_m, l_b)
+        tl.store(lse_hn_base + lse_hn_off, tl.trans(l_hn), mask=mask_hm)
+
+
 def far_merge_inplace(
     out: torch.Tensor,
     lse: torch.Tensor,
@@ -180,10 +253,22 @@ def far_merge_inplace(
         lse_hn = lse.t().contiguous() if save_lse_t else None
         return out, lse, lse_hn
 
-    BM = 16 if HD >= 128 else 32
     lse_hn = torch.empty((H, N), dtype=torch.float32, device=out.device) if save_lse_t else lse
     ds_arg = out if single_slice else doc_start
     sds = 1 if single_slice else doc_start.stride(0)
+    if USE_V2 and HD <= 128 and H >= 4 and (H % 4 == 0):
+        BH = 8 if (H % 8 == 0) else 4
+        BM = 4 if HD >= 128 else 8
+        _far_merge_inplace_bh_kernel[(triton.cdiv(N, BM), triton.cdiv(H, BH))](
+            out, lse, o_f, lse_f, ds_arg, lse_hn,
+            out.stride(0), out.stride(1), lse.stride(0), lse.stride(1),
+            o_f.stride(0), o_f.stride(1), lse_f.stride(0), lse_f.stride(1), sds,
+            N, H=H, REL=int(rel_ext), BM=BM, BH=BH, HD=HD,
+            SAVE_LSE_T=bool(save_lse_t), SINGLE_SLICE=bool(single_slice), num_warps=4,
+        )
+        return out, lse, (lse_hn if save_lse_t else None)
+
+    BM = 16 if HD >= 128 else 32
     _far_merge_inplace_kernel[(triton.cdiv(N, BM), H)](
         out, lse, o_f, lse_f, ds_arg, lse_hn,
         out.stride(0), out.stride(1), lse.stride(0), lse.stride(1),

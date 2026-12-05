@@ -33,6 +33,7 @@ import lexical as LEX
 import model as M
 import optim_zero1 as OZ
 import sr20_full_attn_bwd as _SR20
+import sr46_a3_inplace_fusions as _PBF
 
 LADDER_SPECS = {
     "130m": dict(layers=12, hidden=512, inter=576, heads=8, kv_heads=2, head_dim=64, batch=16, micro=2, act_ckpt=0),
@@ -45,20 +46,21 @@ _SCONV_CACHE: dict[tuple[int, tuple[int, ...]], dict] = {}
 
 
 SUITE_MODES = [
-    # (mode_name, far_inplace, partb_fused, partc_on, reset_compile)
-    ("g1_base", False, False, False, True),
-    ("part_ab", True, True, False, True),
-    ("part_abc", True, True, True, True),
+    # (mode_name, far_inplace, partb_fused, partc_on, v2_on, reset_compile)
+    ("g1_base", False, False, False, False, True),
+    ("part_abc_v1", True, True, True, False, True),
+    ("part_abc_v2", True, True, True, True, True),
 ]
 
 
-def set_a3_mode(far_inplace: bool, partb_fused: bool, partc_on: bool = True) -> None:
+def set_a3_mode(far_inplace: bool, partb_fused: bool, partc_on: bool = True, v2_on: bool = True) -> None:
     A = F_attn.InklingAttnFused
     A.FAR_INPLACE = bool(far_inplace)
     A.A3_PARTB_FUSED = bool(partb_fused)
     A.A3_PARTC_BWD = bool(partc_on)
     A.A3_BWD_EMPTY = True
     A.FAR_PACK_GQA = None
+    _PBF.USE_V2 = bool(v2_on)
     _SR20.ENABLE_SR20_A3 = bool(partc_on)
     _SR20.ENABLE_FULL_QSR_FUSE = False
     F_attn._BOUNDS_CACHE.clear()
@@ -141,6 +143,7 @@ def run_trial(
     far_inplace: bool,
     partb_fused: bool,
     partc_on: bool = False,
+    v2_on: bool = True,
     reset_compile: bool,
     steps: int,
     base_args,
@@ -158,7 +161,7 @@ def run_trial(
     aux_sched_fn,
 ) -> tuple[list[float], list[float], dict]:
     t_trial0 = time.perf_counter()
-    set_a3_mode(far_inplace=far_inplace, partb_fused=partb_fused, partc_on=partc_on)
+    set_a3_mode(far_inplace=far_inplace, partb_fused=partb_fused, partc_on=partc_on, v2_on=v2_on)
 
     T = int(base_args.seq_len)
     B = max(world, int(spec["batch"]))
@@ -562,6 +565,7 @@ def run_trial(
         "far_inplace": bool(far_inplace),
         "a3_partb": bool(partb_fused),
         "a3_partc": bool(partc_on),
+        "a3_partb_v2": bool(v2_on),
         "peak_mem_gb": peak_mem_gb,
         "wall_s": round(time.perf_counter() - t_trial0, 2),
         "fwd_plans": fwd_plans_cur,
@@ -615,16 +619,14 @@ def run_preclock_suite(
         spec = LADDER_SPECS[size_name]
         modes = list(SUITE_MODES)
         if size_name in ("300m", "520m", "1_2b"):
-            modes.append(("g1_base_2", False, False, False, True))
+            modes.append(("g1_base_2", False, False, False, False, True))
         base_losses: list[float] | None = None
         base_summary: dict | None = None
-        parta_losses: list[float] | None = None
-        parta_summary: dict | None = None
-        partab_losses: list[float] | None = None
-        partab_summary: dict | None = None
+        v1_losses: list[float] | None = None
+        v1_summary: dict | None = None
         cand_trials: list[tuple[str, list[float], dict]] = []
 
-        for mode_name, far_ip, pb_on, pc_on, reset_c in modes:
+        for mode_name, far_ip, pb_on, pc_on, v2_on, reset_c in modes:
             w_flag = torch.tensor(
                 [1 if (rank == 0 and (time.perf_counter() - t_proc0) >= max_wall_s) else 0],
                 dtype=torch.int32,
@@ -641,6 +643,7 @@ def run_preclock_suite(
                 far_inplace=far_ip,
                 partb_fused=pb_on,
                 partc_on=pc_on,
+                v2_on=v2_on,
                 reset_compile=reset_c,
                 steps=steps,
                 base_args=base_args,
@@ -684,17 +687,11 @@ def run_preclock_suite(
                 assert base_losses is not None and base_summary is not None
                 summ["vs_g1_base"] = compare_against_ref(base_losses, base_summary, losses_avg, summ)
                 cand_trials.append((mode_name, losses_avg, summ))
-                if mode_name == "part_a":
-                    parta_losses, parta_summary = losses_avg, summ
-                elif mode_name == "part_ab":
-                    partab_losses, partab_summary = losses_avg, summ
-                    if parta_losses is not None and parta_summary is not None:
-                        summ["vs_part_a"] = compare_against_ref(parta_losses, parta_summary, losses_avg, summ)
+                if mode_name == "part_abc_v1":
+                    v1_losses, v1_summary = losses_avg, summ
                 else:
-                    if parta_losses is not None and parta_summary is not None:
-                        summ["vs_part_a"] = compare_against_ref(parta_losses, parta_summary, losses_avg, summ)
-                    if partab_losses is not None and partab_summary is not None:
-                        summ["vs_part_ab"] = compare_against_ref(partab_losses, partab_summary, losses_avg, summ)
+                    if v1_losses is not None and v1_summary is not None:
+                        summ["vs_part_abc_v1"] = compare_against_ref(v1_losses, v1_summary, losses_avg, summ)
 
             records.append(summ)
             if rank == 0:
@@ -703,7 +700,7 @@ def run_preclock_suite(
                 except Exception:
                     traceback.print_exc()
 
-    set_a3_mode(far_inplace=True, partb_fused=True, partc_on=True)
+    set_a3_mode(far_inplace=True, partb_fused=True, partc_on=True, v2_on=True)
     torch._dynamo.reset()
     return records
 
@@ -716,7 +713,7 @@ def _compact_cmp(c: dict | None) -> dict | None:
 
 def _compact_rec(r: dict) -> dict:
     drop = {
-        "steps", "warmup_steps_skipped", "far_inplace", "a3_partb", "a3_partc",
+        "steps", "warmup_steps_skipped", "far_inplace", "a3_partb", "a3_partc", "a3_partb_v2",
         "loss_step50", "loss_step100", "vs_g1_base_2",
     }
     out = {}
@@ -725,7 +722,7 @@ def _compact_rec(r: dict) -> dict:
             continue
         if k in ("fwd_plans", "bwd_plans") and not v:
             continue
-        if k in ("vs_g1_base", "vs_part_a", "vs_part_ab", "vs_abba_mean"):
+        if k in ("vs_g1_base", "vs_part_abc_v1", "vs_abba_mean"):
             v = _compact_cmp(v)
         elif k == "abba_summary" and isinstance(v, dict):
             v = {
@@ -746,15 +743,17 @@ def lines(records: list[dict]) -> list[str]:
         if not m:
             continue
         row: dict = {"size": sz}
-        for mn in ("g1_base", "part_ab", "part_abc", "g1_base_2"):
+        for mn in ("g1_base", "part_abc_v1", "part_abc_v2", "g1_base_2"):
             if mn in m:
                 row[mn] = {"ms": m[mn].get("med_ms"), "mem": m[mn].get("peak_mem_gb")}
-        if "part_abc" in m:
-            row["abc_vs_g1"] = _compact_cmp(m["part_abc"].get("vs_g1_base"))
-            if "vs_part_ab" in m["part_abc"]:
-                row["abc_vs_ab"] = _compact_cmp(m["part_abc"].get("vs_part_ab"))
-            if "vs_abba_mean" in m["part_abc"]:
-                row["abc_vs_abba"] = _compact_cmp(m["part_abc"].get("vs_abba_mean"))
+        if "part_abc_v1" in m:
+            row["v1_vs_g1"] = _compact_cmp(m["part_abc_v1"].get("vs_g1_base"))
+        if "part_abc_v2" in m:
+            row["v2_vs_g1"] = _compact_cmp(m["part_abc_v2"].get("vs_g1_base"))
+            if "vs_part_abc_v1" in m["part_abc_v2"]:
+                row["v2_vs_v1"] = _compact_cmp(m["part_abc_v2"].get("vs_part_abc_v1"))
+            if "vs_abba_mean" in m["part_abc_v2"]:
+                row["v2_vs_abba"] = _compact_cmp(m["part_abc_v2"].get("vs_abba_mean"))
         if "g1_base_2" in m and "vs_g1_base" in m["g1_base_2"]:
             row["base_self"] = _compact_cmp(m["g1_base_2"]["vs_g1_base"])
         out.append("A3_SUMMARY " + json.dumps(row, separators=(",", ":")))
