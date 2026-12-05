@@ -118,6 +118,7 @@ def parse():
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--a11_pipeline", type=int, default=int(os.environ.get("NANOTB_A11_PIPELINE", "1")))
     ap.add_argument("--cuda_graphs", type=int, default=int(os.environ.get("NANOTB_CUDA_GRAPHS", "1")))
+    ap.add_argument("--cuda_graphs_ckpt", type=int, default=int(os.environ.get("NANOTB_CUDA_GRAPHS_CKPT", "1")))
     ap.add_argument("--ce_chunk", type=int, default=16384)
     ap.add_argument("--mtp_cap", type=int, default=3072)
     ap.add_argument("--log_every", type=int, default=50)
@@ -902,8 +903,12 @@ def main():
 
         # Untimed Part C v7 parallel `/dev/shm` compile warmup + Part B Super-Segment CUDAGraph capture (`lr=0`)
         use_cg_here = bool(args.cuda_graphs and device.type == "cuda")
-        if bool(mcfg.get("checkpoint_loop", False)) and os.environ.get("NANOTB_CUDA_GRAPHS_CKPT", "1") in ("0", "false", "False"):
+        if bool(mcfg.get("checkpoint_loop", False)) and (
+            not bool(args.cuda_graphs_ckpt)
+            or os.environ.get("NANOTB_CUDA_GRAPHS_CKPT", "1") in ("0", "false", "False")
+        ):
             use_cg_here = False
+        M.USE_CUDA_GRAPHS = use_cg_here
         compile_stats = {}
         sample_ids_2d = None
         if (args.compile or use_cg_here) and device.type == "cuda":

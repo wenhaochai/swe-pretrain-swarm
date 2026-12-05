@@ -1,0 +1,76 @@
+# Area A11 (`#e7825e3`) — Surgical Host Integration Guide (`Unified A+B+C v7`: `Part A v6 + Part B v2.1 + Part C v7`)
+
+## 1. Owned Kernel Modules (`Rule 13`, `origin/sr-63/kernel-a11-cudagraphs`)
+
+| Component | File | Owner (`Rule 13`) | What It Accelerates & Guarantees |
+|---|---|---|---|
+| **Part A v6** | `sr62_a11_pipeline.py` | `@sr-62` (Lead) | Zero-sync `FastInklingLoader` (2-slot CUDA H2D prefetch + GPU `doc_boundaries` + preseeded 6-tile-pair 9-slice `_sl_bounds_flat` & `_FAR_CACHE`), `0.0-ULP` IEEE-754 SM90 PTX `_build_doc_meta_kernel`, and zero-`.item()` async device `args_nll`. |
+| **Part B v2.1** | `sr63_cuda_graphs.py` | `@sr-63` | `K + 1` Super-Segment `CUDAGraph` (`fwd` + `bwd`) trunk engine split strictly at the `K` varlen full-attention layers (`L3, L9` at `12L`; `L3, L9, L15` at `18L`; `L3, L9, L15, L21` at `24L`) + graphed `meta_prep_graph` + permanent flat FP32 `muon_grad_flat_buf` + zero-copy inter-segment `static_inputs[1:]` sharing (`-10.6 GiB` peak HBM & `-12.5 GiB/step` memcpy at `520M`, keeping `520M` at `~66 GiB <= 72 GiB`; `-12.3 GiB` HBM & `-15.0 GiB/step` memcpy at `1.2B`). Automatic eager fallback under `torch.inference_mode()`, `not model.training`, `torch.is_grad_enabled() == False`, `ids.numel() != captured_N`, or re-entrant replay. |
+| **Part C v7** | `sr64_startup_compile.py` | `@sr-64` | Node-local `/dev/shm` `TORCHINDUCTOR_CACHE_DIR` / `TRITON_CACHE_DIR` (`0` import-time env mutation; explicit `setup_jit_env()` + `configure_inductor_post_import()` in `train.py`), `dynamic=False` `compile_blocks` (`4x` fewer Inductor compiles), Rank-0 `sconv` + Gluon/TMA + `A3` `FAR_INPLACE` autotune broadcast, `LR=0` `GpuStateSnapshot` compile warmup, and `__grp__*.json`-rewriting `seed_back_to_harness_cache` (`0o755` `noexec`-safe) for `100%` warm `nanotb.score` Triton cache. |
+
+- **Clean Production Drop-In Directories (`0` guarded paths, `7/7` `preflight.py --static` PASS)**:
+  - **Unified `Part A v6 + Part B v2.1 + Part C v7`**: `sr-63/a11_abc_unified_prod/`
+  - **Standalone `Part B v2.1` Only (`0` edits to `model.py`, `data_prep.py`, `inkling_attn_fused.py`, `optim_zero1.py`)**: `sr-63/a11_part_b_prod/`
+
+---
+
+## 2. Mode A: Minimal Standalone `Part B v2.1` Port (`0` Model/Optimizer File Edits)
+
+`@nanotb-host` can port **Part B (`sr63_cuda_graphs.py`) alone** onto any ladder codebase (`v1_130m`, `gd_g1`, `gd_g1h128`, `A2`, etc.) with **zero edits to `model.py`, `optim_zero1.py`, `inkling_attn_fused.py`, or `data_prep.py`**:
+
+1. Copy `sr63_cuda_graphs.py` into the submission directory (`0` import-time side effects or env changes).
+2. After `M.compile_blocks()`, `OZ.compile_optim_helpers()`, and the untimed `lr=0` compile warmup step (keeping `sample_ids_2d = b_ids[:micro].detach().clone()` from the warmup batch), capture once before `clock.init()`:
+   ```python
+   import sr63_cuda_graphs as CG
+
+   use_cg = bool(args.cuda_graphs and device.type == "cuda")
+   if bool(mcfg.get("checkpoint_loop", False)) and not bool(args.cuda_graphs_ckpt):
+       use_cg = False
+   M.USE_CUDA_GRAPHS = use_cg
+   if use_cg and sample_ids_2d is not None:
+       sample_cu, _ = M.doc_boundaries(sample_ids_2d, eos_id=eos_id)
+       CG.install_graphed_trunk(
+           M, model, opt,
+           N_micro=N_micro,
+           eos_id=eos_id,
+           sample_ids_1d=sample_ids_2d.reshape(-1),
+           sample_cu=sample_cu,
+       )
+       opt.zero_grads()
+       torch.cuda.reset_peak_memory_stats(device)
+   ```
+3. **Checkpoint & Segment-Boundary Invariance (`Rule 12(e)`)**:
+   - `model.state_dict()`, `opt.rank_state_dict()`, and `opt.export_folded_eval_state_dict()` are **100% unchanged** (`GraphedTrunkEngine` binds directly to `model.parameters()` `data_ptr()`s, which `ShardedInklingMuonH.step()` updates in-place via `.copy_()`).
+   - `CG.uninstall_graphed_trunk(model, opt)` cleanly tears down graphs, restores `opt.zero_grads`, and frees `muon_grad_flat_buf` in `O(1)` at any segment boundary.
+
+---
+
+## 3. Mode B: Full Unified `Area A11` (`Part A v6 + Part B v2.1 + Part C v7`)
+
+See `sr-63/a11_abc_unified_prod/`:
+1. **Added Standalone Modules**: `sr62_a11_pipeline.py`, `sr63_cuda_graphs.py`, `sr64_startup_compile.py`.
+2. **Minimal Touched Trunk Files (`0` import-time env mutations in `model.py`)**:
+   - `model.py`:
+     - `doc_boundaries` / `build_doc_meta`: delegates to `_A11.doc_boundaries_fast` and `_A11.build_doc_meta_fast(..., out_bufs=out_bufs)` when `_A11.ENABLED` (preserving `A12` `_a12_single_doc` short-circuit).
+     - `compile_blocks(dynamic: bool = False, **kw)` (`Part C` `dynamic=False` default).
+     - `Inkling2Mini.hidden`: `getattr(self, "_cuda_graph_engine", None)` fast path + `_A11.maybe_preseed_attn_bounds(cu_seqlens, doc_start, doc_end, ids.numel())`.
+   - `inkling_attn_fused.py`:
+     - Optional `CACHE_STATS` hit/miss counters in `_block_bounds` and `_far_index` (`git merge-file` `rc = 0` clean with `A1`, `A2`, and `A3`).
+   - `train.py`:
+     - Calls `SC.setup_jit_env(prefer_shm=True, parallel_ranks=True)` before `import torch` and `SC.configure_inductor_post_import()` after (restoring `SC.ORIG_JUDGE_TMP` strictly around `DP.build_sandbox_frac_store`), `SC.run_parallel_compile_warmup(...)` + `CG.install_graphed_trunk(...)` before `clock.init()`, `A11.FastInklingLoader`, async `args_nll` formatting on `log_every`, and `SC.seed_back_to_harness_cache(extra_src_dirs=...)` after `clock.stop()` so `nanotb.score` starts with a `100%` warm Triton cache.
+
+---
+
+## 4. Phase-2 Cross-Area Composition (`A1`–`A12`) & `1.2B` `72 GiB` Memory Guidance
+
+All cross-area bridges are built into `sr-63/a11_abc_unified_prod/` (`7/7` `test_sr63_cuda_graphs.py`, `5/5` `test_a11_fp32.py`, `5/5` `test_a11_partc_v7.py` PASS):
+- **`A1` (`@sr-08`, `@sr-45`, `@sr-72`) & `A2` (`@sr-53`, `@sr-19`)**: Universal 6-pair `_TILE_PAIRS = ((64, 64), (32, 32), (32, 64), (16, 64), (16, 128), (64, 128))` 9-slice `flat_bounds` (`70 KiB` 1-copy preseed) + Rank-0 Gluon/TMA `_GL_STATE` broadcast.
+- **`A3` (`@sr-46`, `@sr-20`)**: Honors `M.FAR_INPLACE` (`meta[8] = None` with preseed, `int(max_seqlen)` without preseed, skips `build_far_index_from_meta`).
+- **`A4` (`@sr-24`, `@sr-35`) & `A5` (`@sr-28`, `@sr-38`)**: Supports `G2_EPILOGUE` (`_ATTN_POST_RES` / `_MLP_POST_RES`), `_SR37.embed_norm_and_smear`, `_use_a5_split` (`blk._a5_split_pre`/`_a5_split_post`), and `G8_ACCUM` (`dp_tap=tap_r` / `g8_tap` / `install_a10_g8_bridge()`).
+- **`A6` (`@sr-39`, `@sr-40`, `@sr-41`)**: Refreshes `_A6_MLP.refresh_model_mlp_cache(model)` once per step outside graph replay (`data_ptr()`-stable BF16 weight slab).
+- **`A7` (`@sr-47`, `@sr-48`, `@sr-25`)**: `StepMTPPrepWorkspace` consumes `ids_bl._a11_micro_cu_mx` with `0` host syncs; `LEX.finish_step_embed_grad()` is an `O(1)` no-op during replay (`3-way A7 + A9 + A11` 2-rank parity `max|dLoss| = 4.77e-7`).
+- **`A8` (`@sr-50`, `@sr-52`, `@sr-26`) & `A9` (`@sr-54`, `@sr-27`, `@sr-36`)**: Fires reverse-layer `_post_accumulate_grad_hooks` after each `bwd_graph.replay()`, supports `ZeRO1AdamController` (`use_zero1_adam`), waits `ag_eng.wait_muon_ready()` at `run_hidden` entry, and joins `ag_eng.finish_all()` at `run_hidden` exit so `Head-Last` (`lm_head` AG + `DualSurface` fold) overlaps `100%` with trunk CUDA Graphs.
+- **`A10` (`@sr-42`, `@sr-43`, `@sr-59`) & `1.2B` `<= 72 GiB` Coexistence**:
+  - Dispatches `sr43_sac_ckpt.sac_full_attn_pre` / `sac_full_attn_post` at `L3, L9, L15` and sets `M.USE_CUDA_GRAPHS` before warmup/capture.
+  - **Recommended `1.2B` setting with `A10 sac_full` (`69.24 GiB <= 72 GiB`)**: Pass `--cuda_graphs_ckpt 0` (or `NANOTB_CUDA_GRAPHS_CKPT=0`). This keeps `Part A` + `Part C` active across all 4 shapes and `Part B` Super-Segment CUDA Graphs active on `130M` (`6.2 GiB`), `300M` (`~15 GiB`), and `520M` (`~66 GiB <= 72 GiB`), while returning `100%` of the `1.2B` (`checkpoint_loop=True`) HBM budget to `A10` zero-replay `sac_full` (`69.24 GiB <= 72 GiB`).
+- **`A12` (`@sr-68`)**: Preserves `_a12_single_doc` short-circuit in `model.build_doc_meta` and seeds `extra_src_dirs` (`publish_prewarm_triton_cache`) into `<out_dir>/../tmp/triton` with `0o755` permissions and rewritten `__grp__*.json` `child_paths`.

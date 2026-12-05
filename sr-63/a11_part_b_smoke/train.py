@@ -161,6 +161,7 @@ def parse():
     ap.add_argument("--act_ckpt", type=int, default=0)
     ap.add_argument("--compile", type=int, default=1)
     ap.add_argument("--cuda_graphs", type=int, default=int(os.environ.get("NANOTB_CUDA_GRAPHS", "1")))
+    ap.add_argument("--cuda_graphs_ckpt", type=int, default=int(os.environ.get("NANOTB_CUDA_GRAPHS_CKPT", "1")))
     ap.add_argument("--ce_chunk", type=int, default=16384)
     ap.add_argument("--mtp_cap", type=int, default=3072)
     ap.add_argument("--log_every", type=int, default=50)
@@ -926,9 +927,16 @@ def main():
             return loss_step, args_nll, lr_cur / max(1e-12, peak_lr), st
 
         # Untimed Triton/Inductor compile warmup + Super-Segment CUDAGraph capture (`lr=0`), restoring exact initial weights
+        use_cg_here = bool(args.cuda_graphs and device.type == "cuda")
+        if bool(mcfg.get("checkpoint_loop", False)) and (
+            not bool(args.cuda_graphs_ckpt)
+            or os.environ.get("NANOTB_CUDA_GRAPHS_CKPT", "1") in ("0", "false", "False")
+        ):
+            use_cg_here = False
+        M.USE_CUDA_GRAPHS = use_cg_here
         t_comp0 = time.perf_counter()
         sample_ids_2d = None
-        if (args.compile or args.cuda_graphs) and device.type == "cuda":
+        if (args.compile or use_cg_here) and device.type == "cuda":
             warm_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
             b_ids, b_cats = warm_loader.next(device)
             warm_loader.stop()
@@ -950,7 +958,7 @@ def main():
 
         cg_capture_s = 0.0
         cg_segments = 0
-        if args.cuda_graphs and device.type == "cuda" and sample_ids_2d is not None:
+        if use_cg_here and sample_ids_2d is not None:
             t_cg0 = time.perf_counter()
             sample_cu, _ = M.doc_boundaries(sample_ids_2d, eos_id=eos_id)
             cg_eng = CG.install_graphed_trunk(
