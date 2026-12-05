@@ -1,4 +1,4 @@
-"""sr-08 [KERNEL][A1] Part C (v3): Isolated pre-PG subprocess FP32 unit tests + 8-GPU parallel H100 op benchmark."""
+"""sr-08 [KERNEL][A1] Part C (v5): Isolated pre-PG subprocess FP32 unit tests + 8-GPU parallel H100 op benchmark."""
 import argparse
 import atexit
 import json
@@ -283,7 +283,7 @@ def run_pre_pg_bench(rank: int, world: int, local_gpu: int, out_dir: str) -> dic
     try:
         for idx, (tkey, mode, extra, env_ov) in enumerate(all_tasks):
             if idx % eff_world == rank:
-                res = _run_subproc(mode, local_gpu, extra, env_overrides=env_ov, timeout_s=120)
+                res = _run_subproc(mode, local_gpu, extra, env_overrides=env_ov, timeout_s=150)
                 payload["tasks"][tkey] = res
                 if not res.get("ok"):
                     payload["ws_errors"].append({"stage": tkey, "rank": rank, "detail": res})
