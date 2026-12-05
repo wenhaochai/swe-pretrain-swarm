@@ -30,7 +30,7 @@
 - **Wave-4 Preflight (`10/10 PASS`) & Pre-Packed Tarballs (`Rules 3, 4, 5, 9, 10, 14`)**:
   1. **Wave-4 Stripped Production Drop-In (`sr-59/a10_w4_prod/`)**:
      - `/workspace/sr59_a10_w4_prod.tar.gz` (`137,647 B`, SHA-256 `e2f71132e5dbce1d91f31e7548f0f26f04530e1714ee3b2006a83c3ee88941ff`) — `preflight.py`: **`10 pass, 0 fail, 0 skip`**.
-  2. **Wave-4 Live-Stack (`gd_a2 + sac_full + A4`) Rule-10 Smoke (`sr-59/a10_w4_smoke/`, `"smoke": true`) — Staging Hot-Swap for `Job 12 -> Job 13`**:
+  2. **Wave-4 Live-Stack (`gd_a2 + sac_full + A4`) Rule-10 Smoke (`sr-59/a10_w4_smoke/`, `"smoke": true`) — `Job 13` QUEUED (Queue-Age Preserved from `Job 12` at `23:10:49 UTC`)**:
      - `/workspace/sr59_a10_w4_smoke.tar.gz` (`177,963 B`, SHA-256 `898c2bbcd2b2eae90b4154506fc80dcd3e0d8fc309a826d2afd3a3f3922cb2ba`) — `preflight.py`: **`10 pass, 0 fail, 0 skip`** (`0`-byte diff to `model.py`; deterministic `scan_r32_u1_w1` pinned; collective-safe `01:48 UTC` compliant; Stage 1 CUDA `0.0`-ULP + 5-step `ShardedInklingMuonH` `p._version == 0` check + `1.2B` worst-case 32K HBM calibration + symmetric 6-arm `[keepres_0, plus_0, base_0, base_1, plus_1, keepres_1]` `BAAB` + cross-mode checkpoint resume).
-  3. **Wave-4 Full 200-Step 4-Arm `BAAB` Timing & Parity Suite on Deck (`sr-59/a10_w4_baab200/`, Pre-Packed for `0 s`-Gap Launch After Smoke PASS)**:
+  3. **Wave-4 Full 200-Step 4-Arm `BAAB` Timing & Parity Suite on Deck (`sr-59/a10_w4_baab200/`, Pre-Packed for `0 s`-Gap `Job 14` Launch After `Job 13` PASS)**:
      - `/workspace/sr59_a10_w4_baab200.tar.gz` (`177,957 B`, SHA-256 `ae8fa7494d82ec6c232bb2d997f87fe80feeee01e9602122d5eb5180f0930735`) — `preflight.py`: **`10 pass, 0 fail, 0 skip`** (`20` warmup + `180` timed = `200` steps/arm `[cand_0, base_0, base_1, cand_1]` on live `gd_a2 + sac_full + A4` with full 200-step `[a10_w4:baab_step]` stdout table + step-100 cross-mode resume + `130M`/`300M`/`520M` 4-arm `BAAB`).
