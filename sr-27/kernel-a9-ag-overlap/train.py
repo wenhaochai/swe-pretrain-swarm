@@ -953,6 +953,7 @@ def main():
             torch.cuda.synchronize(device)
         t_log = time.perf_counter()
         n_log = 0
+        opt._ag_engine.step_has_sync_barrier = True
 
         while step < step_cap:
             ids_bl, cats_bl = loader.next(device)
@@ -1018,6 +1019,7 @@ def main():
                     stop_reason = "wall_guard"
                     break
 
+        opt._ag_engine.step_has_sync_barrier = False
         loader.stop()
         loader = None
 

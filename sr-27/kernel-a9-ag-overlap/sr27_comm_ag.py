@@ -601,6 +601,7 @@ class SR27AsyncAllGatherEngine:
         has_attn_hook = (self.num_layers > 0 and _ensure_model_attn_hooked(model.layers[0]))
         self._b0_is_pure_mlp = b0_pure_mlp
         self._defer_mlp_ag = bool(defer_mlp_req and b0_pure_mlp and has_attn_hook)
+        self.step_has_sync_barrier = False
 
         self._install_model_hooks(model)
 
@@ -1125,14 +1126,17 @@ class SR27AsyncAllGatherEngine:
                 else:
                     self._pending_b2 = False
 
-            if self._defer_mlp_ag:
-                # Attention-First (`b2 small -> b1 (D, D) -> b0 (D, I) pure-MLP`):
-                # `b2` + `b1` AllGather & unpack finish during `b0` PolarExpress (`0 ms` stall at `blk0` entry),
+            if self._defer_mlp_ag and (not self.step_has_sync_barrier):
+                # Back-to-back unsynchronized steps (`train_ot_ink.py` ladder / `sr27_ladder_bench.py`):
+                # Attention-First (`b2 small -> b1 (D, D) -> b0 (D, I) pure-MLP`) hides `b2` + `b1` under `b0` PE,
                 # while `b0` MLP AllGather & `64x64` unpack hide under `Adam + embed + blk0._pre + blk0._attn_call`!
                 _exec_b2()
                 _exec_b1()
                 _exec_b0()
             else:
+                # Per-step synchronized regime (`nanotb.clock` `cudaDeviceSynchronize()` at `clock.stop()`):
+                # Largest-First (`b0 (D, I) -> b1 (D, D) -> b2 small`) hides `73%` `b0` AG + unpack under `b1 + b2` PE,
+                # leaving only `4%` (`b2`) before `clock.stop()`!
                 _exec_b0()
                 _exec_b1()
                 _exec_b2()
