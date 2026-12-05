@@ -403,7 +403,7 @@ class ShardedInklingMuonH:
             self.adam = self.zero1_adam.adam
             self._adam_groups_spec = []
             self.adam_flat_buf = None
-            self._adam_flat_views = []
+            self._adam_flat_views = [self.zero1_adam.emb_g_view] + list(self.zero1_adam._non2d_grad_views)
             self._adam_clip_slices = []
         else:
             self.zero1_adam = None

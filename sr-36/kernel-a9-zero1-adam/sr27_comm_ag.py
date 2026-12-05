@@ -591,6 +591,7 @@ class _UnpackBucketPlan:
         self.all_dst_fp32 = all_fp32
         self.all_aligned_64 = bool(aligned_bm_bn and (all_fp32 or all_bf16))
         self.any_trans = any_tr
+        self._param_list = [opt.muon_params[oi] for oi in self.oi_list]
         self._fallback_dsts = fb_dsts
         self._fallback_srcs = fb_srcs
         self.src_ptrs = torch.tensor(src_p, dtype=torch.int64, device=self.dev)
@@ -598,12 +599,12 @@ class _UnpackBucketPlan:
         self.cum_tiles = torch.tensor(cum, dtype=torch.int32, device=self.dev)
         self.mat_meta = torch.tensor(meta, dtype=torch.int32, device=self.dev).contiguous()
 
-    def launch(self, use_triton: bool):
+    def launch(self, use_triton: bool, *, _bump_version: bool = True):
         if self.n_mats == 0 or self.total_tiles == 0:
             return
         if self._subplans is not None:
-            self._subplans[0].launch(use_triton)
-            self._subplans[1].launch(use_triton)
+            self._subplans[0].launch(use_triton, _bump_version=_bump_version)
+            self._subplans[1].launch(use_triton, _bump_version=_bump_version)
             return
         if use_triton and _HAS_TRITON:
             _bucket_unpack_multitile_kernel[(self.num_ctas,)](
@@ -625,10 +626,20 @@ class _UnpackBucketPlan:
             )
         else:
             torch._foreach_copy_(self._fallback_dsts, self._fallback_srcs)
+        if _bump_version:
+            _bump_param_versions(self._param_list)
+
+
+def _bump_param_versions(params) -> None:
+    """Increment `TensorImpl::version_counter_` in one C++ call (`0` GPU kernels, `data_ptr()`-invariant)
+    after raw-pointer Triton / `.data` writes so version-keyed caches (`Area A6/A7/A12`) never read stale weights.
+    """
+    if params and not params[0].is_inference():
+        torch._C._increment_version(params)
 
 
 def _try_hook_sr43_sac(state: list | None) -> bool:
-    """Idempotently wrap `sr43_sac_ckpt.sac_mm_linear_swiglu(h, wg, ...)` (`Area A10` `sac_mm` / `sac_post`)
+    """Idempotently wrap `sr43_sac_ckpt.sac_mm_linear_swiglu(h, wg, ...)` (`Area A10` `sac_mm` / `sac_post` / `sac_full`)
     so Layer-0 `b0_L0` pre-MLP wait fires right before `wg` is read even when `_MLP_POST*` is bypassed.
     """
     if state is None:
@@ -654,6 +665,100 @@ def _try_hook_sr43_sac(state: list | None) -> bool:
     _wrapped_sac_mm._sr27_is_mlp_wrapper = True
     _wrapped_sac_mm._sr27_inner_fn = fn
     _sac.sac_mm_linear_swiglu = _wrapped_sac_mm
+    return True
+
+
+def _try_hook_sr63_cuda_graphs() -> bool:
+    """Idempotently bridge `Area A11` (`sr63_cuda_graphs.GraphedTrunkEngine`) with `Area A9` (`Part B` + `Part C`):
+      1. `_patch_optimizer_zero_grads`: support `Part C` `use_zero1_adam=True` (`opt.adam_flat_buf is None` -> `opt.zero1_adam.zero_grads()`).
+      2. `capture`: drain any pending `Part B` async AG/unpack before CUDA Graph capture (`finish_all()`).
+      3. `run_hidden`: wait `Muon` trunk buckets + flush deferred `Area A6` packed MLP slab (`wait_muon_ready()`) before
+         `segments[0]` `fwd_graph.replay()` (which bypasses Python `nn.Module` hooks), while keeping `Part B` `Head-Last`
+         (`lm_head` AG + `DualSurface` fold) overlapped across 100% of `GraphedTrunkEngine.run_hidden`.
+    """
+    try:
+        import sr63_cuda_graphs as _sr63
+    except Exception:
+        return False
+    eng_cls = getattr(_sr63, "GraphedTrunkEngine", None)
+    if eng_cls is None:
+        return False
+    if getattr(eng_cls, "_sr27_a9_cg_hooked", False):
+        return True
+
+    orig_patch_zg = getattr(eng_cls, "_patch_optimizer_zero_grads", None)
+    if callable(orig_patch_zg):
+        def _a9_patch_optimizer_zero_grads(self_cg, opt):
+            if getattr(opt, "adam_flat_buf", None) is not None:
+                return orig_patch_zg(self_cg, opt)
+            if getattr(opt, "_sr63_patched_zero_grads", False):
+                return
+            muon_buf = self_cg.muon_grad_flat_buf
+            muon_views = self_cg.muon_grad_views
+            muon_params = self_cg.muon_params
+
+            @torch.no_grad()
+            def _zero_grads_graphed_z1():
+                muon_buf.zero_()
+                for gv, p in zip(muon_views, muon_params):
+                    if p.grad is not gv:
+                        p.grad = gv
+                z1 = getattr(opt, "zero1_adam", None)
+                if z1 is not None:
+                    z1.zero_grads()
+                elif getattr(opt, "adam_flat_buf", None) is not None:
+                    opt.adam_flat_buf.zero_()
+                    for fv, p in zip(opt._adam_flat_views, opt.adam_params):
+                        if p.grad is not fv:
+                            p.grad = fv
+
+            opt._orig_zero_grads = opt.zero_grads
+            opt.zero_grads = _zero_grads_graphed_z1
+            opt._sr63_patched_zero_grads = True
+            opt.zero_grads()
+
+        eng_cls._patch_optimizer_zero_grads = _a9_patch_optimizer_zero_grads
+
+    orig_capture = getattr(eng_cls, "capture", None)
+    if callable(orig_capture):
+        def _a9_capture(self_cg, *args, **kwargs):
+            ag_eng = getattr(self_cg.opt, "_ag_engine", None)
+            if ag_eng is not None:
+                ag_eng.finish_all()
+            z1 = getattr(self_cg.opt, "zero1_adam", None)
+            if z1 is not None:
+                z1.wait_all_gather()
+            return orig_capture(self_cg, *args, **kwargs)
+
+        eng_cls.capture = _a9_capture
+
+    orig_run_hidden = getattr(eng_cls, "run_hidden", None)
+    if callable(orig_run_hidden):
+        def _a9_run_hidden(self_cg, *args, **kwargs):
+            ag_eng = getattr(self_cg.opt, "_ag_engine", None)
+            if ag_eng is not None:
+                ag_eng.wait_muon_ready()
+            out = orig_run_hidden(self_cg, *args, **kwargs)
+            if ag_eng is not None and ag_eng.has_pending():
+                ag_eng.finish_all()
+            return out
+
+        eng_cls.run_hidden = _a9_run_hidden
+
+    orig_run_eager = getattr(eng_cls, "run_eager_segments", None)
+    if callable(orig_run_eager):
+        def _a9_run_eager_segments(self_cg, *args, **kwargs):
+            ag_eng = getattr(self_cg.opt, "_ag_engine", None)
+            if ag_eng is not None:
+                ag_eng.wait_muon_ready()
+            out = orig_run_eager(self_cg, *args, **kwargs)
+            if ag_eng is not None and ag_eng.has_pending():
+                ag_eng.finish_all()
+            return out
+
+        eng_cls.run_eager_segments = _a9_run_eager_segments
+
+    eng_cls._sr27_a9_cg_hooked = True
     return True
 
 
@@ -687,6 +792,7 @@ def _ensure_inkling_ckpt_hooked(mlp_hook_state: list | None = None):
     so `1.2B` (`ckpt=split` / `sac_mm` / `sac_post` / `mlp_only`) fires block-entry and pre-MLP callbacks.
     """
     _try_hook_sr43_sac(mlp_hook_state)
+    _try_hook_sr63_cuda_graphs()
     try:
         import inkling_ckpt as _ickpt
     except Exception:
@@ -833,7 +939,8 @@ class SR27AsyncAllGatherEngine:
 
         # Stage-2 coalesced `b2_sh_slab -> w_act_b2_slab` (`len(b2_keys) >= 2`) eliminates 3-4 small NCCL collectives
         # and unpacks directly from `w_act_b2_slab` into `p.data` via fast `64x64` + `16x64` SM90 Triton sub-plans!
-        self._use_b2_slab = (len(self.b2_keys) >= 2)
+        # Only allocated when `enable_async_overlap=True` so `base` / `part_a` arms incur 0 extra HBM.
+        self._use_b2_slab = bool(self.enable_async_overlap and len(self.b2_keys) >= 2)
         self._b2_slab_authoritative = False
         self._b2_key_slices: list[tuple[tuple[int, int], int, int]] = []
         self._b2_sh_dst_views: list[torch.Tensor] = []
@@ -903,7 +1010,7 @@ class SR27AsyncAllGatherEngine:
         self._refresh_head_surface(opt)
 
         # Dedicated CUDA unpack stream + lightweight event barriers + NCCL source keepalive
-        if self.use_cuda:
+        if self.use_cuda and self.enable_async_overlap:
             self._unpack_stream = torch.cuda.Stream(device=self.dev)
             self._ev_b0_ready = torch.cuda.Event(enable_timing=False)
             self._ev_b0_l0_ready = torch.cuda.Event(enable_timing=False)
@@ -949,13 +1056,19 @@ class SR27AsyncAllGatherEngine:
         )
         env_defer_mlp = os.environ.get("OTINK_A9_DEFER_MLP_AG", "1").strip().lower()
         defer_mlp_req = env_defer_mlp not in ("0", "false", "no", "off")
-        self._mlp_hook_state = _install_mlp_hooks_into_globals(model.layers[0]) if self.num_layers > 0 else None
+        self._mlp_hook_state = (
+            _install_mlp_hooks_into_globals(model.layers[0])
+            if (self.enable_async_overlap and self.num_layers > 0)
+            else None
+        )
         self._blk0_gate_w = (
-            getattr(getattr(model.layers[0], "gate_proj", None), "weight", None) if self.num_layers > 0 else None
+            getattr(getattr(model.layers[0], "gate_proj", None), "weight", None)
+            if (self.enable_async_overlap and self.num_layers > 0)
+            else None
         )
         has_mlp_hook = (self._mlp_hook_state is not None) and (self._blk0_gate_w is not None)
         self._b0_is_pure_mlp = b0_pure_mlp
-        self._defer_mlp_ag = bool(defer_mlp_req and b0_pure_mlp and has_mlp_hook)
+        self._defer_mlp_ag = bool(self.enable_async_overlap and defer_mlp_req and b0_pure_mlp and has_mlp_hook)
 
         total_muon_bf16_bytes = sum(int(t.numel()) * int(t.element_size()) for t in opt.w_act_tot.values())
         self.muon_ag_total_mb = float(total_muon_bf16_bytes) / (1024.0 * 1024.0)
@@ -964,7 +1077,9 @@ class SR27AsyncAllGatherEngine:
         self._force_head_first = os.environ.get("OTINK_A9_HEAD_FIRST", "0").strip().lower() in ("1", "true", "yes", "on")
         self.step_has_sync_barrier = False
 
-        self._install_model_hooks(model)
+        _try_hook_sr63_cuda_graphs()
+        if self.enable_async_overlap:
+            self._install_model_hooks(model)
 
     @property
     def opt(self):
@@ -1031,94 +1146,71 @@ class SR27AsyncAllGatherEngine:
     def _use_triton_kernels(self) -> bool:
         return _HAS_TRITON and (self.use_cuda or self._cpu_triton_interpret)
 
-    def fold_head_surface_inplace(self):
+    def fold_head_surface_inplace(self, *, _bump_version: bool = True):
         opt = self.opt
         hsr = opt.head_surface_rows
         if hsr is None or hsr.numel() == 0:
+            if _bump_version:
+                _bump_param_versions([opt.head_act, opt.head])
             return
         if self._head_rows_idempotent and self._head_active_quads_i32 is not None and self._use_triton_kernels():
             n_active = int(self._head_active_quads_i32.shape[0])
-            if n_active == 0:
-                return
-            _V, D = opt.head_act.shape
-            s1, s2, s3 = D // 2, (3 * D) // 4, (7 * D) // 8
-            block_d = min(128, max(16, triton.next_power_of_2(s2 - s1)))
-            _fold_head_active_quads_kernel[(n_active,)](
-                opt.head_act,
-                self._head_active_quads_i32,
-                D_STRIDE=D,
-                S1=s1,
-                S2=s2,
-                S3=s3,
-                BLOCK_D=block_d,
-                num_warps=1,
-            )
+            if n_active > 0:
+                _V, D = opt.head_act.shape
+                s1, s2, s3 = D // 2, (3 * D) // 4, (7 * D) // 8
+                block_d = min(128, max(16, triton.next_power_of_2(s2 - s1)))
+                _fold_head_active_quads_kernel[(n_active,)](
+                    opt.head_act,
+                    self._head_active_quads_i32,
+                    D_STRIDE=D,
+                    S1=s1,
+                    S2=s2,
+                    S3=s3,
+                    BLOCK_D=block_d,
+                    num_warps=1,
+                )
         else:
             LEX.fold_surface_rows_(opt.head_act, hsr)
+        if _bump_version:
+            _bump_param_versions([opt.head_act, opt.head])
 
     def _mark_model_weights_dirty(self):
-        """Mark `model._ws_dirty = True` whenever raw-pointer Triton unpack updates `p.data` (which does not
-        increment `TensorImpl::_version`), so `Area A6` (`sr41_mlp_packed`) never reuses stale packed slabs.
-        """
+        """Signal `Area A6` (`sr41_mlp_packed`) that raw-pointer Triton unpack updated `p.data`."""
         opt = self._opt_ref()
-        if opt is not None:
-            mdl = getattr(opt, "model", None)
-            if mdl is not None:
-                mdl._ws_dirty = True
+        mdl = getattr(opt, "model", None) if opt is not None else None
+        if mdl is not None and hasattr(mdl, "_ws_dirty"):
+            mdl._ws_dirty = True
 
     def _defer_a6_mlp_refresh(self, mdl, orig_refresh, a6_mod):
-        mdl._ws_dirty = True
         self._deferred_a6_refresh = (mdl, orig_refresh, a6_mod)
-        layers = getattr(mdl, "layers", None)
-        ptr_map = getattr(a6_mod, "_PTR_TO_PACKED", None)
-        if layers and len(layers) > 0 and isinstance(ptr_map, dict):
-            blk0 = layers[0]
-            wg0 = blk0.gate_proj.weight
-            wu0 = blk0.up_proj.weight
-            wd0 = blk0.down_proj.weight
-            dev_idx = int(wg0.device.index or 0) if wg0.is_cuda else -1
-            pk0 = (int(wg0.data_ptr()), int(wu0.data_ptr()), int(wd0.data_ptr()), dev_idx)
-            ptr_map.pop(pk0, None)
 
     def _refresh_a6_layer0_slice(self):
+        """Pack only Layer-0's `gate/up/down` weights into `Area A6`'s slab right after `wait_b0_l0()`,
+        leaving Layers `1..L-1` (`b0_rest`) overlapped behind Layer-0's MLP GEMMs until `blk1_entry`!
+        """
         if self._deferred_a6_refresh is None:
             return
-        if not self._pending_b0_rest:
+        mdl, _orig_refresh, a6_mod = self._deferred_a6_refresh
+        cache = getattr(mdl, "_a6_mlp_cache", None)
+        layers = getattr(mdl, "layers", None)
+        if cache is None or not layers:
             self._flush_deferred_a6_refresh()
             return
-        mdl, _orig_refresh, a6_mod = self._deferred_a6_refresh
-        layers = getattr(mdl, "layers", None)
-        cache = getattr(mdl, "_a6_mlp_cache", None)
-        ptr_map = getattr(a6_mod, "_PTR_TO_PACKED", None)
-        if (
-            layers
-            and len(layers) > 0
-            and isinstance(cache, dict)
-            and len(cache.get("dsts", ())) >= 3
-            and len(cache.get("w_gu", ())) >= 1
-            and len(cache.get("wd", ())) >= 1
-            and isinstance(ptr_map, dict)
-        ):
-            blk0 = layers[0]
-            wg0 = blk0.gate_proj.weight
-            wu0 = blk0.up_proj.weight
-            wd0 = blk0.down_proj.weight
-            if cache.get("device") == wg0.device:
-                torch._foreach_copy_(cache["dsts"][:3], [wg0.detach(), wu0.detach(), wd0.detach()])
-                safe_ver = getattr(a6_mod, "_safe_ver", None)
-                wg_v = int(safe_ver(wg0)) if callable(safe_ver) else int(wg0._version)
-                wu_v = int(safe_ver(wu0)) if callable(safe_ver) else int(wu0._version)
-                wd_v = int(safe_ver(wd0)) if callable(safe_ver) else int(wd0._version)
-                dev_idx = int(wg0.device.index or 0) if wg0.is_cuda else -1
-                pk0 = (int(wg0.data_ptr()), int(wu0.data_ptr()), int(wd0.data_ptr()), dev_idx)
-                ptr_map[pk0] = (cache["w_gu"][0], cache["wd"][0], wg_v, wu_v, wd_v)
+        blk0 = layers[0]
+        I = int(blk0.gate_proj.weight.shape[0])
+        cache.w_gu[0, :I].copy_(blk0.gate_proj.weight)
+        cache.w_gu[0, I:].copy_(blk0.up_proj.weight)
+        cache.wd[0].copy_(blk0.down_proj.weight)
+        pack_fn = getattr(a6_mod, "pack_gate_up_weight", None)
+        if callable(pack_fn):
+            blk0._a6_w_gu = cache.w_gu[0]
+            blk0._a6_wd = cache.wd[0]
 
     def _flush_deferred_a6_refresh(self):
-        pending = self._deferred_a6_refresh
-        if pending is None:
+        if self._deferred_a6_refresh is None:
             return
+        mdl, orig_refresh, _a6_mod = self._deferred_a6_refresh
         self._deferred_a6_refresh = None
-        mdl, orig_refresh, _a6_mod = pending
         mdl._ws_dirty = True
         orig_refresh(mdl)
 
@@ -1132,17 +1224,17 @@ class SR27AsyncAllGatherEngine:
 
     def warmup(self):
         """Pre-compiles Triton unpack & `DualSurface` fold kernels during untimed setup."""
-        if not self._use_triton_kernels():
+        if not (self.enable_async_overlap and self._use_triton_kernels()):
             return
         self.finish_all()
         self.sync_w_act_tot_to_b2_slab()
-        self.bucket0.launch(True)
+        self.bucket0.launch(True, _bump_version=False)
         if self._has_split_b0 and self._shape_prefers_attn_first:
-            self.bucket0_l0.launch(True)
-            self.bucket0_rest.launch(True)
-        self.bucket1.launch(True)
-        self.bucket2.launch(True)
-        self.fold_head_surface_inplace()
+            self.bucket0_l0.launch(True, _bump_version=False)
+            self.bucket0_rest.launch(True, _bump_version=False)
+        self.bucket1.launch(True, _bump_version=False)
+        self.bucket2.launch(True, _bump_version=False)
+        self.fold_head_surface_inplace(_bump_version=False)
 
     def _arm_pre_mlp_hook(self):
         if self._pre_mlp_armed or self._mlp_hook_state is None or self._blk0_gate_w is None:
@@ -1235,6 +1327,29 @@ class SR27AsyncAllGatherEngine:
             or self._pending_head
         )
 
+    def wait_muon_ready(self):
+        """Wait all Muon trunk buckets (`b0`, `b0_l0`, `b0_rest`, `b1`, `b2`) and flush any deferred `Area A6`
+        packed MLP slab refresh, while leaving `Head-Last` (`_pending_head`) in flight across `GraphedTrunkEngine.run_hidden`!
+        """
+        if self._pre_mlp_armed:
+            self._disarm_pre_mlp_hook()
+        if (
+            self._pending_b0
+            or self._pending_b0_l0
+            or self._pending_b0_rest
+            or self._pending_b1
+            or self._pending_b2
+        ):
+            self.last_hook_trace.append("muon_wait")
+            self.wait_b0()
+            self.wait_b0_l0()
+            self.wait_b0_rest()
+            self.wait_b1()
+            self.wait_b2()
+        if self._deferred_a6_refresh is not None:
+            self._flush_deferred_a6_refresh()
+        self._active_attn_first = False
+
     def finish_all(self):
         if self._pre_mlp_armed:
             self._disarm_pre_mlp_hook()
@@ -1252,7 +1367,6 @@ class SR27AsyncAllGatherEngine:
         self._active_attn_first = False
 
     def close(self):
-        self._deferred_a6_refresh = None
         self.finish_all()
         opt = self._opt_ref()
         if opt is not None:
@@ -1432,7 +1546,7 @@ class SR27AsyncAllGatherEngine:
         When unsynchronized (`not step_has_sync_barrier`), returns `False` so `run_post_rs_phase` places
         `head_act_pad` `AllGather` + fold **LAST** (`Head-Last` EDF), keeping `lm_head` off Layer-0's path!
         """
-        async_ag = bool(self.use_cuda and self.enable_async_overlap and (not is_gloo))
+        async_ag = bool(self.use_cuda and self.enable_async_overlap and (self._unpack_stream is not None) and (not is_gloo))
         if not async_ag or prebuilt_head_bf16_sh is None or (not self._use_head_first_schedule()):
             return False
         if self.has_pending():
@@ -1502,7 +1616,7 @@ class SR27AsyncAllGatherEngine:
 
         opt = self.opt
         pg = self.ag_pg
-        async_ag = bool(self.use_cuda and self.enable_async_overlap and (not is_gloo))
+        async_ag = bool(self.use_cuda and self.enable_async_overlap and (self._unpack_stream is not None) and (not is_gloo))
         use_attn_first = self._use_attn_first_schedule()
         use_head_first = self._use_head_first_schedule()
 
@@ -1715,6 +1829,7 @@ class SR27AsyncAllGatherEngine:
                 aux_ar_work.wait()
             if zero1_adam_stepped:
                 opt.zero1_adam.wait_all_gather()
+                _bump_param_versions(opt.adam_params)
             else:
                 if adam_work is not None:
                     adam_work.wait()
@@ -1847,8 +1962,9 @@ class SR27AsyncAllGatherEngine:
 
         if aux_ar_work is not None:
             aux_ar_work.wait()
-        if zero1_adam_stepped:
+        if zero1_adam_stepped or (opt.zero1_adam is not None):
             opt.zero1_adam.wait_all_gather()
+            _bump_param_versions(opt.adam_params)
         else:
             if adam_work is not None:
                 adam_work.wait()
@@ -1915,8 +2031,10 @@ class SR27AsyncAllGatherEngine:
         else:
             if opt.head_surface_rows is not None:
                 LEX.fold_surface_rows_(opt.head_act, opt.head_surface_rows)
+            _bump_param_versions([opt.head_act, opt.head])
             if opt._param_copy_dsts:
                 torch._foreach_copy_(opt._param_copy_dsts, opt._param_copy_srcs)
+            _bump_param_versions(opt.muon_params)
 
         if opt.head_surface_rows is None:
             opt.head.copy_(opt.head_act[:opt.head_vocab])

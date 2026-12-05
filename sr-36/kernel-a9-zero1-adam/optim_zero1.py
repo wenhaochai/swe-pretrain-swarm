@@ -20,6 +20,7 @@ import torch.distributed as dist
 
 import lexical as LEX
 import sr54_comm_rs
+import sr27_comm_ag
 from sr27_comm_ag import SR27AsyncAllGatherEngine
 from sr36_zero1_adam import ZeRO1AdamController, get_a9_process_groups
 
@@ -486,6 +487,7 @@ class ShardedInklingMuonH:
         if self.use_zero1_adam:
             self._ensure_zero1_adam()
             self.adam = self.zero1_adam.adam
+            self._adam_flat_views = [self.zero1_adam.emb_g_view] + list(self.zero1_adam._non2d_grad_views)
         else:
             self._ensure_unsharded_adam()
             self.adam = self._unsharded_adam
@@ -608,6 +610,7 @@ class ShardedInklingMuonH:
             self._ensure_zero1_adam()
             self.zero1_adam.set_v2_mode(part_c_v2)
             self.zero1_adam.reset_from_model()
+            self._adam_flat_views = [self.zero1_adam.emb_g_view] + list(self.zero1_adam._non2d_grad_views)
             self.use_zero1_adam = True
             self.adam = self.zero1_adam.adam
             self.pg_adam = self._pg_adam_raw
@@ -633,6 +636,9 @@ class ShardedInklingMuonH:
         self._ag_engine.finish_all()
         if self.use_zero1_adam and self.zero1_adam is not None:
             self.zero1_adam.wait_all_gather()
+
+    def wait_head_ready(self):
+        self._ag_engine.wait_head()
 
     @torch.no_grad()
     def warmup_compiled_helpers(self):
@@ -740,6 +746,10 @@ class ShardedInklingMuonH:
             self._init_adam()
             self.adam = self._unsharded_adam
         self.clear_avgs()
+        self._ag_engine._mark_model_weights_dirty()
+        sr27_comm_ag._bump_param_versions(self.muon_params)
+        sr27_comm_ag._bump_param_versions(self.adam_params)
+        sr27_comm_ag._bump_param_versions([self.head_act, self.head])
 
     @torch.no_grad()
     def clear_avgs(self):
@@ -1611,10 +1621,14 @@ class ShardedInklingMuonH:
             self._ag_engine.unpack_all_sync()
         elif self._param_copy_dsts:
             torch._foreach_copy_(self._param_copy_dsts, self._param_copy_srcs)
+            sr27_comm_ag._bump_param_versions(self.muon_params)
         if self.head_surface_rows is None:
             self.head.copy_(self.head_act[:self.head_vocab])
         elif self.world == 1:
             self.head.copy_(self.head_sh[:self.head_vocab])
+        self._ag_engine._mark_model_weights_dirty()
+        sr27_comm_ag._bump_param_versions(self.adam_params)
+        sr27_comm_ag._bump_param_versions([self.head_act, self.head])
         self._final_adam_backup = None
 
     @torch.no_grad()

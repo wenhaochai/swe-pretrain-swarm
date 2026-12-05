@@ -433,7 +433,7 @@ class ZeRO1AdamController:
         """Increment `TensorImpl::_version` on `embed.weight` + all `non_2d` params (`~5 us` C++, `0` GPU kernels,
         `100% data_ptr()`-invariant for A11 CUDA graphs, `0` Dynamo recompiles) so A6/A7/A12 version-keyed caches refresh!
         """
-        if self._all_adam_params:
+        if self._all_adam_params and not self._all_adam_params[0].is_inference():
             torch._C._increment_version(self._all_adam_params)
 
     @torch.no_grad()
