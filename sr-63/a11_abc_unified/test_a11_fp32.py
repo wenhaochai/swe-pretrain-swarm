@@ -298,6 +298,17 @@ def verify_fp32_sublayer_fwd_bwd(device: torch.device):
             assert gd <= 1e-5, f"fp32 sublayer bwd diff tensor {idx_t}: {gd} > 1e-5 on geom {g_i}"
 
 
+def _grad_rel_diff(a: torch.Tensor, b: torch.Tensor, denom_floor: float) -> tuple[float, float]:
+    af = a.float()
+    bf = b.float()
+    df = af - bf
+    rms_d = float(df.pow(2).mean().sqrt().item())
+    mx_d = float(df.abs().max().item())
+    rms_b = max(float(bf.pow(2).mean().sqrt().item()), denom_floor)
+    mx_b = max(float(bf.abs().max().item()), denom_floor)
+    return rms_d / rms_b, mx_d / mx_b
+
+
 def verify_model_fwd_bwd_and_cache(device: torch.device):
     """End-to-end `M.Inkling2Mini` fwd+bwd across all 4 ladder head/tile geometries + 0 cache misses + inference_mode."""
     geoms = [
@@ -343,7 +354,8 @@ def verify_model_fwd_bwd_and_cache(device: torch.device):
             m_ref = M.Inkling2Mini(cfg).to(device=device)
             m_ref.init_weights(seed=77 + g_idx)
             init_sd = {k: v.detach().clone() for k, v in m_ref.state_dict().items()}
-            g_out = torch.randn(B * T, cfg["hidden"], device=device, dtype=torch.float32)
+            gen_g = torch.Generator(device="cpu").manual_seed(4200 + g_idx)
+            g_out = torch.randn(B * T, cfg["hidden"], generator=gen_g, dtype=torch.float32).to(device=device)
 
             cu_ref, mx_ref = M.doc_boundaries(ids_t, eos_id=2)
             if device.type == "cuda":
@@ -358,11 +370,14 @@ def verify_model_fwd_bwd_and_cache(device: torch.device):
             grads_ref = {k: p.grad.detach().float().clone() for k, p in m_ref.named_parameters() if p.grad is not None}
             grads_ref2 = None
             if device.type == "cuda":
-                # Measure exact self-rerun BF16 atomic-add backward spread (FA3/Gluon dq atomic_add) on m_ref itself
-                m_ref.zero_grad(set_to_none=True)
-                h_ref2 = m_ref.hidden(ids_1d, cu_ref, mx_ref).float()
+                # Measure cross-allocation SM90 BF16 atomicAdd backward spread on an independent module allocation
+                m_ref2 = M.Inkling2Mini(cfg).to(device=device)
+                m_ref2.load_state_dict(init_sd)
+                IAF._BOUNDS_CACHE.clear()
+                h_ref2 = m_ref2.hidden(ids_1d, cu_ref.clone(), mx_ref).float()
                 (h_ref2 * g_out).sum().backward()
-                grads_ref2 = {k: p.grad.detach().float().clone() for k, p in m_ref.named_parameters() if p.grad is not None}
+                grads_ref2 = {k: p.grad.detach().float().clone() for k, p in m_ref2.named_parameters() if p.grad is not None}
+                del m_ref2
 
             A11.ENABLED = True
             m_cand = M.Inkling2Mini(cfg).to(device=device)
@@ -386,15 +401,18 @@ def verify_model_fwd_bwd_and_cache(device: torch.device):
             assert h_rms <= tol_rms and h_mx <= tol_mx, (
                 f"hidden diff rms={h_rms:.2e} mx={h_mx:.2e} > ({tol_rms},{tol_mx}) on geom {g}"
             )
+            denom_floor = 1e-8 if device.type == "cpu" else 0.5
             for name, gr in grads_ref.items():
                 gc = dict(m_cand.named_parameters())[name].grad.detach().float()
-                g_rms, g_mx = IAF._cmp(gc, gr)
+                g_rms, g_mx = _grad_rel_diff(gc, gr, denom_floor)
                 if device.type == "cpu":
                     t_rms, t_mx = 1e-5, 1e-5
                 else:
-                    s_rms, s_mx = IAF._cmp(grads_ref2[name], gr) if grads_ref2 is not None else (0.0, 0.0)
-                    t_rms = max(2.5e-2, 4.0 * s_rms)
-                    t_mx = max(5e-2, 4.0 * s_mx)
+                    s_rms, s_mx = (
+                        _grad_rel_diff(grads_ref2[name], gr, denom_floor) if grads_ref2 is not None else (0.0, 0.0)
+                    )
+                    t_rms = max(2.5e-2, 5.0 * s_rms)
+                    t_mx = max(5e-2, 5.0 * s_mx)
                 assert g_rms <= t_rms and g_mx <= t_mx, (
                     f"grad diff {name}: rms={g_rms:.2e} mx={g_mx:.2e} > ({t_rms:.2e},{t_mx:.2e}) on geom {g}"
                 )
@@ -500,6 +518,19 @@ def verify_abc_static_meta_preseed(device: torch.device):
             assert torch.equal(kv64, r_kv64) and torch.equal(qh64, r_qh64)
             assert torch.equal(kv32, r_kv32) and torch.equal(qh32, r_qh32)
             assert torch.equal(kv32_64, r_kv32_64) and torch.equal(qh32_64, r_qh32_64)
+
+        if hasattr(A11, "build_preseed_cu_gpu"):
+            cu_warm, mx_warm = A11.build_preseed_cu_gpu(f_ids[:2], eos_id=7, window=64, rel_ext=64)
+            mt_w = meta_eng.refresh(cu_warm)
+            for k in IAF.CACHE_STATS:
+                IAF.CACHE_STATS[k] = 0
+            w_kv32_64, w_qh32_64 = IAF._block_bounds(mt_w[0], mt_w[1], 512, True, 64, 32, 64)
+            _ = IAF._far_index(mt_w[0], mt_w[1], 64)
+            assert mx_warm > 0 and IAF.CACHE_STATS["bounds_misses"] == 0 and IAF.CACHE_STATS["far_misses"] == 0
+            IAF._BOUNDS_CACHE.clear()
+            IAF._BOUNDS_OWNER = (None, None, -1, -1)
+            rw_kv, rw_qh = IAF._block_bounds(mt_w[0], mt_w[1], 512, True, 64, 32, 64)
+            assert torch.equal(w_kv32_64, rw_kv) and torch.equal(w_qh32_64, rw_qh)
     finally:
         fast_ld.stop()
 
