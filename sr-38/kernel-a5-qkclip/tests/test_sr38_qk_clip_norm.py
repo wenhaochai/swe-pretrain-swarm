@@ -499,8 +499,95 @@ def test_model_attn_pre_and_aot_partition() -> None:
         print(f"[OK] state_dict invariance ({len(sd_opt)} keys identical)")
 
 
+def test_sm90_binder_and_dynamic_n_cubins() -> None:
+    if os.environ.get("TRITON_INTERPRET") == "1" or not getattr(sr38, "_HAS_TRITON", False):
+        return
+    import triton
+    import triton.compiler as tc
+    from triton.backends.compiler import GPUTarget
+    from triton.runtime.jit import create_function_from_signature
+
+    target = GPUTarget("cuda", 90, 32)
+    backend = triton.compiler.make_backend(target)
+
+    class _FakePtr:
+        def __init__(self, dtype, ptr=0x100000):
+            self.dtype = dtype
+            self._ptr = ptr
+
+        def data_ptr(self):
+            return self._ptr
+
+    def _compile_one(jit_fn, args, kwargs):
+        binder = create_function_from_signature(jit_fn.signature, jit_fn.params, backend)
+        bound_args, specialization, options = binder(*args, **kwargs)
+        options, signature, constexprs, attrs = jit_fn._pack_args(
+            backend, kwargs, bound_args, specialization, options
+        )
+        src = tc.ASTSource(fn=jit_fn, signature=signature, constexprs=constexprs, attrs=attrs)
+        triton.compile(src, target=target, options=options.__dict__)
+
+    bf16_p = _FakePtr(torch.bfloat16)
+    fp32_p = _FakePtr(torch.float32)
+    compiled_cnt = 0
+    for N, H, KV, HD in [
+        (1, 1, 1, 64),
+        (1, 8, 2, 64),
+        (17, 12, 4, 64),
+        (32768, 16, 4, 64),
+        (32768, 16, 4, 128),
+    ]:
+        bm, bh, q_tiles, mkv, kv_tiles = sr38._pick_het_fwd_cfg(N, H, KV, HD, True)
+        gh = triton.cdiv(H, bh)
+        q_ctas = triton.cdiv(N, q_tiles * bm) * gh
+        for has_ls in (False, True):
+            _compile_one(
+                sr38._het_qkv_rel_fwd_kernel,
+                (bf16_p, fp32_p, bf16_p, fp32_p, fp32_p, bf16_p, bf16_p, bf16_p, bf16_p, bf16_p, bf16_p,
+                 N, N * KV, 16.0, 8.0, 1e-6, 1.0 / HD, q_ctas),
+                dict(GRID_H=gh, H=H, HD=HD, DR=16, BM=bm, BH=bh, Q_TILES=q_tiles, MKV=mkv, KV_TILES=kv_tiles,
+                     HAS_LOG_SCALE=has_ls, OUT_BF16=True, num_warps=4),
+            )
+            compiled_cnt += 1
+
+        bh_b, rows_q, mkv_b, kv_tiles_b = sr38._pick_het_bwd_cfg(N, H, KV, HD, True)
+        gh_b = triton.cdiv(H, bh_b)
+        grid_n = triton.cdiv(N, rows_q)
+        q_ctas_b = grid_n * gh_b
+        for has_ls in (False, True):
+            _compile_one(
+                sr38._het_qkv_rel_bwd_kernel,
+                (bf16_p, bf16_p, bf16_p, bf16_p, bf16_p, fp32_p, bf16_p, fp32_p, fp32_p, bf16_p, bf16_p,
+                 bf16_p, bf16_p, bf16_p, bf16_p, fp32_p,
+                 N, N * KV, 16.0, 8.0, 1e-6, 1.0 / HD, q_ctas_b),
+                dict(GRID_H=gh_b, H=H, HD=HD, DR=16, BH=bh_b, ROWS_Q=rows_q, MKV=mkv_b, KV_TILES=kv_tiles_b,
+                     HAS_LOG_SCALE=has_ls, OUT_BF16=True, num_warps=4),
+            )
+            compiled_cnt += 1
+
+    binder_f = create_function_from_signature(
+        sr38._het_qkv_rel_fwd_kernel.signature, sr38._het_qkv_rel_fwd_kernel.params, backend
+    )
+    keys = set()
+    for N in [1, 2, 15, 16, 17, 63, 64, 517, 19189, 32768]:
+        bm, bh, q_tiles, mkv, kv_tiles = sr38._pick_het_fwd_cfg(N, 8, 2, 64, True)
+        gh = triton.cdiv(8, bh)
+        q_ctas = triton.cdiv(N, q_tiles * bm) * gh
+        for has_ls in (False, True):
+            _, spec, _ = binder_f(
+                bf16_p, fp32_p, bf16_p, fp32_p, fp32_p, bf16_p, bf16_p, bf16_p, bf16_p, bf16_p, bf16_p,
+                N, N * 2, 16.0, 8.0, 1e-6, 1.0 / 64, q_ctas,
+                GRID_H=gh, H=8, HD=64, DR=16, BM=bm, BH=bh, Q_TILES=q_tiles, MKV=mkv, KV_TILES=kv_tiles,
+                HAS_LOG_SCALE=has_ls, OUT_BF16=True, num_warps=4,
+            )
+            keys.add((str(spec), has_ls))
+    assert len(keys) == 2, f"Expected 2 cubin keys across dynamic N, got {len(keys)}"
+    print(f"[OK] SM90 C++ binder + {compiled_cnt} cubins + 2-key dynamic-N scoring invariance")
+
+
 if __name__ == "__main__":
     test_fp32_and_bf16_kernels()
     test_inference_mode_and_partial_grads()
     test_model_attn_pre_and_aot_partition()
+    test_sm90_binder_and_dynamic_n_cubins()
     print("ALL TESTS PASSED")
