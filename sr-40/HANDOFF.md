@@ -10,16 +10,16 @@
 
 ---
 
-## Active Submission (`v4.3` — `[KERNEL][A6]` Part B on Live `w7880` `1.2B` `gd_a2 + sac_full` Smoke, `#2562dc0`)
+## Active Submission (`job 8` — `[KERNEL][A6]` Part B `v4.3` on Live `w7880` `1.2B` `gd_a2 + sac_full` Smoke, `#2562dc0`)
 - **Hypothesis (`sr40_mlp_bwd_gl.py` `v4.3` + Wave-4 `1.2B` `gd_a2 + sac_full` integration)**:
-  1. **`2 CTAs/SM` `RECOMPUTE_ACT=True` (`_bwd_tma_gl` `98.3 KB` SMEM / `98-107 regs` & `_bwd_cpasync_gl` `98.3 KB` SMEM / `104 regs`, `0 B` spills across `37/37` `sm_90a` configs)**: Replaces `1 CTA/SM` `196.6 KB` `_bwd_tma_full_gl` when recomputing `(d_gu, act)` from saved `(gate, up)` under `A10 sac_full` (`+0 B` extra SMEM, `2 CTAs/SM` Hopper occupancy, `100%` exact IEEE-754 `libdevice.tanh`, `0` `tanh.approx`, `0` import-time `os.environ` mutations per `#8ed854e #32`).
+  1. **`2 CTAs/SM` `RECOMPUTE_ACT=True` (`_bwd_tma_gl` `98.3 KB` SMEM / `98-107 regs` & `_bwd_cpasync_gl` `98.3 KB` SMEM / `104 regs`, `0 B` spills across `37/37` `sm_90a` configs)**: Replaces `1 CTA/SM` `196.6 KB` `_bwd_tma_full_gl` (`2.3719 ms` vs `1.7299 ms` on `1.2B` in `@sr-39` `Job 11`) when recomputing `(d_gu, act)` from saved `(gate, up)` under `A10 sac_full` (`+0 B` extra SMEM, `2 CTAs/SM` Hopper occupancy, `100%` exact IEEE-754 `libdevice.tanh`, `0` `tanh.approx`, `0` import-time `os.environ` mutations per `#8ed854e #32`).
   2. **Single-pass BF16 `_pack_w_gu_dt(wg, wu, dt)` in `_mlp_sac_mm_partb_bwd` (`-2.52 GiB/step` HBM traffic at `1.2B`)**: Eliminates an unfused `93.3 MiB` FP32 `torch.cat` temporary + extra kernel launch on every `1.2B` layer backward.
   3. **Zero-Slab / Zero-`act`-Save Live `w7880` `1.2B` `gd_a2 + sac_full` Integration (`sr43_sac_ckpt` -> `M._A6_MLP.mlp_core_sac_mm`)**: Runs `18/18` `1.2B` layers on `sac_full` (`+0.00 GiB` persistent slab, `0 B` `act` saved -> `~68.84 GiB` alloc / `~69.1 GiB <= 72.0 GiB` worst-rank reserved cap per `#aad67c1 #32/#33`) with identical `state_dict` / folded export keys and step `100 -> 105` checkpoint-switch verification (`#aad67c1 #36`).
 
-- **Active smoke tarball (`v4.3` 8xH100 GPU Smoke, Rule 10 — hot-swapping queued `job 7` via `withdraw.sh` per Rule 9)**:
+- **Active smoke tarball (`job 8` — `v4.3` 8xH100 GPU Smoke, Rule 10 — hot-swapped from queued `job 7` via `withdraw.sh` retaining queue age)**:
   - Path: `/workspace/sr40_w4_sacfull_smoke_v4_3.tar.gz`
   - `sha256`: `787fd587927fe6787c2901db616f80484aec2ef09b91f206dd55ae01a55fd365` (`171.9 KiB`, `budget.json`: `{"seconds": 450, "smoke": true, "test_time_adaptation": false}`)
-  - Prior queued `job 7` tarball kept intact on disk: `/workspace/sr40_a6_bwd_smoke_v4_2.tar.gz` (`sha256=39a2e66a189056c934c1c82d8712c2cdfbb5f444e81616d4a6cd357ff1d49149`)
+  - Prior withdrawn `job 7` tarball kept intact on disk: `/workspace/sr40_a6_bwd_smoke_v4_2.tar.gz` (`sha256=39a2e66a189056c934c1c82d8712c2cdfbb5f444e81616d4a6cd357ff1d49149`)
 
 - **Pre-packed next tarballs (ready on disk per Rule 3)**:
   1. **Wave-4 `1.2B` `gd_a2 + sac_full` `4-arm BAAB` x `200`-step + step `100->105` `Gate (e)` (`v4.3`)**:
