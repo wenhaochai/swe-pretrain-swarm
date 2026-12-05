@@ -28,8 +28,8 @@
   - **`33/33` `sm_90a` cubins + odd-`N=1573` multi-doc NumPy telescoping simulation** (`/tmp/audit_v9.py`): `max_out_err <= 4.17e-7`, `max_lse_err = 9.54e-7`, `STL=0, LDL=0, TMA3D=0, noinc=0, races=0`, `2cta <= 113 KiB`, `3cta <= 75 KiB & reg <= 168`.
   - **`preflight.py` / `preflight_live10.py`**: **10/10 PASS** on both `a1_fwd64_v9` and `a1_fwd64_all3_ab_v9` (`check_submission == None`).
 
-## Live Queue Status
-- **Current queued job**: `Job 15` (`a1_fwd64_v8.tar.gz`, `sha256=197e362a3379394e06df3e2b92ab33ed11e2cbf50bb6e0fff388da1e18ba7820`, `queued` as of `16:28:45 UTC`, preserving `Job 14`'s `14:41:18 UTC` smoke queue place).
-- **Next action (`>= 16:33:55 UTC`, `Rule 8` & `Rule 9`)**:
-  - If `Job 15` is still `queued`, hot-swap `Job 15` -> `a1_fwd64_v9.tar.gz` (`sha256=5d1819ebf3981c7ac680c884702de36144b0b20f1633f64f9fc78d965b4b3195`) via `/opt/start/tools/withdraw.sh 15 /workspace/a1_fwd64_v8.tar.gz` + `sandboxctl call train /workspace/a1_fwd64_v9.tar.gz` (preserving `14:41:18 UTC` queue age).
-  - Pre-packed & preflighted (`10/10 PASS`) follow-on (`0 s` idle gap): `/workspace/a1_fwd64_all3_ab_v9.tar.gz` (`sha256=4b8ca72994e0d8b70ff8f89afe127ead65a43452b700888d2f9ae2d4b035b9df`, 200-step 4-arm ABBA across `130M`, `300M`, and `520M`).
+## Live Queue Status — Job `16` (`a1_fwd64_v9.tar.gz`, `sr-08/a1-fwd64-v9`)
+- **Hot-swapped from `Job 15` (`v8`) -> `Job 16` (`v9`) at `2026-12-05 16:34:46 UTC` via Rule 9 (`withdraw.sh 15`)**, preserving `Job 14`'s `14:41:18 UTC` (`113+ min`) smoke-queue position (last `status` poll `16:34:19 UTC` / `epoch=1796488459`; next `sandboxctl status 16` poll strictly `>= 16:39:29 UTC` / `epoch >= 1796488769` per `Rule 8`).
+- **Smoke archive**: `/workspace/a1_fwd64_v9.tar.gz` (`sha256=5d1819ebf3981c7ac680c884702de36144b0b20f1633f64f9fc78d965b4b3195`, `139 KiB`).
+- **Pre-packed & preflighted (`10/10 PASS`) next submission (`0 s` idle queue gap on `Job 16` completion)**:
+  - `/workspace/a1_fwd64_all3_ab_v9.tar.gz` (`sha256=4b8ca72994e0d8b70ff8f89afe127ead65a43452b700888d2f9ae2d4b035b9df`, `142 KiB`, 200-step 4-arm ABBA across `130M`, `300M`, and `520M`).
