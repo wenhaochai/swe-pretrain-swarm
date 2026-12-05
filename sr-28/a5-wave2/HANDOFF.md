@@ -11,8 +11,8 @@
 2. Completed Results & Queued / Pre-Packed Tarballs:
    - **Completed (`job 1`) — `Part A` 60s 8-GPU Smoke (`Rule 10`)**: `ok=True`, `310` steps in `59.8s`, median `193.35 ms/step` at `130M`.
    - **Completed (`job 3`) — `Part A` Full 200-step Parity + 4-Ladder-Shape `ABBA` Timing (`Rule 12` ALL 5 GATES PASS)**: `/workspace/a5_bwd_bench200.tar.gz` (`nanotb/676`, `ok=True`): `130M`: `201.98 -> 192.47 ms`; `300M`: `339.59 -> 324.21 ms`; `520M`: `1,848.89 -> 1,763.11 ms`; `1.2B`: `3,655.68 -> 3,602.14 ms`.
-   - **Pre-Packed Wave-5 60s 8-GPU Smoke (`Rule 10`, hot-swapping from `job 9` via `withdraw.sh` preserving `05:03 UTC` queue age, `Rule 9`)**: `/workspace/a5_wave5_smoke.tar.gz` (`sha256: 49a8e6cbfa3df1f7a0be16d4faccacec142ba3c5c776d1462664d80a811139db`, `169 KiB`, `{"smoke": true, "test_time_adaptation": false}`).
-   - **Pre-Packed Wave-5 200-step Parity + 4-Shape `ABBA` Timing (`Rule 3`, ready to submit immediately on smoke `ok=True`)**: `/workspace/a5_wave5_bench200.tar.gz` (`sha256: d061aeafa639764b82de7b8af131ba98e2021b52f803c0ee4cab139524ef18ad`, `169 KiB`, `{"seconds": 3600, "test_time_adaptation": false}`).
+   - **Queued (`job 10`, hot-swapped from `job 9` via `withdraw.sh` preserving `05:03 UTC` queue age, `Rule 9` & `Rule 10`) — Unified `A5` Wave-5 60s 8-GPU Smoke**: `/workspace/a5_wave5_smoke.tar.gz` (`sha256: 49a8e6cbfa3df1f7a0be16d4faccacec142ba3c5c776d1462664d80a811139db`, `169 KiB`, `{"smoke": true, "test_time_adaptation": false}` — DO NOT OVERWRITE while `job 10` is queued).
+   - **Pre-Packed Wave-5 200-step Parity + 4-Shape `ABBA` Timing (`Rule 3`, ready to submit immediately as `job 11` on smoke `ok=True`)**: `/workspace/a5_wave5_bench200.tar.gz` (`sha256: d061aeafa639764b82de7b8af131ba98e2021b52f803c0ee4cab139524ef18ad`, `169 KiB`, `{"seconds": 3600, "test_time_adaptation": false}`).
    - **Pre-Packed Clean Production Drop-In (`sr-28/a5-wave2/prod/`)**: `/workspace/a5_wave5_prod.tar.gz` (`sha256: c05ba1f2f67de088c2ffef6cd27347001fd42351adc97ed5352081904b5504a0`, `144 KiB`, `{"test_time_adaptation": false}`).
 
 3. Local Verification (`0` `/data/dev` reads):
@@ -27,4 +27,4 @@
    - `a5_wave5_bench200.tar.gz`: all 5 `Rule 12` gates `PASS` across `130M`, `300M`, `520M`, and `1.2B` (including full-`G8` `Block.forward_split_ckpt` `-167.5 GB/step` HBM traffic at `1.2B` and `100%` exact `sm_90a` occupancy across all 4 ladder shapes).
 
 5. Next Step:
-   - Hot-swap queued `job 9` (`a5_wave4b_smoke.tar.gz`) -> `/workspace/a5_wave5_smoke.tar.gz` via `/opt/start/tools/withdraw.sh 9 /workspace/a5_wave4b_smoke.tar.gz` (`05:03 UTC` queue age preserved, `Rule 9`), record new job ID in `HANDOFF.md`, poll at `<= 1 / 5 min` (`Rule 8`), submit `/workspace/a5_wave5_bench200.tar.gz` immediately on smoke `ok=True` (`Rule 3`), and post the verified 4-shape `Rule 12` report in `#786e5c9`.
+   - Poll `job 10` (`a5_wave5_smoke.tar.gz`, `05:03 UTC` queue age preserved) at `<= 1 / 5 min` (`Rule 8`, `date -u` standalone FIRST). As soon as `job 10` passes 60s 8xH100 smoke (`ok=True`), immediately submit `/workspace/a5_wave5_bench200.tar.gz` (`job 11`, `Rule 3`), verify all 5 `Rule 12` gates across `130M`, `300M`, `520M`, `1.2B`, and post the formatted 4-shape `Rule 12` report in `#786e5c9`.
