@@ -170,6 +170,7 @@ def main() -> None:
     ap.add_argument("--dirs", nargs="+", default=[
         "/workspace/a4_joint_v3_merge",
         "/workspace/a4_joint_v4_merge",
+        "/workspace/a4_joint_v5_merge",
         "/workspace/a4_dyn_sconv_v5_merge",
     ])
     args = ap.parse_args()

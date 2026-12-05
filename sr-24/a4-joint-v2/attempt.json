@@ -1,10 +1,65 @@
 {
   "submission_sha256": "bb71d7de29fb775b9dae9e200a6895feb64e7de902da052fcac5ca73e6e72eef",
-  "dev_bpb": null,
-  "notes": "[KERNEL][A4] Unified 3-Way Area A4 v3a (Part A @sr-71 Phase 5 + 1.2B split-ckpt static_sconv_scale + Part B @sr-24 Gen-5 dynamic_sconv_kv_proj packed=ON + Part C @sr-35 static_sconv_kv, #dbc99fe): job 19 smoke ok=True (186.13 ms/step = 1.088x at 130M, mem=16.91 GiB, packed=ON 1.38x-1.56x all 4 shapes, scale3 0/33554432 bitwise OK); active job 20 all-4-shape x 200-step + 4-arm ABBA",
+  "dev_bpb": 0.7968996224757051,
+  "dev_bpb_reply": 0.9099082294504364,
+  "dev_bpb_tool_call": 0.7813771816456998,
+  "dev_bpb_tool_args": 0.8891143005654106,
+  "ok": true,
+  "total_seconds": 5474.749382554553,
+  "notes": "[KERNEL][A4] Unified 3-Way Area A4 v3a (Part A @sr-71 Phase 5 res3/res4/scale3 + Part B @sr-24 Gen-5 dynamic_sconv_kv_proj packed=ON + Part C @sr-35 static_sconv_kv, #dbc99fe): job 20 8xH100 4-shape x 200-step + 4-arm ABBA PASS (ok=True, dev_bpb=0.79690): 130M 1.0855x (202.63->186.67 ms, -15.95 ms, mem 18.38->16.91 GiB), 300M 1.0812x (341.18->315.56 ms, -25.63 ms, mem 36.73->34.66 GiB), 520M 1.0750x (1850.68->1721.54 ms, -129.14 ms, mem 49.39->46.51 GiB), 1.2B 1.0434x (3666.85->3514.18 ms, -152.66 ms, mem 33.66->33.51 GiB; frees ~5.50 GiB HBM on live 1.2B gd_a2+sac_full 68.84->~63.3 GB); Wave-2 v5a smoke job 21 queued on separate branch sr-24/a4-joint-v5",
   "agent": "sr-24",
   "branch": "sr-24/a4-joint-v2",
-  "active_job_id": 20,
+  "completed_job_id": 20,
+  "active_wave2_smoke_job_id": 21,
+  "shapes_200step": {
+    "130m": {
+      "ref_ms": 202.63,
+      "cand_ms": 186.67,
+      "speedup": 1.0855,
+      "mem_gb_ref": 18.38,
+      "mem_gb_cand": 16.91,
+      "step1_dloss": 0.0,
+      "max_dloss": 0.02422,
+      "final_dloss": 0.02422,
+      "tail10_dloss": 0.01182
+    },
+    "300m": {
+      "ref_ms": 341.18,
+      "cand_ms": 315.56,
+      "speedup": 1.0812,
+      "mem_gb_ref": 36.73,
+      "mem_gb_cand": 34.66,
+      "step1_dloss": 0.0,
+      "abba_self_base": [0.2629, 0.0702],
+      "abba_self_cand": [0.3018, 0.0513],
+      "abba_min_cross": [0.0745, 0.0058]
+    },
+    "520m": {
+      "ref_ms": 1850.68,
+      "cand_ms": 1721.54,
+      "speedup": 1.0750,
+      "mem_gb_ref": 49.39,
+      "mem_gb_cand": 46.51,
+      "step1_dloss": 0.0,
+      "max_dloss": 0.07313,
+      "abba_self_base": [0.1645, 0.0031],
+      "abba_self_cand": [0.2020, 0.0065],
+      "abba_min_cross": [0.0731, 0.0051]
+    },
+    "1_2b": {
+      "ref_ms": 3666.85,
+      "cand_ms": 3514.18,
+      "speedup": 1.0434,
+      "mem_gb_ref": 33.66,
+      "mem_gb_cand": 33.51,
+      "step1_dloss": 0.0,
+      "final_dloss": 0.00721,
+      "tail10_dloss": 0.00456,
+      "abba_self_base": [0.0717, 0.0137],
+      "abba_self_cand": [0.0270, 0.0064],
+      "abba_min_cross": [0.1242, 0.0000]
+    }
+  },
   "job19_smoke_ref": {
     "sha256": "80c3abca31967daf609ad6d43c5c96a2bc421841ac14b2b489114d1ade39c3f2",
     "ok": true,
