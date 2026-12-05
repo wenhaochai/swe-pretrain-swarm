@@ -60,6 +60,8 @@ try:
 except Exception:
     _budget_smoke = False
 _is_smoke_env = (os.environ.get("NANOTB_SMOKE") == "1") or _budget_smoke
+if _is_smoke_env and _mp.parent_process() is None:
+    os.environ["NANOTB_SMOKE"] = "1"
 MAX_STEPS = int(os.environ.get("NANOTB_MAX_STEPS", "10" if _is_smoke_env else "200"))
 A8_AB_STEPS = int(os.environ.get("NANOTB_A8_AB_STEPS", "0" if _is_smoke_env else "200"))
 A8_BENCH_LADDER = int(os.environ.get("NANOTB_A8_BENCH_LADDER", "0" if _is_smoke_env else "1"))
@@ -1117,8 +1119,8 @@ def main():
         declared_budget = os.environ.get("NANOTB_BUDGET_DECLARED") == "1"
         is_smoke_lane = _is_smoke_env
         if is_smoke_lane:
-            hard_wall_s = 780.0
-            wall_stop_s = 720.0
+            hard_wall_s = 395.0
+            wall_stop_s = 370.0
         elif declared_budget:
             hard_wall_s = raw_budget_s
             wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
