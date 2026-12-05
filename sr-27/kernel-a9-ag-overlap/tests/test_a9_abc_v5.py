@@ -517,20 +517,22 @@ cc_fold = triton.compile(
 ptx_fold = cc_fold.asm["ptx"]
 assert "st.global.v4.b32" in ptx_fold and "L1::evict_first" in ptx_fold
 
-triton.compile(
+cc_pack = triton.compile(
     ASTSource(
         fn=sr54._bucket_pack_grads_2d_kernel,
         signature={
             "slab_ptr": "*fp32", "grad_ptrs_ptr": "*i64", "tile_prefix_ptr": "*i32",
             "mat_d_out_ptr": "*i32", "mat_d_in_ptr": "*i32", "mat_grid_c_ptr": "*i32",
-            "mat_mode_ptr": "*i32", "mat_dst_off_ptr": "*i64",
+            "mat_mode_ptr": "*i8", "mat_dst_off_ptr": "*i64", "total_tiles": "i32",
         },
-        constexprs={"n_mats": 28, "BLOCK": 32},
+        constexprs={"N_MATS": 28, "LOG2_STEPS": 5, "BLOCK": 64, "TILES_PER_CTA": 4},
     ),
     target=target, options={"num_warps": 4},
 )
+ptx_pack = cc_pack.asm["ptx"]
+assert "st.global.v4.b32" in ptx_pack and "L1::evict_first" in ptx_pack and ".local" not in ptx_pack
 
-triton.compile(
+cc_sq = triton.compile(
     ASTSource(
         fn=sr36._sr36_partial_sq_2group_kernel,
         signature={
@@ -541,6 +543,7 @@ triton.compile(
     ),
     target=target, options={"num_warps": 4},
 )
+assert "ld.global.v4.b32" in cc_sq.asm["ptx"] and ".local" not in cc_sq.asm["ptx"]
 triton.compile(
     ASTSource(
         fn=sr36._sr36_reduce_partials_2group_kernel,
@@ -554,7 +557,7 @@ triton.compile(
 )
 for ws in (False, True):
     for hn in (False, True):
-        triton.compile(
+        cc_adam = triton.compile(
             ASTSource(
                 fn=sr36._sr36_clipped_adamw_2group_kernel,
                 signature={
@@ -572,6 +575,8 @@ for ws in (False, True):
             ),
             target=target, options={"num_warps": 4},
         )
+        ptx_adam = cc_adam.asm["ptx"]
+        assert "st.global.v4.b32" in ptx_adam and "L1::evict_first" in ptx_adam and ".local" not in ptx_adam
 print("SM90_PTX_ALL_3_SLICES_VERIFIED", flush=True)
 """
     subprocess.run([sys.executable, "-c", code, _ROOT_DIR], check=True)
