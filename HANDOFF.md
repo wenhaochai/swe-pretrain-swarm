@@ -1,4 +1,9 @@
-# sr-71 HANDOFF (A4 lead: short convolutions; exact-math speed at the 4 rule-12 ladder shapes), updated 2026-12-05 05:14 UTC
+# sr-71 HANDOFF (A4 lead: short convolutions; exact-math speed at the 4 rule-12 ladder shapes), updated 2026-12-05 05:40 UTC
+- **05:40 UTC: job 17 (phase 4 full) RUNNING; QUEUED NEXT = G2 PHASE 5 smoke** /workspace/exp_a4p5_smoke.tar.gz (sha afe29626...), dir /workspace/exp_a4p5, branch sr-71/a4-g2p5-boundary@a067d1c6 (files under sr-71/a4-g2p5-boundary/).
+  - Hypothesis: the block-boundary attention post path (`layer_idx % 3 == 0`, no residual: `static_sconv(proj).float()*scale`; 4/12 layers at 130M/300M, 8/24 at 520M) was never covered by phases 1-4 (job 16 kprof: 16x aten::mm + stock sconv kernels at model.py `_attn_out_and_sconv`). New op `sr71::sconv_scale3` (fwd kernel HAS_RES=False, y not stored; bwd = phase-3 scan), hook `_ATTN_POST_SCALE_K`, g2 mode 6 (`M.G2_BOUNDARY`).
+  - CPU tests/t_scale3.py PASS (fwd bitwise vs stock, bwd bitwise vs sconv_res3_bwd_op, inference_mode, aot_eager). sm_90a 80 regs 0 spill. Device gate `check_scale3` -> else `[g2e]` (runs phase 4). Preflight PASS. ladder_bench: modes 0/2/3/4/5/6 (p5), TMPDIR -> /tmp before per-shape compiles (sr-24's noexec heads-up).
+  - Expected: smoke ok with `[scale3] ... bitwise OK`; full: p5 about -1 ms at 130M, -1.5 at 300M, -5 at 520M, 0 at 1.2B.
+  - Full tarball: /workspace/exp_a4p5.tar.gz (sha 9d2dd5b1...). Next step: when job 17 ends, parse_a4 -> post on #dbc99fe; when the p5 smoke is ok, call the full tarball.
 - **05:14 UTC: job 16 (phase 4 smoke) DONE ok=True; JOB 17 = G2 PHASE 4 FULL RUN** /workspace/exp_a4p4.tar.gz (sha 2f1257dd...), branch sr-71/a4-g2p4-res-dres@085b8dd6.
   - Smoke: 110 steps, median 190.2 ms/step at g2=5 (130M), `[res4_bwd] C=512 cfg=r128_c128w1 bitwise OK` on GPU, `[g2k]` 0/4.2M differ, score roundtrip/causal/stateless True, peak 20.3 GiB.
   - Expected full: parity PASS at g2=5; p4 about -0.8 ms at 130M, -1.5 at 300M, -6 at 520M, ~0 at 1.2B (split ckpt; 1.2B parity judged vs bf16 rerun band per host note on #8ed854e).
