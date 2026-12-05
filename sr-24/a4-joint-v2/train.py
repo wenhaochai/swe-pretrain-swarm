@@ -1943,14 +1943,28 @@ def main():
                             sc_diffs = [abs(c2_ls_s[i] - c_ls_s[i]) for i in range(n_cmp_s)]
                             sb_mx, sb_fn = max(sb_diffs), sb_diffs[-1]
                             sc_mx, sc_fn = max(sc_diffs), sc_diffs[-1]
+                            d_12 = [abs(c_ls_s[i] - r2_ls_s[i]) for i in range(n_cmp_s)]
+                            d_21 = [abs(c2_ls_s[i] - r_ls_s[i]) for i in range(n_cmp_s)]
+                            d_22 = [abs(c2_ls_s[i] - r2_ls_s[i]) for i in range(n_cmp_s)]
+                            cp_mx = [mx_dl, max(d_12), max(d_21), max(d_22)]
+                            cp_fn = [fn_dl, d_12[-1], d_21[-1], d_22[-1]]
+                            mc_mx, mc_fn = min(cp_mx), min(cp_fn)
                             extra_abba = {
                                 "abba_4arm": True,
                                 "self_base_max_abs_dloss": float(f"{sb_mx:.6e}"),
                                 "self_base_final_abs_dloss": float(f"{sb_fn:.6e}"),
                                 "self_cand_max_abs_dloss": float(f"{sc_mx:.6e}"),
                                 "self_cand_final_abs_dloss": float(f"{sc_fn:.6e}"),
+                                "min_cross_max_abs_dloss": float(f"{mc_mx:.6e}"),
+                                "min_cross_final_abs_dloss": float(f"{mc_fn:.6e}"),
+                                "cross_max_4pairs": [round(v, 6) for v in cp_mx],
+                                "cross_final_4pairs": [round(v, 6) for v in cp_fn],
                             }
-                            self_tag = f" | self_band base(max={sb_mx:.4f},fin={sb_fn:.4f}) cand(max={sc_mx:.4f},fin={sc_fn:.4f})"
+                            self_tag = (
+                                f" | self_band base(max={sb_mx:.4f},fin={sb_fn:.4f}) cand(max={sc_mx:.4f},fin={sc_fn:.4f})"
+                                f" | min_cross(max={mc_mx:.4f},fin={mc_fn:.4f})"
+                                f" pairs=[{cp_mx[0]:.3f}/{cp_fn[0]:.3f},{cp_mx[1]:.3f}/{cp_fn[1]:.3f},{cp_mx[2]:.3f}/{cp_fn[2]:.3f},{cp_mx[3]:.3f}/{cp_fn[3]:.3f}]"
+                            )
                         sp_s = r_med_s / max(1e-9, c_med_s)
                         dm_s = r_med_s - c_med_s
                         ex_sum = {
