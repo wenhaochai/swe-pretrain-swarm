@@ -549,6 +549,7 @@ def build_part3_shape_runner(args, ctok, canon_lut, phi_arr, stream, device, ran
                 lam2_cur,
                 lam3_cur,
                 M.doc_boundaries,
+                defer_doc_sync=True,
             )
         else:
             w_lut_cur = (
@@ -649,6 +650,9 @@ def build_part3_shape_runner(args, ctok, canon_lut, phi_arr, stream, device, ran
                 if model.surface_rows is not None and model.surface_rows.numel() > 0:
                     emb_det = LEX.compose_vocab(emb_det, model.surface_rows)
 
+        if a7_on:
+            micro_inputs = mtp_prep_ws.resolve_doc_slices(micro_inputs)
+
         for m_i, (
             ids_1d, cu, mx, tgt_1d, w_m, a_mask_m, conj_m,
             idx2, w2_sel, tgt2_pre, idx3, w3_sel, tgt3_pre, tok_ids_m,
@@ -704,22 +708,43 @@ def build_part3_shape_runner(args, ctok, canon_lut, phi_arr, stream, device, ran
                     )
                     m2 = idx2.numel() if do_m2 else 0
                     m3 = idx3.numel() if do_m3 else 0
-                    if do_m2:
-                        z2 = mtp_mod.head2(h2_in, e_all[:m2])
+                    if do_m2 and do_m3:
+                        z2, z3 = MK.horizon_heads_dual_forward(
+                            mtp_mod,
+                            h2_in,
+                            h3_in,
+                            e_all[:m2],
+                            e_all[m2 : m2 + m3],
+                            e_all[m2 + m3 : m2 + 2 * m3],
+                        )
                         loss2 = CK.FusedDenseBF16CE.apply(
                             z2, W_det, tgt2_pre, w2_sel, mtp_zero_amask[:m2],
                             w_stats[1], None, 8.0, mtp_ws, None, None, None,
                             None, 0.0, False, 0.0,
                         )
-                        tot_m = tot_m + lam2_cur * loss2
-                    if do_m3:
-                        z3 = mtp_mod.head3(h3_in, e_all[m2 : m2 + m3], e_all[m2 + m3 : m2 + 2 * m3])
                         loss3 = CK.FusedDenseBF16CE.apply(
                             z3, W_det, tgt3_pre, w3_sel, mtp_zero_amask[:m3],
                             w_stats[2], None, 8.0, mtp_ws, None, None, None,
                             None, 0.0, False, 0.0,
                         )
-                        tot_m = tot_m + lam3_cur * loss3
+                        tot_m = tot_m + lam2_cur * loss2 + lam3_cur * loss3
+                    else:
+                        if do_m2:
+                            z2 = mtp_mod.head2(h2_in, e_all[:m2])
+                            loss2 = CK.FusedDenseBF16CE.apply(
+                                z2, W_det, tgt2_pre, w2_sel, mtp_zero_amask[:m2],
+                                w_stats[1], None, 8.0, mtp_ws, None, None, None,
+                                None, 0.0, False, 0.0,
+                            )
+                            tot_m = tot_m + lam2_cur * loss2
+                        if do_m3:
+                            z3 = mtp_mod.head3(h3_in, e_all[m2 : m2 + m3], e_all[m2 + m3 : m2 + 2 * m3])
+                            loss3 = CK.FusedDenseBF16CE.apply(
+                                z3, W_det, tgt3_pre, w3_sel, mtp_zero_amask[:m3],
+                                w_stats[2], None, 8.0, mtp_ws, None, None, None,
+                                None, 0.0, False, 0.0,
+                            )
+                            tot_m = tot_m + lam3_cur * loss3
                 else:
                     if do_m2:
                         m2 = idx2.numel()
@@ -778,7 +803,8 @@ def build_part3_shape_runner(args, ctok, canon_lut, phi_arr, stream, device, ran
                         grp["lr"] = mtp_lr
                     mtp_opt.step()
 
-        args_nll = float((args_nll_sum / args_cnt_sum.clamp(min=1.0)).item())
+        args_nll_t = (args_nll_sum / args_cnt_sum.clamp(min=1.0)).detach()
+        args_nll = args_nll_t if a7_on else float(args_nll_t.item())
         return loss_step, args_nll, lr_cur / max(1e-12, peak_lr), st
 
     return {
@@ -1032,7 +1058,7 @@ def main():
                             "total_steps": total_steps,
                             "tokens": step * tok_step,
                             "loss": round(ls, 6),
-                            "args_nll": round(args_nll, 6),
+                            "args_nll": round(float(args_nll.item()) if torch.is_tensor(args_nll) else float(args_nll), 6),
                             "lr_factor": round(lr_fac, 6),
                             "step_ms": round(dt * 1000.0, 2),
                             "tok_s": round(tok_step / max(1e-6, dt), 1),

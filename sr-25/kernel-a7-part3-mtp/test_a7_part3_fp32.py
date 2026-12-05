@@ -1,13 +1,15 @@
 """Kernel Area A7 Part 3 (`@sr-25`) — Exact FP32 Forward/Backward & State-Dict / `inference_mode` Unit Tests.
 
 Covers Rule 12(a), (d), (e) across all 4 main-line ladder widths (`D = 512, 768, 1024, 2048`):
-  1. Offline/Online SM90 NVRTC compilation + `ptxas` 0-stack / 0-spill verification across all 24 CUDA entry points.
-  2. `_MTPHorizonHead` (`head2` `n_ctx_toks=1` and `head3` `n_ctx_toks=2`) exact IEEE-754 FP32 forward & backward
-     (`allow_tf32=False`) both standalone and with contiguous `mtp_flat_buf` `.grad` accumulation across `n_micro=4`.
+  1. Offline/Online SM90 NVRTC compilation + `ptxas` 0-stack / 0-spill verification across all 37 CUDA entry points.
+  2. `_MTPHorizonHead` (`head2` `n_ctx_toks=1`, `head3` `n_ctx_toks=2`, and Gen-2 `horizon_heads_dual_forward`)
+     exact IEEE-754 FP32, BF16, and mixed `(h_sel: bf16, e: fp32)` forward & backward (`allow_tf32=False`) both
+     standalone (separate `UntypedStorage` `.grad`) and with contiguous `mtp_flat_buf` `.grad` accumulation.
   3. `MTPForkGather` exact FP32 & BF16 forward & backward (including overlapping `idx2` & `idx3` indices, view inputs,
-     and `torch.inference_mode()` zero-state execution).
-  4. `StepMTPPrepWorkspace` bit-exactness (`tgt_1d`, `w_m`, `a_mask_m`, `conj_m`, `idx2`, `w2_sel`, `tgt2`, `idx3`,
-     `w3_sel`, `tgt3`, `tok_emb_ids`, `w_stats`, and Philox RNG stream preservation across `n_micro = 1, 4`).
+     single-alloc concat buffer, and `torch.inference_mode()` zero-state execution).
+  4. `StepMTPPrepWorkspace` bit-exactness (`cu_seqlens`, `mx`, `defer_doc_sync=True` + `resolve_doc_slices`, `tgt_1d`,
+     `w_m`, `a_mask_m`, `conj_m`, `idx2`, `w2_sel`, `tgt2`, `idx3`, `w3_sel`, `tgt3`, `tok_emb_ids`, `w_stats`, and
+     Philox RNG stream preservation across `n_micro = 1, 4`).
   5. `FusedMTPAdamW` 5-step FP32 parameter & optimizer-state parity vs `torch.optim.AdamW` + BF16 cache refresh.
   6. `ToolCallMTPAdapter` exact `state_dict()` keys (`head2.*`, `head3.*`) & `init_weights(seed)` invariance.
 """
@@ -97,6 +99,7 @@ def test_nvrtc_sm90_zero_spills() -> dict:
     for line in log_text.splitlines():
         if "spill stores" in line:
             assert "0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads" in line, f"Spill detected: {line}"
+    assert len(MK._KERNEL_NAMES) == 37, f"Expected 37 Gen-2 kernels, got {len(MK._KERNEL_NAMES)}"
     return {"kernels": len(MK._KERNEL_NAMES), "zero_spill": True}
 
 
@@ -184,16 +187,149 @@ def test_horizon_heads_fp32_and_bf16(device: torch.device) -> dict:
                 z_fb.backward(dy_b)
                 max_bf16_bwd = max(max_bf16_bwd, float((h_rb.grad.float() - h_fb.grad.float()).abs().max().item()))
 
+                # Mixed `(h_sel: bf16, e: fp32)` check (matching production `h=bf16` + `LEX.embed` FP32 `embed.weight`!)
+                flat_g.zero_()
+                for p in ref.parameters():
+                    p.grad.zero_()
+                h_rm = torch.randn((K, D), dtype=torch.bfloat16, device=device, requires_grad=True)
+                es_rm = [torch.randn((K, D), dtype=torch.float32, device=device, requires_grad=True) for _ in range(n_ctx)]
+                dy_m = torch.randn((K, D), dtype=torch.bfloat16, device=device)
+                h_fm = h_rm.detach().clone().requires_grad_(True)
+                es_fm = [e.detach().clone().requires_grad_(True) for e in es_rm]
+                z_rm = ref(h_rm, *es_rm)
+                z_fm = MK.horizon_head_forward(fus, h_fm, *es_fm)
+                max_bf16_fwd = max(max_bf16_fwd, float((z_rm.float() - z_fm.float()).abs().max().item()))
+                z_rm.backward(dy_m)
+                z_fm.backward(dy_m)
+                max_bf16_bwd = max(max_bf16_bwd, float((h_rm.grad.float() - h_fm.grad.float()).abs().max().item()))
+                for er, ef in zip(es_rm, es_fm):
+                    assert ef.grad.dtype == torch.float32
+                    max_bf16_bwd = max(max_bf16_bwd, float((er.grad - ef.grad).abs().max().item()))
+
                 # Verify state_dict still has zero extra keys after BF16 cache population
                 assert list(ref.state_dict().keys()) == list(fus.state_dict().keys())
 
+        # Gen-2 `horizon_heads_dual_forward` parity (FP32, BF16, mixed `(h: bf16, e: fp32)`, standalone separate `.grad`)
+        max_dual_fp32_fwd = 0.0
+        max_dual_fp32_bwd = 0.0
+        max_dual_mixed_fwd = 0.0
+        max_dual_mixed_bwd = 0.0
+        K2, K3 = 64, 48
+        for D in LADDER_WIDTHS:
+            g_r2 = torch.Generator(device="cpu").manual_seed(4100 + D)
+            g_r3 = torch.Generator(device="cpu").manual_seed(4200 + D)
+            ref2 = _RefMTPHorizonHead(D, n_ctx_toks=1).to(device)
+            ref3 = _RefMTPHorizonHead(D, n_ctx_toks=2).to(device)
+            ref2.init_weights(g_r2)
+            ref3.init_weights(g_r3)
+
+            g_f2 = torch.Generator(device="cpu").manual_seed(4100 + D)
+            g_f3 = torch.Generator(device="cpu").manual_seed(4200 + D)
+            fus2 = _RefMTPHorizonHead(D, n_ctx_toks=1).to(device)
+            fus3 = _RefMTPHorizonHead(D, n_ctx_toks=2).to(device)
+            fus2.init_weights(g_f2)
+            fus3.init_weights(g_f3)
+
+            class _DualHolder:
+                def __init__(self, h2, h3):
+                    self.head2 = h2
+                    self.head3 = h3
+
+            fus_dual = _DualHolder(fus2, fus3)
+
+            # Intentionally use SEPARATE standalone `.grad` allocations (distinct UntypedStorages) on odd widths
+            # and contiguous `mtp_flat_buf` views on even-indexed widths to exercise `_accum_gc_pair_wgrad` guard!
+            all_fus_p = list(fus2.parameters()) + list(fus3.parameters())
+            all_ref_p = list(ref2.parameters()) + list(ref3.parameters())
+            for p in all_ref_p:
+                p.grad = torch.zeros_like(p)
+            if D in (512, 1024):
+                flat_dual = torch.zeros(sum(p.numel() for p in all_fus_p), dtype=torch.float32, device=device)
+                off = 0
+                for p in all_fus_p:
+                    nm = p.numel()
+                    p.grad = flat_dual[off : off + nm].view_as(p)
+                    off += nm
+            else:
+                for p in all_fus_p:
+                    p.grad = torch.zeros_like(p)
+
+            g_d = torch.Generator(device="cpu").manual_seed(4300 + D)
+            h2_r = torch.randn((K2, D), generator=g_d, dtype=torch.float32).to(device).requires_grad_(True)
+            h3_r = torch.randn((K3, D), generator=g_d, dtype=torch.float32).to(device).requires_grad_(True)
+            e2_r = torch.randn((K2, D), generator=g_d, dtype=torch.float32).to(device).requires_grad_(True)
+            e3a_r = torch.randn((K3, D), generator=g_d, dtype=torch.float32).to(device).requires_grad_(True)
+            e3b_r = torch.randn((K3, D), generator=g_d, dtype=torch.float32).to(device).requires_grad_(True)
+            dy2 = torch.randn((K2, D), generator=g_d, dtype=torch.float32).to(device)
+            dy3 = torch.randn((K3, D), generator=g_d, dtype=torch.float32).to(device)
+
+            h2_f = h2_r.detach().clone().requires_grad_(True)
+            h3_f = h3_r.detach().clone().requires_grad_(True)
+            e2_f = e2_r.detach().clone().requires_grad_(True)
+            e3a_f = e3a_r.detach().clone().requires_grad_(True)
+            e3b_f = e3b_r.detach().clone().requires_grad_(True)
+
+            z2_r = ref2(h2_r, e2_r)
+            z3_r = ref3(h3_r, e3a_r, e3b_r)
+            z2_f, z3_f = MK.horizon_heads_dual_forward(fus_dual, h2_f, h3_f, e2_f, e3a_f, e3b_f)
+            max_dual_fp32_fwd = max(
+                max_dual_fp32_fwd,
+                float((z2_r.detach() - z2_f.detach()).abs().max().item()),
+                float((z3_r.detach() - z3_f.detach()).abs().max().item()),
+            )
+            torch.autograd.backward([z2_r, z3_r], [dy2, dy3])
+            torch.autograd.backward([z2_f, z3_f], [dy2, dy3])
+            for tr, tf in ((h2_r, h2_f), (h3_r, h3_f), (e2_r, e2_f), (e3a_r, e3a_f), (e3b_r, e3b_f)):
+                max_dual_fp32_bwd = max(max_dual_fp32_bwd, float((tr.grad - tf.grad).abs().max().item()))
+            for pr, pf in zip(all_ref_p, all_fus_p):
+                max_dual_fp32_bwd = max(max_dual_fp32_bwd, float((pr.grad - pf.grad).abs().max().item()))
+
+            # Production mixed `(h2/h3: bf16, e_step_all: detached fp32)` + `inference_mode` check
+            for p in all_ref_p + all_fus_p:
+                p.grad.zero_()
+            h2_mb = torch.randn((K2, D), dtype=torch.bfloat16, device=device, requires_grad=True)
+            h3_mb = torch.randn((K3, D), dtype=torch.bfloat16, device=device, requires_grad=True)
+            e_cat_fp32 = torch.randn((K2 + 2 * K3, D), dtype=torch.float32, device=device)
+            dy2_b = torch.randn((K2, D), dtype=torch.bfloat16, device=device)
+            dy3_b = torch.randn((K3, D), dtype=torch.bfloat16, device=device)
+            h2_mf = h2_mb.detach().clone().requires_grad_(True)
+            h3_mf = h3_mb.detach().clone().requires_grad_(True)
+
+            z2_mr = ref2(h2_mb, e_cat_fp32[:K2])
+            z3_mr = ref3(h3_mb, e_cat_fp32[K2 : K2 + K3], e_cat_fp32[K2 + K3 :])
+            z2_mf, z3_mf = MK.horizon_heads_dual_forward(
+                fus_dual, h2_mf, h3_mf, e_cat_fp32[:K2], e_cat_fp32[K2 : K2 + K3], e_cat_fp32[K2 + K3 :]
+            )
+            max_dual_mixed_fwd = max(
+                max_dual_mixed_fwd,
+                float((z2_mr.float() - z2_mf.float()).abs().max().item()),
+                float((z3_mr.float() - z3_mf.float()).abs().max().item()),
+            )
+            torch.autograd.backward([z2_mr, z3_mr], [dy2_b, dy3_b])
+            torch.autograd.backward([z2_mf, z3_mf], [dy2_b, dy3_b])
+            max_dual_mixed_bwd = max(
+                max_dual_mixed_bwd,
+                float((h2_mb.grad.float() - h2_mf.grad.float()).abs().max().item()),
+                float((h3_mb.grad.float() - h3_mf.grad.float()).abs().max().item()),
+            )
+            with torch.inference_mode():
+                zi2, zi3 = MK.horizon_heads_dual_forward(
+                    fus_dual, h2_mf.detach(), h3_mf.detach(),
+                    e_cat_fp32[:K2], e_cat_fp32[K2 : K2 + K3], e_cat_fp32[K2 + K3 :],
+                )
+                assert zi2.dtype == torch.bfloat16 and zi3.dtype == torch.bfloat16
+
         assert max_fp32_fwd < 1e-5, f"FP32 fwd diff too high: {max_fp32_fwd}"
         assert max_fp32_bwd < 5e-5, f"FP32 bwd diff too high: {max_fp32_bwd}"
+        assert max_dual_fp32_fwd < 1e-5, f"Dual FP32 fwd diff too high: {max_dual_fp32_fwd}"
+        assert max_dual_fp32_bwd < 5e-5, f"Dual FP32 bwd diff too high: {max_dual_fp32_bwd}"
         return {
             "max_fp32_fwd": max_fp32_fwd,
             "max_fp32_bwd": max_fp32_bwd,
-            "max_bf16_fwd": max_bf16_fwd,
-            "max_bf16_bwd": max_bf16_bwd,
+            "max_dual_fp32_fwd": max_dual_fp32_fwd,
+            "max_dual_fp32_bwd": max_dual_fp32_bwd,
+            "max_bf16_fwd": max(max_bf16_fwd, max_dual_mixed_fwd),
+            "max_bf16_bwd": max(max_bf16_bwd, max_dual_mixed_bwd),
         }
     finally:
         if device.type == "cuda":
@@ -335,11 +471,11 @@ def test_step_prep_workspace_bit_exact(device: torch.device) -> dict:
                 ref_items.append((ids_1d, cu, mx, tgt_1d, w_m, a_mask_m, conj_m, idx2, w2_sel, idx3, w3_sel))
             rng_after_ref = torch.rand(4, device=device)
 
-            # Fused `StepMTPPrepWorkspace` with identical RNG seed
+            # Fused `StepMTPPrepWorkspace` with `defer_doc_sync=True` + `resolve_doc_slices` and identical RNG seed
             torch.manual_seed(7777)
             if device.type == "cuda":
                 torch.cuda.manual_seed(7777)
-            fus_items, w_stats_f = ws.run_prep(
+            fus_items_raw, w_stats_f = ws.run_prep(
                 ids_bl=ids_bl,
                 cats_bl=cats_bl,
                 w_lut_9_host=w_lut_9,
@@ -347,7 +483,9 @@ def test_step_prep_workspace_bit_exact(device: torch.device) -> dict:
                 lam2_cur=lam2,
                 lam3_cur=lam3,
                 doc_boundaries_fn=M.doc_boundaries,
+                defer_doc_sync=True,
             )
+            fus_items = ws.resolve_doc_slices(fus_items_raw)
             rng_after_fus = torch.rand(4, device=device)
             assert torch.equal(rng_after_ref, rng_after_fus), "Philox RNG stream diverged!"
 
@@ -484,8 +622,13 @@ def bench_a7_part3_subsystems(device: torch.device, warmup: int = 5, iters: int 
         B_loc = micro * n_micro
         N_loc = micro * T
         ids_bl = torch.randint(4, V, (B_loc, T), dtype=torch.long, device=device)
+        # Inject realistic document boundaries (~16 docs per row) so `M.doc_boundaries` vs `doc_boundaries_all_micro`
+        # reflects real 8xH100 training (stock does `2 * n_micro` nonzero stalls vs Gen-2 `defer_doc_sync=True`).
+        for d_pos in range(2047, T - 1, 2048):
+            ids_bl[:, d_pos] = eos_id
         cats_bl = torch.randint(0, 9, (B_loc, T), dtype=torch.uint8, device=device)
-        emb_det = torch.randn((V, D), dtype=torch.bfloat16, device=device)
+        # Match production `model.embed.weight` master `torch.float32` dtype!
+        emb_det = torch.randn((V, D), dtype=torch.float32, device=device)
         hs = [torch.randn((N_loc, D), dtype=torch.bfloat16, device=device, requires_grad=True) for _ in range(n_micro)]
         gh_mains = [torch.randn((N_loc, D), dtype=torch.bfloat16, device=device) for _ in range(n_micro)]
         dz2s = [torch.randn((cap_m, D), dtype=torch.bfloat16, device=device) for _ in range(n_micro)]
@@ -507,9 +650,6 @@ def bench_a7_part3_subsystems(device: torch.device, warmup: int = 5, iters: int 
         opt_fus = MK.FusedMTPAdamW(mod, params, flat_buf, opt_base)
         ws = MK.StepMTPPrepWorkspace(n_micro, micro, T, cap_m, phi_lut_gpu, conj_cat_lut, mtp_cat_lut, eos_id, device)
 
-        def _noop_doc(ids_2d, eos_id=3):
-            return None, 0
-
         def _stock_step():
             flat_buf.zero_()
             w_tot = torch.zeros((), dtype=torch.float32, device=device)
@@ -519,6 +659,7 @@ def bench_a7_part3_subsystems(device: torch.device, warmup: int = 5, iters: int 
             for m_i in range(n_micro):
                 ids_2d = ids_bl[m_i * micro : (m_i + 1) * micro]
                 cats_2d = cats_bl[m_i * micro : (m_i + 1) * micro]
+                cu, mx = M.doc_boundaries(ids_2d, eos_id=eos_id)
                 tgt_2d = torch.roll(ids_2d, -1, dims=1)
                 cat_tgt_2d = torch.roll(cats_2d, -1, dims=1)
                 boundary = (ids_2d == eos_id) | (tgt_2d == eos_id)
@@ -544,9 +685,9 @@ def bench_a7_part3_subsystems(device: torch.device, warmup: int = 5, iters: int 
                 _, idx3 = torch.topk(w3_c + j3, k=cap_m, largest=True, sorted=False)
                 w3_sel = w3_c.index_select(0, idx3)
                 w3_tot = w3_tot + w3_sel.sum()
-                m_in.append((tgt_1d, idx2, idx3))
+                m_in.append((cu, mx, tgt_1d, idx2, idx3))
             _ = torch.stack([w_tot, w2_tot, w3_tot])
-            for m_i, (tgt_1d, idx2, idx3) in enumerate(m_in):
+            for m_i, (_cu, _mx, tgt_1d, idx2, idx3) in enumerate(m_in):
                 h = hs[m_i]
                 h.grad = None
                 h2_in = h.index_select(0, idx2)
@@ -564,18 +705,24 @@ def bench_a7_part3_subsystems(device: torch.device, warmup: int = 5, iters: int 
             opt_stock.step()
 
         def _fused_step():
+            m_in, _ = ws.run_prep(ids_bl, cats_bl, w_lut_9, 0.10, 0.12, 0.06, M.doc_boundaries, defer_doc_sync=True)
             flat_buf.zero_()
-            m_in, _ = ws.run_prep(ids_bl, cats_bl, w_lut_9, 0.10, 0.12, 0.06, _noop_doc)
+            emb_stride = int(m_in[0][13].numel())
+            tok_ids_step = ws.tok_emb_ids_all.view(-1)[: n_micro * emb_stride]
+            e_step_all = emb_det.index_select(0, tok_ids_step)
+            m_in = ws.resolve_doc_slices(m_in)
             for m_i, item in enumerate(m_in):
-                _, _, _, _, _, _, _, idx2, _, _, idx3, _, _, tok_ids_m = item
+                _, _, _, _, _, _, _, idx2, _, _, idx3, _, _, _ = item
                 h = hs[m_i]
                 h.grad = None
                 h_main, h2_in, h3_in = MK.MTPForkGather.apply(h, idx2, idx3, True)
-                e_all = emb_det.index_select(0, tok_ids_m)
+                e_all = e_step_all[m_i * emb_stride : (m_i + 1) * emb_stride]
                 k2 = idx2.numel()
                 k3 = idx3.numel()
-                z2 = MK.horizon_head_forward(mod.head2, h2_in, e_all[:k2])
-                z3 = MK.horizon_head_forward(mod.head3, h3_in, e_all[k2 : k2 + k3], e_all[k2 + k3 :])
+                z2, z3 = MK.horizon_heads_dual_forward(
+                    mod, h2_in, h3_in,
+                    e_all[:k2], e_all[k2 : k2 + k3], e_all[k2 + k3 : k2 + 2 * k3],
+                )
                 torch.autograd.backward([h_main, z2, z3], [gh_mains[m_i], dz2s[m_i], dz3s[m_i]])
             opt_fus.clip_and_step(0.001)
 
