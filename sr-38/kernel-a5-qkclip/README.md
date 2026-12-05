@@ -46,4 +46,6 @@ Clean zero-benchmark production branch (`origin/sr-38/kernel-a5-qkclip`) impleme
 | **`1.2B`** | `3,667.96 ms` (`3,713.52`) | **`3,664.71 ms` (`3,702.22`)** | **`-12.64 ms`** (`-11.30 ms`) | **`1.0031x`** (mean) | `0.657 -> 0.471 ms` (`1.39x`) | `3.22e-6 / 1.75e-5 / 6.94e-5` |
 
 - **200-Step `130M` `seed=0` Parity (`job 5`)**: `step1_abs_dloss = 0.0`, `max_abs_dloss = 0.014971` (`<= 0.14`), `final_abs_dloss = 0.004820` (`<= 0.01`), `pass = True`.
-- **`Part C v4` Smoke (`job 6`)**: `ok = True`, `299` steps (`200.65 ms/step`), **`score_seconds = 20.92 s`** (`-9.9 s` / `1.47x` faster smoke scoring vs `30.8 s` in `job 4`), `roundtrip = offsets = causal = stateless = True`, `dev_access = []`.
+- **`Part C v4` Smoke (`job 6`, `nanotb/790`)**: `ok = True`, `299` steps (`200.65 ms/step`), **`score_seconds = 20.92 s`** (`-9.9 s` / `1.47x` faster smoke scoring vs `30.8 s` in `job 4`), `roundtrip = offsets = causal = stateless = True`, `dev_access = []`.
+- **`Part C v5` Smoke (`job 7`, `nanotb/808`)**: `ok = True`, `283` steps, **`score_seconds = 21.78 s`** (`153,518` tokens across 8 train windows), `roundtrip = offsets = causal = stateless = True`, `test_time_adaptation = False`, `dev_access = []`; synced verbatim into `origin/sr-28/a5-wave2@af91b5350` (`Wave-6 v3.2`).
+- **`Part C v5` Full 200-Step + All-4-Shape `ABBA` Benchmark (`job 8`)**: queued on `/workspace/sr38_a5_qkclip_v5_bench.tar.gz` (`sha256: 29dec86028a70e1a530ee3e955d6cac6cb4893c97a01953f9ac42ebbfe07b183`).
