@@ -809,7 +809,7 @@ def build_merged_shape_runner(args, ctok, canon_lut, phi_arr, stream, device, ra
                         m3 = idx3.numel() if do_m3 else 0
                         if do_m2 and do_m3:
                             mtp_comm = (
-                                (mtp_flat_buf, mtp_works)
+                                (mtp_flat_buf, mtp_works, getattr(opt, "pg_ctrl", None))
                                 if (is_last and world > 1 and dist.get_backend() != "gloo")
                                 else None
                             )

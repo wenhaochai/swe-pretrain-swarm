@@ -3511,7 +3511,9 @@ class FusedDualMTPHorizonOp(torch.autograd.Function):
             and d_w_proj3 is None
             and d_out_ln3 is None
         ):
-            mtp_flat_buf, mtp_works = ctx.comm_pack
+            mtp_flat_buf = ctx.comm_pack[0]
+            mtp_works = ctx.comm_pack[1]
+            mtp_pg = ctx.comm_pack[2] if len(ctx.comm_pack) >= 3 else None
             if (
                 mtp_flat_buf is not None
                 and mtp_works is not None
@@ -3522,7 +3524,10 @@ class FusedDualMTPHorizonOp(torch.autograd.Function):
             ):
                 mtp_works.append(
                     torch.distributed.all_reduce(
-                        mtp_flat_buf, op=torch.distributed.ReduceOp.AVG, async_op=True
+                        mtp_flat_buf,
+                        op=torch.distributed.ReduceOp.AVG,
+                        group=mtp_pg,
+                        async_op=True,
                     )
                 )
 
