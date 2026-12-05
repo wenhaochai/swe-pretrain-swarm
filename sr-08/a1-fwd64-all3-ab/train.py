@@ -19,14 +19,25 @@ reading ONLY sandbox mounts (`--data/train`, `--data/train/extra/*`, `--data/tok
 """
 from __future__ import annotations
 
+import atexit
 import os
+import shutil
+import tempfile
 
-_local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
-os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+_ORIG_JUDGE_TMPDIR = os.environ.get("TMPDIR")
+_pid_jit_root = f"/tmp/nanotb_a1_{os.getuid()}_p{os.getpid()}"
+for _sub in ("tmp", "triton", "inductor", "torch_ext", "nv_cache"):
+    os.makedirs(os.path.join(_pid_jit_root, _sub), mode=0o755, exist_ok=True)
+os.environ["TMPDIR"] = f"{_pid_jit_root}/tmp"
+os.environ["TEMP"] = f"{_pid_jit_root}/tmp"
+os.environ["TMP"] = f"{_pid_jit_root}/tmp"
+tempfile.tempdir = f"{_pid_jit_root}/tmp"
+os.environ["TRITON_CACHE_DIR"] = f"{_pid_jit_root}/triton"
+os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_pid_jit_root}/inductor"
+os.environ["TORCH_EXTENSIONS_DIR"] = f"{_pid_jit_root}/torch_ext"
+os.environ["CUDA_CACHE_PATH"] = f"{_pid_jit_root}/nv_cache"
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+atexit.register(shutil.rmtree, _pid_jit_root, True)
 
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
 # Default `FRAC = 0.1` (~11,994 steps, ~6.29B CopyTikTok tokens, ~1.4 h on 8xH100).
@@ -37,7 +48,6 @@ import datetime
 import json
 import math
 import queue
-import shutil
 import sys
 import threading
 import gc
@@ -94,8 +104,8 @@ def parse():
     ap.add_argument("--mtp_cap", type=int, default=3072)
     ap.add_argument("--log_every", type=int, default=10)
     ap.add_argument("--wall_reserve_s", type=float, default=90.0)
-    ap.add_argument("--a1_bench", type=int, default=0,
-                    help="[KERNEL][A1] pre-clock standalone 130M/300M/520M op bench + FP32 ref test (-1 = on in smoke)")
+    ap.add_argument("--a1_bench", type=int, default=1,
+                    help="[KERNEL][A1] pre-clock standalone 130M/300M/520M op bench + FP32 ref test (1 = on, 0 = off)")
     ap.add_argument("--ab_steps", type=int, default=200,
                     help="[KERNEL][A1] pre-clock ABBA steps per arm (a1, g1, g1, a1) from seed, 0 = off")
     ap.add_argument("--max_steps", type=int, default=330, help="stop clocked loop after this many steps (0 = off)")
@@ -400,18 +410,23 @@ def main():
     logf = None
     train_completed_ok = False
     try:
-        ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
-            data_dir=args.data,
-            out_dir=args.out,
-            seed=args.seed,
-            frac=float(args.frac),
-            T=T,
-            B=(max(B, 32) if (args.all3_ab and (device.type == "cuda" or args.ab_allow_cpu == 1)) else B),
-            rank=rank,
-            world=world,
-            use_ddp=use_ddp,
-            is_cpu_only=(device.type == "cpu"),
-        )
+        if _ORIG_JUDGE_TMPDIR and os.path.isdir(_ORIG_JUDGE_TMPDIR):
+            tempfile.tempdir = _ORIG_JUDGE_TMPDIR
+        try:
+            ctok, ctok_path, stream, tmp_store_dir, prep_info = DP.build_sandbox_frac_store(
+                data_dir=args.data,
+                out_dir=args.out,
+                seed=args.seed,
+                frac=float(args.frac),
+                T=T,
+                B=(max(B, 32) if (args.all3_ab and (device.type == "cuda" or args.ab_allow_cpu == 1)) else B),
+                rank=rank,
+                world=world,
+                use_ddp=use_ddp,
+                is_cpu_only=(device.type == "cpu"),
+            )
+        finally:
+            tempfile.tempdir = f"{_pid_jit_root}/tmp"
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
 

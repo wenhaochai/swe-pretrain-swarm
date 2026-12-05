@@ -1,12 +1,28 @@
-"""sr-08 [KERNEL][A1] Part C (v2): Isolated pre-PG subprocess FP32 unit tests + H100 op benchmark."""
+"""sr-08 [KERNEL][A1] Part C (v3): Isolated pre-PG subprocess FP32 unit tests + 8-GPU parallel H100 op benchmark."""
 import argparse
+import atexit
 import json
 import os
+import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
+
+_pid_jit_root = f"/tmp/nanotb_a1_{os.getuid()}_p{os.getpid()}"
+for _sub in ("tmp", "triton", "inductor", "torch_ext", "nv_cache"):
+    os.makedirs(os.path.join(_pid_jit_root, _sub), mode=0o755, exist_ok=True)
+os.environ["TMPDIR"] = f"{_pid_jit_root}/tmp"
+os.environ["TEMP"] = f"{_pid_jit_root}/tmp"
+os.environ["TMP"] = f"{_pid_jit_root}/tmp"
+tempfile.tempdir = f"{_pid_jit_root}/tmp"
+os.environ["TRITON_CACHE_DIR"] = f"{_pid_jit_root}/triton"
+os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_pid_jit_root}/inductor"
+os.environ["TORCH_EXTENSIONS_DIR"] = f"{_pid_jit_root}/torch_ext"
+os.environ["CUDA_CACHE_PATH"] = f"{_pid_jit_root}/nv_cache"
+atexit.register(shutil.rmtree, _pid_jit_root, True)
 
 import torch
 import torch.distributed as dist
@@ -106,15 +122,16 @@ def run_fp32_ref_unit_test(device: torch.device) -> dict:
                 kv_lo, _ = IAF._block_bounds(ds, de, n_tok, b_sl, b_win, 64, 64)
                 pb16 = pb.detach().to(torch.bfloat16).contiguous()
                 o_gl2, l_gl2 = IAF._band_fwd_gl2(qb.detach(), kb.detach(), vb.detach(), rb.detach(), pb.detach(), sb.detach().float(), ds, de, b_sl, b_win, rel_ext)
-                for vname, fn in A1F.get_variant_runners(h // kv, include_ws=True, include_exp2=True):
+                for vname, fn in A1F.get_variant_runners(h // kv, include_ws=True, include_exp2=True, bench_all=True):
                     if "_ws_" in vname:
                         o_w, l_w = fn(qb.detach(), kb.detach(), vb.detach(), rb.detach(), pb16, sb.detach().float(), ds, kv_lo, b_sl, b_win, rel_ext, True)
                         o_wi, l_wi = fn(qb.detach(), kb.detach(), vb.detach(), rb.detach(), pb16, sb.detach().float(), ds, kv_lo, b_sl, b_win, rel_ext, False)
                         assert l_wi is None and int((o_wi != o_w).sum().item()) == 0, f"{vname} nolse mismatch on {label}"
+                        bit_w = int((o_w != o_gl2).sum().item())
                         rw, mw = _rel_err(o_w, o_gl2)
                         rlw, mlw = _rel_err(l_w, l_gl2)
                         assert rw < 5e-3 and mw < 3e-2 and rlw < 5e-3 and mlw < 3e-2, f"{vname} parity failed on {label}: {rw}/{mw} lse={rlw}/{mlw}"
-                        ws_direct[vname] = {"rms_vs_gl2": round(rw, 6), "max_vs_gl2": round(mw, 6)}
+                        ws_direct[vname] = {"diff_elems_vs_gl2": bit_w, "rms_vs_gl2": round(rw, 6), "max_vs_gl2": round(mw, 6)}
 
             results[label] = {
                 "out_vs_fp32_rms": round(o_rms, 6),
@@ -156,9 +173,9 @@ def _bench_shape_group(shape_name: str, n_tok: int, h: int, kv: int, group: str,
         fns = [("gl2", lambda: IAF._band_fwd_gl2(q, k, v, r, p, sinks_f, ds, de, b_sl, b_win, rel_ext))]
         if group == "nonws":
             fns.insert(0, ("v3", lambda: IAF._band_fwd_v3(q, k, v, r, p, sinks_f, ds, de, b_sl, b_win, rel_ext)))
-            cands = A1F.get_variant_runners(h // kv, include_ws=False, include_exp2=True)
+            cands = A1F.get_variant_runners(h // kv, include_ws=False, include_exp2=True, bench_all=True)
         else:
-            cands = [(nm, fn) for nm, fn in A1F.get_variant_runners(h // kv, include_ws=True, include_exp2=True) if "_ws_" in nm]
+            cands = [(nm, fn) for nm, fn in A1F.get_variant_runners(h // kv, include_ws=True, include_exp2=True, bench_all=True) if "_ws_" in nm]
 
         parity = {}
         for vname, fn in cands:
@@ -199,7 +216,7 @@ def _bench_shape_group(shape_name: str, n_tok: int, h: int, kv: int, group: str,
     return {"shape": shape_name, "N": n_tok, "H": h, "KV": kv, "GQA": h // kv, "group": group, "results": out_rep}
 
 
-def _run_subproc(mode: str, gpu: int, extra_args=(), env_overrides=None, timeout_s: int = 120) -> dict:
+def _run_subproc(mode: str, gpu: int, extra_args=(), env_overrides=None, timeout_s: int = 60) -> dict:
     env = dict(os.environ)
     if env_overrides:
         env.update(env_overrides)
@@ -207,11 +224,11 @@ def _run_subproc(mode: str, gpu: int, extra_args=(), env_overrides=None, timeout
     try:
         proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout_s)
         if proc.returncode != 0:
-            return {"ok": False, "rc": proc.returncode, "stderr": proc.stderr[-1500:], "stdout": proc.stdout[-800:]}
+            return {"ok": False, "rc": proc.returncode, "stderr": proc.stderr[-2500:], "stdout": proc.stdout[-1200:]}
         for ln in reversed(proc.stdout.splitlines()):
             if ln.startswith("SR08_CHILD_JSON "):
                 return {"ok": True, "data": json.loads(ln[len("SR08_CHILD_JSON "):])}
-        return {"ok": False, "rc": 0, "error": "missing SR08_CHILD_JSON", "stdout": proc.stdout[-800:]}
+        return {"ok": False, "rc": 0, "error": "missing SR08_CHILD_JSON", "stdout": proc.stdout[-1200:]}
     except Exception as exc:
         return {"ok": False, "error": repr(exc)}
 
@@ -248,39 +265,29 @@ def _merge_shape_groups(nonws: dict, ws: dict | None) -> dict:
 
 
 def run_pre_pg_bench(rank: int, world: int, local_gpu: int, out_dir: str) -> dict:
-    """Run isolated per-GPU child subprocesses BEFORE parent touches CUDA or NCCL."""
+    """Run 8 isolated child subprocesses in parallel (1 per GPU on world=8) BEFORE parent touches CUDA or NCCL."""
     t0 = time.perf_counter()
-    payload = {"rank": rank, "unit_nonws": None, "unit_ws": None, "shapes": [], "ws_errors": []}
+    payload = {"rank": rank, "tasks": {}, "ws_errors": []}
+    all_tasks = [
+        ("unit_nonws", "unit", (), {"SR08_WS": "0", "SR08_EXP2": "1"}),
+        ("unit_ws", "unit", (), {"SR08_WS": "1", "SR08_EXP2": "1"}),
+        ("bench_130M_nonws", "bench", ("130M", 65536, 8, 2, "nonws"), {"SR08_WS": "0", "SR08_EXP2": "1"}),
+        ("bench_130M_ws", "bench", ("130M", 65536, 8, 2, "ws"), {"SR08_WS": "1", "SR08_EXP2": "1"}),
+        ("bench_300M_nonws", "bench", ("300M", 65536, 12, 4, "nonws"), {"SR08_WS": "0", "SR08_EXP2": "1"}),
+        ("bench_300M_ws", "bench", ("300M", 65536, 12, 4, "ws"), {"SR08_WS": "1", "SR08_EXP2": "1"}),
+        ("bench_520M_nonws", "bench", ("520M", 32768, 16, 4, "nonws"), {"SR08_WS": "0", "SR08_EXP2": "1"}),
+        ("bench_520M_ws", "bench", ("520M", 32768, 16, 4, "ws"), {"SR08_WS": "1", "SR08_EXP2": "1"}),
+    ]
+    eff_world = max(1, int(world))
     try:
-        if rank == 0:
-            payload["unit_nonws"] = _run_subproc("unit", local_gpu, env_overrides={"SR08_WS": "0", "SR08_EXP2": "1"})
-            payload["unit_ws"] = _run_subproc("unit", local_gpu, env_overrides={"SR08_WS": "1", "SR08_EXP2": "1"})
-            if not payload["unit_ws"].get("ok"):
-                payload["ws_errors"].append({"stage": "unit_ws", "detail": payload["unit_ws"]})
-
-        tasks = [
-            ("130M", 65536, 8, 2),
-            ("300M", 65536, 12, 4),
-            ("520M", 32768, 16, 4),
-        ]
-        for idx, (sname, n_tok, h, kv) in enumerate(tasks):
-            if (world >= 3 and rank == idx) or (world < 3 and rank == 0):
-                nonws = _run_subproc(
-                    "bench", local_gpu, (sname, n_tok, h, kv, "nonws"),
-                    env_overrides={"SR08_WS": "0", "SR08_EXP2": "1"},
-                )
-                ws = _run_subproc(
-                    "bench", local_gpu, (sname, n_tok, h, kv, "ws"),
-                    env_overrides={"SR08_WS": "1", "SR08_EXP2": "1"},
-                )
-                if not ws.get("ok"):
-                    payload["ws_errors"].append({"stage": f"bench_ws_{sname}", "detail": ws})
-                if nonws.get("ok"):
-                    payload["shapes"].append(_merge_shape_groups(nonws["data"], ws))
-                else:
-                    payload["ws_errors"].append({"stage": f"bench_nonws_{sname}", "detail": nonws})
+        for idx, (tkey, mode, extra, env_ov) in enumerate(all_tasks):
+            if idx % eff_world == rank:
+                res = _run_subproc(mode, local_gpu, extra, env_overrides=env_ov, timeout_s=60)
+                payload["tasks"][tkey] = res
+                if not res.get("ok"):
+                    payload["ws_errors"].append({"stage": tkey, "rank": rank, "detail": res})
     except Exception:
-        payload["ws_errors"].append({"stage": f"parent_rank_{rank}", "detail": traceback.format_exc()[-1000:]})
+        payload["ws_errors"].append({"stage": f"parent_rank_{rank}", "detail": traceback.format_exc()[-1500:]})
     payload["wall_s"] = round(time.perf_counter() - t0, 2)
     return payload
 
@@ -293,11 +300,22 @@ def finalize_post_pg_bench(local_payload: dict, rank: int, world: int, out_dir: 
         dist.all_gather_object(gathered, local_payload)
         all_payloads = [p for p in gathered if p is not None]
 
+    merged_tasks = {}
+    for p in all_payloads:
+        merged_tasks.update(p.get("tasks", {}))
     ws_errors = [err for p in all_payloads for err in p.get("ws_errors", [])]
-    r0 = next((p for p in all_payloads if p.get("rank") == 0), local_payload)
-    unit_ws_ok = bool(r0.get("unit_ws") and r0["unit_ws"].get("ok"))
-    all_shapes = [sh for p in all_payloads for sh in p.get("shapes", [])]
-    all_shapes.sort(key=lambda s: ("130M", "300M", "520M").index(s["shape"]) if s["shape"] in ("130M", "300M", "520M") else 99)
+
+    unit_nonws = merged_tasks.get("unit_nonws")
+    unit_ws = merged_tasks.get("unit_ws")
+    unit_ws_ok = bool(unit_ws and unit_ws.get("ok"))
+
+    all_shapes = []
+    for sname in ("130M", "300M", "520M"):
+        nonws = merged_tasks.get(f"bench_{sname}_nonws")
+        ws = merged_tasks.get(f"bench_{sname}_ws")
+        if nonws and nonws.get("ok"):
+            all_shapes.append(_merge_shape_groups(nonws["data"], ws))
+
     ws_all_ok = unit_ws_ok and (len(ws_errors) == 0) and (len(all_shapes) == 3)
     os.environ["SR08_WS"] = "1" if ws_all_ok else "0"
 
@@ -305,15 +323,16 @@ def finalize_post_pg_bench(local_payload: dict, rank: int, world: int, out_dir: 
         max_wall = max((p.get("wall_s", 0.0) for p in all_payloads), default=0.0)
         print(
             f"[sr08 a1_bench] PRE_PG wall={max_wall:.2f}s SR08_WS={os.environ['SR08_WS']} "
-            f"unit_nonws_ok={bool(r0.get('unit_nonws') and r0['unit_nonws'].get('ok'))} unit_ws_ok={unit_ws_ok}",
+            f"unit_nonws_ok={bool(unit_nonws and unit_nonws.get('ok'))} unit_ws_ok={unit_ws_ok}",
             flush=True,
         )
         if ws_errors:
-            print("[sr08 a1_bench] WS_ERRORS " + json.dumps(ws_errors)[:1500], flush=True)
-        if r0.get("unit_ws") and r0["unit_ws"].get("ok"):
-            print("[sr08 a1_bench] FP32_UNIT_WS " + json.dumps(r0["unit_ws"]["data"]), flush=True)
-        elif r0.get("unit_nonws") and r0["unit_nonws"].get("ok"):
-            print("[sr08 a1_bench] FP32_UNIT_NONWS " + json.dumps(r0["unit_nonws"]["data"]), flush=True)
+            for werr in ws_errors:
+                print("[sr08 a1_bench] WS_ERROR " + json.dumps(werr), flush=True)
+        if unit_ws and unit_ws.get("ok"):
+            print("[sr08 a1_bench] FP32_UNIT_WS " + json.dumps(unit_ws["data"]), flush=True)
+        elif unit_nonws and unit_nonws.get("ok"):
+            print("[sr08 a1_bench] FP32_UNIT_NONWS " + json.dumps(unit_nonws["data"]), flush=True)
         for sh in all_shapes:
             sl = sh["results"]["slide1024"]
             fb = sh["results"]["full_band"]
@@ -322,7 +341,7 @@ def finalize_post_pg_bench(local_payload: dict, rank: int, world: int, out_dir: 
                 f"slide1024 gl2={sl['gl2_ms']:.3f}ms -> {sl['best_train']}={sl['best_train_ms']:.3f}ms "
                 f"({sl['speedup_vs_gl2']:.3f}x; nolse={sl['best_infer_ms']:.3f}ms {sl['infer_speedup_vs_gl2']:.3f}x) | "
                 f"full_band gl2={fb['gl2_ms']:.3f}ms -> {fb['best_train']}={fb['best_train_ms']:.3f}ms "
-                f"({fb['speedup_vs_gl2']:.3f}x) | all={json.dumps(sl['median_ms'])}",
+                f"({fb['speedup_vs_gl2']:.3f}x) | all_sl={json.dumps(sl['median_ms'])} | par_sl={json.dumps(sl['parity'])}",
                 flush=True,
             )
         os.makedirs(out_dir, exist_ok=True)
@@ -331,8 +350,8 @@ def finalize_post_pg_bench(local_payload: dict, rank: int, world: int, out_dir: 
                 {
                     "wall_s": max_wall,
                     "sr08_ws_enabled": ws_all_ok,
-                    "unit_nonws": r0.get("unit_nonws"),
-                    "unit_ws": r0.get("unit_ws"),
+                    "unit_nonws": unit_nonws,
+                    "unit_ws": unit_ws,
                     "ws_errors": ws_errors,
                     "shapes": all_shapes,
                 },

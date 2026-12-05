@@ -23,4 +23,4 @@
 1. **Active Smoke Submission — `/workspace/a1_fwd64_v3.tar.gz`**:
    - `submission_sha256`: `cbdd2dfdf83e0e8ec813b0550684050b68e847d3b4c8c45834e96fe74d4bce64` (`118,495 B`, `"smoke": true`, `"test_time_adaptation": false`; `10/10 preflight.py` PASS, `check_submission: None`, 2-rank Gloo DDP gather PASS, 14-variant SM90 PTX/SASS audit PASS).
 2. **Next Queued Ready — Single-Job All-3-Shape (`130M` + `300M` + `520M`) 200-Step 4-Arm ABBA (`/workspace/a1_fwd64_all3_ab.tar.gz`)**:
-   - Being synced with `v3` `sr08_attn_fwd64.py` + per-PID `/tmp` cache header immediately after smoke submission.
+   - `submission_sha256`: `44ce2a8cf90fbf93b0ba4a7fe4fab61c7cc07860175278206cd973abba6fe103` (`121,703 B`, `"test_time_adaptation": false`; synced with `v3` `sr08_attn_fwd64.py`, `model.py`, `a1_fwd64_bench.py`, and per-PID `/tmp` cache header; `check_submission: None`, `10/10 preflight.py` PASS including `--ab_allow_cpu 1 --ab_steps 1` 2-rank DDP multi-shape ABBA + `ab_result.json` + `score` + `grad_modes`). Ready to dispatch the instant Job `10` smoke passes.
