@@ -692,6 +692,8 @@ def _try_hook_sr63_cuda_graphs() -> bool:
             ag_eng = getattr(self_cg.opt, "_ag_engine", None)
             if ag_eng is not None:
                 ag_eng.finish_all()
+                if ag_eng._deferred_a6_refresh is not None:
+                    ag_eng._flush_deferred_a6_refresh()
             z1 = getattr(self_cg.opt, "zero1_adam", None)
             if z1 is not None and getattr(self_cg.opt, "use_zero1_adam", False):
                 z1.wait_all_gather()
@@ -1009,6 +1011,7 @@ class SR27AsyncAllGatherEngine:
         self._shape_prefers_attn_first = (self.muon_ag_total_mb >= attn_first_min_mb) and bool(self.b0_keys)
         self._force_head_first = os.environ.get("OTINK_A9_HEAD_FIRST", "0").strip().lower() in ("1", "true", "yes", "on")
         self.step_has_sync_barrier = False
+        _try_hook_sr63_cuda_graphs()
 
         if self.enable_async_overlap:
             self._ensure_async_resources()
@@ -1623,7 +1626,9 @@ class SR27AsyncAllGatherEngine:
         orig_train = model.train
 
         def _wrapped_train(*args, **kwargs):
-            _drain_model_boundary()
+            mode = args[0] if args else kwargs.get("mode", True)
+            if not mode:
+                _drain_model_boundary()
             return orig_train(*args, **kwargs)
 
         orig_eval = model.eval

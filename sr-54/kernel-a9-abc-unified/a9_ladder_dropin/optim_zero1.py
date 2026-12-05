@@ -212,19 +212,6 @@ def compile_optim_helpers(**kw):
 enable_compiled_helpers = compile_optim_helpers
 
 
-class _Zero1GradBufProxy:
-    """Zero-allocation grad-buffer proxy so Area A11 (`GraphedTrunkEngine`) composes seamlessly with Part C."""
-
-    __slots__ = ("_z1",)
-
-    def __init__(self, z1):
-        self._z1 = z1
-
-    def zero_(self):
-        self._z1.zero_grads()
-        return self
-
-
 def _parse_bool_flag(val: bool | None, env_name: str, default: bool) -> bool:
     if val is not None:
         return bool(val)
@@ -309,11 +296,9 @@ class ShardedInklingMuonH:
 
         # Secondary NCCL/Gloo process groups (`pg_adam`, `pg_ctrl`) keep `WORLD` 100% dedicated to Muon + lm_head RS/AG
         self._rs_layers_per_bucket = rs_layers_per_bucket
-        self._pg_adam_raw, self._pg_ctrl_raw = sr36_zero1_adam.get_a9_process_groups(
-            self.world, use_dual_pg=self.use_dual_pg
-        )
-        self.pg_adam = self._pg_adam_raw
-        self.pg_ctrl = self._pg_ctrl_raw
+        self._pg_adam_raw, self._pg_ctrl_raw = sr36_zero1_adam.get_a9_process_groups(self.world)
+        self.pg_adam = self._pg_adam_raw if self.use_dual_pg else None
+        self.pg_ctrl = self._pg_ctrl_raw if self.use_dual_pg else None
 
         # Collect all 2D matrices inside `model.layers` in deterministic module order; transpose tall `r > c` into `(c, r)`
         self.muon_params = [p for blk in model.layers for _, p in blk.named_parameters() if p.ndim == 2]
@@ -523,10 +508,10 @@ class ShardedInklingMuonH:
                 b2=self.b2,
                 emb_wd=self.emb_wd,
                 mgn=self.mgn,
-                pg_adam=self._pg_adam_raw,
+                pg_adam=(self._pg_adam_raw if self.use_dual_pg else None),
             )
         self._adam_groups_spec = []
-        self.adam_flat_buf = _Zero1GradBufProxy(self.zero1_adam)
+        self.adam_flat_buf = None
         self._adam_flat_views = [self.zero1_adam.emb_g_view] + list(self.zero1_adam._non2d_grad_views)
         self._adam_clip_slices = []
 
@@ -631,8 +616,8 @@ class ShardedInklingMuonH:
             self.zero1_adam.reset_from_model()
             self.use_zero1_adam = True
             self.adam = self.zero1_adam.adam
-            self.pg_adam = self._pg_adam_raw
-            self.pg_ctrl = self._pg_ctrl_raw
+            self.pg_adam = self._pg_adam_raw if self.use_dual_pg else None
+            self.pg_ctrl = self._pg_ctrl_raw if self.use_dual_pg else None
         else:
             if self.zero1_adam is not None:
                 self.zero1_adam.close()

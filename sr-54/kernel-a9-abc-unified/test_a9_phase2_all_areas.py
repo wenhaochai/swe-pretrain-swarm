@@ -213,7 +213,7 @@ def _worker(rank: int, world: int, init_file: str, comp_dir: str, return_dict) -
                 assert any(p is mod.embed.weight for p in cg_eng.segments[0].final_params), (
                     "emb missing from segments[0].final_params (Part C _on_emb_grad_ready would never fire)!"
                 )
-                assert isinstance(opt.adam_flat_buf, OZ._Zero1GradBufProxy), "Expected _Zero1GradBufProxy on Part C!"
+                assert opt.adam_flat_buf is None, "Expected opt.adam_flat_buf is None on Part C (A8 sr26_optim_elem compat)!"
 
             ptrs_before = [p.data_ptr() for p in list(mod.parameters()) + [opt.head_act]]
             vers_before = [p._version for p in list(mod.parameters()) + [opt.head_act]]
@@ -224,6 +224,7 @@ def _worker(rank: int, world: int, init_file: str, comp_dir: str, return_dict) -
             l1_still_nan_at_l0_mlp = []
 
             for s in range(3):
+                mod.train()  # Verify `model.train(True)` does NOT prematurely drain cross-step Part B AG overlap!
                 opt.zero_grads()
                 aux_buf = torch.zeros(19, dtype=torch.float32)
                 gW_acc = torch.zeros((opt.head_vocab_pad, cfg["hidden"]), dtype=torch.float32)
