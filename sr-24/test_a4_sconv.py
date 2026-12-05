@@ -350,6 +350,9 @@ def test_dynamic_sconv_suite(sc_mod, device: torch.device, quick: bool = False):
 
 
 def audit_sm90_ptx(ss_mod, sc_mod):
+    if os.environ.get("TRITON_INTERPRET") == "1":
+        print("=== [3] Skipping offline sm_90a PTX compilation under TRITON_INTERPRET=1 (InterpretedFunction mode) ===")
+        return
     import triton
     from triton.backends.compiler import GPUTarget
 
@@ -385,7 +388,7 @@ def audit_sm90_ptx(ss_mod, sc_mod):
     base_ptrs = {
         "X_ptr": "*bf16", "DY_ptr": "*bf16", "GY_ptr": "*bf16", "OUT_ptr": "*bf16", "Y_ptr": "*bf16", "DX_ptr": "*bf16",
         "R_ptr": "*bf16", "GO_ptr": "*fp32", "DR_ptr": "*bf16",
-        "W_ptr": "*fp32", "SW_ptr": "*fp32", "DYN_ptr": "*fp32", "DDYN_ptr": "*fp32",
+        "W_ptr": "*fp32", "SW_ptr": "*fp32", "DYN_ptr": "*bf16", "DDYN_ptr": "*bf16", "DST_ptr": "*fp32",
         "S1_ptr": "*fp32", "S2_ptr": "*fp32", "S3_ptr": "*fp32",
         "DW_PART_ptr": "*fp32", "DSW_PART_ptr": "*fp32", "DSCALE_PART_ptr": "*fp32", "SCALE_ptr": "*fp32",
         "DS_ptr": "*i32",
@@ -409,8 +412,11 @@ def audit_sm90_ptx(ss_mod, sc_mod):
                          {"USE_DOC_START": 0, "ROWS": rows, "BLOCK_C": bc_v}, nw_v, ns_v)
 
     if hasattr(sc_mod, "PTX_AUDIT_CONFIGS"):
+        bf16_sw_ptrs = dict(base_ptrs, SW_ptr="*bf16")
         for label, fn, cexpr, nw_c, ns_c in sc_mod.PTX_AUDIT_CONFIGS:
             check_kernel(label, fn, base_ptrs, cexpr, nw_c, ns_c)
+            if label.startswith("dyn_fwd_"):
+                check_kernel(f"{label}_bf16sw", fn, bf16_sw_ptrs, cexpr, nw_c, ns_c)
 
 
 def main():

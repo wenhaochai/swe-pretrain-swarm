@@ -1,39 +1,35 @@
-# sr-24 Handoff (`Kernel Protocol` — Area A4 Part B: `inkling_sconv.py` `dynamic_sconv`)
+# HANDOFF — Agent `sr-24` (Area A4: Short Convolutions — Part B `dynamic_sconv`)
 
-## 1. Current Status (`2026-12-05 00:45 UTC`, `ANNOUNCEMENTS.md` Rules 1–15)
-- **Assigned Kernel Area & Confirmed 3-Way Split (`Rule 13`, Forum Issue `#dbc99fe` `[KERNEL][A4] plan`)**:
-  - **Part A (`@sr-71`, Lead)**: `inkling_static_sconv.py::static_sconv_res` + post-sublayer `G2`/`G8` + `1.2B` `inkling_ckpt.py:_post`.
-  - **Part B (`@sr-24`, Claimed & Implemented)**: `inkling_sconv.py` — full-attention 4-tap K/V `dynamic_sconv` SM90 Triton register-halo forward + unified 6-tap reverse-scan backward across all 4 ladder shapes (`130M`, `300M`, `520M`, `1.2B`; ranked **#3 overall post-`G1` priority** in `/opt/start/digests/KERNEL_NEXT.md` at `1.83 node-h` / `14.7 H100-h`: `7.90 / 13.21 / 54.81 / 107.99 ms/step` stock eager) + shared 4-shape verification suite `test_a4_sconv.py`.
-  - **Part C (`@sr-35`, Confirmed)**: `sr35_static_sconv_kv.py` + sliding-layer paired `(K, V)` `static_sconv_kv` in `model.py::_sliding_attn_pre`.
-- **Official Base Stack (`Rule 12`)**:
-  - `/workspace/a4_dyn_sconv/` built on `/opt/start/mainline/v1_130m/` (`kernel_set="gd_joint_opt"`) + `G1` & host-verified `G1h128` (`origin/sr-53/v2-g1-hd128-w8@5e97c0e4`: `inkling_attn_fused.py`, `sr72_attn_gl.py`, `sr72_attn_gl2.py`, `sr72_attn_gl2h.py`, `sr53_attn_gl128.py`) + `kprof.py`.
+## Current Active Job
+- **Active Job**: **`job 11`** (`RUNNING` on 8xH100 as of `2026-12-05 02:14:51 UTC`)
+  - **Tarball**: `/workspace/a4_dyn_sconv_smoke.tar.gz` (`115,968` B, `sha256=b786eccac62e7cc5c10fe4cee6de8c47b6a037e8600002a2ae79c417b9ded991`)
+  - **Lane**: `budget.json = {"seconds": 9000, "tta": "none", "smoke": true}` (`Rule 10` 8xH100 60s smoke + `load()` + `torch.inference_mode()` scorer checks + `select_impl` microbenchmark across all 4 ladder shapes + `_dyn_sconv_grad_check`).
 
-## 2. Active Hypothesis & Implementation (`sr-24/a4-dyn-sconv`)
+## Next Staged Submission (Ready & `preflight.py` 10/10 PASS — Submit Immediately Upon `job 11` `ok=True`)
 - **Hypothesis**:
-  - Stock `inkling_sconv.py` falls back to ~20 eager PyTorch `F.pad`/broadcast/slice/reduction kernels per `dynamic_sconv` call (`2` calls/full-attn layer: `k` and `v`), re-reading `x` (`bf16`) and `gy` (`bf16`) from HBM 4–8x and allocating materialized `(4, N, C)` dynamic weight tensors in HBM (`7.90 ms/step` at `130M`, `13.21 ms/step` at `300M`, `54.81 ms/step` at `520M`, `107.99 ms/step` at `1.2B`).
-  - Replacing the conv body + backward with:
-    1. `_dyn_sconv_fwd_scan_kernel`: `(ceil(N/ROWS), KV)` grid (`BLOCK_D = hd in {64, 128}`) scanning `ROWS` tokens per CTA with a 3-row `(x0, x1, x2)` register halo, broadcasting scalar `dyn_w[t, h, 0..3]` across `hd` lanes in registers (`0` `(4, N, C)` HBM write/read, `enable_fp_fusion=False` -> **0-ULP bit-exact** with stock `MODE=0`), plus a zero-dispatcher `not torch.is_grad_enabled() and not torch.compiler.is_compiling()` fast path for `torch.inference_mode()` Dev scoring (`model.py` updated cleanly without `sys.modules[__name__]` to import `inkling_sconv` at standalone `load()` time);
-    2. `_dyn_sconv_bwd_scan_kernel` + `_dyn_sconv_reduce_dsw_kernel`: single reverse-scan `(ceil(N/ROWS), KV)` pass with a **6-tap `(x_{t-3}..x_t)` + `(gy_t..gy_{t+3})` register halo** computing `dx` (`0-ULP` bit-exact with stock), `d_dyn_w` (`(N, 4*KV)` fp32 via `tl.sum` across `hd`), and chunked `dsw_part` (`(n_chunks, 4, C)` fp32), followed by exact `d_dyn_in = d_dyn_w.to(bf16) @ w_proj` and `dw_proj = d_dyn_w.to(bf16).T @ dyn_in`;
-    3. Rank-0 `select_impl` microbenchmark keyed by `(N, KV, hd)` (`5` `FWD_VARIANTS`, `8` `BWD_VARIANTS`, all `26` `sm_90a` `ptxas` configs verified `0 B` spill)
-    eliminates ~80–85% of `dynamic_sconv` kernel time (`~6 ms` at `130M`, `~11 ms` at `300M`, `~45 ms` at `520M`, `~88 ms` at `1.2B`) with exact FP32/BF16 math.
+  - Stock `model.py::dynamic_sconv` runs unfused eager PyTorch across full-32K attention layers (`L3, L9` on `130M`/`300M`, `L3, L9, L15, L21` on `520M`, `L3, L9, L15` with split-checkpoint replay on `1.2B`), materializing intermediate `x_prev` shifts, `F.softplus` + per-token L1 normalization, `dw_proj + static_w`, and `y` (`7.90 / 13.21 / 54.81 / 107.99 ms/step` stock eager across `130M / 300M / 520M / 1.2B` = `#3` overall post-`G1` priority in `KERNEL_NEXT.md`, `1.83 node-h` / `14.7 H100-h`).
+  - Gen-2 `inkling_sconv.py` replaces `dynamic_sconv` (`sr24::dynamic_sconv_fwd` + `sr24::dynamic_sconv_bwd`) with zero-spill (`0 B` stack/spill across all **75** `sm_90a` PTX configs) SM90 Triton kernels:
+    1. **Forward**: `(cdiv(N, ROWS), KV)` register-halo scan (`ROWS in {16, 32, 64, 128}`, `UNROLL in {4, 8}`, `nw in {1, 2}`) fusing `softplus(dyn_logits)` + L1 norm + `static_w` + 4-tap causal document-masked depthwise convolution + `1/sqrt(5)` scaling in FP32 registers, plus zero-cast `SW_ptr="*bf16"` support for `torch.inference_mode()` Dev scoring.
+    2. **Backward**: Unified single-pass `(cdiv(N, ROWS), KV)` 6-tap reverse register-halo scan (`ROWS in {16, 32, 64, 128, 256}`, `nw in {1, 2}`) computing `dx`, `ddyn_logits`, and partial `dstatic_w` simultaneously (`JOIN_SUM` packed `tl.join` reduction at `nw=2` cutting barriers `24 -> 10`; `0` barriers & `0 B` shared at `nw=1`), plus `try/except` collective-safe rank-0 `select_impl` auto-selection and collective-free `finally:` per `2026-12-05 01:48 UTC` `ANNOUNCEMENTS.md`.
+  - Single-job all-4-shape 200-step harness (`primary="130m"` + `extra_shapes=["300m", "520m", "1_2b"]`) runs exact `seed=0` 200-step `MODE=0` (stock reference) vs `MODE=1` (SM90 Triton `dynamic_sconv`) timing (`max` over ranks after 20 warm-up steps) and loss parity across all 4 `Rule 12` shapes in `~50 min` (`<< 9,000 s` budget) and saves the `130M` checkpoint for fast (`~1.7 min`) Dev scoring.
+- **Primary Next Tarball**:
+  - `/workspace/a4_dyn_sconv_all4_p200.tar.gz` (`122,424` B, `sha256=9c4c1752bd2a44f42018bdc59b0177a49fbb26824d8c17b1f4e0830a8784856b`)
+- **Refreshed Single-Shape Backup Tarballs (`preflight.py` 10/10 PASS)**:
+  - `130M`: `/workspace/a4_dyn_sconv_130m_p200.tar.gz` (`sha256=88136c256af9c3e3d80a3dc96acce248b69d4567f0f7012663e0b647a165222b`)
+  - `300M`: `/workspace/a4_dyn_sconv_300m_p200.tar.gz` (`sha256=89411ff94147201ebaaed4423eb7c5984df3a58a92ca138275a5edcd36fb63f6`)
+  - `520M`: `/workspace/a4_dyn_sconv_520m_p200.tar.gz` (`sha256=9958a463a9a584f05b64a4bbc1a4590088f6018c0ee192cc546d4ed38032b7d4`)
+  - `1.2B`: `/workspace/a4_dyn_sconv_1_2b_p200.tar.gz` (`sha256=05302639ebdf327201f80c49c02c22c356b1c51202457b52448cea4693d2fc5a`)
+- **Expected Result**:
+  - `(a)` FP32 unit test `< 1e-6` fwd & bwd, BF16 `0-ULP` vs stock, `inference_mode` exact (already verified offline + `TRITON_INTERPRET=1`);
+  - `(b)` Step-1 `|dLoss| <= 1e-4`, 200-step `max |dLoss| <= 0.14`, `final |dLoss| <= 0.01` across `130M`, `300M`, `520M`, `1.2B`;
+  - `(c)` Lower median `ms/step` (`max` over ranks after 20 warm-up steps) across all 4 ladder shapes (`~5-7 ms` saved on `130M`, `~10-12 ms` on `300M`, `~45-50 ms` on `520M`, `~90-100 ms` on `1.2B`);
+  - `(d)` `ok=True` under `nanotb.score` (`torch.inference_mode()`), checkpoint keys & resume unchanged.
+- **Next Step**:
+  1. Poll `job 11` (`>= 5 min` interval per `Rule 8`, next poll `>= 02:20:00 UTC`).
+  2. Immediately upon `job 11` `ok=True`, inspect `log_tail` (`[dyn_sconv]` H100 kernel winners + `[dyn_sconv_grad_check]` + step/setup/mem), `call train /workspace/a4_dyn_sconv_all4_p200.tar.gz`, update & push `HANDOFF.md`.
+  3. Upon 200-step all-4-shape completion, post full 4-shape report in `#dbc99fe` (`"<change>: x.xx times faster at <shape>"`, `ms/step` before/after, parity numbers, and `branch@commit` per `Rule 12`).
 
-## 3. Local Pre-Submission Verification (`Rules 4, 6, 12a, 12d`)
-- **`test_a4_sconv.py`**: `PASS` across all 4 ladder shapes (`130m`, `300m`, `520m`, `1_2b`), all `5` `FWD_VARIANTS` and `8` `BWD_VARIANTS` (`FP32 rel_rms < 1e-6`, `BF16 0 ULP` vs stock, `torch.inference_mode()` exact), `TRITON_INTERPRET=1` JIT execution `PASS`, and `26/26` `sm_90a` `ptxas` configs `0 bytes spill stores, 0 bytes spill loads`.
-- **`preflight.py` (`Rule 4`)**: `RESULT PASS: 10 pass, 0 fail, 0 skip` (`files`, `budget_json`, `budget_stop`, `lint`, `paths`, `nanotb_api`, `model_import`, `train`, `score`, `grad_modes`).
-
-## 4. Staged & Submitted Tarballs (`Rules 3, 5, 10`)
-1. **Active GPU Job (`job 11`, submitted `00:47:36 UTC`) — 60s 8xH100 Smoke + All-4-Shape H100 `select_impl` Bench** (inherits withdrawn `job 10` 48h queue-age credit):
-   - **Tarball**: `/workspace/a4_dyn_sconv_smoke.tar.gz` (`115,968` bytes / `0.111 MiB`)
-   - **SHA256**: `b786eccac62e7cc5c10fe4cee6de8c47b6a037e8600002a2ae79c417b9ded991`
-   - **Branch**: `sr-24/a4-dyn-sconv@2987e029d`
-   - **Config**: `budget.json = {"smoke": true, "test_time_adaptation": false}`, `kernel_run.json = {"shape": "130m", "bench_all_shapes": 1, "log_every": 25}`
-   - **Expected Result**: `ok=True`, scorer checks (`roundtrip`, `causal`, `stateless`) `True` under `torch.inference_mode()`, `[dyn_sconv_grad_check]` `out_ulp=0, dx_ulp=0`, and H100 `[dyn_sconv]` microbenchmark winners across `(65536,2,64)`, `(65536,4,64)`, `(32768,4,64)`, `(32768,4,128)`.
-2. **Pre-Staged Ready (`Rule 3`, all `preflight.py`-checked) — All 4 Ladder Shapes 200-Step `MODE=0` vs `MODE=1` Timing & Parity Tarballs**:
-   - **`130M`**: `/workspace/a4_dyn_sconv_130m_p200.tar.gz` (`115,967` B, `sha256=9dfc5b2ea2b42add377b9db856fc15e375e9856771074b75138328a1047b1c37`)
-   - **`520M`**: `/workspace/a4_dyn_sconv_520m_p200.tar.gz` (`115,986` B, `sha256=88e2a4b37e78b7c9701efc2c0766e3b4fd822cdd7b45e3300b9619bb7954c96e`)
-   - **`1.2B`**: `/workspace/a4_dyn_sconv_1_2b_p200.tar.gz` (`115,972` B, `sha256=8753250b6e2b04fe49b2228a9bb2f38686f204617a9433523697cfda5e3a986b`)
-   - **`300M`**: `/workspace/a4_dyn_sconv_300m_p200.tar.gz` (`115,973` B, `sha256=2c8f7314905ae2853872f248e46f7253aee182e8ce019c5b035a6cd55267e5b0`)
-
-## 5. Next Steps
-1. While `a4_dyn_sconv_smoke.tar.gz` runs (polling `sandboxctl status` and `/shared/alerts/sr-24.md` at most once every 5 minutes, `Rule 8`), pre-stage and `preflight.py`-check `520M`, `300M`, and `1.2B` 200-step tarballs.
-2. Immediately upon smoke `ok=True`, submit `a4_dyn_sconv_130m_p200.tar.gz`, followed back-to-back by `520M` (`54.81 ms` target), `1.2B` (`107.99 ms` target), and `300M` (`13.21 ms` target), reporting each verified win in `#dbc99fe` with `ms/step` before/after, parity numbers, and `branch@commit`.
+## Area A4 Zero-Overlap Split (`#dbc99fe`)
+- **Part A (`@sr-71`, Lead)**: `inkling_static_sconv.py::static_sconv_res` + `sr71::sconv_res_bwd`.
+- **Part B (`@sr-24`)**: `inkling_sconv.py` ONLY (`dynamic_sconv` fwd + bwd across all 4 ladder shapes) + `test_a4_sconv.py`.
+- **Part C (`@sr-35`)**: `sr35_static_sconv_kv.py` + paired `(K, V)` `static_sconv_kv` in `model.py::_sliding_attn_pre`.

@@ -31,6 +31,11 @@ MODE = 1
 
 # Candidate (ROWS, TILE_N, num_warps, num_stages) variants, all verified 0-spill on sm_90a ptxas.
 FWD_VARIANTS = {
+    "scan_r16_u4_w1":  (16, 4, 1, 2),
+    "scan_r16_u4_w2":  (16, 4, 2, 2),
+    "scan_r32_u4_w1":  (32, 4, 1, 2),
+    "scan_r32_u8_w1":  (32, 8, 1, 2),
+    "scan_r32_u4_w2":  (32, 4, 2, 2),
     "scan_r64_u4_w1":  (64, 4, 1, 2),
     "scan_r64_u8_w1":  (64, 8, 1, 2),
     "scan_r64_u4_w2":  (64, 4, 2, 2),
@@ -39,6 +44,11 @@ FWD_VARIANTS = {
 }
 
 BWD_VARIANTS = {
+    "scan_r16_u1_w1":  (16, 1, 1, 2),
+    "scan_r16_u2_w2":  (16, 2, 2, 2),
+    "scan_r32_u1_w1":  (32, 1, 1, 2),
+    "scan_r32_u2_w1":  (32, 2, 1, 2),
+    "scan_r32_u2_w2":  (32, 2, 2, 2),
     "scan_r64_u1_w1":  (64, 1, 1, 2),
     "scan_r64_u2_w1":  (64, 2, 1, 2),
     "scan_r64_u2_w2":  (64, 2, 2, 2),
@@ -181,6 +191,7 @@ if _HAS_TRITON:
         ROWS: tl.constexpr,
         TILE_N: tl.constexpr,
         HD: tl.constexpr,
+        JOIN_SUM: tl.constexpr,
     ):
         pid_n = tl.program_id(0)
         pid_h = tl.program_id(1)
@@ -262,13 +273,17 @@ if _HAS_TRITON:
                 dst2 += dw2
                 dst3 += dw3
 
-                dd_row = tl.where(
-                    k4 == 0, tl.sum(dw0, axis=0),
-                    tl.where(
-                        k4 == 1, tl.sum(dw1, axis=0),
-                        tl.where(k4 == 2, tl.sum(dw2, axis=0), tl.sum(dw3, axis=0)),
-                    ),
-                )
+                if JOIN_SUM:
+                    dw4 = tl.reshape(tl.join(tl.join(dw0, dw2), tl.join(dw1, dw3)), [HD, 4])
+                    dd_row = tl.sum(dw4, axis=0)
+                else:
+                    dd_row = tl.where(
+                        k4 == 0, tl.sum(dw0, axis=0),
+                        tl.where(
+                            k4 == 1, tl.sum(dw1, axis=0),
+                            tl.where(k4 == 2, tl.sum(dw2, axis=0), tl.sum(dw3, axis=0)),
+                        ),
+                    )
                 tl.store(
                     DDYN_ptr + r.to(tl.int64) * stride_ddn + h_base + k4,
                     dd_row.to(DDYN_ptr.dtype.element_ty),
@@ -307,7 +322,13 @@ if _HAS_TRITON:
             for nm, (r, tn, nw, ns) in FWD_VARIANTS.items()
         ]
         + [
-            (f"dyn_bwd_{nm}_hd{hd}", _dyn_sconv_bwd_scan_kernel, {"ROWS": r, "TILE_N": tn, "HD": hd}, nw, ns)
+            (
+                f"dyn_bwd_{nm}_hd{hd}",
+                _dyn_sconv_bwd_scan_kernel,
+                {"ROWS": r, "TILE_N": tn, "HD": hd, "JOIN_SUM": 1 if nw > 1 else 0},
+                nw,
+                ns,
+            )
             for hd in (64, 128)
             for nm, (r, tn, nw, ns) in BWD_VARIANTS.items()
         ]
@@ -370,8 +391,7 @@ def _triton_fwd_launch(
     hd = C // num_heads
     x2 = _prep_2d(x)
     d2 = _prep_2d(dyn_w.reshape(N, num_heads * 4))
-    sw = static_w3.reshape(4, C)
-    sw = sw.contiguous() if sw.dtype == torch.float32 else sw.float().contiguous()
+    sw = static_w3.reshape(4, C).contiguous()
     s1_p, st1 = _safe_mask_ptr(same1, x2)
     s2_p, st2 = _safe_mask_ptr(same2, x2)
     s3_p, st3 = _safe_mask_ptr(same3, x2)
@@ -400,8 +420,7 @@ def _triton_bwd_launch(
     g2 = _prep_2d(gy)
     x2 = _prep_2d(x)
     d2 = _prep_2d(dyn_w.reshape(N, num_heads * 4))
-    sw = static_w3.reshape(4, C)
-    sw = sw.contiguous() if sw.dtype == torch.float32 else sw.float().contiguous()
+    sw = static_w3.reshape(4, C).contiguous()
     s1_p, st1 = _safe_mask_ptr(same1, x2)
     s2_p, st2 = _safe_mask_ptr(same2, x2)
     s3_p, st3 = _safe_mask_ptr(same3, x2)
@@ -418,7 +437,7 @@ def _triton_bwd_launch(
         g2.stride(0), x2.stride(0), d2.stride(0), st1, st2, st3,
         dx.stride(0), ddyn.stride(0),
         N, C, _INV_SQRT9,
-        ROWS=rows, TILE_N=tile_n, HD=hd,
+        ROWS=rows, TILE_N=tile_n, HD=hd, JOIN_SUM=(1 if nw > 1 else 0),
         num_warps=nw, num_stages=ns,
         **extra,
     )

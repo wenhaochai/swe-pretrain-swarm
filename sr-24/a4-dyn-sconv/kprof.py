@@ -19,7 +19,7 @@ import torch
 _STEPS = collections.defaultdict(list)   # stage -> [(start event, end event, host start)]
 _LINES = []
 _NOTES = []   # printed last, so they survive the judge's ~9 KB train.log tail
-_ROWS = 12   # ~2 KB per table: both S2 tables + medians + notes fit in the tail
+_ROWS = 3    # compact per-stage table so 8-stage (4-shape m0/m1) tables + medians + notes + gl summary fit < 9 KB tail
 TITLE = "step profile"
 GLUE = ""   # stage-key prefix (e.g. "S2"): that stage's profiled step also records CPU ops, shapes and Python stacks
 GLUE_ROWS = 14
@@ -190,7 +190,7 @@ def report():
             out.append(f"[kprof] {stage}: {len(rows)} steps; GPU ms/step median {med(gpu):.1f} (p10 "
                        f"{gpu[len(gpu) // 10]:.1f}, p90 {gpu[9 * len(gpu) // 10]:.1f}); host step-to-step median "
                        f"{med(host):.1f} ms; GPU sum {sum(gpu) / 1e3:.1f} s")
-        if out or _LINES:
+        if out or _LINES or _NOTES:
             print(f"===== sr-71 kprof: {TITLE} (rank 0) =====", flush=True)
             for ln in _LINES + out + _NOTES:
                 print(ln, flush=True)
