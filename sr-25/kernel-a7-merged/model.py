@@ -19,6 +19,26 @@ import shutil
 import sys
 import tempfile
 
+
+def _is_exec_jit_dir(_p: str, _allow_any_exec: bool = False) -> bool:
+    if not _p or "/.claude-code/" in _p:
+        return False
+    if _p.startswith(("/tmp/", "/dev/shm/")):
+        return True
+    if not _allow_any_exec:
+        return False
+    try:
+        _pr = _p
+        while _pr and not os.path.exists(_pr):
+            _nx = os.path.dirname(_pr)
+            if _nx == _pr:
+                break
+            _pr = _nx
+        return bool(_pr) and (os.statvfs(_pr).f_flag & getattr(os, "ST_NOEXEC", 8)) == 0
+    except OSError:
+        return False
+
+
 _score_jit_root = f"/tmp/nanotb_score_jit_{os.getuid()}_p{os.getpid()}"
 for _ek, _sub in (
     ("TRITON_CACHE_DIR", "triton"),
@@ -29,7 +49,7 @@ for _ek, _sub in (
     ("TEMP", "tmp"),
     ("TMP", "tmp"),
 ):
-    if not (os.environ.get(_ek) or "").startswith(("/tmp/", "/dev/shm/")):
+    if not _is_exec_jit_dir(os.environ.get(_ek) or "", _allow_any_exec=(_ek == "TRITON_CACHE_DIR")):
         os.makedirs(f"{_score_jit_root}/{_sub}", mode=0o755, exist_ok=True)
         os.environ[_ek] = f"{_score_jit_root}/{_sub}"
 if not (tempfile.tempdir or "").startswith(("/tmp/", "/dev/shm/")):
