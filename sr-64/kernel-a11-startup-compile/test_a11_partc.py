@@ -274,11 +274,15 @@ def test_shapes_and_hardlink_and_gl_broadcast():
             for k in (
                 "WORLD_SIZE", "LOCAL_RANK", "TORCHINDUCTOR_COMPILE_THREADS",
                 "TRITON_CACHE_DIR", "TORCHINDUCTOR_CACHE_DIR", "TORCH_EXTENSIONS_DIR",
+                "SR64_JIT_BASE_DIR",
             )
         }
         saved_orig_tc = SC._ORIG_TRITON_CACHE_DIR
         try:
             SC._ORIG_TRITON_CACHE_DIR = ""
+            os.environ.pop("SR64_JIT_BASE_DIR", None)
+            expected_base = SC._pick_fast_exec_tmp_root()
+            assert expected_base in ("/dev/shm", "/tmp")
             shared_tc = os.path.join(td, "shared_triton")
             shared_ic = os.path.join(td, "shared_inductor")
             os.makedirs(shared_tc, exist_ok=True)
@@ -289,18 +293,20 @@ def test_shapes_and_hardlink_and_gl_broadcast():
             os.environ["TORCHINDUCTOR_CACHE_DIR"] = shared_ic
             os.environ["TORCHINDUCTOR_COMPILE_THREADS"] = "32"
             SC.setup_jit_env()
-            assert os.environ["TORCHINDUCTOR_COMPILE_THREADS"] == "1"
-            assert os.environ["TRITON_CACHE_DIR"].startswith("/tmp/nanotb_jit_") and "_r3/triton" in os.environ["TRITON_CACHE_DIR"]
-            assert os.environ["TORCHINDUCTOR_CACHE_DIR"].startswith("/tmp/nanotb_jit_") and "_r3/inductor" in os.environ["TORCHINDUCTOR_CACHE_DIR"]
-            assert os.environ["TORCH_EXTENSIONS_DIR"].startswith("/tmp/nanotb_jit_") and "_r3/torch_ext" in os.environ["TORCH_EXTENSIONS_DIR"]
+            exp_th8 = SC._optimal_compile_threads(8)
+            assert int(os.environ["TORCHINDUCTOR_COMPILE_THREADS"]) == exp_th8 and 2 <= exp_th8 <= 10
+            assert os.environ["TRITON_CACHE_DIR"].startswith(f"{expected_base}/nanotb_jit_") and "_r3/triton" in os.environ["TRITON_CACHE_DIR"]
+            assert os.environ["TORCHINDUCTOR_CACHE_DIR"].startswith(f"{expected_base}/nanotb_jit_") and "_r3/inductor" in os.environ["TORCHINDUCTOR_CACHE_DIR"]
+            assert os.environ["TORCH_EXTENSIONS_DIR"].startswith(f"{expected_base}/nanotb_jit_") and "_r3/torch_ext" in os.environ["TORCH_EXTENSIONS_DIR"]
             assert SC._ORIG_TRITON_CACHE_DIR == shared_tc
+            os.environ["WORLD_SIZE"] = "1"
             os.environ["LOCAL_RANK"] = "0"
             os.environ["TRITON_CACHE_DIR"] = shared_tc
             os.environ["TORCHINDUCTOR_CACHE_DIR"] = shared_ic
             os.environ.pop("TORCHINDUCTOR_COMPILE_THREADS", None)
             SC.setup_jit_env()
-            assert os.environ["TRITON_CACHE_DIR"].startswith("/tmp/nanotb_jit_") and "_r0/triton" in os.environ["TRITON_CACHE_DIR"]
-            assert int(os.environ["TORCHINDUCTOR_COMPILE_THREADS"]) >= 4
+            assert os.environ["TRITON_CACHE_DIR"].startswith(f"{expected_base}/nanotb_jit_") and "_r0/triton" in os.environ["TRITON_CACHE_DIR"]
+            assert int(os.environ["TORCHINDUCTOR_COMPILE_THREADS"]) == SC._optimal_compile_threads(1)
             SC.configure_inductor_post_import()
             with open(os.path.join(os.environ["TRITON_CACHE_DIR"], "warm.cubin"), "wb") as wf:
                 wf.write(b"WARM_CUBIN")
@@ -369,6 +375,10 @@ def test_gpu_snapshot_fp32_fwd_bwd_and_inference_mode():
 
     orig_params = {k: v.detach().clone() for k, v in model.state_dict().items()}
     snap = SC.GpuStateSnapshot.capture(model, None, torch.device("cpu"))
+    rng_probe_expected = torch.randn(8)
+    snap.restore(model)
+    snap = SC.GpuStateSnapshot.capture(model, None, torch.device("cpu"))
+    assert SC.preselect_gl_state_rank0(IA, model, M, torch.zeros((1, 64), dtype=torch.long), cfg, torch.device("cpu")) == {}
 
     ids = torch.randint(0, 490, (2, 64), dtype=torch.long)
     ids[0, 31] = 501
@@ -382,6 +392,7 @@ def test_gpu_snapshot_fp32_fwd_bwd_and_inference_mode():
             p.add_(0.12345)
 
     snap.restore(model)
+    assert torch.equal(torch.randn(8), rng_probe_expected), "RNG state restore mismatch!"
     assert model.embed.weight.grad is grad_view, "Flat grad view identity broken by restore!"
     for k, v in model.state_dict().items():
         assert torch.equal(v, orig_params[k]), f"Bit-exact restore mismatch on {k}!"

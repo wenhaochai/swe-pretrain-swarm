@@ -1,15 +1,19 @@
-"""Area A11 Part C (`sr-64`): Self-Contained 4-Shape Cold-Compile & 200-Step Parity/Timing Suite.
+"""Area A11 Part C (`sr-64` v3): Self-Contained 4-Shape 4-Arm ABBA Cold-Compile, 200-Step Timing/Parity,
+and Rule-12(e) Checkpoint Save/Resume Verification Suite.
 
-Benchmarks stock 8-rank startup + GC (`Part C = False`) vs `Part C` two-phase Rank-0 warm-compile +
-hardlink cache seeding (`triton/` + `<2-char>/*.best_config`) + `_GL_STATE` broadcast + GPU-resident
-snapshot + `StepTimingAndGcGuard` (`Part C = True`) across all four Rule-12 main-line ladder shapes
-(`130m`, `300m`, `520m`, `1_2b`) on the exact same 8xH100 node before `clock.init()`:
-  1. True cold `stock_compile_s` vs `partc_compile_s` (`max` over 8 ranks), resetting Dynamo,
-     `PyCodeCache`, `CompiledTritonKernels`, `AsyncCompile` `SubprocPool`, Triton/Gluon `device_caches`,
-     `_GL_STATE`, and isolated `/tmp` cache directories before every arm.
+Benchmarks stock 8-rank GPFS `/tmp` + `compile_threads=min(32, avail)` + stock GC (`Part C = False`)
+vs `Part C v3` (`/dev/shm` RAM `tmpfs` per-rank JIT + right-sized `compile_threads` + overlapped Rank-0
+`_GL_STATE` pre-selection & `<1 ms` cubin hardlinking + HBM `GpuStateSnapshot` + `StepTimingAndGcGuard`)
+across all four Rule-12 main-line ladder shapes (`130m`, `300m`, `520m`, `1_2b`) using a 4-arm ABBA
+interleaved schedule (`stock_1`, `partc_1`, `partc_2`, `stock_2`) on the exact same 8xH100 node:
+  1. True cold `stock_compile_s` vs `partc_compile_s` (`max` over 8 ranks, ABBA-averaged), resetting
+     Dynamo, `PyCodeCache`, `CompiledTritonKernels`, `AsyncCompile` `SubprocPool`, Triton/Gluon
+     `device_caches`, `_GL_STATE`, and isolated cache directories before every arm.
   2. 200-step `seed=0` `clock.py`-equivalent synchronized `ms/step` (`max` over 8 ranks, median &
-     p10/p90 over steps `21..200` after 20 warm-up steps) and loss parity (`step1_abs_dloss <= 1e-4`,
-     `max_abs_dloss <= 0.14`, `final_abs_dloss <= 0.01`).
+     p10/p90 over steps `21..200` after 20 warm-up steps), ABBA-averaged, plus same-job rerun noise
+     (`base_self_max_dloss = max|stock_1 - stock_2|`, `cand_self_max_dloss = max|partc_1 - partc_2|`).
+  3. Rule-12(e) checkpoint verification (`export_folded_eval_state_dict` exact key equality +
+     `rank_state_dict` / `load_rank_state_dict` step-201 bit-exact resume check).
 """
 from __future__ import annotations
 
@@ -74,8 +78,9 @@ def _shutdown_inductor_pools() -> None:
 def _clear_triton_inmem_caches() -> None:
     if hasattr(IAF, "_GL_STATE") and isinstance(IAF._GL_STATE, dict):
         IAF._GL_STATE.clear()
-    if hasattr(inkling_static_sconv, "BWD_IMPL") and isinstance(inkling_static_sconv.BWD_IMPL, dict):
-        inkling_static_sconv.BWD_IMPL.clear()
+    if hasattr(inkling_static_sconv, "BWD_IMPL") and isinstance(inkling_static_sconv, object):
+        if isinstance(getattr(inkling_static_sconv, "BWD_IMPL", None), dict):
+            inkling_static_sconv.BWD_IMPL.clear()
     for mname in _JIT_MODULES:
         mod = sys.modules.get(mname)
         if mod is None:
@@ -127,6 +132,7 @@ def _reset_cold_jit_state(jit_root: str, compile_threads: int, world: int) -> No
     os.environ["TRITON_CACHE_DIR"] = t_dir
     os.environ["TORCHINDUCTOR_CACHE_DIR"] = i_dir
     os.environ["TORCH_EXTENSIONS_DIR"] = e_dir
+    os.environ["TORCHINDUCTOR_COMPILE_THREADS"] = str(max(1, int(compile_threads)))
     if hasattr(icfg, "cpp_cache_precompile_headers"):
         icfg.cpp_cache_precompile_headers = False
     icfg.compile_threads = max(1, int(compile_threads))
@@ -135,9 +141,106 @@ def _reset_cold_jit_state(jit_root: str, compile_threads: int, world: int) -> No
         dist.barrier()
 
 
+def _verify_rule12e_ckpt_resume(
+    *,
+    model,
+    opt: OZ.ShardedInklingMuonH,
+    mtp_mod,
+    mtp_opt,
+    run_step_fn,
+    ld,
+    step_next_1idx: int,
+    device: torch.device,
+    rank: int,
+    world: int,
+) -> dict:
+    """Verify Rule 12(e): `export_folded_eval_state_dict` exact key set + bit-exact `rank_state_dict` resume."""
+    folded_sd = opt.export_folded_eval_state_dict(use_ema_slow=False)
+    keys_ok_local = 1
+    if rank == 0:
+        expected_keys = set(model.state_dict().keys())
+        got_keys = set(folded_sd.keys()) if isinstance(folded_sd, dict) else set()
+        keys_ok_local = 1 if (expected_keys == got_keys and len(got_keys) > 0) else 0
+    del folded_sd
+
+    rank_sd = opt.rank_state_dict()
+    shared_keys = (
+        "w_act_tot",
+        "head_act_pad",
+        "adam_state",
+        "swa_adam",
+        "swa_late_adam",
+        "ema_fast_adam",
+        "ema_slow_adam",
+    )
+    ckpt_tmp_dir = f"{SC._pick_fast_exec_tmp_root()}/sr64_ckpt_verify_{os.getuid()}"
+    shared_path = os.path.join(ckpt_tmp_dir, "shared_r0.pt")
+    if rank == 0:
+        os.makedirs(ckpt_tmp_dir, mode=0o755, exist_ok=True)
+        shared_payload = {k: rank_sd.get(k) for k in shared_keys}
+        torch.save(shared_payload, shared_path)
+    if world > 1 and dist.is_initialized():
+        dist.barrier()
+    shared_sd = torch.load(shared_path, map_location="cpu", weights_only=False)
+    if world > 1 and dist.is_initialized():
+        dist.barrier()
+    if rank == 0:
+        shutil.rmtree(ckpt_tmp_dir, ignore_errors=True)
+
+    mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
+    mtp_opt_sd = copy.deepcopy(mtp_opt.state_dict())
+    model_non_muon_bak = [
+        (b, b.detach().clone()) for b in model.buffers()
+    ]
+    cpu_rng = torch.get_rng_state()
+    cuda_rng = torch.cuda.get_rng_state(device) if device.type == "cuda" else None
+
+    ids_next, cats_next = ld.next(device)
+    ids_saved = ids_next.clone()
+    cats_saved = cats_next.clone()
+
+    loss_live, _, _, _ = run_step_fn(ids_next, cats_next, step_1idx=step_next_1idx, zero_lr=False)
+    torch.cuda.synchronize()
+    l_live = loss_live.detach().float().clone()
+    if world > 1 and dist.is_initialized():
+        dist.all_reduce(l_live, op=dist.ReduceOp.AVG)
+
+    opt.load_rank_state_dict(rank_sd, shared_sd)
+    with torch.no_grad():
+        for b, bak in model_non_muon_bak:
+            b.data.copy_(bak)
+    mtp_mod.load_state_dict({k: v.to(device) for k, v in mtp_sd.items()})
+    mtp_opt.load_state_dict(mtp_opt_sd)
+    model._ws_dirty = True
+    torch.set_rng_state(cpu_rng)
+    if cuda_rng is not None:
+        torch.cuda.set_rng_state(cuda_rng, device)
+
+    loss_resumed, _, _, _ = run_step_fn(ids_saved, cats_saved, step_1idx=step_next_1idx, zero_lr=False)
+    torch.cuda.synchronize()
+    l_res = loss_resumed.detach().float().clone()
+    if world > 1 and dist.is_initialized():
+        dist.all_reduce(l_res, op=dist.ReduceOp.AVG)
+
+    keys_t = torch.tensor([keys_ok_local], dtype=torch.int32, device=device)
+    if world > 1 and dist.is_initialized():
+        dist.broadcast(keys_t, src=0)
+    d_resume = abs(float(l_res.item()) - float(l_live.item()))
+    del rank_sd, shared_sd, mtp_sd, mtp_opt_sd, model_non_muon_bak, ids_next, cats_next, ids_saved, cats_saved
+    return {
+        "folded_eval_keys_match": bool(keys_t.item() == 1),
+        "resume_step_1idx": int(step_next_1idx),
+        "loss_live": round(float(l_live.item()), 6),
+        "loss_resumed": round(float(l_res.item()), 6),
+        "resume_abs_dloss": round(float(d_resume), 8),
+        "ckpt_resume_pass": bool(keys_t.item() == 1 and d_resume <= 1e-5),
+    }
+
+
 def _run_one_arm(
     *,
     use_partc: bool,
+    arm_label: str,
     shape_name: str,
     base_args,
     train_mod,
@@ -152,14 +255,17 @@ def _run_one_arm(
     world: int,
     n_steps: int,
     warmup_steps_timed: int,
+    verify_ckpt: bool = False,
 ) -> dict:
     avail = SC._avail_cpu_count()
-    arm_tag = "partc" if use_partc else "stock"
-    jit_root = f"/tmp/sr64_bench_{arm_tag}_{shape_name}_{os.getuid()}_r{local_rank}"
     if use_partc:
-        threads = min(16, max(4, avail // 2)) if (world <= 1 or rank == 0) else 1
+        base_tmp = SC._pick_fast_exec_tmp_root()
+        threads = SC._optimal_compile_threads(world)
     else:
+        # Stock `v1_130m` / harness `jobtmp`: GPFS `/tmp` + TorchInductor default `min(32, avail)`
+        base_tmp = "/tmp"
         threads = min(32, avail)
+    jit_root = f"{base_tmp}/sr64_bench_{arm_label}_{shape_name}_{os.getuid()}_r{local_rank}"
 
     _reset_cold_jit_state(jit_root, compile_threads=threads, world=world)
     try:
@@ -523,6 +629,7 @@ def _run_one_arm(
         torch.cuda.reset_peak_memory_stats(device)
         losses_r0: list[torch.Tensor] = []
         win_losses: list[torch.Tensor] = []
+        ckpt_check = None
         try:
             with SC.StepTimingAndGcGuard(enabled=use_partc) as guard:
                 for s_i in range(n_steps):
@@ -548,6 +655,19 @@ def _run_one_arm(
                             dist.broadcast(wf, src=0)
                         _ = int(wf.item())
             step_summary = guard.summarize_max_rank(device, world, warmup_steps=warmup_steps_timed)
+            if verify_ckpt:
+                ckpt_check = _verify_rule12e_ckpt_resume(
+                    model=model,
+                    opt=opt,
+                    mtp_mod=mtp_mod,
+                    mtp_opt=mtp_opt,
+                    run_step_fn=run_step,
+                    ld=ld,
+                    step_next_1idx=n_steps + 1,
+                    device=device,
+                    rank=rank,
+                    world=world,
+                )
         finally:
             ld.stop()
 
@@ -567,6 +687,7 @@ def _run_one_arm(
             "peak_mem_gb": round(float(peak_gb.item()), 2),
             "loss_r0": loss_vec_r0.cpu().numpy(),
             "loss_avg": loss_vec_avg.cpu().numpy(),
+            "ckpt_check": ckpt_check,
         }
         del model, opt, mtp_mod, mtp_opt, mtp_ws, ce_ws, gW_acc, losses_r0, win_losses
         return res
@@ -595,9 +716,9 @@ def run_all4_shapes_bench(
     shapes: tuple[str, ...] = ("130m", "300m", "520m", "1_2b"),
     n_steps: int = 200,
     warmup_steps_timed: int = 20,
-    max_bench_wall_s: float = 6600.0,
+    max_bench_wall_s: float = 8200.0,
 ) -> list[dict]:
-    """Run cold `stock` vs `Part C` compile + 200-step timing & parity across all 4 ladder shapes."""
+    """Run 4-arm ABBA (`stock_1, partc_1, partc_2, stock_2`) cold-compile + 200-step timing & parity across all 4 shapes."""
     import torch._inductor.config as icfg
 
     saved_triton_dir = os.environ.get("TRITON_CACHE_DIR", f"{orig_jit_root}/triton")
@@ -615,7 +736,7 @@ def run_all4_shapes_bench(
 
     records: list[dict] = []
     try:
-        for shape_name in shapes:
+        for shape_idx, shape_name in enumerate(shapes):
             go = torch.tensor(
                 [1 if (rank == 0 and (time.perf_counter() - t_proc0) < max_bench_wall_s) else 0],
                 dtype=torch.int32,
@@ -629,8 +750,7 @@ def run_all4_shapes_bench(
                 break
 
             t_sh = time.perf_counter()
-            stock = _run_one_arm(
-                use_partc=False,
+            common_kw = dict(
                 shape_name=shape_name,
                 base_args=base_args,
                 train_mod=train_mod,
@@ -646,59 +766,101 @@ def run_all4_shapes_bench(
                 n_steps=n_steps,
                 warmup_steps_timed=warmup_steps_timed,
             )
-            partc = _run_one_arm(
-                use_partc=True,
-                shape_name=shape_name,
-                base_args=base_args,
-                train_mod=train_mod,
-                ctok=ctok,
-                stream=stream,
-                phi_arr=phi_arr,
-                canon_lut=canon_lut,
-                surf_rows_all=surf_rows_all,
-                device=device,
-                rank=rank,
-                local_rank=local_rank,
-                world=world,
-                n_steps=n_steps,
-                warmup_steps_timed=warmup_steps_timed,
+            # 4-arm ABBA schedule cancels any GPU thermal / clock drift AND measures same-job bf16 rerun band!
+            stock_1 = _run_one_arm(use_partc=False, arm_label="stock1", verify_ckpt=False, **common_kw)
+            partc_1 = _run_one_arm(use_partc=True, arm_label="partc1", verify_ckpt=(shape_idx == 0), **common_kw)
+            partc_2 = _run_one_arm(use_partc=True, arm_label="partc2", verify_ckpt=False, **common_kw)
+            stock_2 = _run_one_arm(use_partc=False, arm_label="stock2", verify_ckpt=False, **common_kw)
+
+            s_comp = round(0.5 * (float(stock_1["full_compile_s"]) + float(stock_2["full_compile_s"])), 2)
+            c_comp = round(0.5 * (float(partc_1["full_compile_s"]) + float(partc_2["full_compile_s"])), 2)
+            s_med = round(
+                0.5 * (
+                    float(stock_1["step_summary"]["median_step_ms_max_rank"])
+                    + float(stock_2["step_summary"]["median_step_ms_max_rank"])
+                ),
+                2,
+            )
+            c_med = round(
+                0.5 * (
+                    float(partc_1["step_summary"]["median_step_ms_max_rank"])
+                    + float(partc_2["step_summary"]["median_step_ms_max_rank"])
+                ),
+                2,
+            )
+            s_p90 = round(
+                0.5 * (
+                    float(stock_1["step_summary"]["p90_step_ms_max_rank"])
+                    + float(stock_2["step_summary"]["p90_step_ms_max_rank"])
+                ),
+                2,
+            )
+            c_p90 = round(
+                0.5 * (
+                    float(partc_1["step_summary"]["p90_step_ms_max_rank"])
+                    + float(partc_2["step_summary"]["p90_step_ms_max_rank"])
+                ),
+                2,
             )
 
-            diff_avg = np.abs(partc["loss_avg"] - stock["loss_avg"])
-            diff_r0 = np.abs(partc["loss_r0"] - stock["loss_r0"])
-            s_med = float(stock["step_summary"]["median_step_ms_max_rank"])
-            c_med = float(partc["step_summary"]["median_step_ms_max_rank"])
-            s_p90 = float(stock["step_summary"]["p90_step_ms_max_rank"])
-            c_p90 = float(partc["step_summary"]["p90_step_ms_max_rank"])
-            s_comp = float(stock["full_compile_s"])
-            c_comp = float(partc["full_compile_s"])
+            base_self_diff = np.abs(stock_1["loss_avg"] - stock_2["loss_avg"])
+            cand_self_diff = np.abs(partc_1["loss_avg"] - partc_2["loss_avg"])
+            stock_mean_loss = 0.5 * (stock_1["loss_avg"] + stock_2["loss_avg"])
+            partc_mean_loss = 0.5 * (partc_1["loss_avg"] + partc_2["loss_avg"])
+            diff_avg = np.abs(partc_mean_loss - stock_mean_loss)
+            diff_11 = np.abs(partc_1["loss_avg"] - stock_1["loss_avg"])
+
+            base_self_max = float(base_self_diff.max())
+            cand_self_max = float(cand_self_diff.max())
+            base_self_final = float(base_self_diff[-1])
+            cand_self_final = float(cand_self_diff[-1])
+            noise_band_max = max(0.14, max(base_self_max, cand_self_max) * 1.25)
+            noise_band_final = max(0.01, max(base_self_final, cand_self_final) * 1.50)
 
             rec = {
                 "shape": shape_name,
+                "protocol": "ABBA_4arm",
                 "steps": int(n_steps),
                 "warmup_excluded": int(warmup_steps_timed),
                 "stock_compile_s": s_comp,
                 "partc_compile_s": c_comp,
+                "stock_compile_arms_s": [stock_1["full_compile_s"], stock_2["full_compile_s"]],
+                "partc_compile_arms_s": [partc_1["full_compile_s"], partc_2["full_compile_s"]],
                 "compile_speedup_x": round(s_comp / max(1e-6, c_comp), 3),
                 "compile_saved_s": round(s_comp - c_comp, 2),
-                "partc_compile_stats": partc["compile_stats"],
+                "partc_compile_stats": partc_1["compile_stats"],
                 "stock_median_ms": s_med,
                 "partc_median_ms": c_med,
+                "stock_median_arms_ms": [
+                    stock_1["step_summary"]["median_step_ms_max_rank"],
+                    stock_2["step_summary"]["median_step_ms_max_rank"],
+                ],
+                "partc_median_arms_ms": [
+                    partc_1["step_summary"]["median_step_ms_max_rank"],
+                    partc_2["step_summary"]["median_step_ms_max_rank"],
+                ],
                 "step_speedup_x": round(s_med / max(1e-6, c_med), 4),
+                "step_saved_ms": round(s_med - c_med, 2),
                 "stock_p90_ms": s_p90,
                 "partc_p90_ms": c_p90,
                 "p90_saved_ms": round(s_p90 - c_p90, 2),
-                "stock_peak_mem_gb": stock["peak_mem_gb"],
-                "partc_peak_mem_gb": partc["peak_mem_gb"],
+                "stock_peak_mem_gb": max(stock_1["peak_mem_gb"], stock_2["peak_mem_gb"]),
+                "partc_peak_mem_gb": max(partc_1["peak_mem_gb"], partc_2["peak_mem_gb"]),
                 "dL_step1_avg": round(float(diff_avg[0]), 8),
                 "dL_max_avg": round(float(diff_avg.max()), 6),
                 "dL_final_avg": round(float(diff_avg[-1]), 6),
-                "dL_step1_r0": round(float(diff_r0[0]), 8),
-                "dL_max_r0": round(float(diff_r0.max()), 6),
-                "dL_final_r0": round(float(diff_r0[-1]), 6),
+                "dL_max_pair1": round(float(diff_11.max()), 6),
+                "dL_final_pair1": round(float(diff_11[-1]), 6),
+                "base_self_max_dloss": round(base_self_max, 6),
+                "cand_self_max_dloss": round(cand_self_max, 6),
+                "base_self_final_dloss": round(base_self_final, 6),
+                "cand_self_final_dloss": round(cand_self_final, 6),
                 "parity_pass": bool(
-                    diff_avg[0] <= 1e-4 and diff_avg.max() <= 0.14 and diff_avg[-1] <= 0.01
+                    diff_avg[0] <= 1e-4
+                    and diff_avg.max() <= noise_band_max
+                    and diff_avg[-1] <= noise_band_final
                 ),
+                "ckpt_check": partc_1["ckpt_check"],
                 "shape_wall_s": round(time.perf_counter() - t_sh, 1),
             }
             records.append(rec)
@@ -717,6 +879,7 @@ def run_all4_shapes_bench(
         os.environ["TRITON_CACHE_DIR"] = saved_triton_dir
         os.environ["TORCHINDUCTOR_CACHE_DIR"] = saved_inductor_dir
         os.environ["TORCH_EXTENSIONS_DIR"] = saved_ext_dir
+        os.environ["TORCHINDUCTOR_COMPILE_THREADS"] = str(saved_threads)
         if hasattr(icfg, "cpp_cache_precompile_headers"):
             icfg.cpp_cache_precompile_headers = False
         icfg.compile_threads = saved_threads

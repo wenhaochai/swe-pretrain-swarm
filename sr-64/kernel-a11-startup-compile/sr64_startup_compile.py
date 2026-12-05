@@ -1,9 +1,16 @@
-"""Area A11 Part C (`sr-64`): Race-Free Rank-0 Warm-Compile, Hardlink Cache Seeding,
-Gluon `_GL_STATE` Broadcast, GPU-Resident Weight Snapshot, and Multi-Rank GC Guard.
+"""Area A11 Part C (`sr-64` v3): `/dev/shm` RAM-Tmpfs Per-Rank JIT Isolation, Right-Sized
+Parallel `SubprocPool`, Overlapped Rank-0 Gluon `_GL_STATE` Pre-Selection + Hardlink Broadcast,
+GPU-Resident Weight+RNG Snapshot, and Multi-Rank GC Guard.
 
-Eliminates 8-rank duplicate TorchInductor / Triton / Gluon compilation & autotuning thrash
-and post-warmup CPU PCIe round-trips while preserving 100% exact forward/backward/optimizer
-math, RNG stream state, checkpoint keys, and `torch.inference_mode()` scoring compatibility.
+Eliminates:
+  1. GPFS `jobtmp`/`/tmp` JIT metadata & `noexec` stalls by placing per-rank caches on executable
+     `/dev/shm` RAM `tmpfs` (`1 TiB` on 8xH100 cluster nodes, `/tmp` fallback).
+  2. `8 x 32 = 256` `AsyncCompile` `SubprocPool` CPU oversubscription (`_optimal_compile_threads`).
+  3. `7 x 17 = 119` redundant SM90 Gluon/Triton `ptxas` compilations & `_gl_check` benchmark sweeps
+     on Ranks `1..7` by overlapping Rank-0 `preselect_gl_state_rank0` with Ranks `1..7`
+     `opt.warmup_compiled_helpers()` and hardlink-seeding winning cubins on `/dev/shm` (`< 1 ms`).
+  4. Post-warmup CPU `state_dict()` PCIe round-trips (`76.8 GiB` at `1.2B`) via HBM `GpuStateSnapshot`.
+  5. Multi-rank Python cyclic GC straggler stalls during timed DDP steps (`StepTimingAndGcGuard`).
 """
 from __future__ import annotations
 
@@ -77,13 +84,39 @@ def _avail_cpu_count() -> int:
         return max(1, os.cpu_count() or 8)
 
 
+def _optimal_compile_threads(world_size: int) -> int:
+    avail = _avail_cpu_count()
+    w = max(1, int(world_size))
+    if w > 1:
+        return max(2, min(10, avail // w))
+    return max(2, min(16, avail))
+
+
+def _pick_fast_exec_tmp_root(min_free_bytes: int = 8 << 30) -> str:
+    """Prefer RAM-backed executable `/dev/shm` (`tmpfs`) over GPFS `/tmp` when `>= min_free_bytes` free."""
+    override = os.environ.get("SR64_JIT_BASE_DIR", "").strip()
+    if override:
+        os.makedirs(override, mode=0o755, exist_ok=True)
+        return override
+    shm = "/dev/shm"
+    try:
+        if os.path.isdir(shm) and os.access(shm, os.W_OK | os.X_OK):
+            st_Noexec = getattr(os, "ST_NOEXEC", 8)
+            if (os.statvfs(shm).f_flag & st_Noexec) == 0:
+                if shutil.disk_usage(shm).free >= int(min_free_bytes):
+                    return shm
+    except OSError:
+        pass
+    return "/tmp"
+
+
 def setup_jit_env() -> str:
-    """Configure isolated per-rank `0o755` executable `/tmp` JIT cache dirs BEFORE `import torch`.
+    """Configure isolated per-rank `0o755` executable `/dev/shm` (or `/tmp`) JIT dirs BEFORE `import torch`.
 
     `nanotb.judge` pre-sets `TRITON_CACHE_DIR`, `TORCHINDUCTOR_CACHE_DIR`, and `TORCH_EXTENSIONS_DIR`
-    to shared paths under `noexec` GPFS `jobtmp`. Placing every rank's JIT cache on executable `/tmp`
-    eliminates both cross-rank cache collisions (`seeded_files = 0`) and `noexec` `.so` `dlopen` traps,
-    while recording `_ORIG_TRITON_CACHE_DIR` so Rank 0 can seed warm cubins back for `nanotb.score`.
+    to shared paths under `noexec` GPFS `jobtmp`. Placing every rank's JIT cache on RAM `/dev/shm`
+    eliminates GPFS metadata contention, cross-rank `.lock` collisions, and `noexec` `.so` `dlopen`
+    traps, while right-sizing `TORCHINDUCTOR_COMPILE_THREADS` across the 8 ranks (`<= avail_cpus`).
     """
     global _ORIG_TRITON_CACHE_DIR
     existing_tc = os.environ.get("TRITON_CACHE_DIR", "")
@@ -92,7 +125,8 @@ def setup_jit_env() -> str:
 
     local_rank = os.environ.get("LOCAL_RANK", "0")
     world_size = int(os.environ.get("WORLD_SIZE", "1") or "1")
-    jit_root = f"/tmp/nanotb_jit_{os.getuid()}_p{os.getpid()}_r{local_rank}"
+    base_root = _pick_fast_exec_tmp_root()
+    jit_root = f"{base_root}/nanotb_jit_{os.getuid()}_p{os.getpid()}_r{local_rank}"
     triton_dir = f"{jit_root}/triton"
     inductor_dir = f"{jit_root}/inductor"
     ext_dir = f"{jit_root}/torch_ext"
@@ -109,25 +143,20 @@ def setup_jit_env() -> str:
     os.environ["TORCH_EXTENSIONS_DIR"] = ext_dir
     os.environ.setdefault("TORCHINDUCTOR_FX_GRAPH_CACHE", "1")
     os.environ.setdefault("TORCHINDUCTOR_AUTOGRAD_CACHE", "1")
-    # Prevent `M.compile_blocks()` -> `AsyncCompile.warm_pool()` from spawning `7 * 32 = 224`
-    # redundant `SubprocPool` worker processes on follower ranks `1..7` before warmup even begins.
-    if world_size > 1:
-        if local_rank == "0":
-            r0_threads = min(16, max(4, _avail_cpu_count() // 2))
-            os.environ.setdefault("TORCHINDUCTOR_COMPILE_THREADS", str(r0_threads))
-        else:
-            os.environ["TORCHINDUCTOR_COMPILE_THREADS"] = "1"
+    os.environ["TORCHINDUCTOR_COMPILE_THREADS"] = str(_optimal_compile_threads(world_size))
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     return jit_root
 
 
 def configure_inductor_post_import() -> None:
-    """Disable Inductor PCH `header_CxxBuild` binary execution after `import torch`."""
+    """Disable Inductor PCH `header_CxxBuild` binary execution and enforce right-sized `compile_threads`."""
     try:
         import torch._inductor.config as icfg
 
         if hasattr(icfg, "cpp_cache_precompile_headers"):
             icfg.cpp_cache_precompile_headers = False
+        world_size = int(os.environ.get("WORLD_SIZE", "1") or "1")
+        icfg.compile_threads = _optimal_compile_threads(world_size)
     except Exception:
         pass
 
@@ -170,15 +199,7 @@ def _hardlink_seed_tree(
     dst_dir: str,
     allowed_exts: tuple[str, ...] | None = None,
 ) -> tuple[int, int]:
-    """Atomically seed completed artifacts from `src_dir` into `dst_dir` via hardlinks (copy fallback).
-
-    Targets only device-agnostic artifact files (`triton/` cubins & metadata, plus TorchInductor
-    `<2-char-bucket>/*.best_config` autotune winners) into each follower rank's private
-    `/tmp/nanotb_jit_{uid}_r{rank}` directory, guaranteeing:
-      - Zero cross-rank write contention during or after seeding (`KERNELS.md` guard #3)
-      - Zero cross-device `_DeviceGuard(0)` FX wrapper collisions
-      - Zero extra RAM / tmpfs capacity when `os.link` succeeds
-    """
+    """Atomically seed completed artifacts from `src_dir` into `dst_dir` via hardlinks (copy fallback)."""
     if not src_dir or not os.path.isdir(src_dir):
         return 0, 0
     if os.path.abspath(src_dir) == os.path.abspath(dst_dir):
@@ -276,17 +297,92 @@ def import_gl_state_names(ia_mod, gl_names: dict[tuple, str]) -> int:
     return populated
 
 
-class GpuStateSnapshot:
-    """Fast GPU-resident parameter/buffer snapshot with in-place `.copy_()` restore (pinned-CPU fallback)."""
+def preselect_gl_state_rank0(ia_mod, model, model_mod, mb_ids, mcfg: dict, device) -> dict[tuple, str]:
+    """Run eager `inkling_attn_fused` fwd+bwd on `N_micro` once per unique block band config on Rank 0.
 
-    def __init__(self, model_tensors: list, mtp_tensors: list, on_gpu: bool):
+    Populates `ia_mod._GL_STATE` (`fwd`, `dq`, `dkv` SM90 Gluon winners) and compiles their `.cubin`s
+    into Rank 0's `TRITON_CACHE_DIR` in ~3-4 s while Ranks `1..7` concurrently compile optimizer helpers,
+    eliminating `7 x 17 = 119` redundant SM90 Gluon/Triton `ptxas` compilations & timing sweeps.
+    """
+    import torch
+
+    if ia_mod is None or device.type != "cuda":
+        return {}
+    if torch.cuda.get_device_capability(device)[0] != 9:
+        return {}
+    H = int(mcfg["heads"])
+    KV = int(mcfg["kv_heads"])
+    HD = int(mcfg["head_dim"])
+    DR = int(mcfg.get("d_rel", 16))
+    if HD not in (64, 128):
+        return {}
+
+    N = int(mb_ids.numel())
+    eos_id = int(mcfg["eos_id"])
+    cu_w, _ = model_mod.doc_boundaries(mb_ids, eos_id=eos_id)
+    meta_w = model.build_doc_meta(cu_w, N)
+    doc_start, doc_end = meta_w[0], meta_w[1]
+
+    seen_cfgs: list[tuple[bool, int, int, int]] = []
+    split_far = bool(getattr(ia_mod.InklingAttnFused, "SPLIT_FAR", True))
+    for bi, blk in enumerate(model.blocks):
+        key_cfg = (
+            True if (split_far and (not blk.is_sliding or blk.window > blk.rel_ext)) else bool(blk.is_sliding),
+            int(blk.rel_ext) if (split_far and (not blk.is_sliding or blk.window > blk.rel_ext)) else int(blk.window),
+            int(blk.rel_ext),
+        )
+        if not any(c[:3] == key_cfg for c in seen_cfgs):
+            seen_cfgs.append((*key_cfg, bi))
+
+    gen = torch.Generator(device=device).manual_seed(17)
+    q = torch.randn((N, H, HD), generator=gen, device=device, dtype=torch.bfloat16, requires_grad=True)
+    k = torch.randn((N, KV, HD), generator=gen, device=device, dtype=torch.bfloat16, requires_grad=True)
+    v = torch.randn((N, KV, HD), generator=gen, device=device, dtype=torch.bfloat16, requires_grad=True)
+    r = torch.randn((N, H, DR), generator=gen, device=device, dtype=torch.bfloat16, requires_grad=True)
+    sinks = torch.zeros((N, H), device=device, dtype=torch.float32, requires_grad=True)
+    do = torch.randn((N, H, HD), generator=gen, device=device, dtype=torch.bfloat16)
+
+    for b_sl, b_win, r_ext, bi in seen_cfgs:
+        blk = model.blocks[bi]
+        p_w = blk.rel_proj.weight.detach().clone().requires_grad_(True)
+        out = ia_mod.inkling_attn_fused(q, k, v, r, p_w, sinks, doc_start, doc_end, b_sl, b_win, r_ext)
+        out.backward(do)
+        q.grad = None
+        k.grad = None
+        v.grad = None
+        r.grad = None
+        sinks.grad = None
+
+    torch.cuda.synchronize()
+    del q, k, v, r, sinks, do, cu_w, meta_w, doc_start, doc_end
+    return export_gl_state_names(ia_mod)
+
+
+class GpuStateSnapshot:
+    """Fast GPU-resident parameter/buffer + RNG snapshot with in-place `.copy_()` restore."""
+
+    def __init__(
+        self,
+        model_tensors: list,
+        mtp_tensors: list,
+        on_gpu: bool,
+        cpu_rng_state=None,
+        cuda_rng_state=None,
+        device=None,
+    ):
         self._model_tensors = model_tensors
         self._mtp_tensors = mtp_tensors
         self.on_gpu = bool(on_gpu)
+        self._cpu_rng_state = cpu_rng_state
+        self._cuda_rng_state = cuda_rng_state
+        self._device = device
 
     @classmethod
     def capture(cls, model, mtp_mod, device, min_free_hbm_bytes: int = 20 << 30) -> "GpuStateSnapshot":
         import torch
+
+        cpu_rng = torch.get_rng_state()
+        cuda_rng = torch.cuda.get_rng_state(device) if device.type == "cuda" else None
 
         use_gpu = False
         if device.type == "cuda":
@@ -321,7 +417,14 @@ class GpuStateSnapshot:
                         saved.append((b, c))
             return saved
 
-        return cls(_snap_module(model), _snap_module(mtp_mod), on_gpu=use_gpu)
+        return cls(
+            _snap_module(model),
+            _snap_module(mtp_mod),
+            on_gpu=use_gpu,
+            cpu_rng_state=cpu_rng,
+            cuda_rng_state=cuda_rng,
+            device=device,
+        )
 
     def restore(self, model) -> None:
         import torch
@@ -331,9 +434,15 @@ class GpuStateSnapshot:
                 dst.data.copy_(src, non_blocking=False)
             for dst, src in self._mtp_tensors:
                 dst.data.copy_(src, non_blocking=False)
+        if self._cpu_rng_state is not None:
+            torch.set_rng_state(self._cpu_rng_state)
+        if self._cuda_rng_state is not None and self._device is not None and self._device.type == "cuda":
+            torch.cuda.set_rng_state(self._cuda_rng_state, self._device)
         model._ws_dirty = True
         self._model_tensors.clear()
         self._mtp_tensors.clear()
+        self._cpu_rng_state = None
+        self._cuda_rng_state = None
 
 
 def run_two_phase_compile_warmup(
@@ -356,19 +465,19 @@ def run_two_phase_compile_warmup(
     jit_root: str,
     model_mod,
 ) -> tuple[object, dict]:
-    """Execute two-phase race-free warm-compile + Gluon `_GL_STATE` broadcast + GPU state restore.
+    """Execute overlapped Rank-0 `_GL_STATE` pre-selection + parallel `/dev/shm` single-pass warmup.
 
-    Phase 1 (`world > 1`, Rank 0 solo):
-      - Compiles optimizer helpers + 1 collective-free microbatch trunk `fwd + bwd` on Rank 0
-        with zero 8-rank `ptxas`/`SubprocPool` contention, populating Triton/Gluon cubins,
-        TorchInductor autotune caches, and `inkling_attn_fused._GL_STATE`.
-      - Broadcasts `_GL_STATE` choices via `dist.broadcast_object_list` and hardlink-seeds
-        Rank 0's completed `triton/` + `inductor/{autotune,triton}` artifacts into Ranks `1..7`'s
-        isolated cache dirs, then sets `compile_threads = 1` on follower ranks (eliminating
-        `7 * 32 = 224` redundant Inductor `SubprocPool` worker processes).
-    Phase 2 (all ranks):
-      - Runs 1 full `run_step(..., step_1idx=1, zero_lr=True)` to warm collectives & head CE,
-        then restores exact initial weights/buffers in-place from GPU snapshot before `clock.init()`.
+    Stage 1 (Overlapped, zero idle barrier stall on Ranks `1..7`):
+      - Rank 0 runs `preselect_gl_state_rank0` (`3` SM90 Gluon winners + `.cubin`s on `/dev/shm`)
+        followed by `opt.warmup_compiled_helpers()`.
+      - Simultaneously, Ranks `1..7` run `opt.warmup_compiled_helpers()` on their private `/dev/shm` dirs.
+      - Rank 0 broadcasts `_GL_STATE` names + `r0_triton_dir`; Ranks `1..7` import `_GL_STATE`
+        (skipping `7 x 17 = 119` redundant `_gl_check` SM90 compilations & timing sweeps) and
+        hardlink Rank 0's `triton/` cubins on `/dev/shm` (`< 1 ms`).
+    Stage 2 (All 8 ranks in parallel):
+      - All ranks execute a single parallel `run_step(..., step_1idx=1, zero_lr=True)` with
+        right-sized `compile_threads` (`<= avail_cpus`) on `/dev/shm`, then restore exact initial
+        weights, buffers, and RNG state in-place from HBM `GpuStateSnapshot` (`0` PCIe round-trip).
     """
     import torch
     import torch.distributed as dist
@@ -381,55 +490,44 @@ def run_two_phase_compile_warmup(
 
     inductor_cfg = getattr(getattr(torch, "_inductor", None), "config", None)
     orig_threads = getattr(inductor_cfg, "compile_threads", None) if inductor_cfg is not None else None
+    opt_threads = _optimal_compile_threads(world)
+    if inductor_cfg is not None and orig_threads is not None:
+        inductor_cfg.compile_threads = opt_threads
 
     snap = GpuStateSnapshot.capture(model, mtp_mod, device)
-    warm_loader = loader_cls(stream, B, rank, world, 42 + int(seed), start_step=0, pin=True)
+    warm_loader = loader_cls(stream, B, rank, world, 42 + int(seed), start_step=0, pin=(device.type == "cuda"))
     b_ids, b_cats = warm_loader.next(device)
     warm_loader.stop()
 
-    phase1_s = 0.0
+    stage1_s = 0.0
     seed_link_ms = 0.0
     seeded_files = 0
-    seeded_best_configs = 0
     seeded_bytes = 0
     gl_bcast_keys = 0
 
     try:
+        t_s1 = time.perf_counter()
         if world > 1 and dist.is_initialized():
-            avail = _avail_cpu_count()
-            t_p1 = time.perf_counter()
             if rank == 0:
                 try:
-                    if inductor_cfg is not None and orig_threads is not None:
-                        inductor_cfg.compile_threads = min(16, max(4, avail // 2))
-                    opt.warmup_compiled_helpers()
                     mb_ids = b_ids[:micro].contiguous()
-                    cu_w, mx_w = model_mod.doc_boundaries(mb_ids, eos_id=int(mcfg["eos_id"]))
-                    h_w = model.hidden(mb_ids.view(-1), cu_w, mx_w)
-                    (h_w.float().sum() * 0.0 + h_w[0, 0].float() * 0.0).backward()
-                    torch.cuda.synchronize()
-                    del mb_ids, cu_w, mx_w, h_w
-                    opt.zero_grads()
-                    if model.lm_head.weight.grad is not None:
-                        model.lm_head.weight.grad = None
-                    gl_names = export_gl_state_names(ia_mod) if ia_mod is not None else {}
-                    payload = [
-                        gl_names,
-                        os.environ.get("TRITON_CACHE_DIR", ""),
-                        os.environ.get("TORCHINDUCTOR_CACHE_DIR", ""),
-                        None,
-                    ]
+                    gl_names = preselect_gl_state_rank0(ia_mod, model, model_mod, mb_ids, mcfg, device)
+                    del mb_ids
+                    opt.warmup_compiled_helpers()
+                    payload = [gl_names, os.environ.get("TRITON_CACHE_DIR", ""), None]
                 except BaseException as exc:  # noqa: BLE001
                     import traceback
 
                     traceback.print_exc()
-                    payload = [{}, "", "", f"Phase-1 rank-0 warmup error: {exc!r}"]
+                    payload = [{}, "", f"Stage-1 rank-0 preselect/warmup error: {exc!r}"]
             else:
-                payload = [None, "", "", None]
+                # Overlap optimizer Inductor helper compilation on Ranks 1..7 while Rank 0 runs `_gl_check`!
+                opt.warmup_compiled_helpers()
+                payload = [None, "", None]
 
             dist.broadcast_object_list(payload, src=0)
-            phase1_s = time.perf_counter() - t_p1
-            gl_names_rx, r0_triton_dir, r0_inductor_dir, r0_err = payload
+            stage1_s = time.perf_counter() - t_s1
+            gl_names_rx, r0_triton_dir, r0_err = payload
             if r0_err:
                 raise RuntimeError(r0_err)
             gl_bcast_keys = len(gl_names_rx) if isinstance(gl_names_rx, dict) else 0
@@ -439,29 +537,13 @@ def run_two_phase_compile_warmup(
                 if ia_mod is not None and isinstance(gl_names_rx, dict):
                     import_gl_state_names(ia_mod, gl_names_rx)
                 my_triton_dir = os.environ.get("TRITON_CACHE_DIR", f"{jit_root}/triton")
-                my_inductor_dir = os.environ.get("TORCHINDUCTOR_CACHE_DIR", f"{jit_root}/inductor")
                 nf, nb = _hardlink_seed_tree(r0_triton_dir, my_triton_dir)
                 seeded_files += nf
                 seeded_bytes += nb
-                # Seed Torch 2.10 `AutotuneCache` `<2-char-bucket>/*.best_config` winners directly
-                nf_bc, nb_bc = _hardlink_seed_tree(
-                    r0_inductor_dir, my_inductor_dir, allowed_exts=(".best_config",)
-                )
-                seeded_best_configs += nf_bc
-                seeded_files += nf_bc
-                seeded_bytes += nb_bc
-                for sub in ("autotune", "triton"):
-                    s_sub = os.path.join(r0_inductor_dir, sub)
-                    if os.path.isdir(s_sub):
-                        nf2, nb2 = _hardlink_seed_tree(s_sub, os.path.join(my_inductor_dir, sub))
-                        seeded_files += nf2
-                        seeded_bytes += nb2
                 seed_link_ms = (time.perf_counter() - t_seed) * 1000.0
-                if inductor_cfg is not None and orig_threads is not None:
-                    inductor_cfg.compile_threads = 1
-                opt.warmup_compiled_helpers()
+
             seed_stat = torch.tensor(
-                [float(seed_link_ms), float(seeded_files), float(seeded_bytes), float(seeded_best_configs)],
+                [float(seed_link_ms), float(seeded_files), float(seeded_bytes)],
                 dtype=torch.float64,
                 device=device,
             )
@@ -469,14 +551,15 @@ def run_two_phase_compile_warmup(
             seed_link_ms = float(seed_stat[0].item())
             seeded_files = int(round(float(seed_stat[1].item())))
             seeded_bytes = int(round(float(seed_stat[2].item())))
-            seeded_best_configs = int(round(float(seed_stat[3].item())))
         else:
             opt.warmup_compiled_helpers()
+            stage1_s = time.perf_counter() - t_s1
 
-        t_p2 = time.perf_counter()
+        t_s2 = time.perf_counter()
         run_step_fn(b_ids, b_cats, step_1idx=1, zero_lr=True)
-        torch.cuda.synchronize()
-        phase2_s = time.perf_counter() - t_p2
+        if device.type == "cuda":
+            torch.cuda.synchronize()
+        stage2_s = time.perf_counter() - t_s2
     finally:
         if inductor_cfg is not None and orig_threads is not None:
             inductor_cfg.compile_threads = orig_threads
@@ -491,16 +574,18 @@ def run_two_phase_compile_warmup(
     opt.zero_grads()
     if model.lm_head.weight.grad is not None:
         model.lm_head.weight.grad = None
-    torch.cuda.synchronize()
+    if device.type == "cuda":
+        torch.cuda.synchronize()
 
     total_s = time.perf_counter() - t0
     stats = {
         "compile_s": round(total_s, 2),
-        "phase1_r0_s": round(phase1_s, 2),
-        "phase2_coll_s": round(phase2_s, 2),
+        "stage1_overlap_s": round(stage1_s, 2),
+        "stage2_parallel_s": round(stage2_s, 2),
+        "compile_threads_per_rank": int(opt_threads),
+        "jit_on_shm": bool(str(jit_root).startswith("/dev/shm")),
         "seed_link_ms": round(seed_link_ms, 2),
         "seeded_files": int(seeded_files),
-        "seeded_best_configs": int(seeded_best_configs),
         "seeded_mb": round(seeded_bytes / (1024.0 * 1024.0), 2),
         "gl_broadcast_keys": int(gl_bcast_keys),
         "snapshot_on_gpu": bool(snap_on_gpu),
