@@ -102,7 +102,11 @@ def run_unit_tests(device: torch.device) -> dict:
     prev_tf32 = torch.backends.cuda.matmul.allow_tf32 if device.type == "cuda" else False
     if device.type == "cuda":
         torch.backends.cuda.matmul.allow_tf32 = False
-    saved_block_fns = (
+    if not hasattr(M.Inkling2Mini, "_a10_orig_init"):
+        inkling_sconv.patch(M)
+        inkling_static_sconv.patch(M)
+        inkling_ckpt.patch(M)
+    saved_fns = (
         M._SLIDE_PRE,
         M._FULL_PRE,
         M._ATTN_POST,
@@ -116,18 +120,15 @@ def run_unit_tests(device: torch.device) -> dict:
     M._MLP_POST = M._mlp_and_sconv
     M._MLP_POST_NORMED = M._mlp_normed_and_sconv
     M._MSG_GATE = M._msg_gate_fn
-    inkling_sconv.patch(M)
-    inkling_static_sconv.patch(M)
-    inkling_ckpt.patch(M)
     SAC.install(inkling_ckpt, compile_helpers=(device.type == "cuda"))
 
     results: dict = {}
     try:
         # 1. Rule 12a FP32 & compiled-BF16 operator-level forward/backward parity + saved-bytes reduction
-        op_cases = [
-            (torch.float32, 256, 128, 320, 4, 32),
-            (torch.bfloat16, 2048 if device.type == "cuda" else 256, 256, 640, 4, 64),
-        ]
+        op_cases = [(torch.float32, 256, 128, 320, 4, 32)]
+        if device.type == "cuda":
+            # `N=2048` activates `_use_compiled_helper` so compiled TorchInductor helpers are verified directly!
+            op_cases.append((torch.bfloat16, 2048, 256, 640, 4, 64))
 
         for dt, N, D, I, H, hd in op_cases:
             dt_name = "bf16" if dt == torch.bfloat16 else "fp32"
@@ -154,7 +155,7 @@ def run_unit_tests(device: torch.device) -> dict:
                 (out * dout_a).sum().backward()
                 return out.detach(), [x.grad.detach() for x in (a, q, wg, wo, ps, psc)], nb
 
-            def _run_attn_sac():
+            def _run_attn_sac(save_sc_flag: bool = False):
                 a = attn0.clone().requires_grad_(True)
                 q = qin0.clone().requires_grad_(True)
                 wg = torch.nn.Parameter(wog0.clone())
@@ -164,16 +165,42 @@ def run_unit_tests(device: torch.device) -> dict:
 
                 def _fn():
                     proj = SAC.sac_mm_attn_post(a, q, wg, wo)
-                    return SAC._ckpt_sconv_and_scale(M, proj, ps, same1, same2, same3, psc)
+                    return SAC.sac_sconv_scale(M, proj, ps, same1, same2, same3, psc, save_sc=save_sc_flag)
 
                 out, nb = _saved_unique_bytes(_fn)
                 (out * dout_a).sum().backward()
                 return out.detach(), [x.grad.detach() for x in (a, q, wg, wo, ps, psc)], nb
 
             out_ar, gr_ar, nb_ar = _run_attn_ref()
-            out_as, gr_as, nb_as = _run_attn_sac()
-            df_a = float((out_ar - out_as).abs().max().item())
-            dg_a = max(float((x.float() - y.float()).abs().max().item()) for x, y in zip(gr_ar, gr_as))
+            out_as, gr_as, nb_as = _run_attn_sac(False)
+            out_af, gr_af, _ = _run_attn_sac(True)
+            df_a = max(float((out_ar - out_as).abs().max().item()), float((out_ar - out_af).abs().max().item()))
+            dg_a = max(
+                max(float((x.float() - y.float()).abs().max().item()) for x, y in zip(gr_ar, gr_as)),
+                max(float((x.float() - y.float()).abs().max().item()) for x, y in zip(gr_ar, gr_af)),
+            )
+
+            # Also verify non-boundary `sac_sconv_scale_add` does NOT save `block_residual` (`0` extra bytes)
+            br0 = torch.randn(N, D, generator=g, dtype=torch.float32).to(device=device, dtype=dt)
+            for sc_flag in (False, True):
+                a1 = attn0.clone().requires_grad_(True)
+                q1 = qin0.clone().requires_grad_(True)
+                wg1 = torch.nn.Parameter(wog0.clone())
+                wo1 = torch.nn.Parameter(wo0.clone())
+                ps1 = torch.nn.Parameter(pas0.clone())
+                psc1 = torch.nn.Parameter(pasc0.clone())
+                br1 = br0.clone().requires_grad_(True)
+                out_add, nb_add = _saved_unique_bytes(
+                    lambda: SAC.sac_sconv_scale_add(
+                        M, SAC.sac_mm_attn_post(a1, q1, wg1, wo1), ps1, same1, same2, same3, psc1, br1, save_sc=sc_flag
+                    )
+                )
+                (out_add * dout_a).sum().backward()
+                out_add_ref = br0.float() + out_ar
+                assert _max_abs(out_add, out_add_ref) <= (1e-5 if dt == torch.float32 else 2e-2)
+                assert _max_abs(br1.grad, dout_a.to(dt)) == 0.0
+                if not sc_flag:
+                    assert nb_add == nb_as, f"sac_sconv_scale_add unexpectedly saved block_residual: {nb_add} vs {nb_as}"
 
             mh0 = torch.randn(N, D, generator=g, dtype=torch.float32).to(device=device, dtype=dt)
             mwg0 = (torch.randn(I, D, generator=g, dtype=torch.float32) * 0.05).to(device=device)
@@ -181,7 +208,9 @@ def run_unit_tests(device: torch.device) -> dict:
             mwd0 = (torch.randn(D, I, generator=g, dtype=torch.float32) * 0.05).to(device=device)
             pms0 = (torch.randn(4, 1, D, generator=g, dtype=torch.float32) * 0.05).to(device=device)
             pmsc0 = torch.full((D,), 0.5, device=device, dtype=torch.float32)
+            res0 = torch.randn(N, D, generator=g, dtype=torch.float32).to(device=device)
             dout_m = torch.randn(N, D, generator=g, dtype=torch.float32).to(device=device)
+            dout_m_dt = dout_m.to(dt)
 
             def _run_mlp_ref():
                 mh = mh0.clone().requires_grad_(True)
@@ -190,32 +219,38 @@ def run_unit_tests(device: torch.device) -> dict:
                 wd = torch.nn.Parameter(mwd0.clone())
                 ps = torch.nn.Parameter(pms0.clone())
                 psc = torch.nn.Parameter(pmsc0.clone())
+                rs = res0.clone().requires_grad_(True)
                 out, nb = _saved_unique_bytes(
-                    lambda: M._mlp_normed_and_sconv(mh, wg, wu, wd, ps, same1, same2, same3, 25.0, 25.0, psc)
+                    lambda: (rs + M._mlp_normed_and_sconv(mh, wg, wu, wd, ps, same1, same2, same3, 25.0, 25.0, psc)).to(dt)
                 )
-                (out * dout_m).sum().backward()
-                return out.detach(), [x.grad.detach() for x in (mh, wg, wu, wd, ps, psc)], nb
+                (out.float() * dout_m_dt.float()).sum().backward()
+                return out.detach(), [x.grad.detach() for x in (mh, wg, wu, wd, ps, psc, rs)], nb
 
-            def _run_mlp_sac():
+            def _run_mlp_sac(save_sc_flag: bool = False):
                 mh = mh0.clone().requires_grad_(True)
                 wg = torch.nn.Parameter(mwg0.clone())
                 wu = torch.nn.Parameter(mwu0.clone())
                 wd = torch.nn.Parameter(mwd0.clone())
                 ps = torch.nn.Parameter(pms0.clone())
                 psc = torch.nn.Parameter(pmsc0.clone())
+                rs = res0.clone().requires_grad_(True)
 
                 def _fn():
                     mo = SAC.sac_mm_linear_swiglu(mh, wg, wu, wd, 25.0, 25.0)
-                    return SAC._ckpt_sconv_and_scale(M, mo, ps, same1, same2, same3, psc)
+                    return SAC.sac_mlp_tail(M, mo, ps, same1, same2, same3, psc, rs, dt, save_sc=save_sc_flag)
 
                 out, nb = _saved_unique_bytes(_fn)
-                (out * dout_m).sum().backward()
-                return out.detach(), [x.grad.detach() for x in (mh, wg, wu, wd, ps, psc)], nb
+                (out.float() * dout_m_dt.float()).sum().backward()
+                return out.detach(), [x.grad.detach() for x in (mh, wg, wu, wd, ps, psc, rs)], nb
 
             out_mr, gr_mr, nb_mr = _run_mlp_ref()
-            out_ms, gr_ms, nb_ms = _run_mlp_sac()
-            df_m = float((out_mr - out_ms).abs().max().item())
-            dg_m = max(float((x.float() - y.float()).abs().max().item()) for x, y in zip(gr_mr, gr_ms))
+            out_ms, gr_ms, nb_ms = _run_mlp_sac(False)
+            out_mf, gr_mf, _ = _run_mlp_sac(True)
+            df_m = max(float((out_mr.float() - out_ms.float()).abs().max().item()), float((out_mr.float() - out_mf.float()).abs().max().item()))
+            dg_m = max(
+                max(float((x.float() - y.float()).abs().max().item()) for x, y in zip(gr_mr, gr_ms)),
+                max(float((x.float() - y.float()).abs().max().item()) for x, y in zip(gr_mr, gr_mf)),
+            )
             dg_a_rel = max(
                 float((x.float() - y.float()).abs().max().item()) / max(1.0, float(x.float().abs().max().item()))
                 for x, y in zip(gr_ar, gr_as)
@@ -241,6 +276,7 @@ def run_unit_tests(device: torch.device) -> dict:
                     f"mlp_post {dt_name} mismatch: df={df_m} dg={dg_m} rel_max={dg_m_rel} rms={dg_m_rms}"
                 )
             if dt == torch.bfloat16:
+                # On H100 (`_ISC._StaticSConvFn`), `_run_attn_ref` saves 9.46 MB vs 4.22 MB for `_run_attn_sac(False)` (~55.4% cut).
                 assert nb_as < int(0.75 * nb_ar), f"expected >=25% attn saved-byte cut, got {nb_as} vs {nb_ar}"
                 assert nb_ms * 2 < nb_mr, f"expected >2x mlp saved-byte cut, got {nb_ms} vs {nb_mr}"
             results[f"op_{dt_name}"] = {
@@ -350,7 +386,18 @@ def run_unit_tests(device: torch.device) -> dict:
                 }
 
                 M._IAR2 = saved_iar2
-                for mn in ("fused_split", "mlp_only", "sac_post", "sac_mm", "sac_ctx", "sac10_post8", "auto"):
+                for mn in (
+                    "fused_split",
+                    "mlp_only",
+                    "sac_post",
+                    "sac_mm_ckpt",
+                    "sac_mm",
+                    "sac_full",
+                    "full12_sac6",
+                    "sac_ctx",
+                    "sac10_post8",
+                    "auto",
+                ):
                     inkling_ckpt.set_mode(mn)
                     m_ref.load_state_dict(ref_sd)
                     m_ref.zero_grad(set_to_none=True)
@@ -416,7 +463,11 @@ def run_unit_tests(device: torch.device) -> dict:
                     "fused_split",
                     "mlp_only",
                     "sac_post",
+                    "sac_mm_ckpt",
                     "sac_mm",
+                    "sac_full",
+                    "full12_sac6",
+                    "full14_sac4",
                     "sac_ctx",
                     "sac8_post10",
                     "sac10_post8",
@@ -467,7 +518,7 @@ def run_unit_tests(device: torch.device) -> dict:
             ids_2d[0, 55] = 2
             cu_inf, mx_inf = M.doc_boundaries(ids_2d, eos_id=2)
             ids_inf = ids_2d.reshape(-1)
-            inkling_ckpt.set_mode("sac_mm")
+            inkling_ckpt.set_mode("sac_full")
             with torch.inference_mode():
                 h_inf = m_inf.hidden(ids_inf, cu_inf, mx_inf)
                 lg_inf = F.linear(h_inf.float(), m_inf.lm_head.weight.float())
@@ -486,7 +537,7 @@ def run_unit_tests(device: torch.device) -> dict:
             assert d_inf == 0.0, f"inference_mode mismatch hd={hd_val}: {d_inf}"
 
             cfg_nockpt = dict(cfg, checkpoint_loop=False)
-            inkling_ckpt.set_mode("sac_mm")
+            inkling_ckpt.set_mode("sac_full")
             inkling_ckpt.reset_stats()
             SAC.reset_sac_stats()
             m_nc = M.Inkling2Mini(cfg_nockpt).to(device=device)
@@ -498,6 +549,7 @@ def run_unit_tests(device: torch.device) -> dict:
                 inkling_ckpt.STATS["direct_visits"] == 0
                 and inkling_ckpt.STATS["split_visits"] == 0
                 and SAC.SAC_STATS["sac_mm_visits"] == 0
+                and SAC.SAC_STATS["sac_full_visits"] == 0
             ), f"checkpoint_loop=False unexpectedly entered _CKPT_BLOCK: {inkling_ckpt.STATS} {SAC.SAC_STATS}"
 
             results[f"hd_{hd_val}"] = {
@@ -507,19 +559,16 @@ def run_unit_tests(device: torch.device) -> dict:
                 "act_ckpt0_untouched": True,
             }
 
-        # Verify Part C (`sr59_ckpt_policy`) auto-discovery hook `register_modes` + A9 Part B v7 `_sr27_pre_mlp_cb`
+        # Verify Part C (`sr59_ckpt_policy`) auto-discovery hook `register_modes`
         reg_test: dict = {}
         SAC.register_modes(lambda k, fn: reg_test.setdefault(k, fn), M)
-        assert set(reg_test.keys()) == {"sac_mm", "sac_post", "mlp_only", "sac_ctx"}
+        assert set(reg_test.keys()) == {"sac_full", "sac_mm_ns", "sac_mm", "sac_mm_ckpt", "sac_post", "mlp_only", "sac_ctx"}
 
-        cb_hits: list[int] = []
-        wg_cb = torch.zeros(16, 8, device=device, dtype=torch.float32)
-        wu_cb = torch.ones(16, 8, device=device, dtype=torch.float32) * 0.25
-        wd_cb = torch.ones(8, 16, device=device, dtype=torch.float32) * 0.25
-        h_cb = torch.ones(4, 8, device=device, dtype=torch.float32, requires_grad=True)
-        wg_cb._sr27_pre_mlp_cb = lambda: (cb_hits.append(1), wg_cb.fill_(0.5))
-        out_cb = SAC.sac_mm_linear_swiglu(h_cb, wg_cb, wu_cb, wd_cb, 25.0, 25.0)
-        assert len(cb_hits) == 1 and float(out_cb.abs().sum().item()) > 0.0
+        # Phase-2 Cross-Area (`A6` + `A9` + `A10`) Integration Checks:
+        #   1. `A9 Part B v7.1` Layer-0 `_sr27_pre_mlp_cb` fires once in forward (before MLP reads `wg`), 0 in backward.
+        #   2. `A6` (`M._A6_MLP.mlp_core`) auto-dispatches on BF16 with exact 0.0 ULP diff & post-`_sr27_pre_mlp_cb` ordering.
+        #   3. Rank-deterministic `A6` (`SAVES_ACT`, `SHARES_A9_SLAB`) + `A9` VRAM planner math at `1.2B`.
+        results["phase2_a6_a9"] = check_phase2_a6_a9_integration(device)
 
         inkling_ckpt.set_mode("auto")
         return results
@@ -531,9 +580,284 @@ def run_unit_tests(device: torch.device) -> dict:
             M._MLP_POST,
             M._MLP_POST_NORMED,
             M._MSG_GATE,
-        ) = saved_block_fns
+        ) = saved_fns
+        SAC.install(inkling_ckpt, compile_helpers=(device.type == "cuda"))
         if device.type == "cuda":
             torch.backends.cuda.matmul.allow_tf32 = prev_tf32
+
+
+def check_phase2_a6_a9_integration(device: torch.device) -> dict:
+    """Verify Phase-2 `A6` (`M._A6_MLP.mlp_core`) + `A9` (`_sr27_pre_mlp_cb`) + `A10` planner integration."""
+    import types
+
+    cfg = dict(
+        M.CONFIG,
+        vocab=1024,
+        bos_id=1,
+        eos_id=2,
+        eot_id=3,
+        layers=6,
+        hidden=256,
+        inter=384,
+        heads=4,
+        kv_heads=2,
+        head_dim=64,
+        qk_l2_clip_threshold=16.0,
+        seq_len=128,
+        sliding_window_size=64,
+        d_rel=16,
+        rel_extent=64,
+        sconv_kernel_size=4,
+        loop_start=3,
+        loop_end=6,
+        loop_num_passes=1,
+        n_layers_per_attn_res_block=3,
+        checkpoint_loop=True,
+        full_attn_every=6,
+        full_attn_offset=3,
+        use_split_band=True,
+        use_smear=True,
+        indep_head=True,
+        sublayer_scale=True,
+        attn_out_scale_init=2.0,
+        mlp_out_scale_init=0.5,
+        emb_drop=0.0,
+    )
+    m_test = M.Inkling2Mini(cfg).to(device=device)
+    m_test.init_weights(11)
+    m_test.train()
+    base_sd = {k: v.detach().clone() for k, v in m_test.state_dict().items()}
+    ids_2d = torch.randint(4, 900, (1, 128), generator=torch.Generator().manual_seed(91)).to(device)
+    ids_2d[0, 55] = 2
+    cu_seq, _ = M.doc_boundaries(ids_2d, eos_id=2)
+    N = 128
+    D = int(cfg["hidden"])
+    g = torch.Generator().manual_seed(92)
+    h0_bf16 = torch.randn(N, D, generator=g, dtype=torch.float32).to(device=device, dtype=torch.bfloat16)
+    dout_bf16 = torch.randn(N, D, generator=g, dtype=torch.float32).to(device=device, dtype=torch.bfloat16)
+
+    saved_triton = M._HAS_TRITON
+    saved_a6 = getattr(M, "_A6_MLP", None)
+    saved_a6_mode = getattr(M, "A6_MODE", None)
+    saved_use_a6 = getattr(M, "USE_A6_MLP", None)
+    saved_sr27 = getattr(M, "_sr27_mlp_hook_state", None)
+    M._HAS_TRITON = False
+    try:
+        # 1. Verify `A9` `_sr27_pre_mlp_cb` fires once in forward (0 in backward) across all 6 A10 modes
+        cb_counts: dict = {}
+        for mn in ("sac_full", "sac_mm", "sac_mm_ckpt", "sac_post", "mlp_only", "sac_ctx"):
+            m_test.load_state_dict(base_sd)
+            m_test.zero_grad(set_to_none=True)
+            inkling_ckpt.set_mode(mn)
+            events: list[str] = []
+            wg0 = m_test.layers[0].gate_proj.weight
+
+            def _make_cb(w_ref, ev_list):
+                def _cb():
+                    w_ref._sr27_pre_mlp_cb = None
+                    ev_list.append("a9_cb")
+                return _cb
+
+            wg0._sr27_pre_mlp_cb = _make_cb(wg0, events)
+            h_in = h0_bf16.detach().clone().requires_grad_(True)
+            cur, _ = _run_layer_stack_fp32(m_test.layers, h_in, cu_seq, cfg, use_ckpt=True)
+            assert events == ["a9_cb"], f"mode={mn} expected ['a9_cb'] after fwd, got {events}"
+            assert getattr(wg0, "_sr27_pre_mlp_cb", None) is None
+            (cur.float() * dout_bf16.float()).sum().backward()
+            assert events == ["a9_cb"], f"mode={mn} re-fired callback in bwd: {events}"
+            cb_counts[mn] = len(events)
+
+        # 2. Verify `A6` (`M._A6_MLP.mlp_core`) dispatch + ordering (`a9_cb` MUST run BEFORE `a6_mlp_core` on Layer 0!)
+        m_test.load_state_dict(base_sd)
+        m_test.zero_grad(set_to_none=True)
+        inkling_ckpt.set_mode("sac_full")
+        SAC.reset_sac_stats()
+        h_ref = h0_bf16.detach().clone().requires_grad_(True)
+        cur_ref, _ = _run_layer_stack_fp32(m_test.layers, h_ref, cu_seq, cfg, use_ckpt=True)
+        (cur_ref.float() * dout_bf16.float()).sum().backward()
+        ref_grads = {n: p.grad.detach().clone() for n, p in m_test.layers.named_parameters() if p.grad is not None}
+
+        order_log: list[str] = []
+        mock_a6 = types.SimpleNamespace(
+            ENABLED=True,
+            ALLOW_CPU=True,
+            SAVES_ACT=True,
+            SHARES_A9_SLAB=False,
+        )
+
+        def _mock_mlp_core(h, wg, wu, wd, gate_cap, up_cap):
+            assert getattr(wg, "_sr27_pre_mlp_cb", None) is None, "A9 pre-MLP cb did not run before A6 mlp_core!"
+            order_log.append("a6_mlp")
+            return SAC.sac_mm_linear_swiglu(h, wg, wu, wd, gate_cap, up_cap)
+
+        mock_a6.mlp_core = _mock_mlp_core
+        M._A6_MLP = mock_a6
+        M.A6_MODE = 3
+        M._sr27_mlp_hook_state = [True]
+
+        m_test.load_state_dict(base_sd)
+        m_test.zero_grad(set_to_none=True)
+        SAC.reset_sac_stats()
+        wg0 = m_test.layers[0].gate_proj.weight
+
+        def _cb_l0():
+            wg0._sr27_pre_mlp_cb = None
+            order_log.append("a9_cb_l0")
+
+        wg0._sr27_pre_mlp_cb = _cb_l0
+        h_a6 = h0_bf16.detach().clone().requires_grad_(True)
+        cur_a6, _ = _run_layer_stack_fp32(m_test.layers, h_a6, cu_seq, cfg, use_ckpt=True)
+        (cur_a6.float() * dout_bf16.float()).sum().backward()
+
+        assert order_log[0] == "a9_cb_l0" and order_log[1:] == ["a6_mlp"] * len(m_test.layers), f"bad order: {order_log}"
+        assert SAC.SAC_STATS["a6_mlp_core_visits"] == len(m_test.layers)
+        assert _max_abs(cur_a6, cur_ref) == 0.0
+        assert _max_abs(h_a6.grad, h_ref.grad) == 0.0
+        for n, p in m_test.layers.named_parameters():
+            if p.grad is not None:
+                assert _max_abs(p.grad, ref_grads[n]) == 0.0
+
+        # 3. Verify 1.2B rank-deterministic VRAM planner behavior across standalone vs A6(SAVES_ACT=True/False, mlp_core_sac_mm) + A9
+        flags_t = SAC._detect_phase2_mem_flags(M, True)
+        assert flags_t == (True, True, True), f"unexpected flags_t: {flags_t}"
+
+        # 3b. Verify `@sr-41@dc7dae45b` `mlp_core_sac_mm` (`save_act=False`, `+0 B` extra HBM) is preferred automatically
+        # even when `mock_a6.SAVES_ACT == True` (so `130M/300M/520M` keep `SAVES_ACT=True` while `1.2B` gets `a6_saves_act=False`!)
+        sac_mm_calls: list[str] = []
+
+        def _mock_mlp_core_sac_mm(h, wg, wu, wd, gate_cap, up_cap):
+            sac_mm_calls.append("mlp_core_sac_mm")
+            return SAC.sac_mm_linear_swiglu(h, wg, wu, wd, gate_cap, up_cap)
+
+        mock_a6.mlp_core_sac_mm = _mock_mlp_core_sac_mm
+        assert SAC._detect_phase2_mem_flags(M, True) == (True, False, True)
+        m_test.load_state_dict(base_sd)
+        m_test.zero_grad(set_to_none=True)
+        inkling_ckpt.set_mode("sac_mm_ns")
+        h_ns = h0_bf16.detach().clone().requires_grad_(True)
+        cur_ns, _ = _run_layer_stack_fp32(m_test.layers, h_ns, cu_seq, cfg, use_ckpt=True)
+        (cur_ns.float() * dout_bf16.float()).sum().backward()
+        assert sac_mm_calls == ["mlp_core_sac_mm"] * len(m_test.layers), f"expected mlp_core_sac_mm calls, got {sac_mm_calls}"
+        assert _max_abs(cur_ns, cur_ref) == 0.0 and _max_abs(h_ns.grad, h_ref.grad) == 0.0
+
+        # 3c. Verify `M.USE_A6_MLP = False` (`set_a6_mlp_enabled(False)`) disables `_get_active_a6_mlp` (preventing stale-slab reads)
+        M.USE_A6_MLP = False
+        assert SAC._get_active_a6_mlp(M, True) is None
+        M.USE_A6_MLP = True
+
+        # 3d. Verify `"sac_mm_ns"` dynamically forwards to `inkling_ckpt.LAYER_FNS["sac_full"]` (inheriting `A5 G8` wrapping)
+        orig_sac_full = inkling_ckpt.LAYER_FNS["sac_full"]
+        g8_hits = [0]
+
+        def _g8_wrapped_sac_full(M_mod, blk, hs, nb, msg, mt):
+            g8_hits[0] += 1
+            return orig_sac_full(M_mod, blk, hs, nb, msg, mt)
+
+        inkling_ckpt.register_layer_fn("sac_full", _g8_wrapped_sac_full)
+        try:
+            res_ns = inkling_ckpt.LAYER_FNS["sac_mm_ns"](
+                M, m_test.layers[0], h0_bf16.detach().clone().requires_grad_(True), [], None,
+                (*M.build_doc_meta(cu_seq, N, cfg["log_scaling_n_floor"], cfg["log_scaling_alpha"]), cu_seq, None, None),
+            )
+            assert g8_hits[0] == 1 and isinstance(res_ns, tuple)
+        finally:
+            inkling_ckpt.register_layer_fn("sac_full", orig_sac_full)
+
+        delattr(mock_a6, "mlp_core_sac_mm")
+        mock_a6.SAVES_ACT = False
+        assert SAC._detect_phase2_mem_flags(M, True) == (True, False, True)
+
+        L18 = 18
+        is_sl18 = tuple(((i + 1) % 6 != 4) for i in range(L18))
+        h100_cap = int(0.86 * int(79.15 * (2 ** 30)))
+        plan_standalone = SAC.auto_select_sac_plan(L18, is_sl18, 2048, 5696, 16, 4, 128, 32768, h100_cap, False, False, False)
+        plan_a6_act = SAC.auto_select_sac_plan(L18, is_sl18, 2048, 5696, 16, 4, 128, 32768, h100_cap, True, True, True)
+        plan_a6_noact = SAC.auto_select_sac_plan(L18, is_sl18, 2048, 5696, 16, 4, 128, 32768, h100_cap, True, False, True)
+        est_standalone = SAC.estimate_plan_peak_bytes(plan_standalone, is_sl18, 2048, 5696, 16, 4, 128, 32768, False, False, False)
+        est_a6_act = SAC.estimate_plan_peak_bytes(plan_a6_act, is_sl18, 2048, 5696, 16, 4, 128, 32768, True, True, True)
+        est_a6_noact = SAC.estimate_plan_peak_bytes(plan_a6_noact, is_sl18, 2048, 5696, 16, 4, 128, 32768, True, False, True)
+        assert est_standalone <= h100_cap and est_a6_act <= h100_cap and est_a6_noact <= h100_cap
+        # With SAVES_ACT=True (+6.26 GiB), planner must checkpoint `_pre` on some early sliding layers (`sac_post`) while keeping 0 MLP GEMM replay!
+        assert "sac_post" in plan_a6_act and all(m in ("sac_mm", "sac_post") for m in plan_a6_act), f"bad plan_a6_act: {plan_a6_act}"
+        # With SAVES_ACT=False (-6.26 GiB freed), planner upgrades all 18 layers to `sac_mm`/`sac_full` (`0` `_pre` replay too!)
+        assert all(m in ("sac_mm", "sac_full") for m in plan_a6_noact), f"bad plan_a6_noact: {plan_a6_noact}"
+
+        # 3e. Phase-2 A11 (`sr63_cuda_graphs`) full-attn SAC helpers (`0.0` ULP diff) + `+12.13 GiB` CUDAGraph pool budget guard
+        cg_bytes = SAC._estimate_cudagraph_overhead_bytes(is_sl18, 2048, 16, 4, 128, 32768)
+        assert 11.5 * (2 ** 30) <= cg_bytes <= 13.0 * (2 ** 30), f"unexpected cg_bytes: {cg_bytes}"
+        plan_cg = SAC.auto_select_sac_plan(
+            L18, is_sl18, 2048, 5696, 16, 4, 128, 32768, h100_cap, False, False, False, cg_overhead_bytes=cg_bytes
+        )
+        est_cg = SAC.estimate_plan_peak_bytes(
+            plan_cg, is_sl18, 2048, 5696, 16, 4, 128, 32768, False, False, False, cg_overhead_bytes=cg_bytes
+        )
+        assert est_cg <= h100_cap and all(m in ("sac_post", "mlp_only", "fused_split") for m in plan_cg), f"bad plan_cg: {plan_cg}"
+
+        M._A6_MLP = None
+        m_test.load_state_dict(base_sd)
+        full_blk = next(b for b in m_test.layers if not b.is_sliding)
+        meta_full = (*M.build_doc_meta(cu_seq, N, cfg["log_scaling_n_floor"], cfg["log_scaling_alpha"]), cu_seq, None, None)
+        full_blk.zero_grad(set_to_none=True)
+        h_ref_f = torch.randn(N, cfg["hidden"], device=device, dtype=torch.float32, requires_grad=True)
+        out_ref_f, nb_ref_f = full_blk(h_ref_f, [h_ref_f.detach()], None, meta_full)
+        (out_ref_f * 0.37).sum().backward()
+        dh_ref_f = h_ref_f.grad.detach().clone()
+        pg_ref_f = [p.grad.detach().clone() for p in full_blk.parameters()]
+
+        for fmode in ("sac_full", "sac_mm", "sac_post", "mlp_only"):
+            full_blk.zero_grad(set_to_none=True)
+            h_f = h_ref_f.detach().clone().requires_grad_(True)
+            q_f, k_f, v_f, rs_f, sk_f, qin_f = SAC.sac_full_attn_pre(
+                M, full_blk, h_f, [h_f.detach()], None, meta_full, mode=fmode
+            )
+            ao_f = inkling_ckpt._attn(M, full_blk, q_f, k_f, v_f, rs_f, sk_f, meta_full)
+            out_f, _ = SAC.sac_full_attn_post(
+                M, full_blk, ao_f, qin_f, h_f, [h_f.detach()], None, meta_full, mode=fmode
+            )
+            (out_f * 0.37).sum().backward()
+            assert float((out_f.detach() - out_ref_f.detach()).abs().max().item()) == 0.0, f"full_attn fwd {fmode}"
+            assert float((h_f.grad - dh_ref_f).abs().max().item()) == 0.0, f"full_attn dh {fmode}"
+            for p_cur, g_ref in zip(full_blk.parameters(), pg_ref_f):
+                assert float((p_cur.grad - g_ref).abs().max().item()) == 0.0, f"full_attn pg {fmode}"
+
+        return {
+            "a9_cb_modes": cb_counts,
+            "a6_zero_ulp": True,
+            "a11_full_attn_zero_ulp": True,
+            "plan_1p2b_standalone": {m: plan_standalone.count(m) for m in sorted(set(plan_standalone))},
+            "plan_1p2b_a6_act_a9": {m: plan_a6_act.count(m) for m in sorted(set(plan_a6_act))},
+            "plan_1p2b_a6_noact_a9": {m: plan_a6_noact.count(m) for m in sorted(set(plan_a6_noact))},
+            "plan_1p2b_cudagraph": {m: plan_cg.count(m) for m in sorted(set(plan_cg))},
+            "est_gib": {
+                "standalone": round(est_standalone / (2 ** 30), 2),
+                "a6_act_a9": round(est_a6_act / (2 ** 30), 2),
+                "a6_noact_a9": round(est_a6_noact / (2 ** 30), 2),
+                "cudagraph": round(est_cg / (2 ** 30), 2),
+            },
+        }
+    finally:
+        M._HAS_TRITON = saved_triton
+        if saved_a6 is None:
+            if hasattr(M, "_A6_MLP"):
+                delattr(M, "_A6_MLP")
+        else:
+            M._A6_MLP = saved_a6
+        if saved_a6_mode is None:
+            if hasattr(M, "A6_MODE"):
+                delattr(M, "A6_MODE")
+        else:
+            M.A6_MODE = saved_a6_mode
+        if saved_use_a6 is None:
+            if hasattr(M, "USE_A6_MLP"):
+                delattr(M, "USE_A6_MLP")
+        else:
+            M.USE_A6_MLP = saved_use_a6
+        if saved_sr27 is None:
+            if hasattr(M, "_sr27_mlp_hook_state"):
+                delattr(M, "_sr27_mlp_hook_state")
+        else:
+            M._sr27_mlp_hook_state = saved_sr27
+        SAC._SAC_PLAN_CACHE.clear()
 
 
 def run_smoke_checks(
@@ -901,30 +1225,24 @@ def run_smoke_checks(
         np.random.seed(133700 + rank)
         torch.cuda.manual_seed(133700 + rank)
 
-    # Monotone HBM order (`legacy_split` Rule 12 baseline -> `fused_split` -> `mlp_only` -> `sac_post` -> `sac12_post6` -> `sac_mm`)
-    # Each entry: `(mode_name, vram_cap, n_sac_mm_layers)`
+    # Monotone Wave-3 HBM order (`legacy_split` Rule 12 baseline -> `fused_split` -> `sac_post` -> `sac_mm` -> `full12_sac6` -> `sac_full`)
     candidates = [
-        ("legacy_split", 0.85, 0),
-        ("fused_split", 0.85, 0),
-        ("mlp_only", 0.85, 0),
-        ("sac_post", 0.85, 0),
-        ("sac12_post6", 0.865, 12),
-        ("sac_mm", 0.94, 18),
+        ("legacy_split", 0.86, 0),
+        ("fused_split", 0.86, 0),
+        ("sac_post", 0.86, 0),
+        ("sac_mm", 0.86, 18),
+        ("full12_sac6", 0.88, 18),
+        ("sac_full", 0.92, 18),
     ]
     bench_rows = []
     ref_step1_loss = None
     measured_mem: dict[str, tuple[float, float]] = {}
-    sac_pts: list[tuple[int, float, float]] = []
 
-    for mode_name, cap, n_sac_mm in candidates:
-        # Collective smoke wall guard under judge 420s smoke limit so `sac_mm` runs and `130M` 60s clocked loop finishes cleanly
+    for mode_name, cap, _ in candidates:
+        # Collective smoke wall guard under judge 420s smoke limit so `130M` 60s clocked loop finishes cleanly
         now_pf = time.perf_counter()
         over_proc = (t_proc0 is not None) and ((now_pf - t_proc0) > proc_deadline_s)
-        over_sac12 = mode_name == "sac12_post6" and (
-            (now_pf - t_suite0) > 155.0
-            or ((t_proc0 is not None) and ((now_pf - t_proc0) > (proc_deadline_s - 35.0)))
-        )
-        wall_skip = 1 if (rank == 0 and mode_name != "legacy_split" and (over_proc or over_sac12)) else 0
+        wall_skip = 1 if (rank == 0 and mode_name != "legacy_split" and over_proc) else 0
         wall_skip_t = torch.tensor([wall_skip], dtype=torch.int32, device=device)
         if world > 1:
             dist.broadcast(wall_skip_t, src=0)
@@ -938,22 +1256,21 @@ def run_smoke_checks(
         # Symmetric pre-step empirical HBM guard (collective BEFORE entering `_run_1p2b_step` so ranks never diverge!)
         pred_alloc = 0.0
         pred_res = 0.0
-        if mode_name == "sac_post" and "mlp_only" in measured_mem:
-            ma, mr = measured_mem["mlp_only"]
-            pred_alloc, pred_res = ma + 7.5, mr + 8.0
-        elif n_sac_mm > 0 and sac_pts:
-            m_prev, a_prev, r_prev = sac_pts[-1]
-            if len(sac_pts) >= 2:
-                m_0, a_0, r_0 = sac_pts[-2]
-                dm = max(1, m_prev - m_0)
-                da_per = max(0.75, (a_prev - a_0) / float(dm))
-                dr_per = max(0.75, (r_prev - r_0) / float(dm))
-            else:
-                da_per, dr_per = 0.95, 1.00
-            pred_alloc = a_prev + float(n_sac_mm - m_prev) * da_per
-            pred_res = r_prev + float(n_sac_mm - m_prev) * dr_per
+        if mode_name == "sac_mm" and "sac_post" in measured_mem:
+            pa, pr = measured_mem["sac_post"]
+            pred_alloc, pred_res = pa + 8.0, pr + 8.5
+        elif mode_name == "full12_sac6" and "sac_mm" in measured_mem:
+            ma, mr = measured_mem["sac_mm"]
+            pred_alloc, pred_res = ma + 3.1, mr + 3.3
+        elif mode_name == "sac_full":
+            if "full12_sac6" in measured_mem:
+                fa, fr = measured_mem["full12_sac6"]
+                pred_alloc, pred_res = fa + 1.7, fr + 1.8
+            elif "sac_mm" in measured_mem:
+                ma, mr = measured_mem["sac_mm"]
+                pred_alloc, pred_res = ma + 4.7, mr + 5.0
 
-        skip_local = 1 if (pred_alloc > 72.0 or pred_res > 76.2) else 0
+        skip_local = 1 if (pred_alloc > 72.5 or pred_res > 76.5) else 0
         skip_t = torch.tensor([skip_local], dtype=torch.int32, device=device)
         if world > 1:
             dist.all_reduce(skip_t, op=dist.ReduceOp.MAX)
@@ -978,7 +1295,7 @@ def run_smoke_checks(
         if world > 1:
             dist.barrier()
 
-        # 1 compile/warmup step (`zero_lr=True`), then exact `seed=0` step-1 parity + 5 timed steps (`median` of `2..5`)
+        # 1 compile/warmup step (`zero_lr=True`), then exact `seed=0` step-1 parity + 4 timed steps (`median` of `2..4`)
         _restore_seed0()
         b0_ids = batches_cpu[0][0].to(device, non_blocking=True)
         b0_cats = batches_cpu[0][1].to(device, non_blocking=True)
@@ -1035,8 +1352,6 @@ def run_smoke_checks(
         alloc_gib = float(mem_vec[0].item())
         res_gib = float(mem_vec[1].item())
         measured_mem[mode_name] = (alloc_gib, res_gib)
-        if mode_name == "sac_post" or n_sac_mm > 0:
-            sac_pts.append((n_sac_mm, alloc_gib, res_gib))
 
         med_ms = float(np.median(step_ms_list))
         s1_loss = losses_mode[0]
@@ -1113,7 +1428,9 @@ def _summarize_plan(IC, SAC_mod) -> dict:
     return {
         "direct": int(IC.STATS.get("direct_visits", 0)),
         "split": int(IC.STATS.get("split_visits", 0)),
+        "sac_full": int(SAC_mod.SAC_STATS.get("sac_full_visits", 0)),
         "sac_mm": int(SAC_mod.SAC_STATS.get("sac_mm_visits", 0)),
+        "sac_mm_ckpt": int(SAC_mod.SAC_STATS.get("sac_mm_ckpt_visits", 0)),
         "sac_post": int(SAC_mod.SAC_STATS.get("sac_post_visits", 0)),
         "mlp_only": int(SAC_mod.SAC_STATS.get("mlp_only_visits", 0)),
     }

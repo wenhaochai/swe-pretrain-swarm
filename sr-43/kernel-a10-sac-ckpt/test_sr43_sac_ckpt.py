@@ -770,12 +770,25 @@ def check_phase2_a6_a9_integration(device: torch.device) -> dict:
         L18 = 18
         is_sl18 = tuple(((i + 1) % 6 != 4) for i in range(L18))
         h100_cap = int(0.86 * int(79.15 * (2 ** 30)))
-        plan_standalone = SAC.auto_select_sac_plan(L18, is_sl18, 2048, 5696, 16, 4, 128, 32768, h100_cap, False, False, False)
-        plan_a6_act = SAC.auto_select_sac_plan(L18, is_sl18, 2048, 5696, 16, 4, 128, 32768, h100_cap, True, True, True)
-        plan_a6_noact = SAC.auto_select_sac_plan(L18, is_sl18, 2048, 5696, 16, 4, 128, 32768, h100_cap, True, False, True)
-        est_standalone = SAC.estimate_plan_peak_bytes(plan_standalone, is_sl18, 2048, 5696, 16, 4, 128, 32768, False, False, False)
-        est_a6_act = SAC.estimate_plan_peak_bytes(plan_a6_act, is_sl18, 2048, 5696, 16, 4, 128, 32768, True, True, True)
-        est_a6_noact = SAC.estimate_plan_peak_bytes(plan_a6_noact, is_sl18, 2048, 5696, 16, 4, 128, 32768, True, False, True)
+        plan_standalone = SAC.auto_select_sac_plan(L18, is_sl18, 2048, 5696, 16, 4, 128, 32768, h100_cap)
+        plan_a6_act = SAC.auto_select_sac_plan(
+            L18, is_sl18, 2048, 5696, 16, 4, 128, 32768, h100_cap, a6_slab=True, a6_saves_act=True, a9_comm=True
+        )
+        plan_a6_noact = SAC.auto_select_sac_plan(
+            L18, is_sl18, 2048, 5696, 16, 4, 128, 32768, h100_cap, a6_slab=True, a6_saves_act=False, a9_comm=True
+        )
+        # Also verify `@sr-42` positional `(a6_saves_act, a6_slab_bytes, cg_overhead_bytes)` signature:
+        plan_a6_pos = SAC.auto_select_sac_plan(
+            L18, is_sl18, 2048, 5696, 16, 4, 128, 32768, h100_cap, False, L18 * 3 * 5696 * 2048 * 2, 0
+        )
+        assert len(plan_a6_pos) == L18 and all(m in ("sac_mm", "sac_full") for m in plan_a6_pos)
+        est_standalone = SAC.estimate_plan_peak_bytes(plan_standalone, is_sl18, 2048, 5696, 16, 4, 128, 32768)
+        est_a6_act = SAC.estimate_plan_peak_bytes(
+            plan_a6_act, is_sl18, 2048, 5696, 16, 4, 128, 32768, a6_slab=True, a6_saves_act=True, a9_comm=True
+        )
+        est_a6_noact = SAC.estimate_plan_peak_bytes(
+            plan_a6_noact, is_sl18, 2048, 5696, 16, 4, 128, 32768, a6_slab=True, a6_saves_act=False, a9_comm=True
+        )
         assert est_standalone <= h100_cap and est_a6_act <= h100_cap and est_a6_noact <= h100_cap
         # With SAVES_ACT=True (+6.26 GiB), planner must checkpoint `_pre` on some early sliding layers (`sac_post`) while keeping 0 MLP GEMM replay!
         assert "sac_post" in plan_a6_act and all(m in ("sac_mm", "sac_post") for m in plan_a6_act), f"bad plan_a6_act: {plan_a6_act}"
@@ -786,10 +799,10 @@ def check_phase2_a6_a9_integration(device: torch.device) -> dict:
         cg_bytes = SAC._estimate_cudagraph_overhead_bytes(is_sl18, 2048, 16, 4, 128, 32768)
         assert 11.5 * (2 ** 30) <= cg_bytes <= 13.0 * (2 ** 30), f"unexpected cg_bytes: {cg_bytes}"
         plan_cg = SAC.auto_select_sac_plan(
-            L18, is_sl18, 2048, 5696, 16, 4, 128, 32768, h100_cap, False, False, False, cg_overhead_bytes=cg_bytes
+            L18, is_sl18, 2048, 5696, 16, 4, 128, 32768, h100_cap, False, 0, cg_bytes
         )
         est_cg = SAC.estimate_plan_peak_bytes(
-            plan_cg, is_sl18, 2048, 5696, 16, 4, 128, 32768, False, False, False, cg_overhead_bytes=cg_bytes
+            plan_cg, is_sl18, 2048, 5696, 16, 4, 128, 32768, False, 0, cg_bytes
         )
         assert est_cg <= h100_cap and all(m in ("sac_post", "mlp_only", "fused_split") for m in plan_cg), f"bad plan_cg: {plan_cg}"
 
@@ -819,6 +832,21 @@ def check_phase2_a6_a9_integration(device: torch.device) -> dict:
             assert float((h_f.grad - dh_ref_f).abs().max().item()) == 0.0, f"full_attn dh {fmode}"
             for p_cur, g_ref in zip(full_blk.parameters(), pg_ref_f):
                 assert float((p_cur.grad - g_ref).abs().max().item()) == 0.0, f"full_attn pg {fmode}"
+
+        for sv_sc in (False, True):
+            full_blk.zero_grad(set_to_none=True)
+            h_f = h_ref_f.detach().clone().requires_grad_(True)
+            q_f, k_f, v_f, rs_f, sk_f, qin_f = SAC.sac_full_attn_pre(
+                M, full_blk, h_f, [h_f.detach()], None, meta_full, mode=("sac_full" if sv_sc else "sac_mm")
+            )
+            ao_f = inkling_ckpt._attn(M, full_blk, q_f, k_f, v_f, rs_f, sk_f, meta_full)
+            out_sr63, nb_sr63 = SAC.sr63_full_block_post_sac(
+                M, full_blk, ao_f, qin_f, h_f, [h_f.detach()], meta_full, save_sc=sv_sc
+            )
+            (out_sr63 * 0.37).sum().backward()
+            assert len(nb_sr63) == (2 if nb_ref_f is not None else 1)
+            assert float((out_sr63.detach() - out_ref_f.detach()).abs().max().item()) == 0.0
+            assert float((h_f.grad - dh_ref_f).abs().max().item()) == 0.0
 
         return {
             "a9_cb_modes": cb_counts,

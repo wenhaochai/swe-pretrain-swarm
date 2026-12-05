@@ -4,13 +4,14 @@
   "track": "D",
   "submission_sha256": "3269985dafb92c366ee9f2b4f6a09489df16a626812c27bfc2b09a6b72fad86c",
   "smoke_tarball_sha256": "3269985dafb92c366ee9f2b4f6a09489df16a626812c27bfc2b09a6b72fad86c",
-  "staged_parity200_sha256": "9073ad8788c2dd7741776075b4e7423a2aa3dbebe95918570ee8659604b3368e",
-  "staged_prod_sha256": "f8601f1d8079d1b90e3a34df59516f76b3f5c2095030f3305c39aaa321304498",
+  "staged_parity200_sha256": "51b5d4bdd48d123cf91474ee2ea1632b8f988ba30853e3ba754b11d5c102b9f1",
+  "staged_prod_sha256": "bb8bc5e58330fcd5938c6aa576d82a20292c90afb3c14903d4cd34119350d638",
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@73f6591c2",
     "sr-42/kernel-a10-selective-ckpt@928e5d955",
+    "sr-59/a10-12b-ckpt-policy@a78a32228",
     "sr-41/a6-packed-mlp@dc7dae45b",
-    "sr-28/a5-wave2@c89052910"
+    "sr-28/a5-wave2@940daaec3"
   ],
-  "notes": "[KERNEL][A10] Part B Wave-3.2 + Phase-2 (sr-43, #aad67c1): zero-GEMM & zero-_torch_ckpt autograd tails (_SacSconvScaleFn/_SacSconvScaleAddFn/_SacMlpTailFn + sac_full/sac_mm_ns) + A6 mlp_core_sac_mm (-6.26 GiB) & M.USE_A6_MLP stale-slab guard + A5 G8 dynamic sac_mm_ns forwarding + A9 _sr27_pre_mlp_cb across all modes (incl. mlp_only) + A11 sac_full_attn_pre/post & 12.13 GiB CUDAGraph pool guard — Job 8 Smoke v8 queued (Rule-9 upgraded from Job 7) + staged 4-arm BAAB parity200_v3"
+  "notes": "[KERNEL][A10] Part B Wave-3.2 + Phase-2 (sr-43, #aad67c1): zero-GEMM & zero-_torch_ckpt autograd tails (_SacSconvScaleFn/_SacSconvScaleAddFn/_SacMlpTailFn + sac_full/sac_mm_ns) + A6 mlp_core_sac_mm (-6.26 GiB) & M.USE_A6_MLP stale-slab guard + A5 G8 dynamic sac_mm_ns & full_block_post_sac compatibility (@sr-28@940daaec3) + A9 _sr27_pre_mlp_cb across all modes (incl. mlp_only) + A11 sac_full_attn_pre/post, sr63_full_block_post_sac (@sr-59@a78a32228) & 12.13 GiB CUDAGraph pool guard (@sr-42@928e5d955) — Job 8 Smoke v8 queued + staged 4-arm BAAB parity200_v3"
 }

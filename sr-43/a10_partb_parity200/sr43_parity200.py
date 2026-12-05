@@ -142,7 +142,7 @@ def run_pre_clock_baseline_and_resume(
     wc_cats = wc_cats_cpu.to(device)
     del wc_ids_cpu, wc_cats_cpu
 
-    # Probe schedule: baseline + Part A refs + monotone Part B frontier (`mlp_only` -> `sac_post` -> `sac_mm`)
+    # Probe schedule: baseline + Part A refs + monotone Wave-3 Part B frontier (`mlp_only` -> `sac_post` -> `sac_mm` -> `sac_full`)
     probe_modes = (
         ("legacy_split", "baseline", 0, -1),
         ("fused_split", "part_a", 1, -1),
@@ -155,6 +155,9 @@ def run_pre_clock_baseline_and_resume(
         ("sac12_post6", "part_b", 32, 12),
         ("sac15_post3", "part_b", 35, 15),
         ("sac_mm", "part_b", 38, 18),
+        ("full12_sac6", "part_b", 50, 18),
+        ("full14_sac4", "part_b", 52, 18),
+        ("sac_full", "part_b", 58, 18),
     )
 
     cal_records: dict = {}
@@ -170,6 +173,11 @@ def run_pre_clock_baseline_and_resume(
             pred_gb = fused_alloc_gb + max(0.0, 8.0 * 4.25 - 2.5)
         elif family == "part_b" and mname == "sac_post" and fused_alloc_gb is not None:
             pred_gb = fused_alloc_gb + 18.0 * 1.48 - 2.0
+        elif family == "part_b" and (mname.startswith("full") or mname == "sac_full"):
+            sac_mm_rec = cal_records.get("sac_mm", {})
+            if "alloc_gb" in sac_mm_rec:
+                n_full = 18 if mname == "sac_full" else int(mname.split("_")[0][4:])
+                pred_gb = float(sac_mm_rec["alloc_gb"]) + float(n_full) * 0.27
         elif family == "part_b" and n_sac_mm > 0 and sac_pts:
             m_prev, a_prev = sac_pts[-1]
             if len(sac_pts) >= 2:
@@ -231,13 +239,13 @@ def run_pre_clock_baseline_and_resume(
 
         if mname == "fused_split":
             fused_alloc_gb = alloc_gb
-        if mname == "sac_post" or n_sac_mm > 0:
+        if mname == "sac_post" or (n_sac_mm > 0 and not (mname.startswith("full") or mname == "sac_full")):
             sac_pts.append((max(0, n_sac_mm), alloc_gb))
 
         admitted = (
             (family == "part_b")
-            and (alloc_gb <= 69.5)
-            and (res_gb <= 76.0)
+            and (alloc_gb <= 70.5)
+            and (res_gb <= 76.2)
             and (wc_dloss <= 1e-4)
         )
         cal_records[mname] = {

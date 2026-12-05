@@ -388,8 +388,16 @@ def sac_mm_linear_swiglu(
     wd: torch.Tensor,
     gate_cap: float,
     up_cap: float,
+    model_mod=None,
 ) -> torch.Tensor:
     _fire_a9_pre_mlp_cb(wg)
+    if model_mod is not None and h.dtype == torch.bfloat16:
+        a6_mod = _get_active_a6_mlp(model_mod, h.is_cuda)
+        if a6_mod is not None:
+            SAC_STATS["a6_mlp_core_visits"] += 1
+            if hasattr(a6_mod, "mlp_core_sac_mm"):
+                return a6_mod.mlp_core_sac_mm(h, wg, wu, wd, float(gate_cap), float(up_cap))
+            return a6_mod.mlp_core(h, wg, wu, wd, float(gate_cap), float(up_cap))
     if not torch.is_grad_enabled():
         dt = h.dtype
         gate_dt = F.linear(h, wg.to(dt))
@@ -798,23 +806,9 @@ def _sac_mlp_sac_mm_exec(
     save_sc: bool = False,
     use_ckpt_epilogue: bool = False,
 ) -> torch.Tensor:
-    wg = blk.gate_proj.weight
-    _fire_a9_pre_mlp_cb(wg)
-    a6_mod = _get_active_a6_mlp(M, m_h.is_cuda)
-    if a6_mod is not None and m_h.dtype == torch.bfloat16:
-        SAC_STATS["a6_mlp_core_visits"] += 1
-        if hasattr(a6_mod, "mlp_core_sac_mm"):
-            mlp_out = a6_mod.mlp_core_sac_mm(
-                m_h, wg, blk.up_proj.weight, blk.down_proj.weight, blk.gate_cap, blk.up_cap
-            )
-        else:
-            mlp_out = a6_mod.mlp_core(
-                m_h, wg, blk.up_proj.weight, blk.down_proj.weight, blk.gate_cap, blk.up_cap
-            )
-    else:
-        mlp_out = sac_mm_linear_swiglu(
-            m_h, wg, blk.up_proj.weight, blk.down_proj.weight, blk.gate_cap, blk.up_cap
-        )
+    mlp_out = sac_mm_linear_swiglu(
+        m_h, blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight, blk.gate_cap, blk.up_cap, model_mod=M
+    )
     sconv_res_fn = _get_g2_sconv_res(M)
     g2k = (
         getattr(M, "G2_EPILOGUE", False)
@@ -911,13 +905,28 @@ def sac_full_attn_post(
 def full_block_post_sac(
     M, blk, q, k, v, rel_states, sinks, q_in, hidden_states, normed_blocks, messages, meta, save_sc: bool = False
 ):
-    """Phase-2 A10/A11 helper (`@sr-59` compatible): executes full-attention `_attn` + SAC post/MLP."""
+    """Phase-2 A10/A11 helper (`@sr-59` & `@sr-28` compatible): executes full-attention `_attn` + SAC post/MLP."""
     import inkling_ckpt as IC
     attn_out = IC._attn(M, blk, q, k, v, rel_states, sinks, meta)
     return sac_full_attn_post(
         M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta,
         mode=("sac_full" if save_sc else "sac_mm"),
     )
+
+
+def sr63_full_block_post_sac(
+    M, blk, attn_out, q_in, hidden_states, normed_blocks: list, meta: tuple, save_sc: bool = False
+):
+    """Exact `sr63_cuda_graphs._full_block_post` replacement (`@sr-59` `install_a11_sr63_bridge` compatible):
+    takes precomputed `attn_out` from eager varlen attention and returns `(out, updated_normed_blocks)` with
+    zero `_torch_ckpt` frames and zero GEMM replay inside `seg_mid` / `seg_last` `CUDAGraph` capture."""
+    out, normed_br = sac_full_attn_post(
+        M, blk, attn_out, q_in, hidden_states, normed_blocks, None, meta,
+        mode=("sac_full" if save_sc else "sac_mm"),
+    )
+    if normed_br is not None:
+        normed_blocks = [*normed_blocks, normed_br]
+    return out, normed_blocks
 
 
 def sac_mm_block(M, blk, hidden_states, normed_blocks, messages, meta):
@@ -1106,6 +1115,9 @@ def _detect_phase2_mem_flags(M, is_cuda: bool) -> tuple[bool, bool, bool]:
 def _is_cudagraph_active(M) -> bool:
     """Detect active `sr63_cuda_graphs` (`GraphedTrunkEngine`) so `sac_auto` accounts for the non-shared
     `torch.cuda.graph_pool_handle()` + static segment I/O surfaces (`~12.1 GiB` at `1.2B`)."""
+    sr63_flag = getattr(M, "_SR63_GRAPHED_ACTIVE", None)
+    if sr63_flag is not None:
+        return bool(sr63_flag)
     flag = getattr(M, "USE_CUDA_GRAPHS", None)
     if flag is not None:
         return bool(flag)
@@ -1145,11 +1157,11 @@ def estimate_plan_peak_bytes(
     KV: int,
     hd: int,
     N: int,
-    a6_slab: bool = False,
     a6_saves_act: bool = False,
-    a9_comm: bool = False,
     a6_slab_bytes: int = 0,
     cg_overhead_bytes: int = 0,
+    a6_slab: bool = False,
+    a9_comm: bool = False,
 ) -> int:
     """Calibrated peak `max_memory_allocated` estimate anchored to live 8xH100 `1.2B` 200-step measurements
     (`nanotb/747` & `nanotb/758`: `legacy_split = 33.70 GiB`, `fused_split = 33.49 GiB`, `sac_mm = 64.51 GiB`,
@@ -1249,11 +1261,11 @@ def auto_select_sac_plan(
     hd: int,
     N: int,
     budget_bytes: int,
-    a6_slab: bool = False,
     a6_saves_act: bool = False,
-    a9_comm: bool = False,
     a6_slab_bytes: int = 0,
     cg_overhead_bytes: int = 0,
+    a6_slab: bool = False,
+    a9_comm: bool = False,
 ) -> tuple[str, ...]:
     """Knapsack-ordered selector maximizing saved GEMM & `sconv` replay within `budget_bytes`:
     1. Try `0..L` early sliding layers on `sac_mm` and remaining top/full layers on `sac_full` (`save_sc=True`).
@@ -1264,25 +1276,25 @@ def auto_select_sac_plan(
     for k_sac in range(0, L + 1):
         cand = build_hybrid_plan(L, is_sliding, "sac_full", "sac_mm", k_sac)
         if estimate_plan_peak_bytes(
-            cand, is_sliding, D, I, H, KV, hd, N, a6_slab, a6_saves_act, a9_comm, a6_slab_bytes, cg_overhead_bytes
+            cand, is_sliding, D, I, H, KV, hd, N, a6_saves_act, a6_slab_bytes, cg_overhead_bytes, a6_slab, a9_comm
         ) <= budget_bytes:
             return cand
     for k_post in range(1, L + 1):
         cand = build_hybrid_plan(L, is_sliding, "sac_mm", "sac_post", k_post)
         if estimate_plan_peak_bytes(
-            cand, is_sliding, D, I, H, KV, hd, N, a6_slab, a6_saves_act, a9_comm, a6_slab_bytes, cg_overhead_bytes
+            cand, is_sliding, D, I, H, KV, hd, N, a6_saves_act, a6_slab_bytes, cg_overhead_bytes, a6_slab, a9_comm
         ) <= budget_bytes:
             return cand
     for k_mlp in range(1, L + 1):
         cand = build_hybrid_plan(L, is_sliding, "sac_post", "mlp_only", k_mlp)
         if estimate_plan_peak_bytes(
-            cand, is_sliding, D, I, H, KV, hd, N, a6_slab, a6_saves_act, a9_comm, a6_slab_bytes, cg_overhead_bytes
+            cand, is_sliding, D, I, H, KV, hd, N, a6_saves_act, a6_slab_bytes, cg_overhead_bytes, a6_slab, a9_comm
         ) <= budget_bytes:
             return cand
     for k_sp in range(1, L + 1):
         cand = build_hybrid_plan(L, is_sliding, "mlp_only", "fused_split", k_sp)
         if estimate_plan_peak_bytes(
-            cand, is_sliding, D, I, H, KV, hd, N, a6_slab, a6_saves_act, a9_comm, a6_slab_bytes, cg_overhead_bytes
+            cand, is_sliding, D, I, H, KV, hd, N, a6_saves_act, a6_slab_bytes, cg_overhead_bytes, a6_slab, a9_comm
         ) <= budget_bytes:
             return cand
     return ("fused_split",) * L

@@ -125,6 +125,7 @@ def parse():
     ap.add_argument("--ce_chunk", type=int, default=16384)
     ap.add_argument("--mtp_cap", type=int, default=3072)
     ap.add_argument("--log_every", type=int, default=50)
+    ap.add_argument("--max_steps", type=int, default=0)
     ap.add_argument("--wall_reserve_s", type=float, default=90.0)
     ap.add_argument(
         "--kernel_set",
@@ -927,6 +928,12 @@ def main():
 
             if not go:
                 stop_reason = "clock_budget"
+                break
+            if not use_cuda and step >= 2:
+                stop_reason = "cpu_preflight_done"
+                break
+            if int(args.max_steps) > 0 and step >= int(args.max_steps):
+                stop_reason = "completed_max_steps"
                 break
             if step >= total_steps:
                 stop_reason = "completed_frac"
