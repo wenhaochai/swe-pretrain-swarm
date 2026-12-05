@@ -417,6 +417,8 @@ def build_merged_shape_runner(args, ctok, canon_lut, phi_arr, stream, device, ra
         ctok.bos_id,
         ctok.eos_id,
     )
+    if isinstance(getattr(LEX, "_META_CACHE", None), dict):
+        LEX._META_CACHE.clear()
     surf_rows_all = LEX.surface_rows(ctok.pb, canon_lut, specials=surf_specials).to(device=device, dtype=torch.long)
     model.surface_rows = surf_rows_all
     LEX.zero_non_owner_(model.embed.weight.data, surf_rows_all)
