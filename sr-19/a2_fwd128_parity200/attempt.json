@@ -4,7 +4,16 @@
   "area": "A2",
   "thread": "#8ed854e",
   "submission_sha256": "6f80a0ad8a45f1b2aef8d1817ea241f3ec36de69741edc99b968cd3a85a15360",
-  "dev_bpb": null,
+  "job_id": 21,
+  "ok": true,
+  "dev_bpb": 0.4584806764283648,
+  "dev_bpb_tool_args": 0.4823290694258373,
+  "abba_before_ms": 3675.89,
+  "abba_after_ms": 3656.053,
+  "delta_ms_per_step": -19.837,
+  "speedup_x": 1.0054,
+  "step1_abs_dloss": 9.537e-06,
+  "within_rerun_band": true,
   "smoke_job": 20,
   "smoke_sha256": "95c6ccffe87642b8127a79565e545153915ddf53eba4958cd318796e7aea6e92",
   "prod_dropin_dir": "sr-19/a2_fwd128_plugin",
@@ -12,5 +21,5 @@
     "sr-53/v2-g1-hd128-w8@5e97c0e45",
     "sr-72/gl3-attn-1h@3d02f14d1"
   ],
-  "notes": "[KERNEL][A2] Part C (sr-19, op=='fwd' at hd=128): Wave-5/6 200-step 1.2B ABBA timing & parity check (job 21)."
+  "notes": "[KERNEL][A2] Part C (sr-19, op=='fwd' at hd=128): job 21 4-arm 200-step 1.2B ABBA PASS on Wave-5 2-CTA/SM sr19_tma_ss_pipe4_ov_lag80_gqa4_w4 (-19.837 ms/step = 1.0054x, step-1 |dLoss|=9.537e-6, ok=True, collector 890209c6e)."
 }
