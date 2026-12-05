@@ -80,25 +80,37 @@ def run_gpu_sm90_unit_tests(device: torch.device, surf_rows: torch.Tensor) -> di
     g = torch.Generator(device=device).manual_seed(20261204)
     V = int(surf_rows.shape[0])
     rows_i32 = surf_rows.to(device=device, dtype=torch.int32).contiguous()
+    active_quads_i32 = sr27.build_active_surface_quads(surf_rows, V=V, device=device)
+    n_active = int(active_quads_i32.shape[0])
 
     fold_checked = 0
     for D in (512, 768, 1024, 2048):
         for dt in (torch.bfloat16, torch.float32):
             w_ref = torch.randn((V, D), generator=g, device=device, dtype=dt)
             w_tri = w_ref.clone()
+            w_quad = w_ref.clone()
             LEX.fold_surface_rows_(w_ref, surf_rows)
             s1, s2, s3 = D // 2, (3 * D) // 4, (7 * D) // 8
             block_d = min(128, max(16, triton.next_power_of_2(s2 - s1)))
             sr27._fold_head_surface_kernel[(V,)](
                 w_tri, rows_i32, D_STRIDE=D, S1=s1, S2=s2, S3=s3, BLOCK_D=block_d, num_warps=4
             )
-            if not torch.equal(w_ref, w_tri):
-                mx = float((w_ref.float() - w_tri.float()).abs().max().item())
+            if n_active > 0:
+                sr27._fold_head_active_quads_kernel[(n_active,)](
+                    w_quad, active_quads_i32, D_STRIDE=D, S1=s1, S2=s2, S3=s3, BLOCK_D=block_d, num_warps=4
+                )
+            if not torch.equal(w_ref, w_tri) or not torch.equal(w_ref, w_quad):
+                mx = max(
+                    float((w_ref.float() - w_tri.float()).abs().max().item()),
+                    float((w_ref.float() - w_quad.float()).abs().max().item()),
+                )
                 raise RuntimeError(f"SM90 _fold_head_surface_kernel mismatch at D={D}, dtype={dt}: max|diff|={mx}")
             fold_checked += 1
-            del w_ref, w_tri
+            del w_ref, w_tri, w_quad
 
     unpack_shapes = [
+        (1, 1, False, torch.float32),
+        (7, 13, True, torch.bfloat16),
         (8, 512, False, torch.float32),
         (16, 512, True, torch.float32),
         (512, 576, True, torch.float32),
@@ -122,39 +134,46 @@ def run_gpu_sm90_unit_tests(device: torch.device, surf_rows: torch.Tensor) -> di
             srcs.append(slab[off : off + r * c].view(r, c))
             off += r * c
         dsts_ref = [torch.empty((c, r) if tr else (r, c), device=device, dtype=ddt) for (r, c, tr, ddt) in unpack_shapes]
-        dsts_tri = [torch.full_like(t, -777.0) for t in dsts_ref]
-
         torch._foreach_copy_(dsts_ref, [s.t() if tr else s for s, (_, _, tr, _) in zip(srcs, unpack_shapes)])
 
         cum = [0]
         src_p, dst_p, meta = [], [], []
-        for s, d, (r, c, tr, ddt) in zip(srcs, dsts_tri, unpack_shapes):
+        for s, d_r, (r, c, tr, ddt) in zip(srcs, dsts_ref, unpack_shapes):
             nt_r = (r + sr27.BLOCK_UNPACK_M - 1) // sr27.BLOCK_UNPACK_M
             nt_c = (c + sr27.BLOCK_UNPACK_N - 1) // sr27.BLOCK_UNPACK_N
             cum.append(cum[-1] + nt_r * nt_c)
             src_p.append(int(s.data_ptr()))
-            dst_p.append(int(d.data_ptr()))
             meta.append((r, c, nt_c, 1 if tr else 0, 1 if ddt == torch.bfloat16 else 0))
 
-        sr27._bucket_unpack_params_kernel[(cum[-1],)](
-            torch.tensor(src_p, device=device, dtype=torch.int64),
-            torch.tensor(dst_p, device=device, dtype=torch.int64),
-            torch.tensor(cum, device=device, dtype=torch.int32),
-            torch.tensor(meta, device=device, dtype=torch.int32).contiguous(),
-            N_MATS=len(unpack_shapes),
-            LOG2_STEPS=max(1, (len(unpack_shapes) - 1).bit_length()),
-            SRC_BF16=(src_dt == torch.bfloat16),
-            ALL_DST_FP32=False,
-            BLOCK_M=sr27.BLOCK_UNPACK_M,
-            BLOCK_N=sr27.BLOCK_UNPACK_N,
-            num_warps=4,
-        )
-        for idx_m, (dr, dt_out) in enumerate(zip(dsts_ref, dsts_tri)):
-            if not torch.equal(dr, dt_out):
-                mx = float((dr.float() - dt_out.float()).abs().max().item())
-                raise RuntimeError(f"SM90 _bucket_unpack_params_kernel mismatch at mat {idx_m}, src_dt={src_dt}: max|diff|={mx}")
-            unpack_checked += 1
-        del slab, srcs, dsts_ref, dsts_tri
+        total_tiles = cum[-1]
+        for tpc in (1, 2, 4):
+            dsts_tri = [torch.full_like(t, -777.0) for t in dsts_ref]
+            dst_p = [int(d.data_ptr()) for d in dsts_tri]
+            num_ctas = (total_tiles + tpc - 1) // tpc
+            sr27._bucket_unpack_multitile_kernel[(num_ctas,)](
+                torch.tensor(src_p, device=device, dtype=torch.int64),
+                torch.tensor(dst_p, device=device, dtype=torch.int64),
+                torch.tensor(cum, device=device, dtype=torch.int32),
+                torch.tensor(meta, device=device, dtype=torch.int32).contiguous(),
+                total_tiles,
+                N_MATS=len(unpack_shapes),
+                LOG2_STEPS=max(1, (len(unpack_shapes) - 1).bit_length()),
+                SRC_BF16=(src_dt == torch.bfloat16),
+                ALL_DST_FP32=False,
+                BLOCK_M=sr27.BLOCK_UNPACK_M,
+                BLOCK_N=sr27.BLOCK_UNPACK_N,
+                TILES_PER_CTA=tpc,
+                num_warps=8,
+            )
+            for idx_m, (dr, dt_out) in enumerate(zip(dsts_ref, dsts_tri)):
+                if not torch.equal(dr, dt_out):
+                    mx = float((dr.float() - dt_out.float()).abs().max().item())
+                    raise RuntimeError(
+                        f"SM90 _bucket_unpack_multitile_kernel mismatch at mat {idx_m}, tpc={tpc}, src_dt={src_dt}: max|diff|={mx}"
+                    )
+                unpack_checked += 1
+            del dsts_tri
+        del slab, srcs, dsts_ref
 
     sr54.verify_bucket_pack_cuda(device)
     pack_checked = 4

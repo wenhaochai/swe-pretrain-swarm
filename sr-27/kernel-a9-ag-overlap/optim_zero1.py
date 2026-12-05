@@ -667,6 +667,8 @@ class ShardedInklingMuonH:
     @torch.no_grad()
     def close(self):
         self._ag_engine.finish_all()
+        if self.dev.type == "cuda":
+            torch.cuda.synchronize(self.dev)
         if self._rs_mgr is not None:
             for h in list(getattr(self._rs_mgr, "_hook_handles", ())):
                 h.remove()
@@ -1048,6 +1050,7 @@ class ShardedInklingMuonH:
         aux_ar_work = None
         prebuilt_head_bf16_sh = None
         zero1_adam_stepped = False
+        head_prelaunched = False
 
         # 1. Launch remaining Part C ZeRO-1 Adam RS on `pg_adam` (or bind flat fallback views)
         if use_z1:
@@ -1114,6 +1117,9 @@ class ShardedInklingMuonH:
                     ).contiguous()
 
                 sq_muon = self._rs_mgr.finish_and_scatter_to_g_sh(use_dist=use_dist, is_gloo=is_gloo)
+                head_prelaunched = self._ag_engine.prelaunch_head_ag_and_fold(
+                    prebuilt_head_bf16_sh, use_dist=use_dist, is_gloo=is_gloo
+                )
                 if use_dist:
                     dist.all_reduce(sq_muon, op=dist.ReduceOp.SUM, group=self.pg_ctrl)
                     if aux_ar_buf is not None:
@@ -1285,6 +1291,7 @@ class ShardedInklingMuonH:
             aux_ar_work=aux_ar_work,
             prebuilt_head_bf16_sh=prebuilt_head_bf16_sh,
             zero1_adam_stepped=zero1_adam_stepped,
+            head_prelaunched=head_prelaunched,
         )
         return stats
 

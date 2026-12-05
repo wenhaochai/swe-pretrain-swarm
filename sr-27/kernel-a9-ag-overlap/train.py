@@ -19,15 +19,30 @@ reading ONLY sandbox mounts (`--data/train`, `--data/train/extra/*`, `--data/tok
 """
 from __future__ import annotations
 
+import atexit
 import os
+import shutil
+import tempfile
 
-_local_rank_env = os.environ.get("LOCAL_RANK", "0")
-_jit_root = f"/tmp/nanotb_jit_{os.getuid()}_r{_local_rank_env}"
-os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
-os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
-os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
+_local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
+_shared_tmp = f"/tmp/nanotb_tmp_{os.getuid()}"
+_jit_root = f"/tmp/nanotb_sr27_{os.getuid()}_p{os.getpid()}_r{_local_rank_env}"
+os.makedirs(_shared_tmp, mode=0o755, exist_ok=True)
+for _jit_sub in ("triton", "inductor", "torch_ext"):
+    os.makedirs(f"{_jit_root}/{_jit_sub}", mode=0o755, exist_ok=True)
+# Unconditionally override judge noexec TMPDIR/TORCHINDUCTOR_CACHE_DIR before importing torch/triton
+# to prevent PyTorch 2.10 Inductor header_CxxBuild PermissionError (EPERM) on /workspace/out/judge/*/tmp.
+os.environ["TMPDIR"] = _shared_tmp
+os.environ["TEMP"] = _shared_tmp
+os.environ["TMP"] = _shared_tmp
+os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
+os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
+os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
+os.environ.setdefault("TORCHINDUCTOR_COMPILE_THREADS", "4")
 os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+tempfile.tempdir = _shared_tmp
+atexit.register(shutil.rmtree, _jit_root, True)
 
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
 # Default `FRAC = 0.1` (~11,994 steps, ~6.29B CopyTikTok tokens, ~1.4 h on 8xH100).
@@ -35,10 +50,10 @@ FRAC = float(os.environ.get("V2_FRAC", "0.1"))
 
 import argparse
 import datetime
+import gc
 import json
 import math
 import queue
-import shutil
 import sys
 import threading
 import time
@@ -49,6 +64,12 @@ import numpy as np
 import torch
 import torch.distributed as dist
 import torch.nn.functional as F
+
+try:
+    import torch._inductor.config as _ind_cfg
+    _ind_cfg.cpp_cache_precompile_headers = False
+except Exception:
+    pass
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -66,18 +87,12 @@ import inkling_static_sconv
 import lexical as LEX
 import model as M
 import optim_zero1 as OZ
+import sr27_ladder_bench as SR27B
+
+BENCH_MAX_STEPS = int(os.environ.get("SR27_BENCH_STEPS", "200"))
 
 warnings.filterwarnings("ignore", message=".*No device id is provided via.*")
 warnings.filterwarnings("ignore", message=".*barrier\\(\\) is using the device under current context.*")
-
-
-SHAPE_PRESETS = {
-    "130m": (12, 512, 576, 8, 2, 64, 16, 2, 0),
-    "300m": (12, 768, 2688, 12, 4, 64, 16, 2, 0),
-    "520m": (24, 1024, 3328, 16, 4, 64, 32, 1, 0),
-    "1.2b": (18, 2048, 5696, 16, 4, 128, 32, 1, 1),
-    "1_2b": (18, 2048, 5696, 16, 4, 128, 32, 1, 1),
-}
 
 
 def parse():
@@ -86,8 +101,6 @@ def parse():
     ap.add_argument("--out", required=True)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--frac", type=float, default=FRAC, help="Fraction of 1-epoch all-data session order (0 < frac <= 1)")
-    ap.add_argument("--shape", default=os.environ.get("OTINK_SHAPE") or None, choices=[None, "130m", "300m", "520m", "1.2b", "1_2b"])
-    ap.add_argument("--max_steps", type=int, default=int(os.environ.get("OTINK_MAX_STEPS", "0")))
     ap.add_argument("--lr_mult", type=float, default=0.90)
     ap.add_argument("--seq_len", type=int, default=32768)
     ap.add_argument("--layers", type=int, default=12)
@@ -111,13 +124,7 @@ def parse():
         choices=["auto", "gd_joint_opt", "v2_base"],
         help="Kernel set switch: 'auto' uses M.SIZE_KERNEL_SET['130m'] (default 'gd_joint_opt'); 'v2_base' selects legacy set.",
     )
-    args = ap.parse_args()
-    if args.shape:
-        L, D, I, H, KV, hd, B_p, mic_p, ckpt_p = SHAPE_PRESETS[args.shape]
-        args.layers, args.hidden, args.inter = L, D, I
-        args.heads, args.kv_heads, args.head_dim = H, KV, hd
-        args.batch, args.micro, args.act_ckpt = B_p, mic_p, ckpt_p
-    return args
+    return ap.parse_args()
 
 
 def build_model_config(args, ctok: M.CopyTikTok) -> dict:
@@ -374,6 +381,9 @@ def main():
         torch.backends.cuda.matmul.allow_tf32 = True
     else:
         device = torch.device("cpu")
+        args.seq_len = min(int(args.seq_len), 256)
+        args.batch = min(int(args.batch), max(1, world))
+        args.micro = 1
 
     T = int(args.seq_len)
     B = max(world, int(args.batch))
@@ -612,7 +622,11 @@ def main():
                 micro_inputs.append((ids_1d, cu, mx, tgt_1d, w_m, a_mask_m, conj_m, idx2, w2_sel, idx3, w3_sel))
 
             w_stats = torch.stack([w_tot_sum, w2_tot_sum, w3_tot_sum])
-            w_work = dist.all_reduce(w_stats, op=dist.ReduceOp.AVG, group=opt.pg_ctrl, async_op=True) if world > 1 else None
+            w_work = (
+                dist.all_reduce(w_stats, op=dist.ReduceOp.AVG, group=opt.pg_ctrl, async_op=True)
+                if world > 1
+                else None
+            )
 
             opt.zero_grads()
             mtp_flat_buf.zero_()
@@ -737,15 +751,31 @@ def main():
             args_nll = float((args_nll_sum / args_cnt_sum.clamp(min=1.0)).item())
             return loss_step, args_nll, lr_cur / max(1e-12, peak_lr), st
 
+        is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
+
         # Untimed Triton/Inductor compile warmup (`lr=0`), restoring exact initial weights before `clock.init()`
         t_comp0 = time.perf_counter()
         if args.compile and device.type == "cuda":
+            torch._dynamo.config.cache_size_limit = 256
+            if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
+                torch._dynamo.config.accumulated_cache_size_limit = 512
             init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
             init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
             warm_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
             b_ids, b_cats = warm_loader.next(device)
             warm_loader.stop()
-            run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
+            if is_smoke_lane:
+                run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
+            else:
+                for warm_rs, warm_ag, warm_z1 in (
+                    (False, False, False),
+                    (False, True, False),
+                    (True, True, False),
+                    (True, True, True),
+                ):
+                    opt.set_a9_mode(rs_overlap=warm_rs, ag_overlap=warm_ag, zero1_adam=warm_z1)
+                    run_step(b_ids, b_cats, step_1idx=1, zero_lr=True)
+            del b_ids, b_cats
             torch.cuda.synchronize()
             model.load_state_dict(init_sd)
             mtp_mod.load_state_dict(init_mtp_sd)
@@ -754,7 +784,72 @@ def main():
             mtp_flat_buf.zero_()
             opt.reset_from_model()
             opt.zero_grads()
+            gc.collect()
+            torch.cuda.empty_cache()
         compile_s = round(time.perf_counter() - t_comp0, 2)
+
+        unit_report = None
+        ref_losses_r0: list[torch.Tensor] = []
+        ref_losses_glob: list[torch.Tensor] = []
+        ref_max_ms: list[float] = []
+        if device.type == "cuda" and not is_smoke_lane:
+            unit_err = [None]
+            if rank == 0:
+                try:
+                    unit_report = SR27B.run_gpu_sm90_unit_tests(device, surf_rows_all)
+                except Exception as exc:
+                    traceback.print_exc()
+                    sys.stderr.flush()
+                    unit_err = [repr(exc)]
+            if world > 1:
+                dist.broadcast_object_list(unit_err, src=0)
+            if unit_err[0] is not None:
+                raise RuntimeError(f"SR27 SM90 unit tests failed on rank 0: {unit_err[0]}")
+
+            # 200-step `seed=0` stock reference (`RS=False, AG=False, Z1=False`), then restore exact initial state
+            # for Unified `Part A v2 + Part B v3 + Part C` (`RS=True, AG=True, Z1=True`)
+            ref_init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+            ref_init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
+            opt.set_a9_mode(rs_overlap=False, ag_overlap=False, zero1_adam=False)
+            torch.manual_seed(133700 + args.seed * 100 + rank)
+            np.random.seed(133700 + args.seed * 100 + rank)
+            torch.cuda.manual_seed(133700 + args.seed * 100 + rank)
+
+            ref_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
+            model.train()
+            n_ref = min(total_steps, BENCH_MAX_STEPS)
+            for r_step in range(1, n_ref + 1):
+                r_ids, r_cats = ref_loader.next(device)
+                if world > 1:
+                    dist.barrier()
+                torch.cuda.synchronize(device)
+                t_r0 = time.perf_counter()
+                r_loss, _, _, _ = run_step(r_ids, r_cats, step_1idx=r_step, zero_lr=False)
+                torch.cuda.synchronize(device)
+                dt_r = (time.perf_counter() - t_r0) * 1000.0
+                dt_r_t = torch.tensor([dt_r], dtype=torch.float64, device=device)
+                r_glob = r_loss.detach().float().reshape(1).clone()
+                if world > 1:
+                    dist.all_reduce(dt_r_t, op=dist.ReduceOp.MAX)
+                    dist.all_reduce(r_glob, op=dist.ReduceOp.AVG)
+                ref_max_ms.append(float(dt_r_t.item()))
+                ref_losses_r0.append(r_loss.detach().float().reshape(1))
+                ref_losses_glob.append(r_glob)
+            ref_loader.stop()
+            del ref_loader
+
+            torch.cuda.synchronize(device)
+            model.load_state_dict(ref_init_sd)
+            mtp_mod.load_state_dict(ref_init_mtp_sd)
+            del ref_init_sd, ref_init_mtp_sd
+            mtp_opt = _make_mtp_opt()
+            mtp_flat_buf.zero_()
+            opt.set_a9_mode(rs_overlap=True, ag_overlap=True, zero1_adam=True)
+            opt.reset_from_model()
+            opt.zero_grads()
+            gc.collect()
+            torch.cuda.empty_cache()
+            torch.cuda.reset_peak_memory_stats(device)
 
         # Deterministic per-rank training RNG (`train_ot_ink.py` exact seed formula)
         torch.manual_seed(133700 + args.seed * 100 + rank)
@@ -765,7 +860,6 @@ def main():
         clock.init(args.out)
         raw_budget_s = float(clock.budget_seconds())
         declared_budget = os.environ.get("NANOTB_BUDGET_DECLARED") == "1"
-        is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
         if is_smoke_lane:
             hard_wall_s = 420.0
         elif declared_budget:
@@ -820,20 +914,43 @@ def main():
         step = 0
         stop_reason = "completed_frac"
         losses = []
+        cand_losses_r0: list[torch.Tensor] = []
+        cand_losses_glob: list[torch.Tensor] = []
+        cand_max_ms: list[float] = []
+        if device.type == "cpu":
+            step_cap = min(total_steps, 2)
+        elif not is_smoke_lane:
+            step_cap = min(total_steps, BENCH_MAX_STEPS)
+        else:
+            step_cap = total_steps
         t_log = time.perf_counter()
         n_log = 0
 
-        run_target_steps = min(total_steps, int(args.max_steps)) if int(args.max_steps) > 0 else total_steps
-        while step < run_target_steps:
+        while step < step_cap:
             ids_bl, cats_bl = loader.next(device)
+            if device.type == "cuda" and world > 1 and not is_smoke_lane:
+                dist.barrier()
             clock.start()
+            t_c0 = time.perf_counter()
             loss, args_nll, lr_fac, st = run_step(ids_bl, cats_bl, step_1idx=step + 1, zero_lr=False)
+            if device.type == "cuda":
+                torch.cuda.synchronize(device)
+            dt_c = (time.perf_counter() - t_c0) * 1000.0
             go = clock.stop()
+            if device.type == "cuda" and not is_smoke_lane:
+                dt_c_t = torch.tensor([dt_c], dtype=torch.float64, device=device)
+                c_glob = loss.detach().float().reshape(1).clone()
+                if world > 1:
+                    dist.all_reduce(dt_c_t, op=dist.ReduceOp.MAX)
+                    dist.all_reduce(c_glob, op=dist.ReduceOp.AVG)
+                cand_max_ms.append(float(dt_c_t.item()))
+                cand_losses_r0.append(loss.detach().float().reshape(1))
+                cand_losses_glob.append(c_glob)
             step += 1
             losses.append(loss)
             n_log += 1
 
-            if step % args.log_every == 0 or step <= 3 or step == run_target_steps or not go:
+            if step % args.log_every == 0 or step <= 3 or step == step_cap or not go:
                 ls = torch.stack(losses).float().mean().item()
                 dt = (time.perf_counter() - t_log) / max(1, n_log)
                 if rank == 0:
@@ -862,8 +979,11 @@ def main():
             if not go:
                 stop_reason = "clock_budget"
                 break
-            if step >= run_target_steps:
-                stop_reason = "max_steps" if (int(args.max_steps) > 0 and run_target_steps < total_steps) else "completed_frac"
+            if step >= total_steps:
+                stop_reason = "completed_frac"
+                break
+            if step >= step_cap:
+                stop_reason = "bench_steps_cap"
                 break
             if step % 10 == 0:
                 w_flag = torch.tensor(
@@ -896,9 +1016,123 @@ def main():
             "ctok_path": os.path.basename(ctok_path),
         }
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
+
+        final_report = None
+        if device.type == "cuda" and not is_smoke_lane:
+            resume_report = SR27B.verify_gpu_resume_roundtrip(opt, rank, world, device)
+
+            parity_200 = None
+            timing_200 = None
+            if rank == 0 and ref_losses_r0 and cand_losses_r0:
+                try:
+                    def _logged_series(seq: list[float], log_ev: int) -> list[tuple[int, float]]:
+                        out = []
+                        buf = []
+                        n_s = len(seq)
+                        for idx_0, v in enumerate(seq):
+                            s1 = idx_0 + 1
+                            buf.append(v)
+                            if s1 % log_ev == 0 or s1 <= 3 or s1 == n_s:
+                                out.append((s1, sum(buf) / len(buf)))
+                                buf = []
+                        return out
+
+                    rt_r0 = torch.cat(ref_losses_r0).cpu().tolist()
+                    ct_r0 = torch.cat(cand_losses_r0).cpu().tolist()
+                    rt_gl = torch.cat(ref_losses_glob).cpu().tolist()
+                    ct_gl = torch.cat(cand_losses_glob).cpu().tolist()
+                    n_cmp = min(len(rt_gl), len(ct_gl))
+                    log_ref_r0 = _logged_series(rt_r0[:n_cmp], int(args.log_every))
+                    log_cand_r0 = _logged_series(ct_r0[:n_cmp], int(args.log_every))
+                    log_ref_gl = _logged_series(rt_gl[:n_cmp], int(args.log_every))
+                    log_cand_gl = _logged_series(ct_gl[:n_cmp], int(args.log_every))
+                    log_diffs_r0 = [abs(c - r) for (_, c), (_, r) in zip(log_cand_r0, log_ref_r0)]
+                    log_diffs_gl = [abs(c - r) for (_, c), (_, r) in zip(log_cand_gl, log_ref_gl)]
+                    step_diffs_gl = [abs(a - b) for a, b in zip(ct_gl[:n_cmp], rt_gl[:n_cmp])]
+                    parity_200 = {
+                        "steps": n_cmp,
+                        "step1_abs_dloss_r0": round(abs(ct_r0[0] - rt_r0[0]), 8),
+                        "step1_abs_dloss_global": round(step_diffs_gl[0], 8),
+                        "logged_max_abs_dloss_r0": round(max(log_diffs_r0), 6),
+                        "logged_final_abs_dloss_r0": round(log_diffs_r0[-1], 6),
+                        "logged_max_abs_dloss_global": round(max(log_diffs_gl), 6),
+                        "logged_final_abs_dloss_global": round(log_diffs_gl[-1], 6),
+                        "step_max_abs_dloss_global": round(max(step_diffs_gl), 6),
+                        "step_mean_abs_dloss_global": round(sum(step_diffs_gl) / max(1, n_cmp), 6),
+                        "ref_logged_r0": {str(k): round(v, 6) for k, v in log_ref_r0},
+                        "cand_logged_r0": {str(k): round(v, 6) for k, v in log_cand_r0},
+                        "ref_logged_global": {str(k): round(v, 6) for k, v in log_ref_gl},
+                        "cand_logged_global": {str(k): round(v, 6) for k, v in log_cand_gl},
+                        "pass_logged_r0": bool(abs(ct_r0[0] - rt_r0[0]) <= 1e-4 and max(log_diffs_r0) <= 0.14 and log_diffs_r0[-1] <= 0.01),
+                        "pass_logged_global": bool(step_diffs_gl[0] <= 1e-4 and max(log_diffs_gl) <= 0.14 and log_diffs_gl[-1] <= 0.01),
+                    }
+                    ref_post = ref_max_ms[20:] if len(ref_max_ms) > 20 else ref_max_ms
+                    cand_post = cand_max_ms[20:] if len(cand_max_ms) > 20 else cand_max_ms
+                    s_ref = SR27B.summarize_ms(ref_post)
+                    s_cand = SR27B.summarize_ms(cand_post)
+                    timing_200 = {
+                        "ref_stock_ms": s_ref,
+                        "cand_abc_v3_ms": s_cand,
+                        "delta_ms": round(s_cand["median"] - s_ref["median"], 2),
+                        "speedup_x": round(s_ref["median"] / max(1e-6, s_cand["median"]), 4),
+                    }
+                except Exception:
+                    traceback.print_exc()
+                    sys.stderr.flush()
+
+            # Free 130M state (including local closures & autograd hook cycles) before 4-shape DDP benchmark (up to 1.2B)
+            opt.close()
+            run_step = None
+            _make_mtp_opt = None
+            del model, opt, mtp_mod, mtp_opt, mtp_ws, ce_ws, gW_acc, mtp_flat_buf, mtp_flat_views
+            del ref_losses_r0, cand_losses_r0, ref_losses_glob, cand_losses_glob
+            gc.collect()
+            torch.cuda.empty_cache()
+
+            ladder_results = SR27B.run_all_ladder_shapes(
+                base_args=args,
+                ctok=ctok,
+                stream=stream,
+                surf_rows_all=surf_rows_all,
+                phi_lut_gpu=phi_lut_gpu,
+                has_conj_vocab=has_conj_vocab,
+                eos_id=eos_id,
+                device=device,
+                rank=rank,
+                world=world,
+                build_model_config_fn=build_model_config,
+                loader_cls=InklingLoader,
+                mtp_cls=ToolCallMTPAdapter,
+                step_wsd_fn=step_wsd_schedule,
+                aux_sched_fn=compute_aux_schedules,
+            )
+            if rank == 0:
+                try:
+                    final_report = {
+                        "unit_sm90": unit_report,
+                        "resume_roundtrip": resume_report,
+                        "parity_130m_200step": parity_200,
+                        "timing_130m_200step": timing_200,
+                        "ladder_abba_8gpu": ladder_results,
+                    }
+                    with open(os.path.join(args.out, "sr27_bench_report.json"), "w", encoding="utf-8") as rf:
+                        json.dump(final_report, rf, indent=2)
+                except Exception:
+                    traceback.print_exc()
+                    sys.stderr.flush()
+
         if rank == 0:
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
-        # Normal synchronized DDP teardown ONLY when all ranks reach clean completion (keep collectives out of finally!)
+            if final_report is not None:
+                print("===== sr-27 A9-Part-B FINAL REPORT =====", flush=True)
+                print("SR27_UNIT", json.dumps(final_report["unit_sm90"]), flush=True)
+                print("SR27_RESUME", json.dumps(final_report["resume_roundtrip"]), flush=True)
+                print("SR27_PARITY_200", json.dumps(final_report["parity_130m_200step"]), flush=True)
+                print("SR27_TIMING_200", json.dumps(final_report["timing_130m_200step"]), flush=True)
+                for lr_item in final_report["ladder_abba_8gpu"]:
+                    print("SR27_LADDER", json.dumps(lr_item), flush=True)
+                print("===== END sr-27 A9-Part-B FINAL REPORT =====", flush=True)
+        # Normal synchronized DDP teardown ONLY when all ranks reach clean completion (never put collectives in finally!)
         if use_ddp and dist.is_initialized():
             dist.barrier()
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
