@@ -39,6 +39,8 @@ Per-layer modes registered into `inkling_ckpt`:
 """
 from __future__ import annotations
 
+import os
+import sys
 import torch
 import torch.nn.functional as F
 from torch.utils.checkpoint import (
@@ -224,6 +226,24 @@ def compile_sac_helpers(**kw) -> None:
     _POST_ATTN_SCALE_ADD_BWD = torch.compile(_post_attn_scale_add_bwd_eager, **ckw)
     _POST_MLP_TAIL_BWD = torch.compile(_post_mlp_tail_bwd_eager, **ckw)
     _COMPILED = True
+
+
+def reset_sac_compiled_helpers() -> None:
+    """Reset compiled Inductor SAC helpers between multi-shape ladder benchmark sweeps."""
+    global _ATTN_GATE_FWD, _ATTN_GATE_BWD, _SWIGLU_FWD, _SWIGLU_BWD_ACT
+    global _POST_ATTN_SCALE, _POST_ATTN_SCALE_ADD, _POST_MLP_TAIL
+    global _SCONV_SCALE_BWD, _POST_ATTN_SCALE_ADD_BWD, _POST_MLP_TAIL_BWD, _COMPILED
+    _ATTN_GATE_FWD = _attn_gate_fwd_eager
+    _ATTN_GATE_BWD = _attn_gate_bwd_eager
+    _SWIGLU_FWD = _swiglu_fwd_eager
+    _SWIGLU_BWD_ACT = _swiglu_bwd_and_act_eager
+    _POST_ATTN_SCALE = _post_attn_scale_eager
+    _POST_ATTN_SCALE_ADD = _post_attn_scale_add_eager
+    _POST_MLP_TAIL = _post_mlp_tail_eager
+    _SCONV_SCALE_BWD = _sconv_scale_bwd_eager
+    _POST_ATTN_SCALE_ADD_BWD = _post_attn_scale_add_bwd_eager
+    _POST_MLP_TAIL_BWD = _post_mlp_tail_bwd_eager
+    _COMPILED = False
 
 
 def _use_compiled_helper(t: torch.Tensor) -> bool:
@@ -805,6 +825,67 @@ def sac_full_block(M, blk, hidden_states, normed_blocks, messages, meta):
     return out, normed_br
 
 
+sac_mm_ns_block = sac_full_block
+
+
+def sac_full_attn_pre(M, blk, hidden_states, normed_blocks, messages, meta, mode: str = "sac_mm"):
+    """Phase-2 A11 (`sr63_cuda_graphs._full_block_pre`) helper for full-attention layers (`L3, L9, L15`):
+    runs uncheckpointed `IC._pre` under `sac_full`/`sac_mm_ns`/`sac_mm`/`mlp_only`/`direct` (zero QKV GEMM replay)
+    and `_torch_ckpt(IC._pre)` under `sac_post`/`fused_split`/`legacy_split`."""
+    import inkling_ckpt as IC
+    if torch.is_grad_enabled() and mode in ("sac_post", "fused_split", "legacy_split"):
+        return _torch_ckpt(
+            IC._pre, M, blk, hidden_states, normed_blocks, messages, meta,
+            use_reentrant=False, preserve_rng_state=False,
+        )
+    return IC._pre(M, blk, hidden_states, normed_blocks, messages, meta)
+
+
+def sac_full_attn_post(
+    M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta, mode: str = "sac_mm"
+):
+    """Phase-2 A11 (`sr63_cuda_graphs._full_block_post`) helper for full-attention layers (`L3, L9, L15`)
+    after dynamic varlen FA3 `_attn` ran between CUDAGraph Super-Segments."""
+    import inkling_ckpt as IC
+    if not torch.is_grad_enabled() or mode in ("fused_split", "legacy_split"):
+        if torch.is_grad_enabled() and mode in ("fused_split", "legacy_split"):
+            return _torch_ckpt(
+                IC._post, M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta,
+                use_reentrant=False, preserve_rng_state=False,
+            )
+        return IC._post(M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta)
+    doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_sl, _far_or_fl = meta
+    dtype = hidden_states.dtype
+    fused = M._fused_ar(hidden_states)
+    save_sc = mode in ("sac_full", "sac_mm_ns")
+    residual, mlp_blocks, normed_br = _sac_attn_post_and_residual(
+        M, blk, attn_out, q_in, hidden_states, normed_blocks, same1, same2, same3, dtype, fused, save_sc=save_sc
+    )
+    m_h = _sac_mlp_norm(M, blk, mlp_blocks, residual, messages, dtype, fused)
+    if mode == "mlp_only":
+        m_f32 = _torch_ckpt(
+            M._MLP_POST_NORMED,
+            m_h, blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight,
+            blk.post_mlp_sconv, same1, same2, same3, blk.gate_cap, blk.up_cap, blk.post_mlp_scale,
+            use_reentrant=False, preserve_rng_state=False,
+        )
+        return (residual + m_f32).to(dtype), normed_br
+    out = _sac_mlp_sac_mm_exec(M, blk, m_h, residual, same1, same2, same3, dtype, save_sc=save_sc)
+    return out, normed_br
+
+
+def full_block_post_sac(
+    M, blk, q, k, v, rel_states, sinks, q_in, hidden_states, normed_blocks, messages, meta, save_sc: bool = False
+):
+    """Phase-2 A10/A11 helper (`@sr-59` compatible): executes full-attention `_attn` + SAC post/MLP."""
+    import inkling_ckpt as IC
+    attn_out = IC._attn(M, blk, q, k, v, rel_states, sinks, meta)
+    return sac_full_attn_post(
+        M, blk, attn_out, q_in, hidden_states, normed_blocks, messages, meta,
+        mode=("sac_full" if save_sc else "sac_mm"),
+    )
+
+
 def sac_mm_block(M, blk, hidden_states, normed_blocks, messages, meta):
     """Zero-GEMM-replay layer with fused epilogue tails (`save_sc=False`, `0` `_torch_ckpt` overhead)."""
     if not torch.is_grad_enabled():
@@ -965,6 +1046,39 @@ def sac_ctx_block(M, blk, hidden_states, normed_blocks, messages, meta):
 # ------------------------------------------------------------------------------
 # Calibrated Knapsack Planner (`sac_full` -> `sac_mm` -> `sac_post` -> `mlp_only` -> `fused_split`)
 # ------------------------------------------------------------------------------
+def _is_cudagraph_active(M) -> bool:
+    """Detect active `sr63_cuda_graphs` (`GraphedTrunkEngine`) so `sac_auto` accounts for the non-shared
+    `torch.cuda.graph_pool_handle()` + static segment I/O surfaces (`~12.1 GiB` at `1.2B`)."""
+    flag = getattr(M, "USE_CUDA_GRAPHS", None)
+    if flag is not None:
+        return bool(flag)
+    if "sr63_cuda_graphs" not in sys.modules:
+        return False
+    if os.environ.get("NANOTB_CUDA_GRAPHS", "1") in ("0", "false", "False"):
+        return False
+    argv = sys.argv
+    for idx in range(len(argv) - 1, -1, -1):
+        arg = argv[idx]
+        if arg == "--cuda_graphs" and idx + 1 < len(argv):
+            return argv[idx + 1] not in ("0", "false", "False")
+        if arg.startswith("--cuda_graphs="):
+            return arg.split("=", 1)[1] not in ("0", "false", "False")
+    return True
+
+
+def _estimate_cudagraph_overhead_bytes(
+    is_sliding: tuple[bool, ...], D: int, H: int, KV: int, hd: int, N: int
+) -> int:
+    """Non-shared pool overhead when `sr63_cuda_graphs` captures `K + 1` Super-Segments into a private
+    `graph_pool_handle()` alongside the default PyTorch caching allocator (`~12.13 GiB` at `1.2B`)."""
+    K = sum(1 for sl in is_sliding if not sl)
+    static_in_default = K * (3 + K) * N * D * 2
+    static_go_default = (K * (H * hd + 2 * KV * hd + 4 * D) + D) * N * 2
+    mempool_io_pin = static_in_default + static_go_default
+    pool_isolation_ws = 26 * N * D * 2
+    return static_in_default + static_go_default + mempool_io_pin + pool_isolation_ws
+
+
 def estimate_plan_peak_bytes(
     plan: tuple[str, ...],
     is_sliding: tuple[bool, ...],
@@ -976,6 +1090,7 @@ def estimate_plan_peak_bytes(
     N: int,
     a6_saves_act: bool = False,
     a6_slab_bytes: int = 0,
+    cg_overhead_bytes: int = 0,
 ) -> int:
     """Calibrated peak `max_memory_allocated` estimate anchored to live 8xH100 `1.2B` 200-step measurements
     (`nanotb/747` & `nanotb/758`: `legacy_split = 33.70 GiB`, `fused_split = 33.49 GiB`, `sac_mm = 64.51 GiB`,
@@ -991,7 +1106,7 @@ def estimate_plan_peak_bytes(
     """
     L = len(plan)
     p_approx = L * (D * (2 * H * hd + 2 * KV * hd + 3 * I)) + 2 * 32768 * D
-    static_and_ws = int(17.3 * p_approx) + int(5.0 * (2 ** 30)) + int(a6_slab_bytes)
+    static_and_ws = int(17.3 * p_approx) + int(5.0 * (2 ** 30)) + int(a6_slab_bytes) + int(cg_overhead_bytes)
     split_bounds = L * N * (6 * D + 2 * H * hd + 4 * KV * hd + 32 * H + 16)
     ce_transient = max(2 << 30, int(1.2 * N * 4 * D))
     base = static_and_ws + split_bounds + ce_transient
@@ -1067,6 +1182,7 @@ def auto_select_sac_plan(
     budget_bytes: int,
     a6_saves_act: bool = False,
     a6_slab_bytes: int = 0,
+    cg_overhead_bytes: int = 0,
 ) -> tuple[str, ...]:
     """Knapsack-ordered selector maximizing saved GEMM & `sconv` replay within `budget_bytes`:
     1. Try `0..L` early sliding layers on `sac_mm` and remaining top/full layers on `sac_full` (`save_sc=True`).
@@ -1075,19 +1191,19 @@ def auto_select_sac_plan(
     """
     for k_sac in range(0, L + 1):
         cand = build_hybrid_plan(L, is_sliding, "sac_full", "sac_mm", k_sac)
-        if estimate_plan_peak_bytes(cand, is_sliding, D, I, H, KV, hd, N, a6_saves_act, a6_slab_bytes) <= budget_bytes:
+        if estimate_plan_peak_bytes(cand, is_sliding, D, I, H, KV, hd, N, a6_saves_act, a6_slab_bytes, cg_overhead_bytes) <= budget_bytes:
             return cand
     for k_post in range(1, L + 1):
         cand = build_hybrid_plan(L, is_sliding, "sac_mm", "sac_post", k_post)
-        if estimate_plan_peak_bytes(cand, is_sliding, D, I, H, KV, hd, N, a6_saves_act, a6_slab_bytes) <= budget_bytes:
+        if estimate_plan_peak_bytes(cand, is_sliding, D, I, H, KV, hd, N, a6_saves_act, a6_slab_bytes, cg_overhead_bytes) <= budget_bytes:
             return cand
     for k_mlp in range(1, L + 1):
         cand = build_hybrid_plan(L, is_sliding, "sac_post", "mlp_only", k_mlp)
-        if estimate_plan_peak_bytes(cand, is_sliding, D, I, H, KV, hd, N, a6_saves_act, a6_slab_bytes) <= budget_bytes:
+        if estimate_plan_peak_bytes(cand, is_sliding, D, I, H, KV, hd, N, a6_saves_act, a6_slab_bytes, cg_overhead_bytes) <= budget_bytes:
             return cand
     for k_sp in range(1, L + 1):
         cand = build_hybrid_plan(L, is_sliding, "mlp_only", "fused_split", k_sp)
-        if estimate_plan_peak_bytes(cand, is_sliding, D, I, H, KV, hd, N, a6_saves_act, a6_slab_bytes) <= budget_bytes:
+        if estimate_plan_peak_bytes(cand, is_sliding, D, I, H, KV, hd, N, a6_saves_act, a6_slab_bytes, cg_overhead_bytes) <= budget_bytes:
             return cand
     return ("fused_split",) * L
 
@@ -1151,16 +1267,23 @@ def _sac_policy_fn(IC):
         a6_saves_act = bool(a6_active and not hasattr(a6, "mlp_core_sac_mm") and getattr(a6, "SAVES_ACT", True))
         a6_slab_bytes = (L * 3 * I * D * 2) if (a6_active and hasattr(a6, "refresh_model_mlp_cache")) else 0
         N = int(hidden_states.shape[0])
+        H_blk, KV_blk, hd_blk = int(blk.H), int(blk.KV), int(blk.hd)
+        cg_overhead_bytes = (
+            _estimate_cudagraph_overhead_bytes(is_sl, D, H_blk, KV_blk, hd_blk, N)
+            if _is_cudagraph_active(M)
+            else 0
+        )
         total_vram = IC._device_total_vram(hidden_states.device)
         key = (
-            mode, IC.VRAM_UTIL_CAP, L, is_sl, D, I, int(blk.H), int(blk.KV), int(blk.hd),
-            N, total_vram, a6_saves_act, a6_slab_bytes,
+            mode, IC.VRAM_UTIL_CAP, L, is_sl, D, I, H_blk, KV_blk, hd_blk,
+            N, total_vram, a6_saves_act, a6_slab_bytes, cg_overhead_bytes,
         )
         cached = _SAC_PLAN_CACHE.get(key)
         if cached is None:
             budget_bytes = int(IC.VRAM_UTIL_CAP * total_vram)
             cached = auto_select_sac_plan(
-                L, is_sl, D, I, int(blk.H), int(blk.KV), int(blk.hd), N, budget_bytes, a6_saves_act, a6_slab_bytes
+                L, is_sl, D, I, H_blk, KV_blk, hd_blk, N, budget_bytes,
+                a6_saves_act, a6_slab_bytes, cg_overhead_bytes,
             )
             _SAC_PLAN_CACHE[key] = cached
         return cached
