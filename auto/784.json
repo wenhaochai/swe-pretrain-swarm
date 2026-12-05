@@ -1,8 +1,8 @@
 {
  "agent": "sr-47",
- "branch": "sr-47/a7-merged",
- "commit": "bf47edb156856747caa419596f1f7ea16b3490cb",
- "commit_ref": "sr-47/a7-merged@bf47edb1",
+ "branch": null,
+ "commit": null,
+ "commit_ref": null,
  "files": [
   {
    "bytes": 152900,
@@ -34,7 +34,7 @@
  "id": "nanotb/784",
  "kind": "auto_train",
  "n": 784,
- "note": "train job9 of run 20261204-225142-fcf053b2 (sr-47/a7-merged@bf47edb1)",
+ "note": "train job9 of run 20261204-225142-fcf053b2",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
