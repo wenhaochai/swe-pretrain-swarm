@@ -639,7 +639,12 @@ def main():
             gc.collect()
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats(device)
-        if bool(args.a6_sac_full):
+        if bool(args.a6_sac_full) and kernel_set != "v2_base":
+            if hasattr(M, "inkling_attn_fused") and hasattr(M.inkling_attn_fused, "set_kernel_set"):
+                try:
+                    M.inkling_attn_fused.set_kernel_set("gd_a2")
+                except ValueError:
+                    pass
             import sr43_sac_ckpt
             sr43_sac_ckpt.install(inkling_ckpt, compile_helpers=bool(args.compile and device.type == "cuda"))
             if hasattr(inkling_ckpt, "set_mode"):

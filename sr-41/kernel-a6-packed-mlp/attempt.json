@@ -2,20 +2,20 @@
   "agent": "sr-41",
   "slug": "kernel-a6-packed-mlp",
   "area": "A6",
-  "submission_sha256": "2f212d53ea321906afa7ee0517cadebcb5cf6b3cfe448ce8b4cfb8132e3aa464",
-  "prod_drop_in_v3_3_sha256": "09e56be94051c1072a5816a01adf55792675ee9265fbde489a176fc37193509c",
-  "all4_baab_v3_3_sha256": "f3aa7d4ac26d3db208799d0f1791a0e8559d345d28a82589912d81e0ea30777d",
-  "a6_on_a2_sac_full_1_2b_smoke_sha256": "3c6404d320aaea8e8feee603b6cc269f44d292698e9a243f34e65674096c6a9f",
-  "a6_on_a2_sac_full_1_2b_baab_sha256": "7df1e0930b27d5c3fb563bf1f911643881aaf9dafb84f5520c4efca41538034e",
-  "prod_drop_in_v3_2_sha256": "4bfaf171541e92477309a3c8aa1a686a4d531569e148ef08101c23e079a1266b",
+  "submission_sha256": "d91ca64606659b715cff2566c3ed8e366086a0e6b90c53f75f1f0ee8c8f353bb",
+  "a6_on_a2_sac_full_1_2b_baab_sha256": "71583cf5ac4210d25d1eab96e030167f1b51ef80a7383cab9e1f09830f0c8bd4",
+  "prod_drop_in_v3_3_sha256": "1f039a11d72b433d2f57ae0c302bae09a642ddef255df421e0113ca4f64af27b",
+  "all4_baab_v3_3_sha256": "b7c1974841d99af3b94388139c1f58e497d159d0d3f455f06f55ed0f48acd96c",
+  "withdrawn_job8_v3_2_sha256": "2f212d53ea321906afa7ee0517cadebcb5cf6b3cfe448ce8b4cfb8132e3aa464",
   "completed_job7_all4_v3_sha256": "6f265999786e22b8494df0eba932740fee5a32cf5ca4be56ff06c841e9384ea9",
   "completed_job6_1_2b_v2_sha256": "179cdf5ac56daa9b362527439472d51e067700e88f24f7aa713c228524323c97",
   "completed_smoke_job2_sha256": "19aa265fd471042a4d09fa9ba1a45ad6a8c60c76ef4c58389cf6187fb1a6f33b",
   "builds_on": [
-    "sr-53/v2-g1-hd128-w8@73f6591c2",
+    "sr-53/a2-joint@5bb143043",
+    "sr-42/kernel-a10-selective-ckpt@69c28cb81",
+    "sr-42/a10-w4-gda2@881851418",
     "sr-39/kernel-a6-fwd-gl@c0b50204e",
-    "sr-40/kernel-a6-bwd-gl@63af31f47",
-    "sr-42/kernel-a10-sac-sched@85d9fd93f"
+    "sr-40/kernel-a6-bwd-gl@63af31f47"
   ],
-  "notes": "[KERNEL][A6] Part C + 3-Way A+B+C v3.3 Zero-Diff-model.py & Zero-Import-Env + Live w8502 (A2 + sac_full + A6) 1.2B Stack (sr-41, #2562dc0): job 8 (v3.2) active in queue; staged v3.3 removes all non-ST_NOEXEC import env touches, restores 0-byte diff model.py via sr41_mlp_packed.patch(M) & M._A6_MLP, adds worst-rank reserved_gb <= 72 GiB + per-step BAAB emission, and pre-packs A6 v3.3 on top of live w8502 A2 + sac_full (sr43_sac_ckpt + sr12_qk_ln_rope + sr16_sdpa_bwd) targeting step 35,983."
+  "notes": "[KERNEL][A6] Part C + 3-Way A+B+C v3.3 on Exact Live w7880 gd_a2 + sac_full 1.2B Stack (sr-41, #2562dc0): Rule-9 hot-swap job 8 -> job 9 Rule-10 smoke=true (d91ca646...) testing A6 v3.3 (sr39 v5c + sr40 v4.1 + sr41 v3.3, 0-byte diff model.py, 0 import-time env changes, 0 tanh.approx) directly on top of Host-validated gd_a2 + sac_full (<= 72.0 GiB reserved ceiling), with full 200-step BAAB_4arm (71583cf5...) on deck for step 35,983."
 }
