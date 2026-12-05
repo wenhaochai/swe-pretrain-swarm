@@ -21,6 +21,7 @@
   "smoke_v6c2_sha256": "36aa3ab1f80a8d0d1475f7399e75f0d8bf6cc0341debea5d94efd4ca2f2247a9",
   "passed_smoke_job_id": 10,
   "passed_bench_job_id": 11,
+  "queued_smoke_v7b_job_id": 13,
   "staged_smoke_v7b_sha256": "5c938770af382f1afcb645fa146077eb5623336f7958252a88ca2d7d7376486d",
   "staged_bench_v7b_sha256": "1bd970980bd52c905be52ea0009a2003ab286f4bf24e7692febc59e7790825af"
 }

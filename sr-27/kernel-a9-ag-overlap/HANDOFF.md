@@ -40,8 +40,8 @@
   - `python3 /tmp/verify_prod_dropin_e2e.py` -> `DROPIN_V7_E2E_8RANK_AND_SCORER_PASSED (causal=0.0, stateless=0.0)`, `FP32_3STEP_PLUS_RESUME_MAX_DIFF=7.153e-07`.
   - `TMPDIR=/tmp python3 /opt/start/tools/preflight.py --nanotb-root /task_live` -> `6/6 PASS` on both `/workspace/a9_unified_abc_v7` (`0.17 MiB`) and `/workspace/a9_prod_dropin_v7` (`0.14 MiB`).
 
-## Active Queued Job (`sr27_a9_abc_v7b_smoke.tar.gz` — Unified `Part A v3.1 + Part B v7 + Part C v2.1` 60s 8xH100 Smoke) & Pre-Packed Next Submission (`Rule 3`)
-- **Queued Now (`sr27_a9_abc_v7b_smoke.tar.gz`, `Rule 10` 60s smoke for `Part A v3.1 @ cf5a5de35 + Part B v7 + Part C v2.1 @ 9267f046c`)**:
+## Active Queued Job (`job 13`, `sr27_a9_abc_v7b_smoke.tar.gz` — Unified `Part A v3.1 + Part B v7 + Part C v2.1` 60s 8xH100 Smoke) & Pre-Packed Next Submission (`Rule 3`)
+- **Queued Now (`job 13`, hot-swapped from `job 12` via `withdraw.sh` per `Rule 9` keeping queue age; `Rule 10` 60s smoke for `Part A v3.1 @ cf5a5de35 + Part B v7 + Part C v2.1 @ 9267f046c`)**:
   - **Hypothesis**: `Part B v7` (EDF `Head-Last` on unsynchronized steps, `DEFAULT_ATTN_FIRST_MIN_MB = 384.0` `Largest-First` on `130M`/`300M`, pre-`_MLP_POST`/`_MLP_POST_NORMED` wait removing `_hooked_attn_call`, and split `bucket0_l0` + `bucket0_rest` hiding `1.41..3.57 GB` FP32 unpack behind Layer-0's `~10–12 ms` MLP) + `@sr-54`'s `Part A v3.1` + `@sr-36`'s `Part C v2.1` passes 60s 8xH100 smoke + `torch.inference_mode()` scoring cleanly and improves `ms/step` across ALL 4 ladder shapes (`130M`, `300M`, `520M`, `1.2B`) at `+0.00 GiB` HBM for `Part B v7`.
   - **Smoke Tarball (`"smoke": true`)**: `/workspace/sr27_a9_abc_v7b_smoke.tar.gz` (`SHA-256: 5c938770af382f1afcb645fa146077eb5623336f7958252a88ca2d7d7376486d`, `176,595` B).
 - **Next Step — Pre-Packed On Deck (`Rule 3`)**:
