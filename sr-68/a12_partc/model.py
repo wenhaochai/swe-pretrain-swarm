@@ -1386,6 +1386,8 @@ class Inkling2Mini(nn.Module):
                     normed_blocks = [*normed_blocks, nbr]
                 hidden_states = new_h
 
+        if _A12T is not None and _A12T.infer_trunk_enabled(hidden_states):
+            return _A12T.infer_final_norm(normed_blocks, hidden_states, self.final_input_query, self.norm, eps)
         if _fused_ar(hidden_states):
             return _IAR2.block_attn_res_rms_norm(
                 normed_blocks, hidden_states, self.final_input_query, self.norm, eps, act_dt

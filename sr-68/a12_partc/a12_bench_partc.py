@@ -393,10 +393,33 @@ def bench_ladder_shape_ab(M_MOD, shape_name: str, dev: torch.device, seq_len: in
 
         def _trunk_pa_on():
             _A12T.set_infer_trunk_enabled(True)
+            _A12T.set_partc_w2_enabled(True)
             h = mdl.hidden(flat_ids, cu, mx, num_passes=None)
             del h
 
         trunk_pa_ms, trunk_papc_ms = _abba_time(_trunk_pa_off, _trunk_pa_on, dev, warmup=warmup, pairs=pairs)
+
+        # Direct Part C v2 (`set_partc_w2_enabled(False)`) vs Part C Wave-2 (`set_partc_w2_enabled(True)`) ABBA + 0.0-ULP check
+        _A12T.set_infer_trunk_enabled(True)
+        _A12T.set_partc_w2_enabled(False)
+        h_v2_chk = mdl.hidden(flat_ids, cu, mx, num_passes=None)
+        _A12T.set_partc_w2_enabled(True)
+        h_w2_chk = mdl.hidden(flat_ids, cu, mx, num_passes=None)
+        w2_vs_v2_diff = float((h_w2_chk.float() - h_v2_chk.float()).abs().max().item())
+        del h_v2_chk, h_w2_chk
+
+        def _trunk_v2():
+            _A12T.set_partc_w2_enabled(False)
+            h = mdl.hidden(flat_ids, cu, mx, num_passes=None)
+            del h
+
+        def _trunk_w2():
+            _A12T.set_partc_w2_enabled(True)
+            h = mdl.hidden(flat_ids, cu, mx, num_passes=None)
+            del h
+
+        trunk_pc_v2_ms, trunk_pc_w2_ms = _abba_time(_trunk_v2, _trunk_w2, dev, warmup=warmup, pairs=pairs)
+        _A12T.set_partc_w2_enabled(True)
 
         def _win_pa_off():
             _A12T.set_infer_trunk_enabled(False)
@@ -430,6 +453,9 @@ def bench_ladder_shape_ab(M_MOD, shape_name: str, dev: torch.device, seq_len: in
         "win_speedup_vs_v1_x": round(win_v1_ms / max(1e-6, win_pc_ms), 4),
         "trunk_parta_vs_partac_ms": [round(trunk_pa_ms, 2), round(trunk_papc_ms, 2)],
         "trunk_speedup_over_parta_x": round(trunk_pa_ms / max(1e-6, trunk_papc_ms), 4),
+        "trunk_partc_v2_vs_w2_ms": [round(trunk_pc_v2_ms, 2), round(trunk_pc_w2_ms, 2)],
+        "trunk_w2_vs_v2_speedup_x": round(trunk_pc_v2_ms / max(1e-6, trunk_pc_w2_ms), 4),
+        "w2_vs_v2_max_hidden_abs_diff": round(w2_vs_v2_diff, 6),
         "win_parta_vs_partac_ms": [round(win_pa_ms, 2), round(win_papc_ms, 2)],
         "win_speedup_over_parta_x": round(win_pa_ms / max(1e-6, win_papc_ms), 4),
         "win_speedup_partac_vs_v1_x": round(win_v1_ms / max(1e-6, win_papc_ms), 4),

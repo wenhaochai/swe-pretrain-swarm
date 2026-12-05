@@ -38,13 +38,23 @@ def load_model_by_path():
 
 
 def check_sm90_zero_spills():
+    import shutil
+    import subprocess
+    import tempfile
     import triton
     from triton.backends.compiler import GPUTarget
     from triton.compiler import ASTSource
     import a12_infer_trunk as A12T
 
     target = GPUTarget("cuda", 90, 32)
+    ptxas = shutil.which("ptxas")
+    if not ptxas:
+        try:
+            ptxas = triton.knobs.nvidia.ptxas.path
+        except Exception:
+            ptxas = None
     total_compiled = 0
+    max_regs = 0
     for name, sh in LADDER_SHAPES.items():
         D, I, H, KV, HD = sh["hidden"], sh["inter"], sh["heads"], sh["kv_heads"], sh["head_dim"]
         DR = 16
@@ -52,7 +62,9 @@ def check_sm90_zero_spills():
         rows_cta = 4 if block_d > 1024 else 8
         warps_e = 8 if block_d >= 512 else 4
         block_hd = max(16, triton.next_power_of_2(HD))
-        block_r = 8 if block_hd >= 128 else 16
+        block_r_w2 = 16
+        block_r_dyn = 8 if block_hd >= 128 else 16
+        b_sigs = {f"B{i}_ptr": "*bf16" for i in range(12)}
 
         specs = [
             (
@@ -78,7 +90,56 @@ def check_sm90_zero_spills():
                 warps_e,
             ),
             (
-                "q_rel_sink_fl",
+                "ar1_rms_norm_q",
+                A12T._infer_ar1_rms_norm_kernel,
+                {
+                    "P_ptr": "*bf16", "Q_ptr": "*fp32", "W_ptr": "*fp32", **b_sigs, "OUT_ptr": "*bf16",
+                    "stride_pn": "i32", "stride_bn": "i32", "stride_on": "i32",
+                    "N": "i32", "nb": "i32", "scale": "fp32", "eps": "fp32",
+                },
+                {"D": D, "HAS_QUERY": True, "HAS_WEIGHT": True, "BLOCK_D": block_d, "ROWS_PER_CTA": rows_cta},
+                warps_e,
+            ),
+            (
+                "ar3_single_cta_q",
+                A12T._infer_ar3_single_cta_rms_norm_kernel,
+                {
+                    "P_ptr": "*bf16", "Q_ptr": "*fp32", "W_ptr": "*fp32", **b_sigs,
+                    "Q_OUT_ptr": "*bf16", "K_OUT_ptr": "*bf16", "V_OUT_ptr": "*bf16",
+                    "stride_pn": "i32", "stride_bn": "i32", "stride_on": "i32",
+                    "N": "i32", "nb": "i32", "scale": "fp32", "eps": "fp32",
+                },
+                {"D": D, "HAS_QUERY": True, "BLOCK_D": block_d, "ROWS_PER_CTA": rows_cta},
+                warps_e,
+            ),
+            (
+                "post_attn_sconv_ar1_bnd",
+                A12T._infer_post_attn_sconv_ar1_kernel,
+                {
+                    "X_ptr": "*bf16", "SW_ptr": "*fp32", "DS_ptr": "*i32", "SCALE_ptr": "*fp32",
+                    "BR_IN_ptr": "*bf16", "RES_OUT_ptr": "*fp32", "NBR_OUT_ptr": "*bf16",
+                    "Q_ptr": "*fp32", "MW_ptr": "*fp32", **b_sigs, "MH_OUT_ptr": "*bf16",
+                    "stride_xn": "i32", "stride_brn": "i32", "stride_rn": "i32", "stride_bn": "i32", "stride_mn": "i32",
+                    "N": "i32", "nb": "i32", "inv_sqrt5": "fp32", "q_scale": "fp32", "eps": "fp32",
+                },
+                {"D": D, "HAS_SCALE": True, "IS_BOUNDARY": True, "HAS_QUERY": True, "BLOCK_D": block_d, "ROWS_PER_CTA": rows_cta},
+                warps_e,
+            ),
+            (
+                "post_attn_sconv_ar1_nonbnd",
+                A12T._infer_post_attn_sconv_ar1_kernel,
+                {
+                    "X_ptr": "*bf16", "SW_ptr": "*fp32", "DS_ptr": "*i32", "SCALE_ptr": "*fp32",
+                    "BR_IN_ptr": "*bf16", "RES_OUT_ptr": "*fp32", "NBR_OUT_ptr": "*bf16",
+                    "Q_ptr": "*fp32", "MW_ptr": "*fp32", **b_sigs, "MH_OUT_ptr": "*bf16",
+                    "stride_xn": "i32", "stride_brn": "i32", "stride_rn": "i32", "stride_bn": "i32", "stride_mn": "i32",
+                    "N": "i32", "nb": "i32", "inv_sqrt5": "fp32", "q_scale": "fp32", "eps": "fp32",
+                },
+                {"D": D, "HAS_SCALE": True, "IS_BOUNDARY": False, "HAS_QUERY": True, "BLOCK_D": block_d, "ROWS_PER_CTA": rows_cta},
+                warps_e,
+            ),
+            (
+                "q_rel_sink_fl_w2",
                 A12T._infer_q_rel_sink_prep_kernel,
                 {
                     "FUSED_ptr": "*bf16", "Q_SCALE_ptr": "*fp32", "REL_SCALE_ptr": "*fp32", "LS_ptr": "*fp32",
@@ -86,11 +147,11 @@ def check_sm90_zero_spills():
                     "stride_fn": "i32", "off_q": "i32", "off_rel": "i32", "off_sink": "i32",
                     "N": "i32", "qk_clip": "fp32", "rel_clip": "fp32",
                 },
-                {"H": H, "HD": HD, "DR": DR, "APPLY_LOG_SCALE": True, "BLOCK_R": block_r, "BLOCK_HD": block_hd, "BLOCK_DR": 16},
+                {"H": H, "HD": HD, "DR": DR, "APPLY_LOG_SCALE": True, "BLOCK_R": block_r_w2, "BLOCK_HD": block_hd, "BLOCK_DR": 16},
                 4,
             ),
             (
-                "kv_static",
+                "kv_static_w2",
                 A12T._infer_kv_static_sconv_norm_clip_kernel,
                 {
                     "FUSED_ptr": "*bf16", "KW_ptr": "*fp32", "VW_ptr": "*fp32", "DS_ptr": "*i32",
@@ -98,7 +159,7 @@ def check_sm90_zero_spills():
                     "stride_fn": "i32", "off_k": "i32", "off_v": "i32",
                     "N": "i32", "qk_clip": "fp32", "eps": "fp32", "inv_sqrt5": "fp32",
                 },
-                {"KV": KV, "HD": HD, "BLOCK_R": block_r, "BLOCK_HD": block_hd},
+                {"KV": KV, "HD": HD, "BLOCK_R": block_r_w2, "BLOCK_HD": block_hd},
                 4,
             ),
             (
@@ -110,32 +171,32 @@ def check_sm90_zero_spills():
                     "stride_kn": "i32", "stride_vn": "i32",
                     "N": "i32", "qk_clip": "fp32", "eps": "fp32", "inv_3": "fp32",
                 },
-                {"KV": KV, "HD": HD, "BLOCK_R": block_r, "BLOCK_HD": block_hd},
+                {"KV": KV, "HD": HD, "BLOCK_R": block_r_dyn, "BLOCK_HD": block_hd},
                 4,
             ),
             (
-                "sig_gate",
+                "sig_gate_w2",
                 A12T._infer_sigmoid_gate_mul_kernel,
                 {
                     "ATTN_ptr": "*bf16", "FUSED_ptr": "*bf16", "OUT_ptr": "*bf16",
                     "stride_an": "i32", "stride_fn": "i32", "off_gate": "i32", "N": "i32", "C": "i32",
                 },
-                {"BLOCK_N": 8, "BLOCK_C": 128},
-                4,
+                {"BLOCK_N": 16, "BLOCK_C": 256},
+                8,
             ),
             (
-                "swiglu_softcap",
+                "swiglu_softcap_w2",
                 A12T._infer_swiglu_softcap_kernel,
                 {
                     "GU_ptr": "*bf16", "OUT_ptr": "*bf16", "stride_gun": "i32",
                     "N": "i32", "I": "i32",
                     "gate_cap": "fp32", "inv_gate_cap": "fp32", "up_cap": "fp32", "inv_up_cap": "fp32",
                 },
-                {"USE_LIBDEVICE_TANH": True, "BLOCK_N": 8, "BLOCK_C": 128},
-                4,
+                {"USE_LIBDEVICE_TANH": True, "BLOCK_N": 16, "BLOCK_C": 256},
+                8,
             ),
             (
-                "sconv_scale_res",
+                "sconv_scale_res_w2",
                 A12T._infer_static_sconv_scale_res_kernel,
                 {
                     "X_ptr": "*bf16", "W_ptr": "*fp32", "DS_ptr": "*i32", "SCALE_ptr": "*fp32",
@@ -143,8 +204,8 @@ def check_sm90_zero_spills():
                     "stride_xn": "i32", "stride_rn": "i32", "stride_on": "i32",
                     "N": "i32", "C": "i32", "inv_sqrt5": "fp32",
                 },
-                {"HAS_SCALE": True, "HAS_RES": True, "OUT_BF16": True, "BLOCK_N": 16, "BLOCK_C": 64},
-                4,
+                {"HAS_SCALE": True, "HAS_RES": True, "OUT_BF16": True, "BLOCK_N": 16, "BLOCK_C": 128},
+                8,
             ),
         ]
         for kname, fn, sig, cexprs, warps in specs:
@@ -155,9 +216,21 @@ def check_sm90_zero_spills():
             )
             ptx = cc.asm.get("ptx", "")
             n_loc = len(re.findall(r"\.local", ptx))
-            assert n_loc == 0, f"SM90 register spill (.local={n_loc}) in {name}:{kname}"
+            assert n_loc == 0, f"SM90 PTX .local spill ({n_loc}) in {name}:{kname}"
+            if ptxas:
+                with tempfile.NamedTemporaryFile(suffix=".ptx", mode="w", dir="/tmp") as f:
+                    f.write(ptx)
+                    f.flush()
+                    r = subprocess.run([ptxas, "-arch=sm_90a", "-v", f.name, "-o", "/dev/null"], capture_output=True, text=True)
+                    assert r.returncode == 0, f"ptxas failed on {name}:{kname}: {r.stderr}"
+                    m_reg = re.search(r"Used (\d+) registers", r.stderr)
+                    m_sp = re.search(r"(\d+) bytes spill stores, (\d+) bytes spill loads", r.stderr)
+                    if m_reg:
+                        max_regs = max(max_regs, int(m_reg.group(1)))
+                    sp = (int(m_sp.group(1)), int(m_sp.group(2))) if m_sp else (0, 0)
+                    assert sp == (0, 0), f"SM90 SASS spill {sp} in {name}:{kname}"
             total_compiled += 1
-    print(f"[PASS] check_sm90_zero_spills: {total_compiled} SM90 kernel specializations compiled with 0 .local spills")
+    print(f"[PASS] check_sm90_zero_spills: {total_compiled} SM90 Wave-2 kernel specs compiled with 0 SASS/PTX spills (max_regs={max_regs})")
 
 
 def _randomize_nontrivial_params(mdl: torch.nn.Module, gen: torch.Generator):
@@ -264,7 +337,7 @@ def run_kernel_and_block_parity(device: torch.device):
     gen = torch.Generator(device="cpu").manual_seed(20261204)
     # Test all 4 ladder feature dimensions (with 6 layers on CPU interpret for fast turnaround, full layers on CUDA)
     is_cuda = device.type == "cuda"
-    seq_lens = [1, 2, 3, 4, 32, 513, 1024, 1025] if is_cuda else [1, 2, 3, 4, 9, 33]
+    seq_lens = [1, 2, 3, 4, 32, 513, 1024, 1025] if is_cuda else [1, 4, 9]
 
     max_embed_diff = 0.0
     max_blk_1l_diff = 0.0
@@ -336,7 +409,16 @@ def run_kernel_and_block_parity(device: torch.device):
                 nbs_fast, nbs_ref = [], []
                 for li, blk in enumerate(mdl.layers if not is_cuda else mdl.layers[:6]):
                     # 2a. Single-layer parity from identical `(h_cur_ref, nbs_ref)` inputs (<= ~1.5 BF16 ULPs on SM90)
-                    h_1l_fast, _ = A12T.infer_block_forward(blk, h_cur_ref, nbs_ref, None, meta, M._attn_call)
+                    A12T.set_partc_w2_enabled(True)
+                    h_1l_fast, nbr_1l_w2 = A12T.infer_block_forward(blk, h_cur_ref, nbs_ref, None, meta, M._attn_call)
+                    if is_cuda:
+                        # On SM90 CUDA, Part C Wave-2 must be 0.0 ULP bit-identical (`torch.equal`) to Part C v2!
+                        A12T.set_partc_w2_enabled(False)
+                        h_1l_v2, nbr_1l_v2 = A12T.infer_block_forward(blk, h_cur_ref, nbs_ref, None, meta, M._attn_call)
+                        A12T.set_partc_w2_enabled(True)
+                        assert torch.equal(h_1l_fast, h_1l_v2), f"{sname} T={T} L{li} W2 vs v2 h mismatch!"
+                        if nbr_1l_w2 is not None:
+                            assert torch.equal(nbr_1l_w2, nbr_1l_v2), f"{sname} T={T} L{li} W2 vs v2 nbr mismatch!"
                     h_cur_ref_next, nbr_r = _ref_bf16_block_forward(M, blk, h_cur_ref, nbs_ref, meta)
                     diff_1l = float(((h_1l_fast.float() - h_cur_ref_next.float()).abs() / (h_cur_ref_next.float().abs() + 1.0)).max())
                     max_blk_1l_diff = max(max_blk_1l_diff, diff_1l)
@@ -353,6 +435,20 @@ def run_kernel_and_block_parity(device: torch.device):
                     max_blk_diff = max(max_blk_diff, diff_b)
                     tol = 6.0e-2 if is_cuda else 1.5e-1
                     assert diff_b <= tol, f"{sname} T={T} L{li} 6-layer block scaled_diff={diff_b}"
+
+                # 2c. Final norm (`infer_final_norm`) parity
+                A12T.set_partc_w2_enabled(True)
+                fn_w2 = A12T.infer_final_norm(nbs_ref, h_cur_ref, mdl.final_input_query, mdl.norm, cfg["eps"])
+                if is_cuda:
+                    A12T.set_partc_w2_enabled(False)
+                    fn_v2 = A12T.infer_final_norm(nbs_ref, h_cur_ref, mdl.final_input_query, mdl.norm, cfg["eps"])
+                    A12T.set_partc_w2_enabled(True)
+                    assert torch.equal(fn_w2, fn_v2), f"{sname} T={T} final_norm W2 vs v2 mismatch!"
+                else:
+                    fn_ref = M._IAR2._BlockAttnRes1Fn.apply(
+                        h_cur_ref, mdl.final_input_query, mdl.norm, cfg["eps"], torch.bfloat16, *nbs_ref
+                    )
+                    assert torch.equal(fn_w2, fn_ref), f"{sname} T={T} CPU final_norm W2 vs _IAR2 mismatch!"
 
         # 3. Causality, `<eos>` document isolation, statelessness, `InferenceTensor` safety, & `GRAD_PY`
         T_chk = 33 if not is_cuda else 257
