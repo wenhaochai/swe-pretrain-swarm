@@ -231,6 +231,39 @@ def test_static_sconv_suite(ss_mod, device: torch.device, quick: bool = False):
                     assert torch.equal(oi, out_cand.detach()), "static_sconv_res inference_mode mismatch"
         print(f"  PASS static_sconv_res across D={d_cs}, Ns={r_ns} [exact fwd/bwd + inference_mode]")
 
+    if hasattr(ss_mod, "static_sconv_scale"):
+        print("=== [1c] Testing static_sconv_scale Phase 5 (FP32 + BF16 + inference_mode) ===")
+        d_cs = [512] if quick else sorted({cfg["D"] for cfg in LADDER_SHAPES.values()})
+        r_ns = (3, 35) if quick else (1, 3, 17, 129)
+        for C in d_cs:
+            for N in r_ns:
+                same1, same2, same3 = make_doc_masks(N, avg_doc=13.0, gen=gen, device=device)
+                x_bf16 = torch.randn(N, C, generator=gen).to(device=device, dtype=torch.bfloat16)
+                w_f32 = (torch.randn(4, 1, C, generator=gen) * 0.25).to(device=device, dtype=torch.float32)
+                sc_f32 = (1.0 + 0.2 * torch.randn(C, generator=gen)).to(device=device, dtype=torch.float32)
+                g_out = torch.randn(N, C, generator=gen).to(device=device, dtype=torch.float32)
+
+                xr = x_bf16.detach().clone().requires_grad_(True)
+                wr = w_f32.detach().clone().requires_grad_(True)
+                sr = sc_f32.detach().clone().requires_grad_(True)
+                out_ref = ss_mod.static_sconv(xr, wr, same1, same2, same3).float() * sr
+                out_ref.backward(g_out)
+
+                xc = x_bf16.detach().clone().requires_grad_(True)
+                wc = w_f32.detach().clone().requires_grad_(True)
+                sc = sc_f32.detach().clone().requires_grad_(True)
+                out_cand = ss_mod.static_sconv_scale(xc, wc, same1, same2, same3, sc)
+                out_cand.backward(g_out)
+
+                assert torch.equal(out_cand.detach(), out_ref.detach()), f"static_sconv_scale fwd mismatch C={C} N={N}"
+                assert rel_rms(xc.grad, xr.grad) < (1e-2 if is_interp else 1e-4)
+                assert rel_rms(wc.grad, wr.grad) < (5e-3 if is_interp else 1e-5)
+                assert rel_rms(sc.grad, sr.grad) < (5e-3 if is_interp else 1e-5)
+                with torch.inference_mode():
+                    oi = ss_mod.static_sconv_scale(x_bf16, w_f32, same1, same2, same3, sc_f32)
+                assert torch.equal(oi, out_cand.detach()), "static_sconv_scale inference_mode mismatch"
+        print(f"  PASS static_sconv_scale across D={d_cs}, Ns={r_ns} [0-ULP fwd vs static_sconv + bwd + inference_mode]")
+
 
 def test_dynamic_sconv_suite(sc_mod, device: torch.device, quick: bool = False):
     is_interp = os.environ.get("TRITON_INTERPRET") == "1" and not device.type == "cuda"
@@ -564,6 +597,17 @@ def test_dynamic_sconv_suite(sc_mod, device: torch.device, quick: bool = False):
                 )
                 assert torch.equal(ky_pi, ky_pe.detach()) and torch.equal(vy_pi, vy_pe.detach())
             print(f"  PASS dynamic_sconv_kv_proj {shape_name:4s} (D={D:4d}, KV={KV}, hd={hd:3d}, tot={tot:3d}) [FP32 <1e-5, 0-ULP strided fwd/bwd + inference_mode]")
+
+        if hasattr(sc_mod, "use_packed_kv_proj") and hasattr(sc_mod, "select_impl"):
+            import inspect
+            src_sel = inspect.getsource(sc_mod.select_impl)
+            assert "len(item) >= 3" in src_sel, "select_impl must support 4-tuple (N, KV, hd, D) shapes via len(item) >= 3"
+            sc_mod.FWD_IMPL[("packed", 65536, 2, 64)] = "0"
+            assert sc_mod.use_packed_kv_proj(65536, 2, 64) is False
+            sc_mod.FWD_IMPL[("packed", 65536, 2, 64)] = "1"
+            assert sc_mod.use_packed_kv_proj(65536, 2, 64) is True
+            sc_mod.FWD_IMPL.pop(("packed", 65536, 2, 64), None)
+            print("  PASS select_impl 4-tuple shape guard & stateless FWD_IMPL packed auto-gating")
 
 
 def audit_sm90_ptx(ss_mod, sc_mod):
