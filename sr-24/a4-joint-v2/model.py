@@ -17,15 +17,22 @@ import os
 import re
 import shutil as _shutil
 import sys
+import tempfile as _tempfile
 
-if not os.environ.get("_NANOTB_A4_JIT_INIT"):
+if os.environ.get("_NANOTB_A4_JIT_PID") != str(os.getpid()):
+    _shared_m = f"/tmp/nanotb_tmp_{os.getuid()}"
     _jit_m = f"/tmp/nanotb_a4m_{os.getuid()}_p{os.getpid()}"
+    os.makedirs(_shared_m, mode=0o755, exist_ok=True)
     for _sub_m in ("triton", "inductor", "torch_ext"):
         os.makedirs(f"{_jit_m}/{_sub_m}", mode=0o755, exist_ok=True)
     os.environ["TRITON_CACHE_DIR"] = f"{_jit_m}/triton"
     os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_m}/inductor"
     os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_m}/torch_ext"
-    os.environ["_NANOTB_A4_JIT_INIT"] = "1"
+    os.environ["TMPDIR"] = _shared_m
+    os.environ["TEMP"] = _shared_m
+    os.environ["TMP"] = _shared_m
+    _tempfile.tempdir = _shared_m
+    os.environ["_NANOTB_A4_JIT_PID"] = str(os.getpid())
     _atexit.register(_shutil.rmtree, _jit_m, True)
 
 import numpy as np
@@ -1264,6 +1271,7 @@ def compile_blocks(**kw):
     global _SLIDE_PRE, _SLIDE_PRE_STOCK_COMP, _SLIDE_PRE_KV_COMP
     global _FULL_PRE, _ATTN_POST, _MLP_POST, _MSG_GATE, _MLP_POST_NORMED, _COMPILE_KW
     global _ATTN_POST_RES, _MLP_POST_RES, _ATTN_POST_RES_K, _MLP_POST_RES_K, _ATTN_POST_SCALE_K
+    torch._dynamo.config.cache_size_limit = max(int(getattr(torch._dynamo.config, "cache_size_limit", 8)), 64)
     _COMPILE_KW = dict(kw)
     _ATTN_POST_SCALE_K = torch.compile(_attn_out_sconv_scale_k, **kw)
     _ATTN_POST_RES_K = torch.compile(_attn_out_sconv_res_k, **kw)

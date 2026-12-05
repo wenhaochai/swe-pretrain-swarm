@@ -35,7 +35,7 @@ for _jit_sub in ("triton", "inductor", "torch_ext"):
 os.environ["TRITON_CACHE_DIR"] = f"{_JIT_ROOT}/triton"
 os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_JIT_ROOT}/inductor"
 os.environ["TORCH_EXTENSIONS_DIR"] = f"{_JIT_ROOT}/torch_ext"
-os.environ["_NANOTB_A4_JIT_INIT"] = "1"
+os.environ["_NANOTB_A4_JIT_PID"] = str(os.getpid())
 os.environ["TMPDIR"] = _SHARED_TMP
 os.environ["TEMP"] = _SHARED_TMP
 os.environ["TMP"] = _SHARED_TMP
