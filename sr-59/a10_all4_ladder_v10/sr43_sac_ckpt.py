@@ -843,6 +843,25 @@ def full_block_post_sac(
     return out, normed_br
 
 
+def sr63_full_block_post_sac(
+    M, blk, attn_out, q_in, hidden_states, normed_blocks: list, meta: tuple, save_sc: bool = False
+):
+    """Exact `sr63_cuda_graphs._full_block_post` replacement for `sac_mm` / `sac_full` / `sac_post` layers:
+    takes precomputed `attn_out` from eager varlen attention and returns `(out, updated_normed_blocks)` with
+    zero `_torch_ckpt` frames and zero GEMM replay inside `seg_mid` / `seg_last` `CUDAGraph` capture."""
+    _, _, _, same1, same2, same3, _, _, _ = meta
+    dtype = hidden_states.dtype
+    fused = M._fused_ar(hidden_states)
+    residual, mlp_blocks, normed_br = _sac_attn_post_and_residual(
+        M, blk, attn_out, q_in, hidden_states, normed_blocks, same1, same2, same3, dtype, fused, save_sc=save_sc
+    )
+    m_h = _sac_mlp_norm(M, blk, mlp_blocks, residual, None, dtype, fused)
+    out = _sac_mlp_sac_mm_exec(M, blk, m_h, residual, same1, same2, same3, dtype, save_sc=save_sc)
+    if normed_br is not None:
+        normed_blocks = [*normed_blocks, normed_br]
+    return out, normed_blocks
+
+
 def sac_mm_block(M, blk, hidden_states, normed_blocks, messages, meta):
     """Zero-GEMM-replay layer with fused epilogue tails (`save_sc=False`, `0` `_torch_ckpt` overhead)."""
     if not torch.is_grad_enabled():

@@ -270,7 +270,10 @@ def estimate_peak_hbm_gib(
     )
     # `refresh_model_mlp_cache` allocates `L * 3 * I * D * 2` bytes (`+1.17 GiB` at `1.2B`) of packed BF16 weights
     a6_slab_bytes = (float(L) * 3.0 * float(I) * float(D) * 2.0) if a6_active else 0.0
-    base_floor = static_bytes + ce_bytes + mtp_bytes + a6_slab_bytes + 11.08 * gib
+    # `sr63_cuda_graphs.GraphedTrunkEngine` holds static `seg_in/out/grad` across 4 super-segments + dual graph mempool
+    sr63_active = bool(_BOUND_MODEL_MOD is not None and getattr(_BOUND_MODEL_MOD, "_SR63_GRAPHED_ACTIVE", False))
+    sr63_graphed_bytes = (7.50 * gib) if sr63_active else 0.0
+    base_floor = static_bytes + ce_bytes + mtp_bytes + a6_slab_bytes + sr63_graphed_bytes + 11.08 * gib
 
     # Net extra bytes per token OVER `split_b` (AOTAutograd min-cut + Wave-3 `_SacSconv*Fn`)
     a6_saves_act = (
@@ -378,6 +381,85 @@ def plan_layer_modes(
 _AUTO_POLICY_CACHE: dict[tuple, tuple[str, ...]] = {}
 
 
+def install_a11_sr63_bridge(model_mod, inkling_ckpt_mod) -> bool:
+    """Zero-peer-edit runtime bridge for Area A11 (`sr63_cuda_graphs.GraphedTrunkEngine`):
+      1. Marks `model_mod._SR63_GRAPHED_ACTIVE = True` when `GraphedTrunkEngine` is constructed with `use_ckpt=True`
+         so `estimate_peak_hbm_gib` reserves `+7.50 GiB` for super-segment static boundary I/O + private `CUDAGraph` pool.
+      2. Routes `sr63_cuda_graphs._full_block_pre` & `_full_block_post` (`L3, L9, L15`) through uncheckpointed `_FULL_PRE`
+         and `sr43_sac_ckpt.sr63_full_block_post_sac` (`0` `_torch_ckpt` frames, `0` GEMM replay) whenever `plan[idx]` is
+         `sac_mm_ns` / `sac_full` / `sac_mm` / `sac_post` / `mlp_only`.
+    """
+    import sys
+    sr63 = sys.modules.get("sr63_cuda_graphs")
+    if sr63 is None:
+        return False
+    if getattr(sr63, "_a10_sr59_bridged", False):
+        return True
+
+    eng_cls = getattr(sr63, "GraphedTrunkEngine", None)
+    if eng_cls is not None and not getattr(eng_cls, "_a10_init_wrapped", False):
+        orig_eng_init = eng_cls.__init__
+
+        def _wrapped_eng_init(self, M_mod, model, opt, N_micro, eos_id, *args, **kwargs):
+            if bool(model.c.get("checkpoint_loop", True)):
+                M_mod._SR63_GRAPHED_ACTIVE = True
+                _AUTO_POLICY_CACHE.clear()
+                if hasattr(inkling_ckpt_mod, "_PLAN_CACHE"):
+                    inkling_ckpt_mod._PLAN_CACHE.clear()
+            return orig_eng_init(self, M_mod, model, opt, N_micro, eos_id, *args, **kwargs)
+
+        eng_cls.__init__ = _wrapped_eng_init
+        eng_cls._a10_init_wrapped = True
+
+    orig_uninst = getattr(sr63, "uninstall_graphed_trunk", None)
+    if callable(orig_uninst) and not getattr(orig_uninst, "_a10_wrapped", False):
+        def _wrapped_uninst(model, opt=None, *args, **kwargs):
+            eng = getattr(model, "_cuda_graph_engine", None)
+            m_mod = getattr(eng, "M", model_mod)
+            if m_mod is not None and hasattr(m_mod, "_SR63_GRAPHED_ACTIVE"):
+                m_mod._SR63_GRAPHED_ACTIVE = False
+                _AUTO_POLICY_CACHE.clear()
+                if hasattr(inkling_ckpt_mod, "_PLAN_CACHE"):
+                    inkling_ckpt_mod._PLAN_CACHE.clear()
+            return orig_uninst(model, opt=opt, *args, **kwargs)
+
+        _wrapped_uninst._a10_wrapped = True
+        sr63.uninstall_graphed_trunk = _wrapped_uninst
+
+    orig_fpre = getattr(sr63, "_full_block_pre", None)
+    orig_fpost = getattr(sr63, "_full_block_post", None)
+    if callable(orig_fpre) and callable(orig_fpost):
+        def _bridged_full_block_pre(M_mod, blk, hidden_states, normed_blocks, meta, use_ckpt):
+            if use_ckpt and hasattr(inkling_ckpt_mod, "_resolve_plan"):
+                plan = inkling_ckpt_mod._resolve_plan(M_mod, blk, hidden_states, None)
+                idx = int(getattr(blk, "layer_idx", -1))
+                lmode = plan[idx] if 0 <= idx < len(plan) else "fused_split"
+                if lmode in ("direct", "sac_full", "sac_mm_ns", "sac_mm", "mlp_only"):
+                    return orig_fpre(M_mod, blk, hidden_states, normed_blocks, meta, False)
+            return orig_fpre(M_mod, blk, hidden_states, normed_blocks, meta, use_ckpt)
+
+        def _bridged_full_block_post(M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, meta, use_ckpt):
+            if use_ckpt and hasattr(inkling_ckpt_mod, "_resolve_plan"):
+                plan = inkling_ckpt_mod._resolve_plan(M_mod, blk, hidden_states, None)
+                idx = int(getattr(blk, "layer_idx", -1))
+                lmode = plan[idx] if 0 <= idx < len(plan) else "fused_split"
+                sac = sys.modules.get("sr43_sac_ckpt")
+                if sac is not None and lmode in ("sac_full", "sac_mm_ns", "sac_mm", "sac_post"):
+                    save_sc = lmode in ("sac_full", "sac_mm_ns")
+                    return sac.sr63_full_block_post_sac(
+                        M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, meta, save_sc=save_sc
+                    )
+                if lmode == "direct":
+                    return orig_fpost(M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, meta, False)
+            return orig_fpost(M_mod, blk, attn_out, q_in, hidden_states, normed_blocks, meta, use_ckpt)
+
+        sr63._full_block_pre = _bridged_full_block_pre
+        sr63._full_block_post = _bridged_full_block_post
+
+    sr63._a10_sr59_bridged = True
+    return True
+
+
 def install(
     model_mod,
     inkling_ckpt_mod,
@@ -399,8 +481,10 @@ def install(
     inkling_ckpt_mod.patch(model_mod)
     bind_inkling_ckpt(model_mod, inkling_ckpt_mod)
     avail = try_autoload_part_b_modes(model_mod, compile_cuda=eff_compile)
+    install_a11_sr63_bridge(model_mod, inkling_ckpt_mod)
 
     def _dynamic_policy(_M, blk, hidden_states: torch.Tensor, messages, L: int, is_sl: tuple[bool, ...]) -> tuple[str, ...]:
+        install_a11_sr63_bridge(_M, inkling_ckpt_mod)
         explicit = getattr(blk, "_a10_explicit_plan", None)
         if explicit is not None and len(explicit) == L:
             return explicit
@@ -424,7 +508,8 @@ def install(
             and (not hasattr(a6_m, "mlp_core_sac_mm"))
             and getattr(a6_m, "SAVES_ACT", True)
         )
-        key = (L, is_sl, D, I, H, KV, hd, N, world, total_gib, round(float(mem_cap_gib), 2), avail, a6_on, a6_saves)
+        sr63_on = bool(getattr(_M, "_SR63_GRAPHED_ACTIVE", False))
+        key = (L, is_sl, D, I, H, KV, hd, N, world, total_gib, round(float(mem_cap_gib), 2), avail, a6_on, a6_saves, sr63_on)
         cached = _AUTO_POLICY_CACHE.get(key)
         if cached is not None:
             return cached

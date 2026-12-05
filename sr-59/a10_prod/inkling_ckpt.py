@@ -502,6 +502,9 @@ def _resolve_plan(M, blk, hidden_states: torch.Tensor, messages) -> tuple[str, .
 
 
 def dispatch_block(M, blk, hidden_states, normed_blocks, messages, meta):
+    cb = getattr(blk, "_sr27_ag_cb", None)
+    if cb is not None:
+        cb()
     if not torch.is_grad_enabled():
         return blk(hidden_states, normed_blocks, messages, meta)
     plan = _resolve_plan(M, blk, hidden_states, messages)
