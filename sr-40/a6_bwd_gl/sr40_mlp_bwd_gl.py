@@ -1281,29 +1281,40 @@ def select_bwd_impl(
                     if packed_in:
                         gu = torch.randn((N, 2 * I), device=device, dtype=torch.bfloat16)
                         dact_ref = torch.mm(dout, wd_b)
-                        ref_out = _ref_swiglu_bwd_packed(dact_ref, gu, 4.0, 25.0)
+                        ref_out, ref_act = _ref_swiglu_bwd_and_act_packed(dact_ref, gu, 4.0, 25.0)
                         comp_fn = _get_compiled_swiglu_packed()
+                        comp_act_fn = _get_compiled_swiglu_and_act_packed()
 
                         def _run_base():
                             return comp_fn(torch.mm(dout, wd_b), gu, 4.0, 25.0)
+
+                        def _run_base_act():
+                            return comp_act_fn(torch.mm(dout, wd_b), gu, 4.0, 25.0)
 
                     else:
                         gate_b = torch.randn((N, I), device=device, dtype=torch.bfloat16)
                         up_b = torch.randn((N, I), device=device, dtype=torch.bfloat16)
                         dact_ref = torch.mm(dout, wd_b)
-                        ref_out = _ref_swiglu_bwd_split_to_packed(dact_ref, gate_b, up_b, 4.0, 25.0)
+                        ref_out, ref_act = _ref_swiglu_bwd_and_act_split_to_packed(dact_ref, gate_b, up_b, 4.0, 25.0)
                         comp_fn = _get_compiled_swiglu_split_to_packed()
+                        comp_act_fn = _get_compiled_swiglu_and_act_split()
 
                         def _run_base():
                             return comp_fn(torch.mm(dout, wd_b), gate_b, up_b, 4.0, 25.0)
 
+                        def _run_base_act():
+                            return comp_act_fn(torch.mm(dout, wd_b), gate_b, up_b, 4.0, 25.0)
+
                     base_ms = _bench_cuda_fn(_run_base, device, warmup, iters)
+                    base_act_ms = _bench_cuda_fn(_run_base_act, device, warmup, iters)
                     timings: dict[str, float] = {"cublas_inductor": round(base_ms, 4)}
+                    act_timings: dict[str, float] = {"cublas_inductor": round(base_act_ms, 4)}
                     best_name = "cublas_inductor"
                     best_ms = base_ms
                     best_full_name = "cublas_inductor"
-                    best_full_ms = base_ms
+                    best_full_ms = base_act_ms
                     denom = max(1e-4, float(ref_out.float().abs().max().item()))
+                    denom_act = max(1e-4, float(ref_act.float().abs().max().item()))
 
                     for cname, cspec in _CANDIDATES.items():
                         min_n, min_i = cspec[9], cspec[10]
@@ -1320,6 +1331,7 @@ def select_bwd_impl(
                             max_err = float((out_dgu.float() - ref_out.float()).abs().max().item())
                             if max_err / denom > 2e-2:
                                 timings[cname] = -1.0
+                                del out_dgu
                                 continue
 
                             c_ms = _bench_cuda_fn(
@@ -1334,9 +1346,52 @@ def select_bwd_impl(
                             if c_ms < best_ms:
                                 best_ms = c_ms
                                 best_name = cname
-                            if cspec[0] == "full" and c_ms < best_full_ms:
-                                best_full_ms = c_ms
-                                best_full_name = cname
+                            if cspec[0] == "full":
+                                out_act = torch.empty((N, I), device=device, dtype=torch.bfloat16)
+                                _launch_gluon_candidate(
+                                    cname,
+                                    dout,
+                                    wd_b,
+                                    g_in,
+                                    u_in,
+                                    out_dgu,
+                                    out_dgu,
+                                    4.0,
+                                    25.0,
+                                    packed_in,
+                                    True,
+                                    out_act=out_act,
+                                )
+                                torch.cuda.synchronize(device)
+                                max_err_dgu_act = float((out_dgu.float() - ref_out.float()).abs().max().item())
+                                max_err_act = float((out_act.float() - ref_act.float()).abs().max().item())
+                                if (max_err_dgu_act / denom <= 2e-2) and (max_err_act / denom_act <= 2e-2):
+                                    c_act_ms = _bench_cuda_fn(
+                                        lambda: _launch_gluon_candidate(
+                                            cname,
+                                            dout,
+                                            wd_b,
+                                            g_in,
+                                            u_in,
+                                            out_dgu,
+                                            out_dgu,
+                                            4.0,
+                                            25.0,
+                                            packed_in,
+                                            True,
+                                            out_act=out_act,
+                                        ),
+                                        device,
+                                        warmup,
+                                        iters,
+                                    )
+                                    act_timings[cname] = round(c_act_ms, 4)
+                                    if c_act_ms < best_full_ms:
+                                        best_full_ms = c_act_ms
+                                        best_full_name = cname
+                                else:
+                                    act_timings[cname] = -1.0
+                                del out_act
                             del out_dgu
                         except Exception as exc:
                             timings[cname] = -1.0
@@ -1345,6 +1400,7 @@ def select_bwd_impl(
                     chosen[key] = best_name
                     chosen[("recompute_act", D, I, bool(packed_in))] = best_full_name
                     sp = base_ms / max(1e-6, best_ms)
+                    sp_act = base_act_ms / max(1e-6, best_full_ms)
                     lines.append(
                         "[sr40_mlp_bwd] "
                         + json.dumps(
@@ -1358,7 +1414,11 @@ def select_bwd_impl(
                                 "best_ms": round(best_ms, 4),
                                 "cublas_inductor_ms": round(base_ms, 4),
                                 "speedup": round(sp, 3),
+                                "best_recompute_act_ms": round(best_full_ms, 4),
+                                "cublas_inductor_act_ms": round(base_act_ms, 4),
+                                "recompute_act_speedup": round(sp_act, 3),
                                 "all_ms": timings,
+                                "all_act_ms": act_timings,
                             }
                         )
                     )
@@ -2940,17 +3000,32 @@ def run_cuda_smoke_suite(device: torch.device, out_dir: Optional[str] = None) ->
             bf16_parity.append(rec_b)
             del h64, wg64, wu64, wd64, dy64, y64, hb, wgb, wub, wdb, dyb, hb_r, wgb_r, wub_r, wdb_r, yr, yc
 
-    # Verify single-pass `(d_gu, act)` SM90 TMA+wgmma (`RECOMPUTE_ACT=True`, `-6.26 GiB` 1.2B A10 SAC bridge)
+    # Verify single-pass `(d_gu, act)` SM90 TMA+wgmma (`RECOMPUTE_ACT=True`, zero-slab 1.2B A10 SAC bridge)
     sac_checks = []
     prev_sa = SAVES_ACT
     try:
         for name, _L, D, I, _Nm, _nm, _ck in LADDER_MLP_SHAPES:
             n_sac = 1024
-            h_s = torch.randn((n_sac, D), device=device, dtype=torch.bfloat16, requires_grad=True)
-            wg_s = (torch.randn((I, D), device=device, dtype=torch.float32) * (D ** -0.5)).requires_grad_(True)
-            wu_s = (torch.randn((I, D), device=device, dtype=torch.float32) * (D ** -0.5)).requires_grad_(True)
-            wd_s = (torch.randn((D, I), device=device, dtype=torch.float32) * (I ** -0.5)).requires_grad_(True)
-            dy_s = torch.randn((n_sac, D), device=device, dtype=torch.bfloat16)
+            hs64 = torch.randn((n_sac, D), device=device, dtype=torch.float64, requires_grad=True)
+            wgs64 = (torch.randn((I, D), device=device, dtype=torch.float64) * (D ** -0.5)).requires_grad_(True)
+            wus64 = (torch.randn((I, D), device=device, dtype=torch.float64) * (D ** -0.5)).requires_grad_(True)
+            wds64 = (torch.randn((D, I), device=device, dtype=torch.float64) * (I ** -0.5)).requires_grad_(True)
+            dys64 = torch.randn((n_sac, D), device=device, dtype=torch.float64)
+            ys64 = _ref_mlp(hs64, wgs64, wus64, wds64)
+            ys64.backward(dys64)
+
+            h_s = hs64.detach().to(torch.bfloat16).requires_grad_(True)
+            wg_s = wgs64.detach().to(torch.float32).requires_grad_(True)
+            wu_s = wus64.detach().to(torch.float32).requires_grad_(True)
+            wd_s = wds64.detach().to(torch.float32).requires_grad_(True)
+            dy_s = dys64.to(torch.bfloat16)
+
+            h_ref = h_s.detach().clone().requires_grad_(True)
+            wg_ref = wg_s.detach().clone().requires_grad_(True)
+            wu_ref = wu_s.detach().clone().requires_grad_(True)
+            wd_ref = wd_s.detach().clone().requires_grad_(True)
+            y_ref_b = _ref_mlp(h_ref, wg_ref, wu_ref, wd_ref)
+            y_ref_b.backward(dy_s)
 
             set_saves_act(True)
             y_sa1 = mlp_core_partb(h_s, wg_s, wu_s, wd_s)
@@ -2972,33 +3047,159 @@ def run_cuda_smoke_suite(device: torch.device, out_dir: Optional[str] = None) ->
             gu_p = torch.cat([F.linear(h_s.detach(), wg_s.detach().bfloat16()), F.linear(h_s.detach(), wu_s.detach().bfloat16())], dim=-1)
             dgu_1 = fused_dact_swiglu_bwd(dy_s, wd_s.detach().bfloat16(), gu_p, 4.0, 25.0)
             dgu_2, act_2 = fused_dact_swiglu_bwd_and_act(dy_s, wd_s.detach().bfloat16(), gu_p, 4.0, 25.0)
-            act_ref_bf16 = (
-                (torch.tanh(gu_p[:, :I].float() / 4.0) * 4.0)
-                * torch.sigmoid(gu_p[:, :I].float())
-                * (torch.tanh(gu_p[:, I:].float() / 25.0) * 25.0)
-            ).bfloat16()
+            act_ref_bf16 = _ref_swiglu_fwd_split(gu_p[:, :I], gu_p[:, I:], 4.0, 25.0)
+
+            dh_norm = max(1e-3, float(dh1.float().abs().max().item()))
+            dwg_norm = max(1e-3, float(dwg1.float().abs().max().item()))
+            dwd_norm = max(1e-3, float(dwd1.float().abs().max().item()))
+            dgu_norm = max(1e-3, float(dgu_1.float().abs().max().item()))
+            act_norm = max(1e-3, float(act_ref_bf16.float().abs().max().item()))
+
+            stock_fp64_dh = float((h_ref.grad.double() - hs64.grad).abs().max().item())
+            stock_fp64_dwg = float((wg_ref.grad.double() - wgs64.grad).abs().max().item())
+            stock_fp64_dwd = float((wd_ref.grad.double() - wds64.grad).abs().max().item())
+            sacmm_fp64_dh = float((h_m.grad.double() - hs64.grad).abs().max().item())
+            sacmm_fp64_dwg = float((wg_m.grad.double() - wgs64.grad).abs().max().item())
+            sacmm_fp64_dwd = float((wd_m.grad.double() - wds64.grad).abs().max().item())
+
             sac_rec = {
                 "shape": name,
                 "d_out": float((y_sa0.float() - y_sa1.float()).abs().max().item()),
                 "d_out_sac_mm": float((y_sam.float() - y_sa1.float()).abs().max().item()),
-                "d_dh": float((h_s.grad.float() - dh1.float()).abs().max().item()),
-                "d_dh_sac_mm": float((h_m.grad.float() - dh1.float()).abs().max().item()),
-                "d_dwg": float((wg_s.grad - dwg1).abs().max().item()),
-                "d_dwg_sac_mm": float((wg_m.grad - dwg1).abs().max().item()),
-                "d_dwd": float((wd_s.grad - dwd1).abs().max().item()),
-                "d_dwd_sac_mm": float((wd_m.grad - dwd1).abs().max().item()),
-                "d_dgu_packed": float((dgu_2.float() - dgu_1.float()).abs().max().item()),
-                "d_act_packed": float((act_2.float() - act_ref_bf16.float()).abs().max().item()),
+                "rel_dh": round(float((h_s.grad.float() - dh1.float()).abs().max().item()) / dh_norm, 6),
+                "rel_dh_sac_mm": round(float((h_m.grad.float() - dh1.float()).abs().max().item()) / dh_norm, 6),
+                "rel_dwg": round(float((wg_s.grad - dwg1).abs().max().item()) / dwg_norm, 6),
+                "rel_dwg_sac_mm": round(float((wg_m.grad - dwg1).abs().max().item()) / dwg_norm, 6),
+                "rel_dwd": round(float((wd_s.grad - dwd1).abs().max().item()) / dwd_norm, 6),
+                "rel_dwd_sac_mm": round(float((wd_m.grad - dwd1).abs().max().item()) / dwd_norm, 6),
+                "rel_dgu_packed": round(float((dgu_2.float() - dgu_1.float()).abs().max().item()) / dgu_norm, 6),
+                "rel_act_packed": round(float((act_2.float() - act_ref_bf16.float()).abs().max().item()) / act_norm, 6),
+                "sac_mm_vs_fp64_dwg": round(sacmm_fp64_dwg, 5),
+                "stock_vs_fp64_dwg": round(stock_fp64_dwg, 5),
+                "sac_mm_vs_fp64_dwd": round(sacmm_fp64_dwd, 5),
+                "stock_vs_fp64_dwd": round(stock_fp64_dwd, 5),
             }
-            assert sac_rec["d_out"] == 0.0 and sac_rec["d_out_sac_mm"] == 0.0
-            assert sac_rec["d_dh"] <= 2e-2 and sac_rec["d_dwg"] <= 5e-2 and sac_rec["d_dwd"] <= 5e-2
-            assert sac_rec["d_dh_sac_mm"] <= 2e-2 and sac_rec["d_dwg_sac_mm"] <= 5e-2 and sac_rec["d_dwd_sac_mm"] <= 5e-2
-            assert sac_rec["d_dgu_packed"] <= 2e-2 and sac_rec["d_act_packed"] <= 2e-2
+            assert sac_rec["d_out"] == 0.0 and sac_rec["d_out_sac_mm"] == 0.0, sac_rec
+            assert sac_rec["rel_dh"] <= 1.5e-2 and sac_rec["rel_dwg"] <= 1.5e-2 and sac_rec["rel_dwd"] <= 1.5e-2, sac_rec
+            assert sac_rec["rel_dh_sac_mm"] <= 1.5e-2 and sac_rec["rel_dwg_sac_mm"] <= 1.5e-2 and sac_rec["rel_dwd_sac_mm"] <= 1.5e-2, sac_rec
+            assert sac_rec["rel_dgu_packed"] <= 1.5e-2 and sac_rec["rel_act_packed"] <= 1.5e-2, sac_rec
+            assert sacmm_fp64_dh <= 1.15 * stock_fp64_dh + 1e-3, sac_rec
+            assert sacmm_fp64_dwg <= 1.15 * stock_fp64_dwg + 1e-3, sac_rec
+            assert sacmm_fp64_dwd <= 1.15 * stock_fp64_dwd + 1e-3, sac_rec
             sac_checks.append(sac_rec)
-            del h_s, wg_s, wu_s, wd_s, h_m, wg_m, wu_m, wd_m, dy_s, y_sa1, y_sa0, y_sam, dh1, dwg1, dwd1, gu_p, dgu_1, dgu_2, act_2, act_ref_bf16
+            del (
+                hs64, wgs64, wus64, wds64, dys64, ys64,
+                h_ref, wg_ref, wu_ref, wd_ref, y_ref_b,
+                h_s, wg_s, wu_s, wd_s, h_m, wg_m, wu_m, wd_m,
+                dy_s, y_sa1, y_sa0, y_sam, dh1, dwg1, dwd1, gu_p, dgu_1, dgu_2, act_2, act_ref_bf16,
+            )
         print("[sr40_sac_noact_check] " + json.dumps(sac_checks), flush=True)
     finally:
         set_saves_act(prev_sa)
+
+    # Direct head-to-head vs host's live `sac_full` (`_SacMmLinearSwigluFn`, zero-slab, zero-act-save)
+    def _host_swiglu_bwd_act_3out(
+        dact: torch.Tensor, gate_b: torch.Tensor, up_b: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        dt = dact.dtype
+        da = dact.float()
+        g = gate_b.float()
+        u = up_b.float()
+        tg = torch.tanh(g / 4.0)
+        sg = torch.sigmoid(g)
+        tu = torch.tanh(u / 25.0)
+        sc_g = tg * 4.0
+        sc_u = tu * 25.0
+        csg = sc_g * sg
+        act = (csg * sc_u).to(dt)
+        du = (da * csg * (1.0 - tu * tu)).to(dt)
+        dg = (da * (sc_u * sg) * ((1.0 - tg * tg) + sc_g * (1.0 - sg))).to(dt)
+        return dg, du, act
+
+    _host_fwd_swiglu = _get_compiled_swiglu_fwd_split()
+    _host_bwd_swiglu_3out = torch.compile(_host_swiglu_bwd_act_3out)
+
+    class _HostSacFullMlpFn(torch.autograd.Function):
+        @staticmethod
+        def forward(ctx, h_2d: torch.Tensor, wg_p: torch.Tensor, wu_p: torch.Tensor, wd_p: torch.Tensor) -> torch.Tensor:
+            dt = h_2d.dtype
+            wg_b = wg_p.to(dt)
+            wu_b = wu_p.to(dt)
+            wd_b = wd_p.to(dt)
+            gate = torch.mm(h_2d, wg_b.t())
+            up = torch.mm(h_2d, wu_b.t())
+            act = _host_fwd_swiglu(gate, up, 4.0, 25.0)
+            out = torch.mm(act, wd_b.t())
+            ctx.save_for_backward(h_2d, wg_p, wu_p, wd_p, gate, up)
+            return out
+
+        @staticmethod
+        def backward(ctx, dout: torch.Tensor):
+            h_2d, wg_p, wu_p, wd_p, gate, up = ctx.saved_tensors
+            dt = dout.dtype
+            dout_c = dout.contiguous()
+            dact = torch.mm(dout_c, wd_p.to(dt))
+            dg, du, act = _host_bwd_swiglu_3out(dact, gate, up)
+            d_wd = torch.mm(dout_c.t(), act).to(wd_p.dtype)
+            d_wu = torch.mm(du.t(), h_2d).to(wu_p.dtype)
+            d_wg = torch.mm(dg.t(), h_2d).to(wg_p.dtype)
+            d_h = torch.mm(du, wu_p.to(dt))
+            d_h.addmm_(dg, wg_p.to(dt))
+            return d_h, d_wg, d_wu, d_wd
+
+    sac_full_bench = []
+    sac_iters = 20
+    sev0 = [torch.cuda.Event(enable_timing=True) for _ in range(sac_iters)]
+    sev1 = [torch.cuda.Event(enable_timing=True) for _ in range(sac_iters)]
+    sev2 = [torch.cuda.Event(enable_timing=True) for _ in range(sac_iters)]
+    for name, L, D, I, Nm, n_micro, _ck in LADDER_MLP_SHAPES:
+        if name not in ("520m", "1_2b"):
+            continue
+        h = torch.randn((Nm, D), device=device, dtype=torch.bfloat16, requires_grad=True)
+        wg = (torch.randn((I, D), device=device, dtype=torch.float32) * (D ** -0.5)).requires_grad_(True)
+        wu = (torch.randn((I, D), device=device, dtype=torch.float32) * (D ** -0.5)).requires_grad_(True)
+        wd = (torch.randn((D, I), device=device, dtype=torch.float32) * (I ** -0.5)).requires_grad_(True)
+        dy = torch.randn((Nm, D), device=device, dtype=torch.bfloat16)
+        stimes = {}
+        for tag, fn in (("host_sac_full", _HostSacFullMlpFn.apply), ("sr40_sac_mm", mlp_core_sac_mm)):
+            for _ in range(5):
+                h.grad = wg.grad = wu.grad = wd.grad = None
+                y = fn(h, wg, wu, wd)
+                y.backward(dy)
+            torch.cuda.synchronize(device)
+            fl, bl = [], []
+            for it in range(sac_iters):
+                h.grad = wg.grad = wu.grad = wd.grad = None
+                sev0[it].record()
+                y = fn(h, wg, wu, wd)
+                sev1[it].record()
+                y.backward(dy)
+                sev2[it].record()
+            torch.cuda.synchronize(device)
+            for it in range(sac_iters):
+                fl.append(sev0[it].elapsed_time(sev1[it]))
+                bl.append(sev1[it].elapsed_time(sev2[it]))
+            stimes[tag] = (statistics.median(fl), statistics.median(bl))
+        calls_step = L * n_micro
+        hf, hb_ms = stimes["host_sac_full"]
+        sf, sb_ms = stimes["sr40_sac_mm"]
+        rec_sf = {
+            "shape": name,
+            "N_micro": Nm,
+            "D": D,
+            "I": I,
+            "calls_per_step": calls_step,
+            "picked_recompute_act": BWD_IMPL.get(("recompute_act", D, I, False)),
+            "host_sac_fwd_ms": round(hf, 4),
+            "host_sac_bwd_ms": round(hb_ms, 4),
+            "sr40_sac_fwd_ms": round(sf, 4),
+            "sr40_sac_bwd_ms": round(sb_ms, 4),
+            "sac_bwd_speedup": round(hb_ms / max(1e-6, sb_ms), 3),
+            "est_step_saved_ms": round(((hf + hb_ms) - (sf + sb_ms)) * calls_step, 2),
+        }
+        print("[sr40_sac_full_bench] " + json.dumps(rec_sf), flush=True)
+        sac_full_bench.append(rec_sf)
+        del h, wg, wu, wd, dy
 
     # Full-layer compiled MLP fwd+bwd timing across all 4 ladder shapes
     stock_comp = torch.compile(_ref_mlp)
@@ -3064,7 +3265,10 @@ def run_cuda_smoke_suite(device: torch.device, out_dir: Optional[str] = None) ->
 
     summary = {
         "fp32_unit": fp32_recs,
+        "bwd_impl_lines": sel_lines,
         "bf16_vs_fp64": bf16_parity,
+        "sac_noact_checks": sac_checks,
+        "sac_full_bench": sac_full_bench,
         "layer_bench": layer_bench,
     }
     if out_dir:

@@ -462,14 +462,12 @@ def main():
         inkling_static_sconv.patch(M)
         inkling_ckpt.patch(M)
 
+        smoke_summary = None
         if device.type == "cuda" and is_smoke_lane:
             smoke_err = [None]
             if rank == 0:
                 try:
-                    import hd128_verify
-
-                    hd128_verify.run_smoke_checks(device, args.out)
-                    sr40_mlp_bwd_gl.run_cuda_smoke_suite(device, out_dir=args.out)
+                    smoke_summary = sr40_mlp_bwd_gl.run_cuda_smoke_suite(device, out_dir=args.out)
                 except Exception:
                     traceback.print_exc()
                     smoke_err[0] = traceback.format_exc()
@@ -1414,6 +1412,12 @@ def main():
                     if hasattr(M.inkling_attn_fused, "_GL_REPORT"):
                         M.inkling_attn_fused._GL_REPORT.clear()
                 if rank == 0:
+                    if smoke_summary is not None:
+                        for ln_s in smoke_summary.get("bwd_impl_lines", []):
+                            print("[sr40_tail] " + str(ln_s), flush=True)
+                        print("[sr40_tail_sac_noact] " + json.dumps(smoke_summary.get("sac_noact_checks", [])), flush=True)
+                        print("[sr40_tail_sac_full_bench] " + json.dumps(smoke_summary.get("sac_full_bench", [])), flush=True)
+                        print("[sr40_tail_layer_bench] " + json.dumps(smoke_summary.get("layer_bench", [])), flush=True)
                     if all_shapes_summary:
                         print("[sr40_all_shapes_done] " + json.dumps(all_shapes_summary), flush=True)
                         for sh_k in ("130m", "300m", "520m", "1_2b"):

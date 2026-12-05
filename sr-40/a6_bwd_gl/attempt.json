@@ -3,19 +3,16 @@
   "slug": "a6_bwd_gl",
   "area": "A6",
   "thread": "#2562dc0",
-  "submission_sha256": "7a57ac9c5d74270501396a735c937b4fd2a76f0e951894ffbf2b8ef625cc6e46",
   "completed_v3_job4_sha256": "ebe8d253b45a3fdb66cd119c0afa34cd5319b1b6ac3d46fbd3e732fa8f1b5a24",
   "completed_v3_job4_dev_bpb_tool_args": 0.90757,
-  "active_smoke_job": 6,
-  "active_smoke_archive": "/workspace/sr40_a6_bwd_smoke_v4_1.tar.gz",
-  "active_smoke_sha256": "7a57ac9c5d74270501396a735c937b4fd2a76f0e951894ffbf2b8ef625cc6e46",
-  "next_200step_archive": "/workspace/sr40_a6_bwd_all4_bench_v4_1.tar.gz",
-  "prod_dropin_archive": "/workspace/sr40_a6_bwd_prod_v4_1.tar.gz",
-  "prod_dropin_sha256": "f23878b370183c6df3d85b2ac78a2b339674db1f31e44c44c285f74bde017d92",
+  "active_smoke_job": 7,
+  "active_smoke_archive": "/workspace/sr40_a6_bwd_smoke_v4_2.tar.gz",
+  "next_200step_archive": "/workspace/sr40_a6_bwd_all4_bench_v4_2.tar.gz",
+  "prod_dropin_archive": "/workspace/sr40_a6_bwd_prod_v4_2.tar.gz",
   "prod_dropin_dir": "sr-40/a6_bwd_gl_prod",
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@5e97c0e45",
     "sr-72/gl3-attn-1h@3d02f14d1"
   ],
-  "notes": "[KERNEL][A6] Part B v4.1 (sr-40, sr40_mlp_bwd_gl.py): 100% exact IEEE-754 libdevice.tanh (0 tanh.approx), chunked zero-spill SM90 _bwd_tma_full_gl (83-154 regs, full_64x128_s3_w4_pers264 & full_64x256_s3_w4) + zero-slab/zero-act-save standalone & 3-way A10 sac_full bridge (sr40::mlp_sac_mm_partb / mlp_core_sac_mm, +0.00 GiB persistent slab, 0 B act saved) + _wgrad_fp32_tma_gl."
+  "notes": "[KERNEL][A6] Part B v4.2 (sr-40, sr40_mlp_bwd_gl.py): 100% exact IEEE-754 libdevice.tanh (0 tanh.approx, 0 import env mutations), chunked zero-spill SM90 _bwd_tma_full_gl (83-154 regs) with explicit RECOMPUTE_ACT=True verification/timing + normalized FP64/relative SAC checks + host sac_full 1.2B head-to-head bench + zero-slab/zero-act-save standalone & 3-way A10 sac_full bridge (mlp_core_sac_mm) + _wgrad_fp32_tma_gl."
 }
