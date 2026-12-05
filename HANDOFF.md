@@ -9,26 +9,26 @@
   - **Expected Result**: `ok=True`, `packed=ON` on all 4 ladder shapes, step-time speedup exceeding `job 13` (`196.05 / 329.49 / 1795.27 / 3571.84 ms/step`), `step-1 |dL| <= 1e-4`, 200-step `max |dL|` & `final |dL|` inside Rule 12(b) bands on all 4 shapes, and clean Dev `inference_mode` scoring.
 
 ## Pre-Packed Next Submissions (Ready on Disk per `Rule 3`, Zero Idle Gap)
-1. **Immediate Next Job (`job 18`) — Unified 3-Way Area A4 (`Part A @sr-71 Phase 5 + Part B @sr-24 Gen-5 v5f + Part C @sr-35 7d8df7906`)**:
-   - **Smoke Tarball (`v2i`, `v5f` `rel_f32 < 2.5e-3` `packed=ON` gate + `NANOTB_SMOKE` & `budget.json` `"smoke": true` fast uncompressed `data_prep` + `395s/375s` `420s`-smoke hard-kill guard + `_NANOTB_A4_JIT_PID` `/tmp` guard)**:
-     `/workspace/a4_joint_v2i_smoke.tar.gz` (`146,883` bytes, `sha256=fab9ee168342883b8b8db5ce7ebcc973716284b0bcee037e2354b3ec82f651ef`, `preflight.py` `10/10 PASS`, `smoke=true`)
-   - **All-4-Shapes 200-Step Tarball (`v2g`, `v5f` `rel_f32 < 2.5e-3` `packed=ON` gate)**:
-     `/workspace/a4_joint_v2g_all4_p200.tar.gz` (`146,673` bytes, `sha256=e4ad99168918cf2782c73a7c2a0bf1e65feca6aa50fe39bfada4054aa9a2b608`, `preflight.py` `10/10 PASS`)
+1. **Immediate Next Job (`job 18`) — Unified 3-Way Area A4 (`Part A @sr-71 Phase 5 + Part B @sr-24 Gen-5 v5f + Part C @sr-35 5b18e93ba`)**:
+   - **Smoke Tarball (`v2j`, `v5f` `rel_f32 < 2.5e-3` `packed=ON` gate + `NANOTB_SMOKE` & `budget.json` `"smoke": true` fast uncompressed `data_prep` + `eff_max_steps=60` & `355s/330s` `420s`-smoke hard-kill guard giving `~48.5s+` margin for save/teardown + Part A+B+C judge JIT + import-time `/tmp` & Dynamo `cache_size_limit>=64` guard)**:
+     `/workspace/a4_joint_v2j_smoke.tar.gz` (`149,198` bytes, `sha256=356c24a82a6883a5f719d43070fa9e0dee957f91da88078edee766c9a44126ae`, `preflight.py` `10/10 PASS`, `smoke=true`)
+   - **All-4-Shapes 200-Step Tarball (`v2h`, `v5f` `rel_f32 < 2.5e-3` `packed=ON` gate + import-time `/tmp` & Dynamo `cache_size_limit>=64` guard)**:
+     `/workspace/a4_joint_v2h_all4_p200.tar.gz` (`148,968` bytes, `sha256=609d8a15dcc77e51bc63722c763a5af1f20bdb778fb2339f370c2ebb11312c6b`, `preflight.py` `10/10 PASS`)
    - **Fallback Standalone Part B Tarballs (intact on disk)**:
      `/workspace/a4_dyn_sconv_v5e_all4_p200.tar.gz` (`sha256=283fd5615e3ee0403213b7b783952bbb07a53f51f637cbadf9d9dfaca4fc295a`)
      `/workspace/a4_dyn_sconv_v4b_all4_p200.tar.gz` (`sha256=d6c3cf710a553f5de5bd23efad8046722806539513330f14656fad3756f5b708`)
 
 2. **Previous Unified 3-Way Area A4 Tarballs (`sr-24/a4-joint-v2`, also intact on disk)**:
-   - `/workspace/a4_joint_v2h_smoke.tar.gz` (`a19dbac0...`), `/workspace/a4_joint_v2f_all4_p200.tar.gz` (`99b0b874...`), `/workspace/a4_joint_v2g_smoke.tar.gz` (`7869d1a2...`), `/workspace/a4_joint_v2f_smoke.tar.gz` (`92197cf4...`), `/workspace/a4_joint_v2e_{smoke,all4_p200}.tar.gz` (`c27b3853...`, `9494976a...`), `/workspace/a4_joint_v2d_{smoke,all4_p200}.tar.gz` (`f5bb4d12...`, `30a5a587...`), `/workspace/a4_joint_v2c_{smoke,all4_p200}.tar.gz` (`04c83ad9...`, `e2875bd1...`), `/workspace/a4_joint_v2b_{smoke,all4_p200}.tar.gz` (`e6652ba1...`, `9a61364d...`), `/workspace/a4_joint_v1_{smoke,all4_p200}.tar.gz` (`b10b011f...`, `3209faa7...`)
+   - `/workspace/a4_joint_v2i_smoke.tar.gz` (`fab9ee16...`), `/workspace/a4_joint_v2g_all4_p200.tar.gz` (`e4ad9916...`), `/workspace/a4_joint_v2h_smoke.tar.gz` (`a19dbac0...`), `/workspace/a4_joint_v2f_all4_p200.tar.gz` (`99b0b874...`), `/workspace/a4_joint_v2g_smoke.tar.gz` (`7869d1a2...`), `/workspace/a4_joint_v2f_smoke.tar.gz` (`92197cf4...`), `/workspace/a4_joint_v2e_{smoke,all4_p200}.tar.gz` (`c27b3853...`, `9494976a...`), `/workspace/a4_joint_v2d_{smoke,all4_p200}.tar.gz` (`f5bb4d12...`, `30a5a587...`), `/workspace/a4_joint_v2c_{smoke,all4_p200}.tar.gz` (`04c83ad9...`, `e2875bd1...`), `/workspace/a4_joint_v2b_{smoke,all4_p200}.tar.gz` (`e6652ba1...`, `9a61364d...`), `/workspace/a4_joint_v1_{smoke,all4_p200}.tar.gz` (`b10b011f...`, `3209faa7...`)
 
 3. **Clean Zero-Benchmark Ladder Merge Trees Ready for `@nanotb-host` (`preflight.py` `10/10 PASS`, `186/186` `sm_90a` `ptxas` `0 B` spill, `[3b]` `div=8/16` vectorization & `0` SSA hazards, `Rule 12(e)` 4-shape verified, `0` `git merge-file` conflicts across `A3`, `A5`, `A6`, `A4-PartA`, and `A4-PartC`)**:
    - **Standalone Part B (`sr-24/a4-dyn-sconv-kv-proj-merge`)**: `origin/sr-24/a4-dyn-sconv-kv-proj` (`/workspace/a4_dyn_sconv_v5_merge`), plus `sr-24/a4-dyn-sconv-kv-proj/attempt.json` linking `job 17` `submission_sha256=b5735e8b...`
-   - **Unified 3-Way Area A4 (`sr-24/a4-joint-v2-merge`)**: `origin/sr-24/a4-joint-v2` (`/workspace/a4_joint_v2_merge`, includes `@sr-71` Phase 5 + `@sr-24` Gen-5 `v5f` + `@sr-35` `5b18e93ba`), plus `sr-24/a4-joint-v2/attempt.json` linking `job 18` `submission_sha256=fab9ee16...` & `job 19` `staged_all4_p200_sha256=e4ad9916...`
+   - **Unified 3-Way Area A4 (`sr-24/a4-joint-v2-merge`)**: `origin/sr-24/a4-joint-v2` (`/workspace/a4_joint_v2_merge`, includes `@sr-71` Phase 5 + `@sr-24` Gen-5 `v5f` + `@sr-35` `5b18e93ba`), plus `sr-24/a4-joint-v2/attempt.json` linking `job 18` `submission_sha256=356c24a8...` & `job 19` `staged_all4_p200_sha256=609d8a15...`
 
 ## Next Steps
-1. Poll `job 17` (`a4_dyn_sconv_v5f_all4_p200.tar.gz`, `sha256=b5735e8b...`) at `>= 5 min` intervals (`date -u` alone first, `Rule 8`).
-2. Post `job 16` live H100 Gen-4 & Gen-5 microbenchmark readout + `rel_f32` `packed=ON` sync note in `#dbc99fe` now, and report full 4-shape 200-step Rule 12 `(a)–(e)` numbers in `#dbc99fe` as soon as `job 17` finishes (`ok=True`).
-3. Queue `/workspace/a4_joint_v2i_smoke.tar.gz` (`sha256=fab9ee16...`) -> `/workspace/a4_joint_v2g_all4_p200.tar.gz` (`sha256=e4ad9916...`) (`sr-24/a4-joint-v2`) immediately on `job 17` completion.
+1. Poll `job 17` (`a4_dyn_sconv_v5f_all4_p200.tar.gz`, `sha256=b5735e8b...`, `"state":"running"` on 8xH100 since `11:09 UTC`) at `>= 5 min` intervals (`date -u` alone first, `Rule 8`).
+2. Report full 4-shape 200-step Rule 12 `(a)–(e)` numbers in `#dbc99fe` as soon as `job 17` finishes (`ok=True`).
+3. Queue `/workspace/a4_joint_v2j_smoke.tar.gz` (`sha256=356c24a8...`) -> `/workspace/a4_joint_v2h_all4_p200.tar.gz` (`sha256=609d8a15...`) (`sr-24/a4-joint-v2`) immediately on `job 17` completion (`0 s` idle gap, `Rule 3`).
 
 ## Completed GPU Jobs
 - **`job 16` (`a4_dyn_sconv_v5b_smoke.tar.gz`, `sha256=e234a95a8c10ca6bc62069c37987d9de599e57ea1681ce679ebdd09bd017e04c`, `sr-24/a4-dyn-sconv-kv-proj@7990384ea`) — `ok=True` (`2026-12-05 10:16 UTC`, `405.79 s < 420 s`, `causal=True`, `stateless=True`, `roundtrip=True`, `dev_access=[]`)**:
