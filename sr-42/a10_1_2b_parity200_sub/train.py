@@ -817,13 +817,14 @@ def main():
         declared_budget = os.environ.get("NANOTB_BUDGET_DECLARED") == "1"
         is_smoke_lane = os.environ.get("NANOTB_SMOKE") == "1"
         if is_smoke_lane:
-            hard_wall_s = 460.0
+            hard_wall_s = 395.0
         elif declared_budget:
             hard_wall_s = raw_budget_s
         else:
             job_s = float(os.environ.get("NANOTB_JOB_SECONDS") or (10800.0 if raw_budget_s <= 9000.0 else 23400.0))
             hard_wall_s = max(raw_budget_s, job_s - 600.0)
-        wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
+        eff_reserve_s = min(20.0, float(args.wall_reserve_s)) if is_smoke_lane else float(args.wall_reserve_s)
+        wall_stop_s = max(30.0, hard_wall_s - eff_reserve_s)
 
         pc = model.param_counts()
         tok_step = B * T
@@ -933,7 +934,7 @@ def main():
             if step >= run_max_steps:
                 stop_reason = "completed_max_steps" if run_max_steps < total_steps else "completed_frac"
                 break
-            if step % 10 == 0:
+            if (is_smoke_lane and step % 2 == 0) or step % 10 == 0:
                 w_flag = torch.tensor(
                     [1 if (rank == 0 and (time.perf_counter() - t_proc0) >= wall_stop_s) else 0],
                     dtype=torch.int32,

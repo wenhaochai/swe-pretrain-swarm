@@ -399,7 +399,9 @@ def run_1_2b_ddp_frontier(
     surf_rows_all: torch.Tensor,
     phi_arr: np.ndarray,
     train_mod,
-    max_wall_s: float = 105.0,
+    max_wall_s: float = 230.0,
+    t_proc0: float | None = None,
+    proc_deadline_s: float = 310.0,
 ) -> dict:
     """Measure real 8xH100 `1.2B` (`18, 2048, 5696, 16/4, 128; B=32, micro=1`) step-1 parity, `ms/step`, & peak HBM."""
     t0 = time.perf_counter()
@@ -755,8 +757,8 @@ def run_1_2b_ddp_frontier(
     model.train()
     frontier: dict = {}
     try:
-        # Compile warmup across `legacy_split`, `k14`, and `sac_mm` so Part A + Part B graphs compile before timing
-        for wmode in ("legacy_split", "k14", "sac_mm"):
+        # Compile warmup across `legacy_split`, `k12`, and `sac_mm` so Part A + Part B graphs compile before timing
+        for wmode in ("legacy_split", "k12", "sac_mm"):
             inkling_ckpt.set_mode(wmode)
             _step_1_2b(batches_cpu[0][0], batches_cpu[0][1], step_1idx=1, zero_lr=True)
             torch.cuda.synchronize()
@@ -779,8 +781,10 @@ def run_1_2b_ddp_frontier(
             ("dir1_sac17", "sac_mm", 2.6),
             ("dir2_sac16", "dir1_sac17", 2.6),
         ):
+            now_pf = time.perf_counter()
+            over_wall = (now_pf - t0) > max_wall_s or (t_proc0 is not None and (now_pf - t_proc0) > proc_deadline_s)
             elapsed_flag = torch.tensor(
-                [1 if (rank == 0 and (time.perf_counter() - t0) > max_wall_s) else 0],
+                [1 if (rank == 0 and over_wall) else 0],
                 dtype=torch.int32, device=device,
             )
             if world > 1:
@@ -875,6 +879,7 @@ def run_smoke_checks(
     phi_arr: np.ndarray,
     train_mod,
     out_dir: str,
+    t_proc0: float | None = None,
 ) -> None:
     t0 = time.perf_counter()
     fp32_box = [{}, ""]
@@ -904,7 +909,9 @@ def run_smoke_checks(
         surf_rows_all=surf_rows_all,
         phi_arr=phi_arr,
         train_mod=train_mod,
-        max_wall_s=240.0,
+        max_wall_s=230.0,
+        t_proc0=t_proc0,
+        proc_deadline_s=310.0,
     )
     io_err = [""]
     if rank == 0:
