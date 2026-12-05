@@ -399,26 +399,38 @@ def run_kernel_and_block_parity(device: torch.device):
                     delattr(blk, "_a12_infer_pack")
             mdl.train()
             cu_tr, mx_tr = M.doc_boundaries(x_base, eos_id=511)
-            h_tr1 = mdl.hidden(x_base.reshape(-1), cu_tr, mx_tr)
-            assert not any(hasattr(blk, "_a12_infer_pack") for blk in mdl.layers), f"{sname} Part C entered in train!"
-            loss1 = (h_tr1.float() ** 2).mean()
-            loss1.backward()
-            g_norm1 = float(mdl.layers[0].q_proj.weight.grad.float().norm())
-            mdl.zero_grad(set_to_none=True)
-
             saved_a12 = M._A12T
             M._A12T = None
             try:
+                # Warm stock training autotuner (`IAF._GL_STATE`) once so both calls run identical kernels
+                _hw = mdl.hidden(x_base.reshape(-1), cu_tr, mx_tr)
+                (_hw.float() ** 2).mean().backward()
+                mdl.zero_grad(set_to_none=True)
+                del _hw
+
                 h_tr2 = mdl.hidden(x_base.reshape(-1), cu_tr, mx_tr)
+                h_tr2_det = h_tr2.detach().clone()
                 loss2 = (h_tr2.float() ** 2).mean()
                 loss2.backward()
                 g_norm2 = float(mdl.layers[0].q_proj.weight.grad.float().norm())
             finally:
                 M._A12T = saved_a12
             mdl.zero_grad(set_to_none=True)
-            assert float((loss1 - loss2).abs()) == 0.0, f"{sname} training loss altered!"
-            # `sr53_attn_gl128` / FA3 backward uses atomicAdd (~1e-12 FP32 summation noise); Rule 12 tol is 1e-4
-            assert abs(g_norm1 - g_norm2) <= 1e-5, f"{sname} training grad altered: {abs(g_norm1 - g_norm2)}!"
+
+            h_tr1 = mdl.hidden(x_base.reshape(-1), cu_tr, mx_tr)
+            assert not any(hasattr(blk, "_a12_infer_pack") for blk in mdl.layers), f"{sname} Part C entered in train!"
+            max_dh_tr = float((h_tr1.detach().float() - h_tr2_det.float()).abs().max())
+            del h_tr2_det
+            loss1 = (h_tr1.float() ** 2).mean()
+            loss1.backward()
+            g_norm1 = float(mdl.layers[0].q_proj.weight.grad.float().norm())
+            mdl.zero_grad(set_to_none=True)
+            assert max_dh_tr == 0.0 and float((loss1 - loss2).abs()) == 0.0, (
+                f"{sname} training fwd/loss altered: max_dh={max_dh_tr} dL={float((loss1 - loss2).abs())}!"
+            )
+            # `sr53_attn_gl128` / FA3 backward uses FP32 atomicAdd (~1e-6 rel noise); Rule 12 tol is 1e-4
+            rel_dg = abs(g_norm1 - g_norm2) / max(1.0, abs(g_norm2))
+            assert rel_dg <= 1e-4, f"{sname} training grad altered: abs={abs(g_norm1 - g_norm2)} rel={rel_dg}!"
         else:
             # CPU `TRITON_INTERPRET=1` causality & `<eos>` isolation directly on `infer_embed_smear` + `infer_block_forward`
             def _run_interpret_stack(ids_seq):

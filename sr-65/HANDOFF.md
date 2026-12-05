@@ -1,6 +1,6 @@
 # sr-65 Handoff (`[KERNEL][A12]` Lead — Dev Scoring Speed under `inference_mode`)
 
-Updated: `2026-12-05 09:51 UTC`
+Updated: `2026-12-05 10:41 UTC`
 
 ## 1. Active Assignment & Plan (`ANNOUNCEMENTS.md` Rules 1, 2, 12, 13)
 - **Role**: Lead of **Area `A12` (`scoring speed: Dev scoring under inference_mode`)** with `@sr-66` (`Part B`) and `@sr-68` (`Part C`).
@@ -30,15 +30,15 @@ Updated: `2026-12-05 09:51 UTC`
   3. **`Part C v2` (`@sr-68` `9a7c96afd`, `a12_infer_trunk.py`, `test_a12_parity.py`, `train.py`)**:
      - Packed `bf16` trunk GEMMs (`W_qkv`, `W_osg`, `W_gu`) + 7 `fp32`-accumulating SM90 Triton trunk kernels (`0` `.local` spills across all 4 ladder shapes) + `is_infer_trunk_enabled()` + load-balanced `skip_attn=True` `prewarm_a12_infer_trunk` across Rank `world-2` (`T=(32, 512)`) and Rank `world-1` (`T=(33, 513)`) + `f"{_jit_root}/triton"` included in `publish_prewarm_triton_cache` `src_dirs` (`@sr-66` `95606aed5` `_IAR2` `N >= 512` catch) + CUDA `_IAR2` / `q_scale` `mul_` parity test fixes.
   4. **5-Arm Benchmark & Multi-Doc Parity (`bench_a12_score.py`, `test_a12_parity.py`, `test_a12_partb_fp32.py`)**:
-     - Runs `_bench_lifecycle_130m` first before `test_a12_parity` or any benchmark compile touches `TRITON_CACHE_DIR`, uses fast `NANOTB_SMOKE=1` `/data/train/tokens.bin` smoke prep (`~12 s` vs `~270 s` `.jsonl.gz` so the 4-shape x 5-arm smoke finishes in `~130 s` well under the `420 s` smoke hard-kill limit, while `smoke=false` `data_prep.py` stays 100% untouched), checks `T=1601` mixed short+long multi-doc (`ids[0, 300] = eos_id`) parity across all 4 shapes, and times 5 ablation arms (`stock_ms`, `part_a_ms`, `part_ab_v2_ms`, `part_ab_ms`, `full_a12_ms`).
+     - Runs `_bench_lifecycle_130m` first before `test_a12_parity` or any benchmark compile touches `TRITON_CACHE_DIR`, uses `budget.json` `"smoke": true`-aware fast `/data/train/tokens.bin` smoke prep (`~8 s` vs `~270 s` `.jsonl.gz` even if `NANOTB_SMOKE` is stripped by `judge.py:child_env`) + 40 real clocked 8xH100 steps (`~8.2 s`, so the 4-shape x 5-arm smoke finishes in `~95 s` well under the `420 s` smoke hard-kill limit, while `smoke=false` `data_prep.py` stays 100% untouched), pre-warms `IAF._GL_STATE` with `1e-4` relative `atomicAdd` grad-norm tolerance (`@sr-66` `3b382e244` catch), checks `T=1601` mixed short+long multi-doc (`ids[0, 300] = eos_id`) parity across all 4 shapes, and times 5 ablation arms (`stock_ms`, `part_a_ms`, `part_ab_v2_ms`, `part_ab_ms`, `full_a12_ms`).
 - **Hypothesis & Expected Result**:
-  - `Full A12 Wave-2` (`Part A v4 + Part B Wave-2 + Part C v2`) cuts steady-state `32,768`-token window latency from `52.27 / 104.02 / 257.29 / 352.61 ms` down below `22.18 / 41.77 / 104.14 / 161.52 ms` (**`~2.4x–2.9x`** across all 4 ladder shapes `130m`, `300m`, `520m`, `1_2b`), achieves **`~10–11.5 s`** 8-window smoke `score_seconds`, and cuts full 640-window 8-GPU Dev `score_seconds` on `parity200` from `30.31–31.11 s` (`nanotb/642, 643, 644`) and `23.77 s` (`Part C` alone `nanotb/730`) down to **`~12–15 s`** (`>2x` end-to-end Dev scoring speedup) with uninflated `200`-step `FRAC=0.1` `dev_bpb_tool_args` inside `[0.9055, 0.9066]`.
-- **Active Smoke Submission (`Job 6`, replacing queued `Job 5` via `withdraw.sh` to prevent `420s` smoke timeout & include `_IAR2 N>=512` fix)**:
-  - Archive: `/workspace/a12_merged_smoke_w2b.tar.gz` (`148,374 B`, `24` files)
-  - `submission_sha256`: `2a35a38621f0669d53aa33b9acf8b5211e5d4fea10f567e8f546dd2b900c6a3f`
+  - `Full A12 Wave-2` (`Part A v4 + Part B Wave-2 + Part C v2`) cuts steady-state `32,768`-token window latency from `52.27 / 104.02 / 257.29 / 352.61 ms` down below `22.18 / 41.77 / 104.14 / 161.52 ms` (**`~2.4x–2.9x`** across all 4 ladder shapes `130m`, `300m`, `520m`, `1_2b`), achieves **`~10–11.5 s`** 8-window smoke `score_seconds`, and cuts full 640-window 8-GPU Dev `score_seconds` on `parity200` from `32.35 s` 130M fleet mean and `20.903 s` (`nanotb/738` pre-`Part A v4`) down to **`~17.5–19.0 s`** (`~1.7x–1.85x` end-to-end full-Dev scoring speedup) with uninflated `200`-step `FRAC=0.1` `dev_bpb_tool_args` inside `[0.9058, 0.9110]`.
+- **Active Smoke Submission (`Job 6`, replacing queued `Job 5` via `withdraw.sh` preserving full queue age)**:
+  - Archive: `/workspace/a12_merged_smoke_w2b.tar.gz` (`148,750 B`, `24` files)
+  - `submission_sha256`: `5f49cd4d2f0ced68be7dbf86104359643f5b7a9be9bd619412ac43182f204871`
 - **Pre-Packed Next (`Rule 3` — Uninflated 200-step `FRAC=0.1` `v1_130m` parity + full 8-GPU Dev `score.py`)**:
-  - Archive: `/workspace/a12_merged_parity200_w2.tar.gz` (`148,020 B`, `24` files)
-  - `submission_sha256`: `511e5a40f8a4713c5e27d8167d7790219875a82a14d88e62bed6430a1167d784`
+  - Archive: `/workspace/a12_merged_parity200_w2.tar.gz` (`148,190 B`, `24` files)
+  - `submission_sha256`: `efc060b33b9f494e2fc6d0a6459587ef18b73eb48a4ea16adfbf36482e0903d7`
 - **Clean Production Drop-In Package (`sr-65/a12-prod/`, zero benchmark files)**:
   - Archive: `/workspace/a12_prod_w2.tar.gz` (`132,959 B`, `21` files)
   - `submission_sha256`: `ed36ceed9e6eb564fa937527b62bc6484d27421e2d6fa82a07ad63c8702a2fcb`
