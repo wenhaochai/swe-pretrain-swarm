@@ -13,8 +13,9 @@ def main():
 
     st = json.load(open(args.status_json, "r", encoding="utf-8"))
     res = st.get("returned") or st.get("result") or {}
-    nums = res.get("numbers") or res
-    log_tail = res.get("log_tail") or st.get("log_tail") or ""
+    s0 = (res.get("seeds") or {}).get("0") or {}
+    nums = {**s0, **(res.get("numbers") or res)}
+    log_tail = res.get("log_tail") or res.get("train_log_tail") or st.get("log_tail") or ""
 
     plan = {}
     pass_starts = []
@@ -100,11 +101,18 @@ def main():
         mv = cr.get("muon_v_norm")
         hv = cr.get("head_adam_v_norm")
         ev = cr.get("emb_adam_v_norm")
+        parts = []
+        if mm is not None:
+            parts.append(f"`muon_mom = {mm:.6f}`")
+        if mv is not None:
+            parts.append(f"`muon_v = {mv:.6f}`")
+        if hv is not None:
+            parts.append(f"`head_adam_v = {hv:.6g}`")
+        if ev is not None:
+            parts.append(f"`emb_adam_v = {ev:.6g}`")
         lines.append(
             f"     - `step {cr.get('step')}` (`pass {cr.get('pass')}`, `opt_t = {cr.get('opt_t')}`): "
-            f"`muon_mom = {mm:.6f}`" + (f", `muon_v = {mv:.6f}`" if mv is not None else "") +
-            (f", `head_adam_v = {hv:.6g}`" if hv is not None else "") +
-            (f", `emb_adam_v = {ev:.6g}`" if ev is not None else "")
+            + (", ".join(parts) if parts else "n/a")
         )
     lines.extend([
         f"  4. **Run & scorer integrity**: **`ok = {nums.get('ok')}`**, `dev_bpb_tool_args = {nums.get('dev_bpb_tool_args')}`, `dev_bpb = {nums.get('dev_bpb')}`, `roundtrip_check = {nums.get('roundtrip_check')}`, `causal_check = {nums.get('causal_check')}`, `stateless_check = {nums.get('stateless_check')}`, `test_time_adaptation = {nums.get('test_time_adaptation')}`, `total_seconds = {nums.get('total_seconds')}` -> **{'PASS' if chk_ok else 'FAIL'}**",
