@@ -594,7 +594,25 @@ def _band_fwd_sr19_tma_ss_pipe_thalf_w4(q, k, v, r, P, sinks_f, doc_start, doc_e
 def _band_fwd_sr19_tma_ss_pipe_lag80_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext):
     bm = 64 // (q.shape[1] // k.shape[1])
     kv_lo, _ = _block_bounds(doc_start, doc_end, q.shape[0], is_sliding, window, bm, 64)
-    return _GL128_FWD.launch_tma_ss_pipe_lag80_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext)
+    return _GL128_FWD.launch_tma_ss_pipe_lag80_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, False)
+
+
+def _band_fwd_sr19_tma_ss_pipe_ov_lag80_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext):
+    bm = 64 // (q.shape[1] // k.shape[1])
+    kv_lo, _ = _block_bounds(doc_start, doc_end, q.shape[0], is_sliding, window, bm, 64)
+    return _GL128_FWD.launch_tma_ss_pipe_lag80_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, True)
+
+
+def _band_fwd_sr19_tma_ss_pipe4_lag80_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext):
+    bm = 64 // (q.shape[1] // k.shape[1])
+    kv_lo, _ = _block_bounds(doc_start, doc_end, q.shape[0], is_sliding, window, bm, 64)
+    return _GL128_FWD.launch_tma_ss_pipe4_lag80_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, False)
+
+
+def _band_fwd_sr19_tma_ss_pipe4_ov_lag80_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext):
+    bm = 64 // (q.shape[1] // k.shape[1])
+    kv_lo, _ = _block_bounds(doc_start, doc_end, q.shape[0], is_sliding, window, bm, 64)
+    return _GL128_FWD.launch_tma_ss_pipe4_lag80_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window, rel_ext, True)
 
 
 def _band_fwd_sr19_tma_ss_pipe_lag_gqa_w8(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext):
@@ -713,12 +731,10 @@ def _ms(fn, reps):
 
 _GL_IMPLS = {"fwd": (_band_fwd_v3, _band_fwd_gl, _band_fwd_gl2, _band_fwd_gl2p, _band_fwd_gl2h,
                      _band_fwd_gl2h_tf, _band_fwd_gl2p_tf,
-                     _band_fwd_sr19_tf_fast, _band_fwd_sr19_tma_fast,
-                     _band_fwd_sr19_gqa4_bm16_w4, _band_fwd_sr19_tma_gqa4_bm16_w4,
-                     _band_fwd_sr19_gqa4_bm32_w8, _band_fwd_sr19_tma_gqa4_bm32_w8,
-                     _band_fwd_sr19_tma_ss_pipe_w4, _band_fwd_sr19_tma_ss_pipe_gqa4_w4,
                      _band_fwd_sr19_tma_ss_pipe_thalf_w4, _band_fwd_sr19_tma_ss_pipe_lag80_gqa4_w4,
-                     _band_fwd_sr19_tma_ss_pipe_lag_gqa_w8),
+                     _band_fwd_sr19_tma_ss_pipe_ov_lag80_gqa4_w4,
+                     _band_fwd_sr19_tma_ss_pipe4_lag80_gqa4_w4,
+                     _band_fwd_sr19_tma_ss_pipe4_ov_lag80_gqa4_w4),
              "dq": (_dq_v3, _dq_gl, _dq_gl2, _dq_gl2p, _dq_gl2h, _dq_w8),
              "dkv": (_dkv_v3, _dkv_gl, _dkv_gl2, None, _dkv_gl2h, _dkv_gl2s, _dkv_w8)}
 
@@ -772,17 +788,11 @@ def _gl_check(op, args):
                 cand_specs += [
                     ("gl2h_tf", impls[5], _GL128, is128 and A.GL128 and DR == 16),
                     ("gl2p_tf", impls[6], _GL128, is128 and A.GL128 and DR == 16 and gqa_even),
-                    ("sr19_tf_fast", impls[7], _GL128_FWD, is128 and A.GL128 and DR == 16),
-                    ("sr19_tma_fast", impls[8], _GL128_FWD, is128 and A.GL128 and DR == 16),
-                    ("sr19_gqa4_bm16_w4", impls[9], _GL128_FWD, is128 and A.GL128 and DR == 16 and gqa_pack_ok),
-                    ("sr19_tma_gqa4_bm16_w4", impls[10], _GL128_FWD, is128 and A.GL128 and DR == 16 and gqa_pack_ok),
-                    ("sr19_gqa4_bm32_w8", impls[11], _GL128_FWD, is128 and A.GL128 and DR == 16 and gqa_pack_ok),
-                    ("sr19_tma_gqa4_bm32_w8", impls[12], _GL128_FWD, is128 and A.GL128 and DR == 16 and gqa_pack_ok),
-                    ("sr19_tma_ss_pipe_w4", impls[13], _GL128_FWD, is128 and A.GL128 and DR == 16),
-                    ("sr19_tma_ss_pipe_gqa4_w4", impls[14], _GL128_FWD, is128 and A.GL128 and DR == 16 and gqa_pack_ok),
-                    ("sr19_tma_ss_pipe_thalf_w4", impls[15], _GL128_FWD, is128 and A.GL128 and DR == 16),
-                    ("sr19_tma_ss_pipe_lag80_gqa4_w4", impls[16], _GL128_FWD, is128 and A.GL128 and DR == 16 and gqa_lag80_ok),
-                    ("sr19_tma_ss_pipe_lag_gqa_w8", impls[17], _GL128_FWD, is128 and A.GL128 and DR == 16 and gqa_pack_ok),
+                    ("sr19_tma_ss_pipe_thalf_w4", impls[7], _GL128_FWD, is128 and A.GL128 and DR == 16),
+                    ("sr19_tma_ss_pipe_lag80_gqa4_w4", impls[8], _GL128_FWD, is128 and A.GL128 and DR == 16 and gqa_lag80_ok),
+                    ("sr19_tma_ss_pipe_ov_lag80_gqa4_w4", impls[9], _GL128_FWD, is128 and A.GL128 and DR == 16 and gqa_lag80_ok),
+                    ("sr19_tma_ss_pipe4_lag80_gqa4_w4", impls[10], _GL128_FWD, is128 and A.GL128 and DR == 16 and gqa_lag80_ok),
+                    ("sr19_tma_ss_pipe4_ov_lag80_gqa4_w4", impls[11], _GL128_FWD, is128 and A.GL128 and DR == 16 and gqa_lag80_ok),
                 ]
             elif op == "dq":
                 cand_specs += [
