@@ -1,1 +1,5 @@
-{"seconds": 5400, "test_time_adaptation": false}
+{
+  "seconds": 5400,
+  "test_time_adaptation": false,
+  "smoke": true
+}

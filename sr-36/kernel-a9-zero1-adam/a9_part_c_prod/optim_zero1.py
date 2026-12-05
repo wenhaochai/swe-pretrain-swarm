@@ -227,6 +227,8 @@ class ShardedInklingMuonH:
         head_wd: float = 0.0,
         head_row_eq: float = 0.0,
         tail_only_zero: bool | None = None,
+        act_dtype: torch.dtype | None = None,
+        zero1_adam: bool | None = None,
     ):
         self.model = model
         self.tail_only_zero = ShardedInklingMuonH.TAIL_ONLY_ZERO if tail_only_zero is None else bool(tail_only_zero)
@@ -242,11 +244,14 @@ class ShardedInklingMuonH:
         self.head_row_eq = float(head_row_eq)
         dev = model.embed.weight.device
         self.dev = dev
-        self.act_dtype = (
-            torch.bfloat16
-            if (dev.type == "cuda" or os.environ.get("NANOTB_CPU_BF16_TEST") == "1")
-            else torch.float32
-        )
+        if act_dtype is not None:
+            self.act_dtype = act_dtype
+        else:
+            self.act_dtype = (
+                torch.bfloat16
+                if (dev.type == "cuda" or os.environ.get("NANOTB_CPU_BF16_TEST") == "1")
+                else torch.float32
+            )
 
         # Collect all 2D matrices inside `model.layers` in deterministic module order; transpose tall `r > c` into `(c, r)`
         self.muon_params = [p for blk in model.layers for _, p in blk.named_parameters() if p.ndim == 2]
@@ -379,7 +384,9 @@ class ShardedInklingMuonH:
         self.adam_params = [self.emb] + self.non_2d
         self.adam_flat_numel = sum(p.numel() for p in self.adam_params)
 
-        self.use_zero1_adam = os.environ.get("OTINK_ZERO1_ADAM", "1") != "0"
+        self.use_zero1_adam = (
+            (os.environ.get("OTINK_ZERO1_ADAM", "1") != "0") if zero1_adam is None else bool(zero1_adam)
+        )
         if self.use_zero1_adam:
             self.zero1_adam = ZeRO1AdamController(
                 emb=self.emb,
@@ -433,6 +440,11 @@ class ShardedInklingMuonH:
         if self.zero1_adam is not None:
             self.zero1_adam.begin_backward_comm()
 
+    @torch.no_grad()
+    def close(self):
+        if self.zero1_adam is not None:
+            self.zero1_adam.close()
+
     def _init_adam(self):
         opt_cls = torch.optim.AdamW if self.emb_wd > 0.0 else torch.optim.Adam
         self.adam = opt_cls(
@@ -474,6 +486,8 @@ class ShardedInklingMuonH:
             _ = _adamh_sh2_wd_c(h_tmp, u_tmp, sc_tmp, zero, self.head_pn_init, self.head_wd, self.act_dtype)
         else:
             _ = _adamh_sh2_c(h_tmp, u_tmp, sc_tmp, zero, self.act_dtype)
+        if self.zero1_adam is not None:
+            self.zero1_adam.warmup_kernels()
 
     @torch.no_grad()
     def reset_from_model(self):
@@ -863,6 +877,7 @@ class ShardedInklingMuonH:
         mom_cd_frac: float = 0.0,
         batch_mult: float = 1.0,
         fball_radius_scale: float = 1.0,
+        aux_ar_buf: torch.Tensor | None = None,
     ):
         self.t += 1
         self._final_adam_backup = None
@@ -990,10 +1005,6 @@ class ShardedInklingMuonH:
             else None
         )
 
-        # Complete `1/8`-shard AdamW/Adam + launch FP32 `all_gather_into_tensor` BEFORE PolarExpress
-        if self.zero1_adam is not None:
-            self.zero1_adam.step_and_launch_ag(adam_lr=adam_lr, b1=self.b1, b2_eff=b2_head_eff, stats=stats)
-
         # 5. Wait for Muon `reduce_scatter` + compute exact global `gnorm_muon`
         for wk in rs_works:
             wk.wait()
@@ -1005,11 +1016,18 @@ class ShardedInklingMuonH:
             if self.has_padding[key]:
                 gm = gm * self.valid_mask_sh[key]
             sq_muon = sq_muon + gm.square().sum()
+        aux_ar_work = None
         if use_dist:
             dist.all_reduce(sq_muon, op=dist.ReduceOp.SUM, group=self.pg_ctrl)
+            if aux_ar_buf is not None:
+                aux_ar_work = dist.all_reduce(aux_ar_buf, op=dist.ReduceOp.AVG, group=self.pg_ctrl, async_op=True)
         gnorm_muon = sq_muon.sqrt()
         stats["gnorm_muon"] = gnorm_muon
         clip_muon = torch.clamp(self.mgn / gnorm_muon.clamp(min=1e-12), max=1.0)
+
+        # 5b. Launch async `_adam_stream` norm + SM90 Triton AdamW + coalesced AG right before PolarExpress!
+        if self.zero1_adam is not None:
+            self.zero1_adam.step_and_launch_ag(adam_lr=adam_lr, b1=self.b1, b2_eff=b2_head_eff, stats=stats)
 
         # 6. Finish `lm_head` AdamH Part 2 + launch async BF16 `all_gather_into_tensor` into `head_act_pad`
         ag_works = []
@@ -1097,6 +1115,8 @@ class ShardedInklingMuonH:
             self.muon_coalescer.unpack_ag(self.w_act_tot)
         if self.zero1_adam is not None:
             self.zero1_adam.wait_all_gather()
+        if aux_ar_work is not None:
+            aux_ar_work.wait()
         if self.head_surface_rows is not None:
             LEX.fold_surface_rows_(self.head_act, self.head_surface_rows)
         if self._param_copy_dsts:
@@ -1110,6 +1130,8 @@ class ShardedInklingMuonH:
     @torch.no_grad()
     def rank_state_dict(self) -> dict:
         """Exact per-rank optimizer state for bit-identical multi-segment resume (`wq --partial`)."""
+        if self.zero1_adam is not None:
+            self.zero1_adam.wait_all_gather()
         def _clone_dict(d):
             if d is None:
                 return None

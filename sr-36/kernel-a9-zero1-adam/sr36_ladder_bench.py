@@ -47,20 +47,20 @@ import sr54_comm_rs
 # (name, layers, hidden, inter, heads, kv_heads, head_dim, B_seqs, micro, act_ckpt, qk_clip, n_meas, sweep_warm, sweep_meas, auto_lpb, layer_mb, bucket_cfgs)
 LADDER_SHAPES = [
     (
-        "130M", 12, 512, 576, 8, 2, 64, 16, 2, 0, 16.0, 28, 16, 20, 6, 7.60,
-        [(2, True), (3, True), (4, True), (6, True), (12, False), (6, False)],
+        "130M", 12, 512, 576, 8, 2, 64, 16, 2, 0, 16.0, 24, 16, 20, 4, 7.60,
+        [(3, True), (4, True), (6, True), (12, False), (6, False)],
     ),
     (
-        "300M", 12, 768, 2688, 12, 4, 64, 16, 2, 0, 16.0, 24, 14, 18, 4, 38.54,
-        [(1, True), (2, True), (3, True), (4, True), (6, True), (4, False)],
+        "300M", 12, 768, 2688, 12, 4, 64, 16, 2, 0, 16.0, 22, 14, 18, 4, 38.54,
+        [(3, True), (4, True), (6, True), (12, False), (4, False)],
     ),
     (
-        "520M", 24, 1024, 3328, 16, 4, 64, 32, 1, 0, 16.0, 20, 8, 12, 4, 57.02,
-        [(1, True), (2, True), (3, True), (4, True), (6, True), (4, False)],
+        "520M", 24, 1024, 3328, 16, 4, 64, 32, 1, 0, 16.0, 18, 8, 12, 6, 57.02,
+        [(4, True), (6, True), (8, True), (12, True), (6, False)],
     ),
     (
-        "1.2B", 18, 2048, 5696, 16, 4, 128, 32, 1, 1, 16.0, 16, 6, 10, 3, 201.33,
-        [(1, True), (2, True), (3, True), (4, True), (6, True), (3, False)],
+        "1.2B", 18, 2048, 5696, 16, 4, 128, 32, 1, 1, 16.0, 16, 6, 10, 5, 201.33,
+        [(3, True), (4, True), (5, True), (6, True), (9, True), (5, False)],
     ),
 ]
 
@@ -324,7 +324,7 @@ def run_gpu_sm90_unit_and_ckpt_tests(rank: int, world: int, device: torch.device
         opt_ref = OZ.ShardedInklingMuonH(
             m_ref, rank=rank, world=world, act_dtype=torch.float32,
             max_grad_norm=1.0, emb_wd=0.04, head_row_eq=0.15,
-            rs_overlap=False, ag_overlap=False, zero1_adam=False,
+            rs_overlap=False, ag_overlap=False, zero1_adam=False, rs_bucket_balance=False,
         )
         m_c2 = _fresh_model()
         opt_c2 = OZ.ShardedInklingMuonH(
@@ -338,6 +338,15 @@ def run_gpu_sm90_unit_and_ckpt_tests(rank: int, world: int, device: torch.device
             max_grad_norm=1.0, emb_wd=0.04, head_row_eq=0.15,
             rs_overlap=True, ag_overlap=True, zero1_adam=True, rs_layers_per_bucket=2,
         )
+
+        # Verify Part C v3 64-byte alignment + zero-copy `non_2d` `p.data` binding
+        z1c = opt_c2.zero1_adam
+        assert z1c is not None and len(z1c._non2d_copy_dsts) == 0, "Expected zero-copy non_2d binding!"
+        for p_n2d, src_v in zip(z1c.non_2d, z1c._non2d_srcs):
+            assert p_n2d.data.data_ptr() == src_v.data_ptr(), "non_2d param is not bound to slab view!"
+            if p_n2d.numel() % 16 == 0 and device.type == "cuda":
+                assert p_n2d.data.data_ptr() % 64 == 0, f"Unaligned non_2d data_ptr: {p_n2d.shape}"
+                assert p_n2d.grad.data_ptr() % 64 == 0, f"Unaligned non_2d grad data_ptr: {p_n2d.shape}"
 
         max_c2_fp32_diff = 0.0
         max_abc_fp32_diff = 0.0
@@ -392,7 +401,8 @@ def run_gpu_sm90_unit_and_ckpt_tests(rank: int, world: int, device: torch.device
             ox = OZ.ShardedInklingMuonH(
                 mx, rank=rank, world=world, act_dtype=torch.float32,
                 max_grad_norm=1.0, emb_wd=0.04, head_row_eq=0.15,
-                rs_overlap=use_abc, ag_overlap=use_abc, zero1_adam=use_abc, rs_layers_per_bucket=3,
+                rs_overlap=use_abc, ag_overlap=use_abc, zero1_adam=use_abc,
+                rs_layers_per_bucket=3, rs_bucket_balance=use_abc,
             )
             ox.load_rank_state_dict(copy.deepcopy(r_sd), copy.deepcopy(s_sd))
             for s in (5, 6):
@@ -840,14 +850,14 @@ def _bench_single_shape(
         torch.cuda.empty_cache()
         torch.cuda.reset_peak_memory_stats(device)
 
-    # 1. Compile warmup across all modes (`lr=0`)
+    # 1. Compile warmup across all benchmarked modes (`lr=0`)
     b0_ids = cached_batches[0][0].to(device, non_blocking=True)
     b0_cats = cached_batches[0][1].to(device, non_blocking=True)
     for w_rs, w_ag, w_z1, w_c2 in (
         (False, False, False, False),
-        (False, False, True, False),
         (False, False, True, True),
-        (True, True, True, False),
+        (False, True, False, False),
+        (False, True, True, True),
         (True, True, True, True),
     ):
         _reset_arm(rs_overlap=w_rs, ag_overlap=w_ag, zero1_adam=w_z1, part_c_v2=w_c2)
@@ -931,46 +941,51 @@ def _bench_single_shape(
             dist.all_reduce(peak_t, op=dist.ReduceOp.MAX)
         return ms_list, first3_glob, round(float(peak_t.item()), 3)
 
-    v1_warm = 20 if name in ("130M", "300M") else 8
-    v1_meas = n_meas if name in ("130M", "300M") else 12
-
-    # Strict Rule 12(c) 20-warmup on `OFF`, `PART_C_V2`, and `UNIFIED_A9_C_V2` across ALL 4 official shapes!
-    off_ms, off_loss3, off_peak_gb = _run_timed_arm(
+    # Strict Rule 12(c) 20-warmup + drift-canceled `ABA` brackets across ALL 4 official shapes:
+    #   Bracket 1: `OFF_1` -> `PART_C_V3` -> `OFF_2` (exact standalone Part C v3 speedup & HBM win vs `OFF`)
+    #   Bracket 2: `PART_B_V6` -> `PART_BC_V3` (Part B v6.1 + Part C v3 combined without Part A padding bloat)
+    #   Bracket 3: `UNIFIED_ABC_V3` + RS bucket-size sweep
+    off1_ms, off_loss3, off1_peak_gb = _run_timed_arm(
         rs_overlap=False, ag_overlap=False, zero1_adam=False, warm_steps=20, meas_steps=n_meas
     )
-    c1_ms, _c1_l3, c1_peak_gb = _run_timed_arm(
-        rs_overlap=False, ag_overlap=False, zero1_adam=True, part_c_v2=False, warm_steps=v1_warm, meas_steps=v1_meas
-    )
-    c2_ms, c2_loss3, c2_peak_gb = _run_timed_arm(
+    c3_ms, c3_loss3, c3_peak_gb = _run_timed_arm(
         rs_overlap=False, ag_overlap=False, zero1_adam=True, part_c_v2=True, warm_steps=20, meas_steps=n_meas
     )
-    abc1_ms, _abc1_l3, abc1_peak_gb = _run_timed_arm(
-        rs_overlap=True, ag_overlap=True, zero1_adam=True, part_c_v2=False,
-        rs_lpb=-1, rs_tail_l0=True, warm_steps=v1_warm, meas_steps=v1_meas,
+    off2_ms, _off2_l3, off2_peak_gb = _run_timed_arm(
+        rs_overlap=False, ag_overlap=False, zero1_adam=False, warm_steps=20, meas_steps=n_meas
     )
-    abc2_ms, abc2_loss3, abc2_peak_gb = _run_timed_arm(
+    b6_ms, b6_loss3, b6_peak_gb = _run_timed_arm(
+        rs_overlap=False, ag_overlap=True, zero1_adam=False, warm_steps=20, meas_steps=n_meas
+    )
+    bc3_ms, bc3_loss3, bc3_peak_gb = _run_timed_arm(
+        rs_overlap=False, ag_overlap=True, zero1_adam=True, part_c_v2=True, warm_steps=20, meas_steps=n_meas
+    )
+    abc3_ms, abc3_loss3, abc3_peak_gb = _run_timed_arm(
         rs_overlap=True, ag_overlap=True, zero1_adam=True, part_c_v2=True,
         rs_lpb=-1, rs_tail_l0=True, warm_steps=20, meas_steps=n_meas,
     )
+    off_peak_gb = max(off1_peak_gb, off2_peak_gb)
 
     # 3. Empirical RS Bucket-Size Sweep (`OTINK_RS_LAYERS_PER_BUCKET` + `OTINK_RS_TAIL_L0`)
     bucket_sweep = []
     best_cfg_key = (auto_lpb, True)
-    s_auto = summarize_ms(abc2_ms)
+    s_auto = summarize_ms(abc3_ms)
     best_med = s_auto["median"]
 
     for lpb_val, tail_val in bucket_cfgs:
         approx_mb = round(float(lpb_val) * float(layer_mb), 1)
         if int(lpb_val) == int(auto_lpb) and bool(tail_val):
             n_bk = int(opt._rs_mgr.num_buckets) if opt._rs_mgr is not None else 0
+            rs_gb = round(opt._rs_mgr.total_slab_tot_bytes / (1024 ** 3), 3) if opt._rs_mgr is not None else 0.0
             rec = {
                 "lpb": int(lpb_val),
                 "tail_l0": bool(tail_val),
                 "bucket_fp32_mb": approx_mb,
+                "rs_slab_tot_gb": rs_gb,
                 "num_buckets": n_bk,
                 "warm_steps": 20,
                 "summary": s_auto,
-                "peak_gb": abc2_peak_gb,
+                "peak_gb": abc3_peak_gb,
                 "is_auto": True,
             }
             bucket_sweep.append(rec)
@@ -981,11 +996,13 @@ def _bench_single_shape(
             rs_lpb=int(lpb_val), rs_tail_l0=bool(tail_val), warm_steps=sweep_warm, meas_steps=sweep_meas,
         )
         n_bk = int(opt._rs_mgr.num_buckets) if opt._rs_mgr is not None else 0
+        rs_gb = round(opt._rs_mgr.total_slab_tot_bytes / (1024 ** 3), 3) if opt._rs_mgr is not None else 0.0
         s_sw = summarize_ms(sw_ms)
         rec = {
             "lpb": int(lpb_val),
             "tail_l0": bool(tail_val),
             "bucket_fp32_mb": approx_mb,
+            "rs_slab_tot_gb": rs_gb,
             "num_buckets": n_bk,
             "warm_steps": sweep_warm,
             "summary": s_sw,
@@ -1024,24 +1041,26 @@ def _bench_single_shape(
     gc.collect()
     torch.cuda.empty_cache()
 
-    s_off = summarize_ms(off_ms)
-    s_c1 = summarize_ms(c1_ms)
-    s_c2 = summarize_ms(c2_ms)
-    s_abc1 = summarize_ms(abc1_ms)
-    s_abc2 = summarize_ms(abc2_ms)
+    s_off1 = summarize_ms(off1_ms)
+    s_off2 = summarize_ms(off2_ms)
+    s_off_aba = summarize_ms(off1_ms + off2_ms)
+    s_c3 = summarize_ms(c3_ms)
+    s_b6 = summarize_ms(b6_ms)
+    s_bc3 = summarize_ms(bc3_ms)
+    s_abc3 = summarize_ms(abc3_ms)
     best_abc_summary = (
         confirmed_best_bucket["summary"]
-        if (confirmed_best_bucket is not None and confirmed_best_bucket["summary"]["median"] < s_abc2["median"])
-        else s_abc2
+        if (confirmed_best_bucket is not None and confirmed_best_bucket["summary"]["median"] < s_abc3["median"])
+        else s_abc3
     )
     best_lpb_used = (
         confirmed_best_bucket["lpb"]
-        if (confirmed_best_bucket is not None and confirmed_best_bucket["summary"]["median"] < s_abc2["median"])
+        if (confirmed_best_bucket is not None and confirmed_best_bucket["summary"]["median"] < s_abc3["median"])
         else auto_lpb
     )
     best_tail_used = (
         confirmed_best_bucket["tail_l0"]
-        if (confirmed_best_bucket is not None and confirmed_best_bucket["summary"]["median"] < s_abc2["median"])
+        if (confirmed_best_bucket is not None and confirmed_best_bucket["summary"]["median"] < s_abc3["median"])
         else True
     )
 
@@ -1050,38 +1069,44 @@ def _bench_single_shape(
         "spec": f"({L}, {D}, {I}, {H}/{KV}, {hd}; B={B}, micro={micro}, ckpt={ckpt})",
         "parity_first3": {
             "off_losses": [round(x, 6) for x in off_loss3],
-            "part_c_v2_losses": [round(x, 6) for x in c2_loss3],
-            "unified_abc_v2_losses": [round(x, 6) for x in abc2_loss3],
-            "part_c_v2_step1_abs_dloss": round(abs(c2_loss3[0] - off_loss3[0]), 8),
-            "unified_abc_v2_step1_abs_dloss": round(abs(abc2_loss3[0] - off_loss3[0]), 8),
-            "unified_abc_v2_max3_abs_dloss": round(max(abs(a - b) for a, b in zip(abc2_loss3, off_loss3)), 8),
+            "part_c_v3_losses": [round(x, 6) for x in c3_loss3],
+            "part_bc_v3_losses": [round(x, 6) for x in bc3_loss3],
+            "unified_abc_v3_losses": [round(x, 6) for x in abc3_loss3],
+            "part_c_v3_step1_abs_dloss": round(abs(c3_loss3[0] - off_loss3[0]), 8),
+            "part_bc_v3_step1_abs_dloss": round(abs(bc3_loss3[0] - off_loss3[0]), 8),
+            "unified_abc_v3_step1_abs_dloss": round(abs(abc3_loss3[0] - off_loss3[0]), 8),
+            "unified_abc_v3_max3_abs_dloss": round(max(abs(a - b) for a, b in zip(abc3_loss3, off_loss3)), 8),
         },
         "peak_hbm_gb": {
             "off_gd_g1h128": off_peak_gb,
-            "part_c_v1": c1_peak_gb,
-            "part_c_v2": c2_peak_gb,
-            "unified_abc_v1": abc1_peak_gb,
-            "unified_abc_v2": abc2_peak_gb,
-            "part_c_v2_delta_gb": round(c2_peak_gb - off_peak_gb, 3),
-            "unified_abc_v2_delta_gb": round(abc2_peak_gb - off_peak_gb, 3),
+            "part_c_v3": c3_peak_gb,
+            "part_b_v6": b6_peak_gb,
+            "part_bc_v3": bc3_peak_gb,
+            "unified_abc_v3": abc3_peak_gb,
+            "part_c_v3_delta_gb": round(c3_peak_gb - off_peak_gb, 3),
+            "part_bc_v3_delta_gb": round(bc3_peak_gb - off_peak_gb, 3),
+            "unified_abc_v3_delta_gb": round(abc3_peak_gb - off_peak_gb, 3),
         },
         "ms_per_step_post20": {
-            "off_gd_g1h128": s_off,
-            "part_c_v1": s_c1,
-            "part_c_v2": s_c2,
-            "unified_abc_v1": s_abc1,
-            "unified_abc_v2_auto": s_abc2,
-            "unified_abc_v2_best_bucket": best_abc_summary,
+            "off_1": s_off1,
+            "off_2": s_off2,
+            "off_aba": s_off_aba,
+            "part_c_v3": s_c3,
+            "part_b_v6": s_b6,
+            "part_bc_v3": s_bc3,
+            "unified_abc_v3_auto": s_abc3,
+            "unified_abc_v3_best_bucket": best_abc_summary,
         },
         "deltas_and_speedups": {
-            "part_c_v2_vs_off_ms": round(s_c2["median"] - s_off["median"], 3),
-            "part_c_v2_vs_off_x": round(s_off["median"] / max(1e-6, s_c2["median"]), 4),
-            "part_c_v2_vs_c_v1_ms": round(s_c2["median"] - s_c1["median"], 3),
-            "unified_c_v2_vs_c_v1_ms": round(s_abc2["median"] - s_abc1["median"], 3),
-            "unified_abc_v2_auto_vs_off_ms": round(s_abc2["median"] - s_off["median"], 3),
-            "unified_abc_v2_auto_vs_off_x": round(s_off["median"] / max(1e-6, s_abc2["median"]), 4),
-            "unified_abc_v2_best_vs_off_ms": round(best_abc_summary["median"] - s_off["median"], 3),
-            "unified_abc_v2_best_vs_off_x": round(s_off["median"] / max(1e-6, best_abc_summary["median"]), 4),
+            "part_c_v3_vs_off_aba_ms": round(s_c3["median"] - s_off_aba["median"], 3),
+            "part_c_v3_vs_off_aba_x": round(s_off_aba["median"] / max(1e-6, s_c3["median"]), 4),
+            "part_b_v6_vs_off_2_ms": round(s_b6["median"] - s_off2["median"], 3),
+            "part_bc_v3_vs_off_aba_ms": round(s_bc3["median"] - s_off_aba["median"], 3),
+            "part_bc_v3_vs_off_aba_x": round(s_off_aba["median"] / max(1e-6, s_bc3["median"]), 4),
+            "part_bc_v3_vs_part_b_v6_ms": round(s_bc3["median"] - s_b6["median"], 3),
+            "unified_abc_v3_auto_vs_off_aba_ms": round(s_abc3["median"] - s_off_aba["median"], 3),
+            "unified_abc_v3_best_vs_off_aba_ms": round(best_abc_summary["median"] - s_off_aba["median"], 3),
+            "unified_abc_v3_best_vs_off_aba_x": round(s_off_aba["median"] / max(1e-6, best_abc_summary["median"]), 4),
             "best_bucket_cfg": {"lpb": best_lpb_used, "tail_l0": best_tail_used},
         },
         "rs_bucket_sweep": bucket_sweep,

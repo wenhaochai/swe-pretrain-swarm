@@ -1,19 +1,20 @@
-"""Area A9 Part C v2 (`sr-36`): 8x ZeRO-1 Sharded `embed.weight` + `non_2d` Adam/AdamW
-with 2-Launch Deterministic SM90 Triton `float64` Norm + Fused 2-Group Clipped `AdamW`,
-Backward-Hooked Dual `(non_2d, embed)` `reduce_scatter_tensor`, Async `_unpack_stream` `AllGather`,
-Secondary `ProcessGroupNCCL` Stream Isolation (`pg_adam`, `pg_ctrl`), and Bucket-Size Coalescer.
+"""Area A9 Part C v3 (`sr-36`): 8x ZeRO-1 Sharded `embed.weight` + `non_2d` Adam/AdamW
+with Dedicated `_adam_stream` Parallel to `PolarExpress` (`0` `main_stream` Stall + `0` Host Sync),
+64-Byte Aligned Zero-Copy `non_2d` Parameter/Grad Views (`0` `_foreach_copy_` Launches/Step),
+Coalesced `pg_adam` `reduce_scatter_tensor` + `all_gather_into_tensor` (`dist._coalescing_manager`),
+SM90 Triton 2-Group `float64` Norm + Fused Clipped `AdamW`, and Bucket-Size Coalescer.
 
 Preserves:
   1. Exact FP32 math (`<= 1 ULP` deterministic 2-stage FP64 global norm reduction + coordinate-wise
-     identical FP32 decoupled AdamW/Adam without intermediate `.mul_` HBM round-trips, saving `134 MB`
-     HBM traffic and merging 8 CUDA launches -> 3 Triton launches around a single `16 B` `all_reduce`).
-  2. Zero-copy `embed.weight.grad` + `non_2d` grad views: single `post_accumulate_grad_hook` on `embed.weight`
-     launches BOTH `non_2d` and `embed.weight` `reduce_scatter_tensor` on `pg_adam` inside `tot_m.backward()`
-     on the final microbatch (`0` extra autograd hooks), and `step_and_launch_ag` launches FP32
-     `all_gather_into_tensor` + async `_unpack_stream` `_foreach_copy_` before `PolarExpress` runs (`0`
-     exposed wait and `0` host launches at `step+1`).
-  3. 3-way checkpoint cross-compatibility (`v1_130m <-> sr36_zero1_adam`) in `rank_state_dict()` and
-     `load_rank_state_dict()`, plus 8x-sharded FP32 SWA / EMA buffers (`-1.54 GB`/GPU HBM at `1.2B`).
+     identical FP32 decoupled AdamW/Adam without intermediate `.mul_` HBM round-trips).
+  2. Dedicated `_adam_stream` overlapping RS wait -> FP64 norm -> async `pg_adam` 16B `all_reduce` ->
+     SM90 Triton 2-group clipped AdamW -> coalesced `(emb, non_2d)` `AllGather` 100% behind `PolarExpress`
+     (after `Muon` RS finishes so NVLink is clear and `sq_both` stays fused in 1 `pg_ctrl` collective,
+     and finishing 5–8.5 ms before `Part B`'s `b0_ag_work` begins).
+  3. 64-byte (`16 x fp32`) aligned `non_2d` slab layout (`numel % 16 == 0` tensors first, `smear_bias` `(1,)`
+     at tail) + zero-copy `p.data` slab views (`300 -> 0` `_foreach_copy_`/step, `0` Dynamo recompiles)
+     while keeping `self.non2d_offsets` indexed by original parameter order for 100% identical
+     `v1_130m <-> Part C v1/v2/v3` checkpoints, SWA, and EMA (`-1.54 GB`/GPU HBM at `1.2B`).
   4. Full `torch.inference_mode()` safety (`0` forward hooks on `model`).
 """
 from __future__ import annotations
@@ -36,12 +37,11 @@ except Exception:
 _PG_CACHE: dict[tuple, tuple] = {}
 
 
-def get_a9_process_groups(world: int, use_dual_pg: bool | None = None):
+def get_a9_process_groups(world: int):
     """Return `(pg_adam, pg_ctrl)` secondary ProcessGroups (cached per process lifetime to bound NCCL memory)."""
     if not (dist.is_initialized() and world > 1):
         return None, None
-    if use_dual_pg is None:
-        use_dual_pg = os.environ.get("OTINK_DUAL_PG", "1") != "0"
+    use_dual_pg = os.environ.get("OTINK_DUAL_PG", "1") != "0"
     if not use_dual_pg:
         return dist.group.WORLD, dist.group.WORLD
     backend = dist.get_backend()
@@ -280,6 +280,9 @@ class ZeRO1AdamController:
         self._enable_triton_fused = _v2_default
         self._enable_dual_bwd_rs = _v2_default
         self._enable_async_unpack = _v2_default
+        self._enable_async_adam_stream = _v2_default
+        self._enable_zero_copy_non2d = _v2_default
+        self._enable_coalesced_pg_adam = _v2_default
         self.emb_wd = float(emb_wd)
         self.b1 = float(b1)
         self.b2 = float(b2)
@@ -298,13 +301,21 @@ class ZeRO1AdamController:
         self.emb_sh_numel = self.emb_per_rank * self.D
         self.emb_exact_div = (self.emb_vocab_pad == V)
 
+        # Part C v3: 64-byte (`16` float32 elements) aligned `non_2d` slab layout.
+        # Every `Inkling2Mini` `non_2d` tensor except `smear_bias` (`(1,)`) has `numel % 16 == 0`;
+        # placing aligned tensors first and non-multiple-of-16 scalars at the tail keeps every
+        # `sconv`/`norm`/`attnres` parameter & grad view 64-byte aligned while preserving original
+        # `0..len(non_2d)-1` indexing in `self.non2d_offsets` for exact `adam_state` / SWA / EMA parity!
         self.non2d_shapes = [tuple(p.shape) for p in self.non_2d]
         self.non2d_numels = [int(p.numel()) for p in self.non_2d]
-        self.non2d_offsets = []
+        aligned_orig = [i for i, n in enumerate(self.non2d_numels) if (n % 16 == 0)]
+        tail_orig = [i for i, n in enumerate(self.non2d_numels) if (n % 16 != 0)]
+        self.non2d_pack_order = aligned_orig + tail_orig
+        self.non2d_offsets = [0] * len(self.non_2d)
         off = 0
-        for n in self.non2d_numels:
-            self.non2d_offsets.append(off)
-            off += n
+        for orig_i in self.non2d_pack_order:
+            self.non2d_offsets[orig_i] = off
+            off += self.non2d_numels[orig_i]
         self.non2d_numel = off
         self.has_non2d = self.non2d_numel > 0
         if self.has_non2d:
@@ -322,7 +333,7 @@ class ZeRO1AdamController:
             self.n2d_r1 = 0
             self.n2d_valid = 0
 
-        # Zero-copy gradient slabs
+        # Zero-copy 64B-aligned gradient slabs
         self.emb_g_pad = torch.zeros((self.emb_vocab_pad, D), dtype=torch.float32, device=dev)
         self.emb_g_view = self.emb_g_pad[:V]
         self.emb.grad = self.emb_g_view
@@ -353,16 +364,18 @@ class ZeRO1AdamController:
             )
             self.non2d_sh_param.grad = self.non2d_g_sh
             self.non2d_full_pad = torch.zeros(self.non2d_pad_numel, dtype=torch.float32, device=dev)
-            self._non2d_dsts = [p.data for p in self.non_2d]
             self._non2d_srcs = [
                 self.non2d_full_pad[o : o + n].view_as(p)
                 for p, o, n in zip(self.non_2d, self.non2d_offsets, self.non2d_numels)
             ]
+            self._non2d_copy_dsts = []
+            self._non2d_copy_srcs = []
         else:
             self.non2d_sh_param = None
             self.non2d_full_pad = None
-            self._non2d_dsts = []
             self._non2d_srcs = []
+            self._non2d_copy_dsts = []
+            self._non2d_copy_srcs = []
 
         # Pre-allocated SM90 Triton reduction & stat workspaces (zero per-step allocations)
         self._n_tiles_emb = max(1, (max(1, self.emb_valid_elems) + self.SQ_TILE - 1) // self.SQ_TILE)
@@ -382,17 +395,23 @@ class ZeRO1AdamController:
         self._step0_count = 0
         self._step1_count = 0
 
-        # Dedicated CUDA unpack stream so `non_2d` `_foreach_copy_` runs concurrently with `PolarExpress`
+        # Dedicated CUDA `_adam_stream` so RS wait + 2-group FP64 norm + async `pg_adam` 16B AR +
+        # 1-launch SM90 clipped AdamW + coalesced `(emb, non2d)` AllGather run 100% concurrently with `PolarExpress`!
         if self.use_cuda:
-            self._unpack_stream = torch.cuda.Stream(device=dev)
+            self._adam_stream = torch.cuda.Stream(device=dev)
+            self._unpack_stream = self._adam_stream
+            self._ev_main_ready = torch.cuda.Event(enable_timing=False)
             self._ev_ag_ready = torch.cuda.Event(enable_timing=False)
         else:
+            self._adam_stream = None
             self._unpack_stream = None
+            self._ev_main_ready = None
             self._ev_ag_ready = None
 
         self._bwd_comm_armed = False
         self._emb_rs_launched = False
         self._non2d_rs_launched = False
+        self._rs_cm = None
         self._emb_rs_work = None
         self._non2d_rs_work = None
         self._pending_ag_works = []
@@ -409,12 +428,56 @@ class ZeRO1AdamController:
     def _use_triton_kernels(self) -> bool:
         return _HAS_TRITON and self._enable_triton_fused and (self.use_cuda or self._cpu_triton_interpret)
 
+    @torch.no_grad()
+    def _bind_non2d_param_storage(self):
+        if not self.has_non2d:
+            self._non2d_copy_dsts = []
+            self._non2d_copy_srcs = []
+            return
+        if self._enable_zero_copy_non2d:
+            copy_dsts = []
+            copy_srcs = []
+            for p, src_view in zip(self.non_2d, self._non2d_srcs):
+                if p.dtype == torch.float32:
+                    if p.data.data_ptr() != src_view.data_ptr():
+                        src_view.copy_(p.detach())
+                    if p.data is not src_view:
+                        p.data = src_view
+                else:
+                    copy_dsts.append(p.data)
+                    copy_srcs.append(src_view)
+            self._non2d_copy_dsts = copy_dsts
+            self._non2d_copy_srcs = copy_srcs
+        else:
+            self._unbind_non2d_param_storage()
+
+    @torch.no_grad()
+    def _unbind_non2d_param_storage(self):
+        if not self.has_non2d:
+            self._non2d_copy_dsts = []
+            self._non2d_copy_srcs = []
+            return
+        slab_ptr = self.non2d_full_pad.data_ptr()
+        slab_end = slab_ptr + self.non2d_pad_numel * 4
+        for p in self.non_2d:
+            ptr = p.data.data_ptr()
+            if slab_ptr <= ptr < slab_end:
+                p.data = p.detach().clone()
+        self._non2d_copy_dsts = [p.data for p in self.non_2d]
+        self._non2d_copy_srcs = list(self._non2d_srcs)
+
+    @torch.no_grad()
     def set_v2_mode(self, enabled: bool):
-        """Toggle Part C v2 (`SM90 Triton 2-group FP64 norm + fused clipped AdamW`, backward dual RS, async AG unpack)."""
+        """Toggle Part C v3 (`_adam_stream` parallel to PolarExpress, 64B zero-copy `non_2d` slab, coalesced `pg_adam`, SM90 Triton AdamW)."""
+        self.wait_all_gather()
         flag = bool(enabled)
         self._enable_triton_fused = flag
         self._enable_dual_bwd_rs = flag
         self._enable_async_unpack = flag
+        self._enable_async_adam_stream = flag
+        self._enable_zero_copy_non2d = flag
+        self._enable_coalesced_pg_adam = flag
+        self._bind_non2d_param_storage()
 
     @torch.no_grad()
     def _sync_shards_from_model(self):
@@ -424,9 +487,12 @@ class ZeRO1AdamController:
                 self.emb.detach()[self.emb_r0 : self.emb_r1].float()
             )
         if self.has_non2d:
-            self.non2d_full_pad.zero_()
-            for p, o, n in zip(self.non_2d, self.non2d_offsets, self.non2d_numels):
-                self.non2d_full_pad[o : o + n].copy_(p.detach().float().reshape(-1))
+            if self.non2d_pad_numel > self.non2d_numel:
+                self.non2d_full_pad[self.non2d_numel :].zero_()
+            for p, src_view in zip(self.non_2d, self._non2d_srcs):
+                if p.data.data_ptr() != src_view.data_ptr():
+                    src_view.copy_(p.detach().float())
+            self._bind_non2d_param_storage()
             self.non2d_sh_param.zero_()
             if self.n2d_valid > 0:
                 self.non2d_sh_param[: self.n2d_valid].copy_(
@@ -554,19 +620,67 @@ class ZeRO1AdamController:
         self._gnorm_pair_f32.zero_()
 
     @torch.no_grad()
-    def drain_pending_comm_without_unpack(self):
-        if self._emb_rs_work is not None:
-            self._emb_rs_work.wait()
-            self._emb_rs_work = None
+    def _wait_rs_handles_on_current_stream(self, keepalive_list: list | None = None):
+        if self._rs_cm is not None:
+            self._rs_cm.wait()
+            if keepalive_list is not None:
+                keepalive_list.append(self._rs_cm)
+            self._rs_cm = None
         if self._non2d_rs_work is not None:
             self._non2d_rs_work.wait()
+            if keepalive_list is not None:
+                keepalive_list.append(self._non2d_rs_work)
             self._non2d_rs_work = None
+        if self._emb_rs_work is not None:
+            self._emb_rs_work.wait()
+            if keepalive_list is not None:
+                keepalive_list.append(self._emb_rs_work)
+            self._emb_rs_work = None
+        self._emb_rs_launched = False
+        self._non2d_rs_launched = False
+
+    @torch.no_grad()
+    def _launch_ag_on_current_stream(self, emb_dst: torch.Tensor) -> list:
+        if self.has_non2d and self._enable_coalesced_pg_adam and hasattr(dist, "_coalescing_manager"):
+            with dist._coalescing_manager(group=self.pg_adam, async_ops=True) as cm:
+                dist.all_gather_into_tensor(
+                    emb_dst.view(-1),
+                    self.emb_sh_param.data.view(-1),
+                    group=self.pg_adam,
+                    async_op=True,
+                )
+                dist.all_gather_into_tensor(
+                    self.non2d_full_pad,
+                    self.non2d_sh_param.data,
+                    group=self.pg_adam,
+                    async_op=True,
+                )
+            return [cm]
+        ag_works = [
+            dist.all_gather_into_tensor(
+                emb_dst, self.emb_sh_param.data, group=self.pg_adam, async_op=True
+            )
+        ]
+        if self.has_non2d:
+            ag_works.append(
+                dist.all_gather_into_tensor(
+                    self.non2d_full_pad,
+                    self.non2d_sh_param.data,
+                    group=self.pg_adam,
+                    async_op=True,
+                )
+            )
+        return ag_works
+
+    @torch.no_grad()
+    def drain_pending_comm_without_unpack(self):
+        self._wait_rs_handles_on_current_stream()
         if self._pending_ag_works:
             for wk in self._pending_ag_works:
                 wk.wait()
             self._pending_ag_works.clear()
         if self._pending_unpack_event:
-            if self.use_cuda and self._unpack_stream is not None:
+            if self.use_cuda and self._adam_stream is not None:
                 torch.cuda.current_stream(self.dev).wait_event(self._ev_ag_ready)
             self._pending_unpack_event = False
         self._ag_keepalive.clear()
@@ -578,12 +692,13 @@ class ZeRO1AdamController:
     @torch.no_grad()
     def close(self):
         self.wait_all_gather()
-        if self.use_cuda and self._unpack_stream is not None:
-            self._unpack_stream.synchronize()
+        if self.use_cuda and self._adam_stream is not None:
+            self._adam_stream.synchronize()
         self.drain_pending_comm_without_unpack()
         if self._emb_hook_handle is not None:
             self._emb_hook_handle.remove()
             self._emb_hook_handle = None
+        self._unbind_non2d_param_storage()
 
     @torch.no_grad()
     def reset_from_model(self):
@@ -614,6 +729,28 @@ class ZeRO1AdamController:
         self._non2d_rs_launched = False
 
     @torch.no_grad()
+    def _normalize_grad_views_before_rs(self, include_non2d: bool):
+        if self.emb.grad is not self.emb_g_view:
+            if self.emb.grad is not None:
+                self.emb_g_view.copy_(self.emb.grad)
+            else:
+                self.emb_g_view.zero_()
+            self.emb.grad = self.emb_g_view
+        if not self.emb_exact_div:
+            self.emb_g_pad[self.V :].zero_()
+
+        if include_non2d and self.has_non2d:
+            for fv, p in zip(self._non2d_grad_views, self.non_2d):
+                if p.grad is not fv:
+                    if p.grad is not None:
+                        fv.copy_(p.grad)
+                    else:
+                        fv.zero_()
+                    p.grad = fv
+            if self.non2d_pad_numel > self.non2d_numel:
+                self.non2d_g_pad[self.non2d_numel :].zero_()
+
+    @torch.no_grad()
     def _on_emb_grad_ready(self, _param):
         if not self._bwd_comm_armed:
             return
@@ -623,36 +760,50 @@ class ZeRO1AdamController:
         if not (use_dist and not is_gloo):
             return
 
-        # `LEX.embed` is the very first op in `Inkling2Mini.hidden`, so all `non_2d` grads are already accumulated
-        if self._enable_dual_bwd_rs and self.has_non2d and not self._non2d_rs_launched:
-            all_bound = True
-            for fv, p in zip(self._non2d_grad_views, self.non_2d):
-                if p.grad is not fv:
-                    all_bound = False
-                    break
-            if all_bound:
-                if self.non2d_pad_numel > self.non2d_numel:
-                    self.non2d_g_pad[self.non2d_numel :].zero_()
-                self._non2d_rs_work = dist.reduce_scatter_tensor(
+        # `LEX.embed` is the very first op in `Inkling2Mini.hidden`, so all `non_2d` grads are already accumulated.
+        # Normalizing views unconditionally across all 8 ranks guarantees symmetric collective ordering.
+        launch_n2d = bool(self._enable_dual_bwd_rs and self.has_non2d and not self._non2d_rs_launched)
+        self._normalize_grad_views_before_rs(include_non2d=launch_n2d)
+
+        if launch_n2d and self._enable_coalesced_pg_adam and hasattr(dist, "_coalescing_manager"):
+            with dist._coalescing_manager(group=self.pg_adam, async_ops=True) as cm:
+                dist.reduce_scatter_tensor(
                     self.non2d_g_sh,
                     self.non2d_g_pad,
                     op=dist.ReduceOp.AVG,
                     group=self.pg_adam,
                     async_op=True,
                 )
-                self._non2d_rs_launched = True
+                dist.reduce_scatter_tensor(
+                    self.emb_g_sh.view(-1),
+                    self.emb_g_pad.view(-1),
+                    op=dist.ReduceOp.AVG,
+                    group=self.pg_adam,
+                    async_op=True,
+                )
+            self._rs_cm = cm
+            self._non2d_rs_launched = True
+            self._emb_rs_launched = True
+            return
 
-        if self.emb.grad is self.emb_g_view:
-            if not self.emb_exact_div:
-                self.emb_g_pad[self.V :].zero_()
-            self._emb_rs_work = dist.reduce_scatter_tensor(
-                self.emb_g_sh,
-                self.emb_g_pad,
+        if launch_n2d:
+            self._non2d_rs_work = dist.reduce_scatter_tensor(
+                self.non2d_g_sh,
+                self.non2d_g_pad,
                 op=dist.ReduceOp.AVG,
                 group=self.pg_adam,
                 async_op=True,
             )
-            self._emb_rs_launched = True
+            self._non2d_rs_launched = True
+
+        self._emb_rs_work = dist.reduce_scatter_tensor(
+            self.emb_g_sh,
+            self.emb_g_pad,
+            op=dist.ReduceOp.AVG,
+            group=self.pg_adam,
+            async_op=True,
+        )
+        self._emb_rs_launched = True
 
     @torch.no_grad()
     def launch_remaining_rs(self):
@@ -661,15 +812,42 @@ class ZeRO1AdamController:
         use_dist = dist.is_initialized() and self.world > 1
         is_gloo = use_dist and dist.get_backend() == "gloo"
 
-        if not self._emb_rs_launched:
-            if self.emb.grad is not self.emb_g_view:
-                if self.emb.grad is not None:
-                    self.emb_g_view.copy_(self.emb.grad)
-                else:
-                    self.emb_g_view.zero_()
-                self.emb.grad = self.emb_g_view
-            if not self.emb_exact_div:
-                self.emb_g_pad[self.V :].zero_()
+        need_emb = not self._emb_rs_launched
+        need_n2d = bool(self.has_non2d and not self._non2d_rs_launched)
+        if not need_emb and not need_n2d:
+            return
+
+        if (
+            need_emb
+            and need_n2d
+            and use_dist
+            and (not is_gloo)
+            and self._enable_coalesced_pg_adam
+            and hasattr(dist, "_coalescing_manager")
+        ):
+            self._normalize_grad_views_before_rs(include_non2d=True)
+            with dist._coalescing_manager(group=self.pg_adam, async_ops=True) as cm:
+                dist.reduce_scatter_tensor(
+                    self.non2d_g_sh,
+                    self.non2d_g_pad,
+                    op=dist.ReduceOp.AVG,
+                    group=self.pg_adam,
+                    async_op=True,
+                )
+                dist.reduce_scatter_tensor(
+                    self.emb_g_sh.view(-1),
+                    self.emb_g_pad.view(-1),
+                    op=dist.ReduceOp.AVG,
+                    group=self.pg_adam,
+                    async_op=True,
+                )
+            self._rs_cm = cm
+            self._emb_rs_launched = True
+            self._non2d_rs_launched = True
+            return
+
+        if need_emb:
+            self._normalize_grad_views_before_rs(include_non2d=False)
             if use_dist:
                 if is_gloo:
                     dist.all_reduce(self.emb_g_pad, op=dist.ReduceOp.AVG, group=self.pg_adam)
@@ -687,7 +865,7 @@ class ZeRO1AdamController:
                 self.emb_g_sh.copy_(self.emb_g_pad)
             self._emb_rs_launched = True
 
-        if self.has_non2d and not self._non2d_rs_launched:
+        if need_n2d:
             for fv, p in zip(self._non2d_grad_views, self.non_2d):
                 if p.grad is not fv:
                     if p.grad is not None:
@@ -714,20 +892,194 @@ class ZeRO1AdamController:
                 self.non2d_g_sh.copy_(self.non2d_g_pad[: self.non2d_per_rank])
             self._non2d_rs_launched = True
 
+    def _prepare_triton_step_scalars(self, adam_lr: float, b1: float, b2_eff: float, st0: dict, st1: dict | None, is_fused: bool):
+        for grp in self.adam.param_groups:
+            grp["lr"] = adam_lr * float(grp.get("lr_scale", 1.0))
+            grp["betas"] = (b1, b2_eff)
+
+        lr0 = float(self.adam.param_groups[0]["lr"])
+        lr1 = float(self.adam.param_groups[1]["lr"]) if len(self.adam.param_groups) > 1 else lr0
+        self._step0_count += 1
+        t0 = self._step0_count
+        bc1_0 = max(1e-12, 1.0 - (float(b1) ** t0))
+        bc2_sqrt_0 = math.sqrt(max(1e-16, 1.0 - (float(b2_eff) ** t0)))
+        step_sz_0 = lr0 / bc1_0
+        wd_fac_0 = 1.0 - lr0 * self.emb_wd
+
+        if self.has_non2d and st1 is not None:
+            self._step1_count += 1
+            t1 = self._step1_count
+            bc1_1 = max(1e-12, 1.0 - (float(b1) ** t1))
+            bc2_sqrt_1 = math.sqrt(max(1e-16, 1.0 - (float(b2_eff) ** t1)))
+            step_sz_1 = lr1 / bc1_1
+            p1_ptr = self.non2d_sh_param.data
+            m1_ptr = st1["exp_avg"]
+            v1_ptr = st1["exp_avg_sq"]
+            step1_ptr = st1["step"] if is_fused else self._dummy_f32
+        else:
+            t1 = t0
+            step_sz_1 = 0.0
+            bc2_sqrt_1 = 1.0
+            p1_ptr = self._dummy_f32
+            m1_ptr = self._dummy_f32
+            v1_ptr = self._dummy_f32
+            step1_ptr = self._dummy_f32
+
+        if not is_fused:
+            st0["step"].fill_(float(t0))
+            if self.has_non2d and st1 is not None:
+                st1["step"].fill_(float(t1))
+
+        step0_ptr = st0["step"] if is_fused else self._dummy_f32
+        return (
+            t0,
+            t1,
+            wd_fac_0,
+            step_sz_0,
+            bc2_sqrt_0,
+            step_sz_1,
+            bc2_sqrt_1,
+            step0_ptr,
+            step1_ptr,
+            p1_ptr,
+            m1_ptr,
+            v1_ptr,
+        )
+
     @torch.no_grad()
     def step_and_launch_ag(self, adam_lr: float, b1: float, b2_eff: float, stats: dict):
-        """Complete shard norm clip + 1-launch SM90 Triton 2-group AdamW + async `_unpack_stream` `AllGather`."""
+        """Run shard norm + SM90 Triton 2-group AdamW + coalesced AllGather asynchronously on `_adam_stream`."""
+        if self._pending_unpack_event or self._pending_ag_works or self._needs_unpack:
+            self.wait_all_gather()
+
         use_dist = dist.is_initialized() and self.world > 1
         is_gloo = use_dist and dist.get_backend() == "gloo"
 
-        if self._non2d_rs_work is not None:
-            self._non2d_rs_work.wait()
-            self._non2d_rs_work = None
-        if self._emb_rs_work is not None:
-            self._emb_rs_work.wait()
-            self._emb_rs_work = None
-        self._emb_rs_launched = False
-        self._non2d_rs_launched = False
+        # Part C v3 fast-path: entire RS wait -> FP64 norm -> async `pg_adam` 16B AR ->
+        # 1-launch SM90 clipped AdamW -> coalesced `(emb, non2d)` AG executes on `self._adam_stream`
+        # in parallel with `PolarExpress` (`0` GPU wait on `main_stream`, `0` host sync!).
+        if (
+            self.use_cuda
+            and self._adam_stream is not None
+            and self._enable_async_adam_stream
+            and self._use_triton_kernels()
+            and (not is_gloo)
+        ):
+            st0, st1, is_fused = self._ensure_adam_state_allocated()
+            (
+                t0,
+                t1,
+                wd_fac_0,
+                step_sz_0,
+                bc2_sqrt_0,
+                step_sz_1,
+                bc2_sqrt_1,
+                step0_ptr,
+                step1_ptr,
+                p1_ptr,
+                m1_ptr,
+                v1_ptr,
+            ) = self._prepare_triton_step_scalars(adam_lr, b1, b2_eff, st0, st1, is_fused)
+
+            main_stream = torch.cuda.current_stream(self.dev)
+            self._ev_main_ready.record(main_stream)
+            g1_ptr = self.non2d_g_sh if self.has_non2d else self._dummy_f32
+            emb_dst = self.emb.data if self.emb_exact_div else self.emb_full_pad
+            keepalive = []
+
+            with torch.cuda.stream(self._adam_stream):
+                self._adam_stream.wait_event(self._ev_main_ready)
+                self._wait_rs_handles_on_current_stream(keepalive)
+
+                _sr36_partial_sq_2group_kernel[(self._n_tiles_emb + self._n_tiles_n2d,)](
+                    self.emb_g_sh,
+                    g1_ptr,
+                    self._sq_partials_f64,
+                    self.emb_valid_elems,
+                    self.n2d_valid,
+                    N_TILES_EMB=self._n_tiles_emb,
+                    TILE=self.SQ_TILE,
+                    BLOCK=self.SQ_BLOCK,
+                    num_warps=4,
+                )
+                _sr36_reduce_partials_2group_kernel[(2,)](
+                    self._sq_partials_f64,
+                    self._sq_pair_f64,
+                    self._n_tiles_emb,
+                    self._n_tiles_n2d,
+                    BLOCK_RED=512,
+                    num_warps=4,
+                )
+                if use_dist:
+                    sq_wk = dist.all_reduce(
+                        self._sq_pair_f64, op=dist.ReduceOp.SUM, group=self.pg_adam, async_op=True
+                    )
+                    sq_wk.wait()
+                    keepalive.append(sq_wk)
+
+                _sr36_clipped_adamw_2group_kernel[(self._n_upd_emb + self._n_upd_n2d,)](
+                    self._sq_pair_f64,
+                    self._gnorm_pair_f32,
+                    step0_ptr,
+                    step1_ptr,
+                    float(t0),
+                    float(t1),
+                    self.emb_sh_param.data,
+                    self.emb_g_sh,
+                    st0["exp_avg"],
+                    st0["exp_avg_sq"],
+                    self.emb_sh_numel,
+                    wd_fac_0,
+                    step_sz_0,
+                    bc2_sqrt_0,
+                    p1_ptr,
+                    g1_ptr,
+                    m1_ptr,
+                    v1_ptr,
+                    self.non2d_per_rank,
+                    step_sz_1,
+                    bc2_sqrt_1,
+                    self.mgn,
+                    float(b1),
+                    1.0 - float(b1),
+                    float(b2_eff),
+                    1.0 - float(b2_eff),
+                    self.EPS,
+                    N_UPD_EMB=self._n_upd_emb,
+                    HAS_N2D=self.has_non2d,
+                    WRITE_STEP_GPU=is_fused,
+                    BLOCK_UPD=self.UPD_BLOCK,
+                    num_warps=4,
+                )
+
+                if use_dist:
+                    ag_handles = self._launch_ag_on_current_stream(emb_dst)
+                    for h in ag_handles:
+                        h.wait()
+                    keepalive.extend(ag_handles)
+                    if not self.emb_exact_div:
+                        self.emb.data.copy_(self.emb_full_pad[: self.V])
+                else:
+                    self.emb.data.copy_(self.emb_sh_param.data[: self.V])
+                    if self.has_non2d:
+                        self.non2d_full_pad[: self.non2d_numel].copy_(
+                            self.non2d_sh_param.data[: self.non2d_numel]
+                        )
+
+                if self.has_non2d and self._non2d_copy_dsts:
+                    torch._foreach_copy_(self._non2d_copy_dsts, self._non2d_copy_srcs)
+
+                self._ev_ag_ready.record(self._adam_stream)
+
+            self._ag_keepalive = keepalive
+            self._pending_unpack_event = True
+            self._needs_unpack = False
+            stats["gnorm_emb"] = self._gnorm_pair_f32[0]
+            stats["gnorm_adam"] = self._gnorm_pair_f32[1]
+            return
+
+        # Synchronous / Gloo / `set_v2_mode(False)` path
+        self._wait_rs_handles_on_current_stream()
 
         if self._use_triton_kernels():
             st0, st1, is_fused = self._ensure_adam_state_allocated()
@@ -754,44 +1106,21 @@ class ZeRO1AdamController:
             if use_dist:
                 dist.all_reduce(self._sq_pair_f64, op=dist.ReduceOp.SUM, group=self.pg_adam)
 
-            for grp in self.adam.param_groups:
-                grp["lr"] = adam_lr * float(grp.get("lr_scale", 1.0))
-                grp["betas"] = (b1, b2_eff)
+            (
+                t0,
+                t1,
+                wd_fac_0,
+                step_sz_0,
+                bc2_sqrt_0,
+                step_sz_1,
+                bc2_sqrt_1,
+                step0_ptr,
+                step1_ptr,
+                p1_ptr,
+                m1_ptr,
+                v1_ptr,
+            ) = self._prepare_triton_step_scalars(adam_lr, b1, b2_eff, st0, st1, is_fused)
 
-            lr0 = float(self.adam.param_groups[0]["lr"])
-            lr1 = float(self.adam.param_groups[1]["lr"]) if len(self.adam.param_groups) > 1 else lr0
-            self._step0_count += 1
-            t0 = self._step0_count
-            bc1_0 = max(1e-12, 1.0 - (float(b1) ** t0))
-            bc2_sqrt_0 = math.sqrt(max(1e-16, 1.0 - (float(b2_eff) ** t0)))
-            step_sz_0 = lr0 / bc1_0
-            wd_fac_0 = 1.0 - lr0 * self.emb_wd
-
-            if self.has_non2d:
-                self._step1_count += 1
-                t1 = self._step1_count
-                bc1_1 = max(1e-12, 1.0 - (float(b1) ** t1))
-                bc2_sqrt_1 = math.sqrt(max(1e-16, 1.0 - (float(b2_eff) ** t1)))
-                step_sz_1 = lr1 / bc1_1
-                p1_ptr = self.non2d_sh_param.data
-                m1_ptr = st1["exp_avg"]
-                v1_ptr = st1["exp_avg_sq"]
-                step1_ptr = st1["step"] if is_fused else self._dummy_f32
-            else:
-                t1 = t0
-                step_sz_1 = 0.0
-                bc2_sqrt_1 = 1.0
-                p1_ptr = self._dummy_f32
-                m1_ptr = self._dummy_f32
-                v1_ptr = self._dummy_f32
-                step1_ptr = self._dummy_f32
-
-            if not is_fused:
-                st0["step"].fill_(float(t0))
-                if self.has_non2d and st1 is not None:
-                    st1["step"].fill_(float(t1))
-
-            step0_ptr = st0["step"] if is_fused else self._dummy_f32
             _sr36_clipped_adamw_2group_kernel[(self._n_upd_emb + self._n_upd_n2d,)](
                 self._sq_pair_f64,
                 self._gnorm_pair_f32,
@@ -864,7 +1193,6 @@ class ZeRO1AdamController:
             if self.has_non2d:
                 self._step1_count += 1
 
-        # Launch async FP32 AllGather + `_unpack_stream` unpack immediately so `wait_all_gather()` is a single event wait
         emb_dst = self.emb.data if self.emb_exact_div else self.emb_full_pad
         if use_dist:
             if is_gloo:
@@ -881,53 +1209,41 @@ class ZeRO1AdamController:
                         self.non2d_sh_param.data.contiguous(),
                         group=self.pg_adam,
                     )
-                    torch._foreach_copy_(self._non2d_dsts, self._non2d_srcs)
+                    if self._non2d_copy_dsts:
+                        torch._foreach_copy_(self._non2d_copy_dsts, self._non2d_copy_srcs)
                 self._needs_unpack = False
             else:
-                ag_works = []
-                ag_works.append(
-                    dist.all_gather_into_tensor(
-                        emb_dst, self.emb_sh_param.data, group=self.pg_adam, async_op=True
-                    )
-                )
-                if self.has_non2d:
-                    ag_works.append(
-                        dist.all_gather_into_tensor(
-                            self.non2d_full_pad,
-                            self.non2d_sh_param.data,
-                            group=self.pg_adam,
-                            async_op=True,
-                        )
-                    )
-                if self._enable_async_unpack and self.use_cuda and self._unpack_stream is not None:
+                ag_works = self._launch_ag_on_current_stream(emb_dst)
+                if self._enable_async_unpack and self.use_cuda and self._adam_stream is not None:
                     self._ag_keepalive = list(ag_works)
-                    with torch.cuda.stream(self._unpack_stream):
+                    with torch.cuda.stream(self._adam_stream):
                         for wk in ag_works:
                             wk.wait()
                         if not self.emb_exact_div:
                             self.emb.data.copy_(self.emb_full_pad[: self.V])
-                        if self.has_non2d and self._non2d_dsts:
-                            torch._foreach_copy_(self._non2d_dsts, self._non2d_srcs)
-                        self._ev_ag_ready.record(self._unpack_stream)
+                        if self.has_non2d and self._non2d_copy_dsts:
+                            torch._foreach_copy_(self._non2d_copy_dsts, self._non2d_copy_srcs)
+                        self._ev_ag_ready.record(self._adam_stream)
                     self._pending_unpack_event = True
                     self._needs_unpack = False
                 else:
                     self._pending_ag_works.extend(ag_works)
-                    self._needs_unpack = (not self.emb_exact_div) or self.has_non2d
+                    self._needs_unpack = (not self.emb_exact_div) or bool(self._non2d_copy_dsts)
         else:
             self.emb.data.copy_(self.emb_sh_param.data[: self.V])
             if self.has_non2d:
                 self.non2d_full_pad[: self.non2d_numel].copy_(
                     self.non2d_sh_param.data[: self.non2d_numel]
                 )
-                torch._foreach_copy_(self._non2d_dsts, self._non2d_srcs)
+                if self._non2d_copy_dsts:
+                    torch._foreach_copy_(self._non2d_copy_dsts, self._non2d_copy_srcs)
             self._needs_unpack = False
 
     @torch.no_grad()
     def wait_all_gather(self):
         """Ensure `model.embed.weight` and `self.non_2d` hold the latest gathered FP32 weights."""
         if self._pending_unpack_event:
-            if self.use_cuda and self._unpack_stream is not None:
+            if self.use_cuda and self._adam_stream is not None:
                 torch.cuda.current_stream(self.dev).wait_event(self._ev_ag_ready)
             self._pending_unpack_event = False
             self._ag_keepalive.clear()
@@ -938,8 +1254,8 @@ class ZeRO1AdamController:
         if self._needs_unpack:
             if not self.emb_exact_div:
                 self.emb.data.copy_(self.emb_full_pad[: self.V])
-            if self.has_non2d and self._non2d_dsts:
-                torch._foreach_copy_(self._non2d_dsts, self._non2d_srcs)
+            if self.has_non2d and self._non2d_copy_dsts:
+                torch._foreach_copy_(self._non2d_copy_dsts, self._non2d_copy_srcs)
             self._needs_unpack = False
 
     # ------------------------------------------------------------------
@@ -947,6 +1263,7 @@ class ZeRO1AdamController:
     # ------------------------------------------------------------------
     @torch.no_grad()
     def clone_sh_pair(self) -> list[torch.Tensor]:
+        self.wait_all_gather()
         out = [self.emb_sh_param.detach().float().clone()]
         if self.has_non2d:
             out.append(self.non2d_sh_param.detach().float().clone())
@@ -954,6 +1271,7 @@ class ZeRO1AdamController:
 
     @torch.no_grad()
     def lerp_sh_pair_(self, acc_pair: list[torch.Tensor], alpha: float):
+        self.wait_all_gather()
         acc_pair[0].lerp_(self.emb_sh_param.detach().float(), alpha)
         if self.has_non2d:
             acc_pair[1].lerp_(self.non2d_sh_param.detach().float(), alpha)
@@ -978,6 +1296,7 @@ class ZeRO1AdamController:
     ) -> list[torch.Tensor] | None:
         if sh_pair is None:
             return None
+        self.wait_all_gather()
         full_emb_pad = self._all_gather_shard_tensor(sh_pair[0], (self.emb_vocab_pad, self.D))
         full_n2d_pad = (
             self._all_gather_shard_tensor(sh_pair[1], (self.non2d_pad_numel,))

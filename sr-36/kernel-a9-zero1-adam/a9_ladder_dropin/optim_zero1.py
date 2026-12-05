@@ -1,15 +1,16 @@
 """8x ZeRO-1 Hopper SM90 Optimizer Engine (`ShardedInklingMuonH`) for Scaled Inkling 2 Mini + Group B Averaging.
 
 Unified Area A9 Optimizer Stack (`#07bb46e`):
-  - **Part A v2 (`sr-54`, `sr54_comm_rs.py`)**: Reverse-layer bucketed FP32 `reduce_scatter_tensor` overlapped with
-    `tot_m.backward()`, single-layer `L0` tail bucket, cached `(ptrs, modes)` signatures, and 1-launch `all_slab_sh`.
-  - **Part B v5 (`sr-27`, `sr27_comm_ag.py`)**: 3-stage completion-ordered `AllGather` (`(D, I)` -> `(D, D)` ->
-    coalesced direct-slab `w_act_b2_slab`), cross-step overlapped `b0` (`(D, I)` MLP, `73.4%` of Muon bytes), + SM90
-    128-bit `v4.b32` + `L1::evict_first` multi-matrix unpack (zero-smem 1D on `b1`, `ldmatrix.trans` 2D on `b0`) and
-    1-warp `v4.b32` zero-alloc `DualSurface` fold.
-  - **Part C v2 (`sr-36`, `sr36_zero1_adam.py`)**: 8x ZeRO-1 sharded `embed.weight` + `non_2d` AdamW/Adam (`-1.54 GB`/GPU
-    at `1.2B`) with SM90 Triton 2-group FP64 grad-norm + single-launch fused clipped `AdamW`, backward dual `(non_2d, embed)`
-    RS on `pg_adam`, async `_unpack_stream` `AllGather` unpack, and isolated `pg_ctrl` scalar reductions.
+  - **Part A v4 (`sr-54`, `sr54_comm_rs.py`)**: Reverse-layer bucketed FP32 `reduce_scatter_tensor` overlapped with
+    `tot_m.backward()`, LPT bucket-balanced `8/8`-rank ZeRO-1 ownership (`5.07x -> 1.03x` RS bytes at `1.2B`, `0.0`-ULP
+    Stock `rank_state_dict` bijection), single-layer `L0` tail bucket, and SM90 `64x64` `v4.b32` + `L1::evict_first` pack.
+  - **Part B v7.1 (`sr-27`, `sr27_comm_ag.py`)**: EDF `Head-Last`/`Head-First` placement, shape-adaptive `Largest-First`
+    (`< 384 MiB`) / `Attention-First` (`>= 384 MiB`), pre-`_MLP_POST` wait + split `bucket0_l0`/`bucket0_rest` SM90
+    `v4.b32` unpack, coalesced `w_act_b2_slab`, and cross-area `A6` (`sr41_mlp_packed`) + `A10` (`sr43_sac_ckpt`) hooks.
+  - **Part C v3 (`sr-36`, `sr36_zero1_adam.py`)**: 8x ZeRO-1 sharded `embed.weight` + `non_2d` AdamW/Adam (`-1.54 GB`/GPU
+    at `1.2B`) on a dedicated `self._adam_stream` parallel to `PolarExpress` (`0` `main_stream` wait), 64B-aligned zero-copy
+    `non_2d` `p.data` slab views (`300 -> 0` `_foreach_copy_`/step), SM90 Triton 2-group FP64 norm + fused clipped `AdamW`,
+    coalesced `pg_adam` backward RS + AG, and isolated `pg_ctrl` scalar reductions.
 """
 import gc
 import math
@@ -212,6 +213,7 @@ class ShardedInklingMuonH:
 
     TAIL_ONLY_ZERO: bool = True
     RS_OVERLAP: bool = True
+    RS_BUCKET_BALANCE: bool = True
     ZERO1_ADAM: bool = True
 
     def __init__(
@@ -233,6 +235,7 @@ class ShardedInklingMuonH:
         head_row_eq: float = 0.0,
         tail_only_zero: bool | None = None,
         rs_overlap: bool | None = None,
+        rs_bucket_balance: bool | None = None,
         ag_overlap: bool | None = None,
         rs_layers_per_bucket: int | None = None,
         zero1_adam: bool | None = None,
@@ -250,6 +253,17 @@ class ShardedInklingMuonH:
             )
         else:
             self.use_rs_overlap = bool(rs_overlap)
+
+        if rs_bucket_balance is None:
+            env_bal = os.environ.get("OTINK_A9_RS_BUCKET_BALANCE", "").strip()
+            bal_flag = (
+                (env_bal.lower() not in ("0", "false", "no", "off"))
+                if env_bal
+                else bool(self.use_rs_overlap and ShardedInklingMuonH.RS_BUCKET_BALANCE)
+            )
+        else:
+            bal_flag = bool(rs_bucket_balance)
+        self.use_rs_bucket_balance = bool(int(world) > 1 and len(list(model.layers)) > 0 and bal_flag)
 
         if zero1_adam is None:
             env_z1 = os.environ.get("OTINK_ZERO1_ADAM", "").strip()
@@ -300,6 +314,33 @@ class ShardedInklingMuonH:
             self.groups[key].append(i)
             self.param_to_slot[i] = (key, pos)
 
+        self._pad_slots: dict[tuple[int, int], list[int]] = {}
+        self._stock_to_bal_cpu: dict[tuple[int, int], torch.Tensor] = {}
+        self._bal_to_stock_cpu: dict[tuple[int, int], torch.Tensor] = {}
+        self._bal_to_stock_sh_dev: dict[tuple[int, int], torch.Tensor] = {}
+        if self.use_rs_bucket_balance and len(self.muon_params) > 0:
+            bal_layout = sr54_comm_rs.compute_bucket_balanced_layout(
+                model=model,
+                muon_params=self.muon_params,
+                groups=self.groups,
+                world=world,
+                layers_per_bucket=rs_layers_per_bucket,
+            )
+            self.param_to_slot = bal_layout["param_to_slot"]
+            bal_padded_idx = bal_layout["padded_idx"]
+            bal_real_slots = bal_layout["real_slots"]
+            self._pad_slots = bal_layout["pad_slots"]
+            for key in self.groups:
+                per_k = len(bal_padded_idx[key]) // world
+                s2b_t = torch.tensor(bal_layout["stock_to_bal"][key], dtype=torch.long)
+                b2s_t = torch.tensor(bal_layout["bal_to_stock"][key], dtype=torch.long)
+                self._stock_to_bal_cpu[key] = s2b_t
+                self._bal_to_stock_cpu[key] = b2s_t
+                self._bal_to_stock_sh_dev[key] = b2s_t[rank * per_k : (rank + 1) * per_k].to(dev).contiguous()
+        else:
+            bal_padded_idx = None
+            bal_real_slots = None
+
         self.P_sh = {}
         self.pn_init = {}
         self.buf_sh = {}
@@ -323,7 +364,13 @@ class ShardedInklingMuonH:
             cnt = len(idx)
             per = (cnt + world - 1) // world if world > 1 else cnt
             tot = per * world if world > 1 else cnt
-            p_idx = idx + [idx[0]] * (tot - cnt)
+            if bal_padded_idx is not None:
+                p_idx = bal_padded_idx[key]
+                r_slots = bal_real_slots[key]
+            else:
+                p_idx = idx + [idx[0]] * (tot - cnt)
+                r_slots = None
+                self._pad_slots[key] = list(range(cnt, tot))
             self.padded_idx[key] = p_idx
             self.has_padding[key] = (tot != cnt)
 
@@ -334,7 +381,10 @@ class ShardedInklingMuonH:
             self.pn_init[key] = torch.linalg.matrix_norm(self.P_sh[key], keepdim=True).clamp(min=1e-10)
             self.buf_sh[key] = torch.zeros_like(self.P_sh[key])
             self.v_bufs[key] = torch.zeros((per,) + v_shape_2d, dtype=torch.float32, device=dev)
-            vm = [1.0 if (s0 + k) < cnt else 0.0 for k in range(per)]
+            if r_slots is not None:
+                vm = [1.0 if (s0 + k) in r_slots else 0.0 for k in range(per)]
+            else:
+                vm = [1.0 if (s0 + k) < cnt else 0.0 for k in range(per)]
             self.valid_mask_sh[key] = torch.tensor(vm, dtype=torch.float32, device=dev).view(per, 1, 1)
 
             w_tot = torch.stack(
@@ -345,9 +395,10 @@ class ShardedInklingMuonH:
                 self.g_tot_buf[key] = torch.zeros((tot, d_out, d_in), dtype=torch.float32, device=dev)
             self.g_sh_buf[key] = torch.zeros((per, d_out, d_in), dtype=torch.float32, device=dev)
 
-            for pos, oi in enumerate(idx):
+            for oi in idx:
+                slot = self.param_to_slot[oi][1]
                 self._param_copy_dsts.append(self.muon_params[oi].data)
-                self._param_copy_srcs.append(w_tot[pos].t() if self.is_transposed[oi] else w_tot[pos])
+                self._param_copy_srcs.append(w_tot[slot].t() if self.is_transposed[oi] else w_tot[slot])
 
         self._rs_layers_per_bucket = rs_layers_per_bucket
         self._rs_mgr = (
@@ -830,7 +881,6 @@ class ShardedInklingMuonH:
         use_dist = dist.is_initialized() and self.world > 1
         is_gloo = use_dist and dist.get_backend() == "gloo"
         for key, idx in self.groups.items():
-            cnt = len(idx)
             sh_t = P_src[key]
             if spherical_ref is not None:
                 n_ref = torch.linalg.matrix_norm(spherical_ref[key], keepdim=True).clamp(min=1e-10)
@@ -844,11 +894,12 @@ class ShardedInklingMuonH:
                     dist.all_gather(list(full_fp32.chunk(self.world, dim=0)), sh_t.contiguous())
                 else:
                     dist.all_gather_into_tensor(full_fp32, sh_t.contiguous())
-                src = full_fp32[:cnt]
+                src = full_fp32
             else:
-                src = sh_t[:cnt]
-            for pos_in_grp, orig_i in enumerate(idx):
-                mat = src[pos_in_grp].t() if self.is_transposed[orig_i] else src[pos_in_grp]
+                src = sh_t
+            for orig_i in idx:
+                slot = self.param_to_slot[orig_i][1]
+                mat = src[slot].t() if self.is_transposed[orig_i] else src[slot]
                 self.muon_params[orig_i].copy_(mat)
         V, D = self.head_vocab, self.head.shape[1]
         h_sh = head_src
@@ -996,7 +1047,6 @@ class ShardedInklingMuonH:
         use_dist = dist.is_initialized() and self.world > 1
         is_gloo = use_dist and dist.get_backend() == "gloo"
         for key, idx in self.groups.items():
-            cnt = len(idx)
             if use_dist:
                 tot = len(self.padded_idx[key])
                 d_out, d_in = key
@@ -1005,11 +1055,12 @@ class ShardedInklingMuonH:
                     dist.all_gather(list(full_fp32.chunk(self.world, dim=0)), self.P_sh[key])
                 else:
                     dist.all_gather_into_tensor(full_fp32, self.P_sh[key])
-                src = full_fp32[:cnt]
+                src = full_fp32
             else:
-                src = self.P_sh[key][:cnt]
-            for pos_in_grp, orig_i in enumerate(idx):
-                mat = src[pos_in_grp].t() if self.is_transposed[orig_i] else src[pos_in_grp]
+                src = self.P_sh[key]
+            for orig_i in idx:
+                slot = self.param_to_slot[orig_i][1]
+                mat = src[slot].t() if self.is_transposed[orig_i] else src[slot]
                 self.muon_params[orig_i].copy_(mat)
 
         V, D = self.head_vocab, self.head.shape[1]
@@ -1135,11 +1186,6 @@ class ShardedInklingMuonH:
                     else None
                 )
 
-                self.zero1_adam.step_and_launch_ag(
-                    adam_lr=adam_lr, b1=self.b1, b2_eff=b2_head_eff, stats=stats
-                )
-                zero1_adam_stepped = True
-
                 if head_sc_work is not None:
                     head_sc_work.wait()
                     head_sc_work = None
@@ -1185,15 +1231,9 @@ class ShardedInklingMuonH:
                     dist.all_reduce(head_scalars, op=dist.ReduceOp.SUM, group=self.pg_ctrl)
                 head_sc_work = None
 
-                if use_z1:
-                    self.zero1_adam.step_and_launch_ag(
-                        adam_lr=adam_lr, b1=self.b1, b2_eff=b2_head_eff, stats=stats
-                    )
-                    zero1_adam_stepped = True
-                    if use_dist and aux_ar_buf is not None:
-                        aux_ar_work = dist.all_reduce(aux_ar_buf, op=dist.ReduceOp.AVG, group=self.pg_ctrl, async_op=True)
-                elif use_dist:
-                    adam_work = dist.all_reduce(self.adam_flat_buf, op=dist.ReduceOp.AVG, group=self.pg_adam, async_op=True)
+                if use_dist:
+                    if not use_z1:
+                        adam_work = dist.all_reduce(self.adam_flat_buf, op=dist.ReduceOp.AVG, group=self.pg_adam, async_op=True)
                     if aux_ar_buf is not None:
                         aux_ar_work = dist.all_reduce(aux_ar_buf, op=dist.ReduceOp.AVG, group=self.pg_ctrl, async_op=True)
         else:
@@ -1212,26 +1252,29 @@ class ShardedInklingMuonH:
             for key, idx in self.groups.items():
                 if self.tail_only_zero:
                     if self.has_padding[key]:
-                        self.g_tot_buf[key][len(idx):].zero_()
+                        for p_slot in self._pad_slots[key]:
+                            self.g_tot_buf[key][p_slot].zero_()
                     dsts, srcs = [], []
-                    for pos, oi in enumerate(idx):
+                    for oi in idx:
+                        slot = self.param_to_slot[oi][1]
                         pg = self.muon_params[oi].grad
                         if pg is not None:
-                            dsts.append(self.g_tot_buf[key][pos])
+                            dsts.append(self.g_tot_buf[key][slot])
                             srcs.append(pg.t() if self.is_transposed[oi] else pg)
                         else:
-                            self.g_tot_buf[key][pos].zero_()
+                            self.g_tot_buf[key][slot].zero_()
                 else:
                     if self.has_padding[key]:
                         self.g_tot_buf[key].zero_()
                     dsts, srcs = [], []
-                    for pos, oi in enumerate(idx):
+                    for oi in idx:
+                        slot = self.param_to_slot[oi][1]
                         pg = self.muon_params[oi].grad
                         if pg is not None:
-                            dsts.append(self.g_tot_buf[key][pos])
+                            dsts.append(self.g_tot_buf[key][slot])
                             srcs.append(pg.t() if self.is_transposed[oi] else pg)
                         elif not self.has_padding[key]:
-                            self.g_tot_buf[key][pos].zero_()
+                            self.g_tot_buf[key][slot].zero_()
                 if dsts:
                     torch._foreach_copy_(dsts, srcs)
 
@@ -1282,12 +1325,6 @@ class ShardedInklingMuonH:
                 else None
             )
 
-            if use_z1:
-                self.zero1_adam.step_and_launch_ag(
-                    adam_lr=adam_lr, b1=self.b1, b2_eff=b2_head_eff, stats=stats
-                )
-                zero1_adam_stepped = True
-
             # 5. Wait for Muon `reduce_scatter` + compute exact global `gnorm_muon`
             for wk in rs_works:
                 wk.wait()
@@ -1303,7 +1340,15 @@ class ShardedInklingMuonH:
             stats["gnorm_muon"] = gnorm_muon
             clip_muon = torch.clamp(self.mgn / gnorm_muon.clamp(min=1e-12), max=1.0)
 
-        # 6-8. Area A9 Part B v3 (`sr-27`): 3-stage completion-ordered `AllGather` + coalesced direct-slab Stage-2 Triton unpack
+        # 5b. Area A9 Part C v3 (`sr-36`): Launch async `_adam_stream` norm + SM90 Triton AdamW + coalesced AG
+        # right after Muon RS completes so 100% of Part C executes inside Stage-0 `PolarExpress` (`0` main_stream wait)!
+        if use_z1:
+            self.zero1_adam.step_and_launch_ag(
+                adam_lr=adam_lr, b1=self.b1, b2_eff=b2_head_eff, stats=stats
+            )
+            zero1_adam_stepped = True
+
+        # 6-8. Area A9 Part B v7.1 (`sr-27`): EDF `Head-Last`/`Head-First` + shape-adaptive `AllGather` & SM90 Triton unpack
         self._ag_engine.run_post_rs_phase(
             use_dist=use_dist,
             is_gloo=is_gloo,
@@ -1332,6 +1377,25 @@ class ShardedInklingMuonH:
         return stats
 
     @torch.no_grad()
+    def to_stock_shard(self, sh_v: torch.Tensor, key: tuple[int, int]) -> torch.Tensor:
+        """Convert a per-rank `(per, ...)` Muon shard from bucket-balanced slot order to canonical Stock slot order."""
+        use_dist = dist.is_initialized() and self.world > 1
+        if not (self.use_rs_bucket_balance and use_dist and self._stock_to_bal_cpu):
+            return sh_v
+        per = sh_v.shape[0]
+        tot = per * self.world
+        full_v = torch.empty((tot, *sh_v.shape[1:]), dtype=sh_v.dtype, device=self.dev)
+        if dist.get_backend() == "gloo":
+            dist.all_gather(list(full_v.chunk(self.world, dim=0)), sh_v.contiguous())
+        else:
+            dist.all_gather_into_tensor(full_v, sh_v.contiguous())
+        s2b = self._stock_to_bal_cpu[key]
+        if full_v.device.type != "cpu":
+            s2b = s2b.to(full_v.device)
+        full_stock = full_v[s2b]
+        return full_stock[self.rank * per : (self.rank + 1) * per].contiguous()
+
+    @torch.no_grad()
     def rank_state_dict(self) -> dict:
         """Exact per-rank optimizer state for bit-identical multi-segment resume (`wq --partial`)."""
         self._ag_engine.finish_all()
@@ -1339,10 +1403,20 @@ class ShardedInklingMuonH:
         if self.use_zero1_adam and self.zero1_adam is not None:
             self.zero1_adam.wait_all_gather()
 
-        def _clone_dict(d):
+        def _clone_sh_dict(d):
             if d is None:
                 return None
-            return {k: v.detach().cpu().clone() for k, v in d.items()}
+            return {k: self.to_stock_shard(sh_v, k).detach().cpu().clone() for k, sh_v in d.items()}
+
+        def _clone_w_act_tot(d):
+            if d is None:
+                return None
+            if not (self.use_rs_bucket_balance and self.world > 1 and self._stock_to_bal_cpu):
+                return {k: v.detach().cpu().clone() for k, v in d.items()}
+            return {
+                k: v.detach().cpu()[self._stock_to_bal_cpu[k]].contiguous().clone()
+                for k, v in d.items()
+            }
 
         def _clone_list(lst):
             if lst is None:
@@ -1361,24 +1435,24 @@ class ShardedInklingMuonH:
             "emb_pn_init": float(self.emb_pn_init),
             "head_r0_priv": float(self.head_r0_priv),
             "head_row_eq_scale": float(self.head_row_eq_scale),
-            "P_sh": _clone_dict(self.P_sh),
-            "pn_init": _clone_dict(self.pn_init),
-            "buf_sh": _clone_dict(self.buf_sh),
-            "v_bufs": _clone_dict(self.v_bufs),
+            "P_sh": _clone_sh_dict(self.P_sh),
+            "pn_init": _clone_sh_dict(self.pn_init),
+            "buf_sh": _clone_sh_dict(self.buf_sh),
+            "v_bufs": _clone_sh_dict(self.v_bufs),
             "head_sh": self.head_sh.detach().cpu().clone(),
             "h_mu_sh": self.h_mu_sh.detach().cpu().clone(),
             "h_nu_sh": self.h_nu_sh.detach().cpu().clone(),
             "swa_n": int(self.swa_n),
-            "swa_P_sh": _clone_dict(self.swa_P_sh),
+            "swa_P_sh": _clone_sh_dict(self.swa_P_sh),
             "swa_head_sh": None if self.swa_head_sh is None else self.swa_head_sh.detach().cpu().clone(),
             "swa_late_n": int(self.swa_late_n),
-            "swa_late_P_sh": _clone_dict(self.swa_late_P_sh),
+            "swa_late_P_sh": _clone_sh_dict(self.swa_late_P_sh),
             "swa_late_head_sh": None if self.swa_late_head_sh is None else self.swa_late_head_sh.detach().cpu().clone(),
             "ema_n": int(self.ema_n),
             "pema_w_sum": float(self.pema_w_sum),
-            "ema_fast_P_sh": _clone_dict(self.ema_fast_P_sh),
+            "ema_fast_P_sh": _clone_sh_dict(self.ema_fast_P_sh),
             "ema_fast_head_sh": None if self.ema_fast_head_sh is None else self.ema_fast_head_sh.detach().cpu().clone(),
-            "ema_slow_P_sh": _clone_dict(self.ema_slow_P_sh),
+            "ema_slow_P_sh": _clone_sh_dict(self.ema_slow_P_sh),
             "ema_slow_head_sh": None if self.ema_slow_head_sh is None else self.ema_slow_head_sh.detach().cpu().clone(),
         }
         if self.use_zero1_adam and self.zero1_adam is not None:
@@ -1388,7 +1462,7 @@ class ShardedInklingMuonH:
             ef_s = self.zero1_adam.gather_sh_pair_to_full_list(self.ema_fast_adam, cpu_rank0_only=True)
             es_s = self.zero1_adam.gather_sh_pair_to_full_list(self.ema_slow_adam, cpu_rank0_only=True)
             if self.rank == 0:
-                sd["w_act_tot"] = _clone_dict(self.w_act_tot)
+                sd["w_act_tot"] = _clone_w_act_tot(self.w_act_tot)
                 sd["head_act_pad"] = self.head_act_pad.detach().cpu().clone()
                 sd["adam_state"] = adam_s
                 sd["swa_adam"] = swa_s
@@ -1403,7 +1477,7 @@ class ShardedInklingMuonH:
                     sk: (sv.detach().cpu().clone() if torch.is_tensor(sv) else sv)
                     for sk, sv in st_v.items()
                 }
-            sd["w_act_tot"] = _clone_dict(self.w_act_tot)
+            sd["w_act_tot"] = _clone_w_act_tot(self.w_act_tot)
             sd["head_act_pad"] = self.head_act_pad.detach().cpu().clone()
             sd["adam_state"] = {
                 "state": cpu_state,
@@ -1434,27 +1508,47 @@ class ShardedInklingMuonH:
         self.head_r0_priv = float(rank_sd["head_r0_priv"])
         self.head_row_eq_scale = float(rank_sd["head_row_eq_scale"])
 
-        for key in self.groups:
-            self.P_sh[key].copy_(rank_sd["P_sh"][key].to(self.dev))
-            self.pn_init[key].copy_(rank_sd["pn_init"][key].to(self.dev))
-            self.buf_sh[key].copy_(rank_sd["buf_sh"][key].to(self.dev))
-            self.v_bufs[key].copy_(rank_sd["v_bufs"][key].to(self.dev))
-            self.w_act_tot[key].copy_(shared_sd["w_act_tot"][key].to(device=self.dev, dtype=self.act_dtype))
+        use_dist = dist.is_initialized() and self.world > 1
+        is_gloo = use_dist and dist.get_backend() == "gloo"
+        permute_bal = bool(self.use_rs_bucket_balance and use_dist and self._bal_to_stock_sh_dev)
 
-        self.head_sh.copy_(rank_sd["head_sh"].to(self.dev))
-        self.h_mu_sh.copy_(rank_sd["h_mu_sh"].to(self.dev))
-        self.h_nu_sh.copy_(rank_sd["h_nu_sh"].to(self.dev))
-        self.head_act_pad.copy_(shared_sd["head_act_pad"].to(device=self.dev, dtype=self.act_dtype))
+        def _load_sh_tensor(stock_sh_cpu: torch.Tensor, key) -> torch.Tensor:
+            sh_dev = stock_sh_cpu.to(self.dev).contiguous()
+            if not permute_bal:
+                return sh_dev
+            per = sh_dev.shape[0]
+            tot = per * self.world
+            full_stock = torch.empty((tot, *sh_dev.shape[1:]), dtype=sh_dev.dtype, device=self.dev)
+            if is_gloo:
+                dist.all_gather(list(full_stock.chunk(self.world, dim=0)), sh_dev)
+            else:
+                dist.all_gather_into_tensor(full_stock, sh_dev)
+            return full_stock[self._bal_to_stock_sh_dev[key]].contiguous()
 
-        def _to_dev_dict(d):
+        def _to_dev_sh_dict(d):
             if d is None:
                 return None
-            return {k: v.to(self.dev).clone() for k, v in d.items()}
+            return {k: _load_sh_tensor(v, k).clone() for k, v in d.items()}
 
         def _to_dev_list(lst):
             if lst is None:
                 return None
             return [x.to(self.dev).clone() for x in lst]
+
+        for key in self.groups:
+            self.P_sh[key].copy_(_load_sh_tensor(rank_sd["P_sh"][key], key))
+            self.pn_init[key].copy_(_load_sh_tensor(rank_sd["pn_init"][key], key))
+            self.buf_sh[key].copy_(_load_sh_tensor(rank_sd["buf_sh"][key], key))
+            self.v_bufs[key].copy_(_load_sh_tensor(rank_sd["v_bufs"][key], key))
+            w_src = shared_sd["w_act_tot"][key]
+            if self.use_rs_bucket_balance and self.world > 1 and self._bal_to_stock_cpu:
+                w_src = w_src[self._bal_to_stock_cpu[key]]
+            self.w_act_tot[key].copy_(w_src.to(device=self.dev, dtype=self.act_dtype))
+
+        self.head_sh.copy_(rank_sd["head_sh"].to(self.dev))
+        self.h_mu_sh.copy_(rank_sd["h_mu_sh"].to(self.dev))
+        self.h_nu_sh.copy_(rank_sd["h_nu_sh"].to(self.dev))
+        self.head_act_pad.copy_(shared_sd["head_act_pad"].to(device=self.dev, dtype=self.act_dtype))
 
         use_z1 = self.use_zero1_adam and (self.zero1_adam is not None)
         if use_z1:
@@ -1475,7 +1569,7 @@ class ShardedInklingMuonH:
                             st_val[k] = v.to(self.dev).clone()
 
         self.swa_n = int(rank_sd.get("swa_n", 0))
-        self.swa_P_sh = _to_dev_dict(rank_sd.get("swa_P_sh"))
+        self.swa_P_sh = _to_dev_sh_dict(rank_sd.get("swa_P_sh"))
         sh_s = rank_sd.get("swa_head_sh")
         self.swa_head_sh = None if sh_s is None else sh_s.to(self.dev).clone()
         self.swa_adam = (
@@ -1485,7 +1579,7 @@ class ShardedInklingMuonH:
         )
 
         self.swa_late_n = int(rank_sd.get("swa_late_n", 0))
-        self.swa_late_P_sh = _to_dev_dict(rank_sd.get("swa_late_P_sh"))
+        self.swa_late_P_sh = _to_dev_sh_dict(rank_sd.get("swa_late_P_sh"))
         sh_sl = rank_sd.get("swa_late_head_sh")
         self.swa_late_head_sh = None if sh_sl is None else sh_sl.to(self.dev).clone()
         self.swa_late_adam = (
@@ -1496,7 +1590,7 @@ class ShardedInklingMuonH:
 
         self.ema_n = int(rank_sd.get("ema_n", 0))
         self.pema_w_sum = float(rank_sd.get("pema_w_sum", 0.0))
-        self.ema_fast_P_sh = _to_dev_dict(rank_sd.get("ema_fast_P_sh"))
+        self.ema_fast_P_sh = _to_dev_sh_dict(rank_sd.get("ema_fast_P_sh"))
         sh_ef = rank_sd.get("ema_fast_head_sh")
         self.ema_fast_head_sh = None if sh_ef is None else sh_ef.to(self.dev).clone()
         self.ema_fast_adam = (
@@ -1504,7 +1598,7 @@ class ShardedInklingMuonH:
             if use_z1
             else _to_dev_list(shared_sd.get("ema_fast_adam"))
         )
-        self.ema_slow_P_sh = _to_dev_dict(rank_sd.get("ema_slow_P_sh"))
+        self.ema_slow_P_sh = _to_dev_sh_dict(rank_sd.get("ema_slow_P_sh"))
         sh_es = rank_sd.get("ema_slow_head_sh")
         self.ema_slow_head_sh = None if sh_es is None else sh_es.to(self.dev).clone()
         self.ema_slow_adam = (
@@ -1545,7 +1639,6 @@ class ShardedInklingMuonH:
 
         gathered_muon = {}
         for key, idx in self.groups.items():
-            cnt = len(idx)
             sh_t = P_src[key].contiguous()
             if use_dist:
                 tot = len(self.padded_idx[key])
@@ -1555,12 +1648,13 @@ class ShardedInklingMuonH:
                     dist.all_gather(list(full_fp32.chunk(self.world, dim=0)), sh_t)
                 else:
                     dist.all_gather_into_tensor(full_fp32, sh_t)
-                src = full_fp32[:cnt]
+                src = full_fp32
             else:
-                src = sh_t[:cnt]
+                src = sh_t
             if self.rank == 0:
-                for pos_in_grp, orig_i in enumerate(idx):
-                    mat = src[pos_in_grp].t() if self.is_transposed[orig_i] else src[pos_in_grp]
+                for orig_i in idx:
+                    slot = self.param_to_slot[orig_i][1]
+                    mat = src[slot].t() if self.is_transposed[orig_i] else src[slot]
                     gathered_muon[id(self.muon_params[orig_i])] = mat.detach().cpu().clone()
 
         V, D = self.head_vocab, self.head.shape[1]

@@ -3,18 +3,19 @@
   "slug": "kernel-a9-zero1-adam",
   "area": "A9",
   "thread": "#07bb46e",
-  "submission_sha256": "bfa2ca2b9a681d8019508d7089f90a85b8c4eb467774f91f58dab1b5c47618cf",
-  "smoke_job": 6,
-  "smoke_archive": "/workspace/sr36_a9_part_c_v22_smoke.tar.gz",
-  "smoke_sha256": "0f532ba8ffb555eab7b1e091509708b011317783968f549e5d09b64461de5473",
-  "bench_archive": "/workspace/sr36_a9_part_c_v22_bench.tar.gz",
-  "bench_sha256": "bfa2ca2b9a681d8019508d7089f90a85b8c4eb467774f91f58dab1b5c47618cf",
+  "submission_sha256": "28ef7777a3e6e1e5a95fab19b5b8d4f935b2654e982666f5dcd0946ce682d722",
+  "job7_bench_archive": "/workspace/sr36_a9_part_c_v22_bench.tar.gz",
+  "job7_bench_sha256": "bfa2ca2b9a681d8019508d7089f90a85b8c4eb467774f91f58dab1b5c47618cf",
+  "v9_smoke_archive": "/workspace/sr36_a9_v9_smoke.tar.gz",
+  "v9_smoke_sha256": "28ef7777a3e6e1e5a95fab19b5b8d4f935b2654e982666f5dcd0946ce682d722",
+  "v9_bench_archive": "/workspace/sr36_a9_v9_bench.tar.gz",
+  "v9_bench_sha256": "0644198f47cd25b82fd577a75cfe7955951b2b30602ffe497be6eafb84a3f9c1",
   "partc_prod_dropin_dir": "sr-36/kernel-a9-zero1-adam/a9_part_c_prod",
   "unified_dropin_dir": "sr-36/kernel-a9-zero1-adam/a9_ladder_dropin",
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@5e97c0e45",
-    "sr-54/kernel-a9-rs-overlap@cf5a5de35",
-    "sr-27/a9-ag-overlap@0bf5b58d5"
+    "sr-54/kernel-a9-abc-unified@e0eb5bcdc",
+    "sr-27/kernel-a9-ag-overlap@ac6bbf38f"
   ],
-  "notes": "[KERNEL][A9] Part C v2.1 (SM90 Triton 2-group FP64 norm + fused clipped AdamW + dual backward RS + async AG unpack) + Unified 3-Way A9 (Part A v3.1 + Part B v6.1 + Part C v2.1); job 6 8xH100 smoke PASS (ok=True, fp32_diff=5.49e-7, sq_f64_diff=0.0, adamw_fp32_diff=1.49e-8)."
+  "notes": "[KERNEL][A9] Job 7 8xH100 Rule-12 PASS: Part C v2.1 1.0058x (-21.28 ms, -0.376 GiB) & Unified A9 1.0059x (-21.60 ms) at 1.2B, 1.0018x (-3.24 ms) at 520M, 200-step seed=0 parity PASS (step1=0.0, final=0.00108); upgraded branch & drop-ins to Part C v3 (_adam_stream pre-PolarExpress launch + 0-copy 64B-aligned non_2d binding + coalesced pg_adam RS/AG) + Unified v9 (Part A v4 + Part B v7.1 + Part C v3)."
 }
