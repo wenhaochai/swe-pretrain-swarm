@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "cb317cdb833a586707df0be00c6126f74ad5df9ed46fbec3a688c0ac188ee564",
+  "dev_bpb": null,
+  "notes": "A3 Part B + sr-69 Part A FAR_INPLACE smoke + 8-rank 4-shape (130M/300M/520M/1.2B) op & fp32 unit benchmark"
+}

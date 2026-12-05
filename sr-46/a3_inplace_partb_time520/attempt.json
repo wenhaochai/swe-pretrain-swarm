@@ -1,0 +1,5 @@
+{
+  "submission_sha256": "d26815348aa056ca0356d2e155d829a4344b4d47682c9500cb111e6e05ef0ef0",
+  "dev_bpb": null,
+  "notes": "A3 Part B + sr-69 Part A 520M 400-step run: steps 1..200 seed-0 parity, steps 201..300 pb vs packed A/B, steps 301..400 pb vs sr-69 inplace A/B"
+}
