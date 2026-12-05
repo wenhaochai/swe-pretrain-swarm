@@ -1,4 +1,4 @@
-"""Unified Area A9 (`Part A v2` `sr-54` + `Part B v2` `@sr-27` + `Part C` `@sr-36`) 8xH100
+"""Unified Area A9 (`Part A v2` `sr-54` + `Part B v4` `@sr-27` + `Part C` `@sr-36`) 8xH100
 verification, 3-arm 4-shape paired step benchmark, and 200-step `seed=0` loss-parity harness.
 
 Executed before `clock.init()` on 8xH100 (non-smoke lane), leaving HBM and model state clean before
@@ -6,14 +6,16 @@ the clocked 200-step `130M` `seed=0` run (`part_abc`) and official judge Dev sco
   1. SM90 hardware `0.0`-diff kernel checks (`verify_bucket_pack_cuda` + `verify_sr27_cuda`) and
      8-rank `fp32` unit & 3-way `rank_state_dict()` / `load_rank_state_dict()` cross-resume parity
      across `base`, `part_a`, and `part_abc`.
-  2. Paired 3-arm (`base`, `part_a`, `part_abc`) 8xH100 benchmarks (`median ms/step` after 20 warmup
-     steps, `max over ranks`, plus decomposed `fwd_ce_ms`, `bwd_ms`, `opt_ms`, and `peak_mem_gb`) across:
-       - `300m`: `(12,  768, 2688, 12/4,  64; B=16, micro=2, ckpt=0)` — 45 steps (20 warmup + 25 timed)
-       - `520m`: `(24, 1024, 3328, 16/4,  64; B=32, micro=1, ckpt=0)` — 40 steps (20 warmup + 20 timed)
-       - `1.2b`: `(18, 2048, 5696, 16/4, 128; B=32, micro=1, ckpt=1)` — 36 steps (20 warmup + 16 timed, `gd_g1h128`)
-  3. `130m` `(12, 512, 576, 8/2, 64; B=16, micro=2, ckpt=0)` 200-step `seed=0` `base` and `part_a`
-     runs (20 warmup + 180 timed steps each), paired directly against the clocked 200-step `seed=0`
-     main run (`part_abc`).
+  2. Paired 3-arm (`base`, `part_a`, `part_abc`) back-to-back (`train_ot_ink.py` regime, `qk_l2_clip=16.0`)
+     8xH100 ladder benchmarks (`median ms/step` after 20 warmup steps, `max over ranks`, plus decomposed
+     `fwd_ce_ms`, `bwd_ms`, `opt_ms`, and `peak_mem_gb`) across all 4 official ladder shapes:
+       - `130m_ladder`: `(12,  512,  576,  8/2,  64; B=16, micro=2, ckpt=0)` — 50 steps (20 warmup + 30 timed)
+       - `300m`:        `(12,  768, 2688, 12/4,  64; B=16, micro=2, ckpt=0)` — 45 steps (20 warmup + 25 timed)
+       - `520m`:        `(24, 1024, 3328, 16/4,  64; B=32, micro=1, ckpt=0)` — 40 steps (20 warmup + 20 timed)
+       - `1.2b`:        `(18, 2048, 5696, 16/4, 128; B=32, micro=1, ckpt=1)` — 36 steps (20 warmup + 16 timed, `gd_g1h128`)
+  3. `130m` `(12, 512, 576, 8/2, 64; B=16, micro=2, ckpt=0)` 200-step `seed=0` per-step synchronized
+     (`nanotb.clock` regime) `base` and `part_a` runs (20 warmup + 180 timed steps each), paired directly
+     against the clocked 200-step `seed=0` main run (`part_abc`).
 """
 from __future__ import annotations
 
@@ -424,9 +426,10 @@ def run_nccl_fp32_unit_tests(device: torch.device, rank: int, world: int) -> dic
 # ==============================================================================
 LADDER_BENCH_SPECS = (
     # `(name, L, D, I, H, KV, hd, B, micro, ckpt, warmup_steps, total_bench_steps)`
-    ("300m", 12,  768, 2688, 12, 4,  64, 16, 2, 0, 20, 45),
-    ("520m", 24, 1024, 3328, 16, 4,  64, 32, 1, 0, 20, 40),
-    ("1.2b", 18, 2048, 5696, 16, 4, 128, 32, 1, 1, 20, 36),
+    ("130m_ladder", 12,  512,  576,  8, 2,  64, 16, 2, 0, 20, 50),
+    ("300m",        12,  768, 2688, 12, 4,  64, 16, 2, 0, 20, 45),
+    ("520m",        24, 1024, 3328, 16, 4,  64, 32, 1, 0, 20, 40),
+    ("1.2b",        18, 2048, 5696, 16, 4, 128, 32, 1, 1, 20, 36),
 )
 
 
@@ -444,7 +447,7 @@ def prepare_shape_kernels(
     torch._dynamo.reset()
     gc.collect()
     torch.cuda.empty_cache()
-    size_key = "1_2b" if shape_name == "1.2b" else shape_name
+    size_key = "1_2b" if shape_name == "1.2b" else ("130m" if shape_name.startswith("130m") else shape_name)
     ks = M.configure_kernel_set("auto", size=size_key)
     OZ.ShardedInklingMuonH.TAIL_ONLY_ZERO = (ks == "gd_joint_opt")
     if ks == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
@@ -552,6 +555,7 @@ def run_shape_arm(
     rank: int,
     world: int,
     train_mod,
+    sync_each_step: bool = False,
 ) -> dict:
     flags = ARM_FLAGS[arm_name]
     gc.collect()
@@ -565,7 +569,8 @@ def run_shape_arm(
     eot_tok = ctok.token_to_id("<|eot_id|>")
     eot_id = -1 if eot_tok is None else int(eot_tok)
     loop_start = min(3, max(0, layers - 1))
-    qk_clip = 16.0 if head_dim == 64 else round(2.0 * math.sqrt(float(head_dim)), 6)
+    # Official `qk_l2_clip = 16.0` across all 4 ladder shapes (`130m`, `300m`, `520m`, `1.2b` `gd_g1h128`)
+    qk_clip = 16.0
 
     mcfg = dict(
         M.CONFIG,
@@ -639,6 +644,8 @@ def run_shape_arm(
         head_row_eq=0.15,
         **flags,
     )
+    if getattr(opt, "_ag_engine", None) is not None:
+        opt._ag_engine.step_has_sync_barrier = bool(sync_each_step)
     opt.warmup_compiled_helpers()
 
     mtp_cap_micro = max(16, min(3072 // n_micro, N_micro))
@@ -687,14 +694,16 @@ def run_shape_arm(
     phi_lut_gpu = torch.from_numpy(phi_arr).to(device=device, dtype=torch.long)
     has_conj_vocab = bool(np.sum(phi_arr >= 0) > 0)
 
-    ev_fwd = torch.cuda.Event(enable_timing=True)
-    ev_bwd = torch.cuda.Event(enable_timing=True)
-    ev_opt = torch.cuda.Event(enable_timing=True)
-    ev_end = torch.cuda.Event(enable_timing=True)
+    n_timed = max(1, n_steps - n_warmup)
+    ev_step_marks = [torch.cuda.Event(enable_timing=True) for _ in range(n_timed + 1)]
+    ev_fwd_arr = [torch.cuda.Event(enable_timing=True) for _ in range(n_timed)]
+    ev_bwd_arr = [torch.cuda.Event(enable_timing=True) for _ in range(n_timed)]
+    ev_opt_arr = [torch.cuda.Event(enable_timing=True) for _ in range(n_timed)]
+    ev_end_arr = [torch.cuda.Event(enable_timing=True) for _ in range(n_timed)]
 
-    def _run_step(ids_bl: torch.Tensor, cats_bl: torch.Tensor, step_1idx: int, zero_lr: bool = False, rec_ev: bool = False):
-        if rec_ev:
-            ev_fwd.record()
+    def _run_step(ids_bl: torch.Tensor, cats_bl: torch.Tensor, step_1idx: int, zero_lr: bool = False, ev_idx: int = -1):
+        if ev_idx >= 0:
+            ev_fwd_arr[ev_idx].record()
         t_frac, lr_cur, af_cur, mom_cd_cur = train_mod.step_wsd_schedule(
             step_1idx=step_1idx, total_steps=total_steps, peak_lr=peak_lr, warmup_steps=warmup_steps, anneal_min=anneal_min
         )
@@ -836,14 +845,14 @@ def run_shape_arm(
                     )
                     tot_m = tot_m + lam3_cur * loss3
 
-            if rec_ev and n_micro == 1:
-                ev_bwd.record()
+            if ev_idx >= 0 and n_micro == 1:
+                ev_bwd_arr[ev_idx].record()
             if is_last:
                 opt.begin_backward_comm()
             tot_m.backward()
 
-        if rec_ev:
-            ev_opt.record()
+        if ev_idx >= 0:
+            ev_opt_arr[ev_idx].record()
 
         mtp_work = None
         aux_ar_buf = None
@@ -874,10 +883,8 @@ def run_shape_arm(
                 for grp in mtp_opt.param_groups:
                     grp["lr"] = mtp_lr
                 mtp_opt.step()
-        if rec_ev:
-            ev_end.record()
-        if arm_name == "base":
-            _ = float((args_nll_sum / args_cnt_sum.clamp(min=1.0)).item())
+        if ev_idx >= 0:
+            ev_end_arr[ev_idx].record()
         return loss_step, args_nll_sum, args_cnt_sum
 
     try:
@@ -887,7 +894,7 @@ def run_shape_arm(
         warm_loader = train_mod.InklingLoader(stream, B, rank, world, 42 + seed, start_step=0, pin=True)
         b_ids, b_cats = warm_loader.next(device)
         warm_loader.stop()
-        _run_step(b_ids, b_cats, step_1idx=1, zero_lr=True, rec_ev=False)
+        _run_step(b_ids, b_cats, step_1idx=1, zero_lr=True, ev_idx=-1)
         torch.cuda.synchronize()
         model.load_state_dict(init_sd)
         mtp_mod.load_state_dict(init_mtp_sd)
@@ -916,45 +923,77 @@ def run_shape_arm(
         losses_log_buf: list[torch.Tensor] = []
 
         try:
-            for s in range(1, n_steps + 1):
-                ids_bl, cats_bl = loader.next(device)
-                rec_ev = (s > n_warmup)
-                # Mirror `nanotb.clock.start()` + `nanotb.clock.stop()` step boundary identically
-                torch.cuda.synchronize()
-                t0 = time.perf_counter()
-                loss_s, args_nll_sum_s, args_cnt_sum_s = _run_step(
-                    ids_bl, cats_bl, step_1idx=s, zero_lr=False, rec_ev=rec_ev
-                )
-                torch.cuda.synchronize()
-                dt_ms = (time.perf_counter() - t0) * 1000.0
+            if sync_each_step:
+                # Per-step synchronized regime (`nanotb.clock.start()` + `nanotb.clock.stop()` on `130m` 200-step run)
+                for s in range(1, n_steps + 1):
+                    ids_bl, cats_bl = loader.next(device)
+                    t_idx = (s - n_warmup - 1) if (s > n_warmup) else -1
+                    torch.cuda.synchronize()
+                    t0 = time.perf_counter()
+                    loss_s, args_nll_sum_s, args_cnt_sum_s = _run_step(
+                        ids_bl, cats_bl, step_1idx=s, zero_lr=False, ev_idx=t_idx
+                    )
+                    torch.cuda.synchronize()
+                    dt_ms = (time.perf_counter() - t0) * 1000.0
+                    if world > 1:
+                        dist.broadcast(flag, src=0)
+                        _ = bool(flag.item())
+
+                    loss_gpu[s - 1] = loss_s
+                    losses_log_buf.append(loss_s)
+                    if s % 50 == 0 or s <= 3 or s == n_steps:
+                        _ = torch.stack(losses_log_buf).float().mean().item()
+                        if rank == 0:
+                            _ = float((args_nll_sum_s / args_cnt_sum_s.clamp(min=1.0)).item())
+                        losses_log_buf.clear()
+
+                    if t_idx >= 0:
+                        step_ms_list.append(dt_ms)
+                        opt_t = float(ev_opt_arr[t_idx].elapsed_time(ev_end_arr[t_idx]))
+                        if n_micro == 1:
+                            fwd_t = float(ev_fwd_arr[t_idx].elapsed_time(ev_bwd_arr[t_idx]))
+                            bwd_t = float(ev_bwd_arr[t_idx].elapsed_time(ev_opt_arr[t_idx]))
+                        else:
+                            fwd_t = 0.0
+                            bwd_t = float(ev_fwd_arr[t_idx].elapsed_time(ev_opt_arr[t_idx]))
+                        fwd_ms_list.append(fwd_t)
+                        bwd_ms_list.append(bwd_t)
+                        opt_ms_list.append(opt_t)
+
+                    if s % 10 == 0 and s < n_steps and world > 1:
+                        dist.broadcast(flag, src=0)
+                        _ = bool(flag.item())
+            else:
+                # Unsynchronized back-to-back ladder regime (`train_ot_ink.py` on `130M` / `300M` / `520M` / `1.2B`):
+                # pre-allocated `CUDAEvent` boundaries preserve full cross-step `b0` AllGather & unpack overlap!
                 if world > 1:
-                    dist.broadcast(flag, src=0)
-                    _ = bool(flag.item())
-
-                loss_gpu[s - 1] = loss_s
-                losses_log_buf.append(loss_s)
-                if s % 50 == 0 or s <= 3 or s == n_steps:
-                    _ = torch.stack(losses_log_buf).float().mean().item()
-                    if rank == 0 and arm_name != "base":
-                        _ = float((args_nll_sum_s / args_cnt_sum_s.clamp(min=1.0)).item())
-                    losses_log_buf.clear()
-
-                if rec_ev:
-                    step_ms_list.append(dt_ms)
-                    opt_t = float(ev_opt.elapsed_time(ev_end))
+                    dist.barrier()
+                torch.cuda.synchronize(device)
+                for s in range(1, n_steps + 1):
+                    if s == n_warmup + 1:
+                        torch.cuda.reset_peak_memory_stats(device)
+                        ev_step_marks[0].record()
+                    t_idx = (s - n_warmup - 1) if (s > n_warmup) else -1
+                    ids_bl, cats_bl = loader.next(device)
+                    loss_s, _a_nll, _a_cnt = _run_step(
+                        ids_bl, cats_bl, step_1idx=s, zero_lr=False, ev_idx=t_idx
+                    )
+                    if t_idx >= 0:
+                        ev_step_marks[t_idx + 1].record()
+                    loss_gpu[s - 1] = loss_s
+                torch.cuda.synchronize(device)
+                for t_idx in range(n_timed):
+                    step_ms_list.append(float(ev_step_marks[t_idx].elapsed_time(ev_step_marks[t_idx + 1])))
+                    opt_t = float(ev_opt_arr[t_idx].elapsed_time(ev_end_arr[t_idx]))
                     if n_micro == 1:
-                        fwd_t = float(ev_fwd.elapsed_time(ev_bwd))
-                        bwd_t = float(ev_bwd.elapsed_time(ev_opt))
+                        fwd_t = float(ev_fwd_arr[t_idx].elapsed_time(ev_bwd_arr[t_idx]))
+                        bwd_t = float(ev_bwd_arr[t_idx].elapsed_time(ev_opt_arr[t_idx]))
                     else:
                         fwd_t = 0.0
-                        bwd_t = float(ev_fwd.elapsed_time(ev_opt))
+                        bwd_t = float(ev_fwd_arr[t_idx].elapsed_time(ev_opt_arr[t_idx]))
                     fwd_ms_list.append(fwd_t)
                     bwd_ms_list.append(bwd_t)
                     opt_ms_list.append(opt_t)
-
-                if s % 10 == 0 and s < n_steps and world > 1:
-                    dist.broadcast(flag, src=0)
-                    _ = bool(flag.item())
         finally:
             loader.stop()
 
@@ -1106,6 +1145,7 @@ def run_pre_clock_suite(
         rank=rank,
         world=world,
         train_mod=train_mod,
+        sync_each_step=True,
     )
     part_a_130m = run_shape_arm(
         shape_name="130m",
@@ -1132,6 +1172,7 @@ def run_pre_clock_suite(
         rank=rank,
         world=world,
         train_mod=train_mod,
+        sync_each_step=True,
     )
     comp_a_130m = compare_pair("130m", base_130m, part_a_130m, arm_label="part_a")
     part_a_reports["130m"] = comp_a_130m

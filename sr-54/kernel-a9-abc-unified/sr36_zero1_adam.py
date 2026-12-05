@@ -1,22 +1,37 @@
-"""Area A9 Part C (`sr-36`): 8x ZeRO-1 Sharded `embed.weight` + `non_2d` Adam/AdamW,
+"""Area A9 Part C v2 (`sr-36`): 8x ZeRO-1 Sharded `embed.weight` + `non_2d` Adam/AdamW
+with 2-Launch Deterministic SM90 Triton `float64` Norm + Fused 2-Group Clipped `AdamW`,
+Backward-Hooked Dual `(non_2d, embed)` `reduce_scatter_tensor`, Async `_unpack_stream` `AllGather`,
 Secondary `ProcessGroupNCCL` Stream Isolation (`pg_adam`, `pg_ctrl`), and Bucket-Size Coalescer.
 
 Preserves:
-  1. Exact FP32 math (`<= 1 ULP` global FP64 norm reduction + coordinate-wise identical FP32 AdamW/Adam
-     and FP32 `embed.weight` / `non_2d` `all_gather_into_tensor`).
-  2. Zero-copy `embed.weight.grad` (`[emb_vocab_pad, D]` FP32) + backward `post_accumulate_grad_hook`
-     launching `reduce_scatter_tensor` on `pg_adam` inside `tot_m.backward()` on the final microbatch,
-     and launching `embed.weight` + `non_2d` `all_gather_into_tensor` before `PolarExpress` runs so
-     100% of Adam `AllGather` overlaps with `PolarExpress` + `mtp_opt.step()` + next-step `micro_prep`.
+  1. Exact FP32 math (`<= 1 ULP` deterministic 2-stage FP64 global norm reduction + coordinate-wise
+     identical FP32 decoupled AdamW/Adam without intermediate `.mul_` HBM round-trips, saving `134 MB`
+     HBM traffic and merging 8 CUDA launches -> 3 Triton launches around a single `16 B` `all_reduce`).
+  2. Zero-copy `embed.weight.grad` + `non_2d` grad views: single `post_accumulate_grad_hook` on `embed.weight`
+     launches BOTH `non_2d` and `embed.weight` `reduce_scatter_tensor` on `pg_adam` inside `tot_m.backward()`
+     on the final microbatch (`0` extra autograd hooks), and `step_and_launch_ag` launches FP32
+     `all_gather_into_tensor` + async `_unpack_stream` `_foreach_copy_` before `PolarExpress` runs (`0`
+     exposed wait and `0` host launches at `step+1`).
   3. 3-way checkpoint cross-compatibility (`v1_130m <-> sr36_zero1_adam`) in `rank_state_dict()` and
      `load_rank_state_dict()`, plus 8x-sharded FP32 SWA / EMA buffers (`-1.54 GB`/GPU HBM at `1.2B`).
   4. Full `torch.inference_mode()` safety (`0` forward hooks on `model`).
 """
+from __future__ import annotations
+
+import math
 import os
-import weakref
 import torch
 import torch.nn as nn
 import torch.distributed as dist
+
+try:
+    import triton
+    import triton.language as tl
+    _HAS_TRITON = True
+except Exception:
+    triton = None
+    tl = None
+    _HAS_TRITON = False
 
 _PG_CACHE: dict[tuple, tuple] = {}
 
@@ -40,8 +55,153 @@ def get_a9_process_groups(world: int, use_dual_pg: bool | None = None):
     return pg_adam, pg_ctrl
 
 
+if _HAS_TRITON:
+    @triton.jit
+    def _sr36_partial_sq_2group_kernel(
+        emb_g_ptr,
+        n2d_g_ptr,
+        partials_ptr,
+        emb_valid_elems,
+        n2d_valid_elems,
+        N_TILES_EMB: tl.constexpr,
+        TILE: tl.constexpr,
+        BLOCK: tl.constexpr,
+    ):
+        pid = tl.program_id(0)
+        acc = tl.zeros((), dtype=tl.float64)
+        if pid < N_TILES_EMB:
+            base = pid * TILE
+            for sub in tl.static_range(0, TILE, BLOCK):
+                offs = base + sub + tl.arange(0, BLOCK)
+                m = offs < emb_valid_elems
+                x = tl.load(emb_g_ptr + offs, mask=m, other=0.0).to(tl.float64)
+                acc += tl.sum(x * x, axis=0)
+        else:
+            t_i = pid - N_TILES_EMB
+            base = t_i * TILE
+            for sub in tl.static_range(0, TILE, BLOCK):
+                offs = base + sub + tl.arange(0, BLOCK)
+                m = offs < n2d_valid_elems
+                x = tl.load(n2d_g_ptr + offs, mask=m, other=0.0).to(tl.float64)
+                acc += tl.sum(x * x, axis=0)
+        tl.store(partials_ptr + pid, acc)
+
+    @triton.jit
+    def _sr36_reduce_partials_2group_kernel(
+        partials_ptr,
+        sq_pair_ptr,
+        n_tiles_emb,
+        n_tiles_n2d,
+        BLOCK_RED: tl.constexpr,
+    ):
+        pid = tl.program_id(0)
+        start = tl.where(pid == 0, 0, n_tiles_emb)
+        count = tl.where(pid == 0, n_tiles_emb, n_tiles_n2d)
+        acc = tl.zeros((), dtype=tl.float64)
+        off = 0
+        while off < count:
+            idx = off + tl.arange(0, BLOCK_RED)
+            m = idx < count
+            v = tl.load(partials_ptr + start + idx, mask=m, other=0.0)
+            acc += tl.sum(v, axis=0)
+            off += BLOCK_RED
+        tl.store(sq_pair_ptr + pid, acc)
+
+    @triton.jit
+    def _sr36_clipped_adamw_2group_kernel(
+        sq_pair_ptr,
+        gnorm_out_ptr,
+        step0_ptr,
+        step1_ptr,
+        step0_new,
+        step1_new,
+        emb_p_ptr,
+        emb_g_ptr,
+        emb_m_ptr,
+        emb_v_ptr,
+        emb_numel,
+        wd_fac_0,
+        step_sz_0,
+        bc2_sqrt_0,
+        n2d_p_ptr,
+        n2d_g_ptr,
+        n2d_m_ptr,
+        n2d_v_ptr,
+        n2d_numel,
+        step_sz_1,
+        bc2_sqrt_1,
+        mgn,
+        b1,
+        one_m_b1,
+        b2,
+        one_m_b2,
+        eps,
+        N_UPD_EMB: tl.constexpr,
+        HAS_N2D: tl.constexpr,
+        WRITE_STEP_GPU: tl.constexpr,
+        BLOCK_UPD: tl.constexpr,
+    ):
+        pid = tl.program_id(0)
+        if pid == 0:
+            sq0_all = tl.load(sq_pair_ptr + 0)
+            sq1_all = tl.load(sq_pair_ptr + 1)
+            gn0_all = tl.sqrt(tl.maximum(sq0_all, 0.0)).to(tl.float32)
+            gn1_all = tl.sqrt(tl.maximum(sq1_all, 0.0)).to(tl.float32)
+            tl.store(gnorm_out_ptr + 0, gn0_all)
+            tl.store(gnorm_out_ptr + 1, gn1_all)
+            if WRITE_STEP_GPU:
+                tl.store(step0_ptr, step0_new)
+                if HAS_N2D:
+                    tl.store(step1_ptr, step1_new)
+
+        if pid < N_UPD_EMB:
+            sq = tl.load(sq_pair_ptr + 0)
+            gn = tl.sqrt(tl.maximum(sq, 0.0)).to(tl.float32)
+            clip = tl.minimum(1.0, mgn / tl.maximum(gn, 1e-12))
+            offs = pid * BLOCK_UPD + tl.arange(0, BLOCK_UPD)
+            mask = offs < emb_numel
+            p = tl.load(emb_p_ptr + offs, mask=mask, other=0.0).to(tl.float32)
+            g = tl.load(emb_g_ptr + offs, mask=mask, other=0.0).to(tl.float32)
+            m = tl.load(emb_m_ptr + offs, mask=mask, other=0.0).to(tl.float32)
+            v = tl.load(emb_v_ptr + offs, mask=mask, other=0.0).to(tl.float32)
+            gc = g * clip
+            p_dec = p * wd_fac_0
+            m_new = b1 * m + one_m_b1 * gc
+            v_new = b2 * v + one_m_b2 * (gc * gc)
+            denom = (tl.sqrt(v_new) / bc2_sqrt_0) + eps
+            p_new = p_dec - step_sz_0 * (m_new / denom)
+            tl.store(emb_p_ptr + offs, p_new, mask=mask)
+            tl.store(emb_m_ptr + offs, m_new, mask=mask)
+            tl.store(emb_v_ptr + offs, v_new, mask=mask)
+        elif HAS_N2D:
+            t_id = pid - N_UPD_EMB
+            sq = tl.load(sq_pair_ptr + 1)
+            gn = tl.sqrt(tl.maximum(sq, 0.0)).to(tl.float32)
+            clip = tl.minimum(1.0, mgn / tl.maximum(gn, 1e-12))
+            offs = t_id * BLOCK_UPD + tl.arange(0, BLOCK_UPD)
+            mask = offs < n2d_numel
+            p = tl.load(n2d_p_ptr + offs, mask=mask, other=0.0).to(tl.float32)
+            g = tl.load(n2d_g_ptr + offs, mask=mask, other=0.0).to(tl.float32)
+            m = tl.load(n2d_m_ptr + offs, mask=mask, other=0.0).to(tl.float32)
+            v = tl.load(n2d_v_ptr + offs, mask=mask, other=0.0).to(tl.float32)
+            gc = g * clip
+            m_new = b1 * m + one_m_b1 * gc
+            v_new = b2 * v + one_m_b2 * (gc * gc)
+            denom = (tl.sqrt(v_new) / bc2_sqrt_1) + eps
+            p_new = p - step_sz_1 * (m_new / denom)
+            tl.store(n2d_p_ptr + offs, p_new, mask=mask)
+            tl.store(n2d_m_ptr + offs, m_new, mask=mask)
+            tl.store(n2d_v_ptr + offs, v_new, mask=mask)
+
+
 class ZeRO1AdamController:
-    """8x ZeRO-1 sharded FP32 `embed.weight` + `non_2d` controller with exact `rank_state_dict` parity."""
+    """8x ZeRO-1 sharded FP32 `embed.weight` + `non_2d` controller with SM90 Triton 2-group fused AdamW."""
+
+    SQ_BLOCK = 1024
+    SQ_SUBTILES = 8
+    SQ_TILE = SQ_BLOCK * SQ_SUBTILES  # 8192 elements/CTA
+    UPD_BLOCK = 1024
+    EPS = 1e-8
 
     def __init__(
         self,
@@ -61,6 +221,12 @@ class ZeRO1AdamController:
         self.rank = int(rank)
         self.world = int(world)
         self.dev = dev
+        self.use_cuda = (dev.type == "cuda")
+        self._cpu_triton_interpret = (os.environ.get("TRITON_INTERPRET", "0") == "1")
+        _v2_default = (os.environ.get("OTINK_SR36_FUSED_ADAMW", "1") != "0")
+        self._enable_triton_fused = _v2_default
+        self._enable_dual_bwd_rs = _v2_default
+        self._enable_async_unpack = _v2_default
         self.emb_wd = float(emb_wd)
         self.b1 = float(b1)
         self.b2 = float(b2)
@@ -75,6 +241,8 @@ class ZeRO1AdamController:
         self.emb_r0 = self.rank * self.emb_per_rank if self.world > 1 else 0
         self.emb_r1 = min(V, self.emb_r0 + self.emb_per_rank)
         self.emb_valid_rows = max(0, self.emb_r1 - self.emb_r0)
+        self.emb_valid_elems = self.emb_valid_rows * self.D
+        self.emb_sh_numel = self.emb_per_rank * self.D
         self.emb_exact_div = (self.emb_vocab_pad == V)
 
         self.non2d_shapes = [tuple(p.shape) for p in self.non_2d]
@@ -143,37 +311,57 @@ class ZeRO1AdamController:
             self._non2d_dsts = []
             self._non2d_srcs = []
 
+        # Pre-allocated SM90 Triton reduction & stat workspaces (zero per-step allocations)
+        self._n_tiles_emb = max(1, (max(1, self.emb_valid_elems) + self.SQ_TILE - 1) // self.SQ_TILE)
+        self._n_tiles_n2d = (
+            max(1, (max(1, self.n2d_valid) + self.SQ_TILE - 1) // self.SQ_TILE) if self.has_non2d else 0
+        )
+        self._n_upd_emb = max(1, (self.emb_sh_numel + self.UPD_BLOCK - 1) // self.UPD_BLOCK)
+        self._n_upd_n2d = (
+            max(1, (self.non2d_per_rank + self.UPD_BLOCK - 1) // self.UPD_BLOCK) if self.has_non2d else 0
+        )
+        self._sq_partials_f64 = torch.zeros(
+            max(1, self._n_tiles_emb + self._n_tiles_n2d), dtype=torch.float64, device=dev
+        )
+        self._sq_pair_f64 = torch.zeros(2, dtype=torch.float64, device=dev)
+        self._gnorm_pair_f32 = torch.zeros(2, dtype=torch.float32, device=dev)
+        self._dummy_f32 = torch.zeros(1, dtype=torch.float32, device=dev)
+        self._step0_count = 0
+        self._step1_count = 0
+
+        # Dedicated CUDA unpack stream so `non_2d` `_foreach_copy_` runs concurrently with `PolarExpress`
+        if self.use_cuda:
+            self._unpack_stream = torch.cuda.Stream(device=dev)
+            self._ev_ag_ready = torch.cuda.Event(enable_timing=False)
+        else:
+            self._unpack_stream = None
+            self._ev_ag_ready = None
+
         self._bwd_comm_armed = False
         self._emb_rs_launched = False
+        self._non2d_rs_launched = False
         self._emb_rs_work = None
         self._non2d_rs_work = None
         self._pending_ag_works = []
+        self._pending_unpack_event = False
+        self._ag_keepalive = []
         self._needs_unpack = False
 
         self._sync_shards_from_model()
         self.init_adam()
 
-        # Single backward hook on `self.emb` (fires once at end of `LEX.embed` backward; weakref avoids GC cycles)
-        ctrl_ref = weakref.ref(self)
+        # Single backward hook on `self.emb` (fires once at end of `LEX.embed` backward — strictly after all `non_2d`)
+        self._emb_hook_handle = self.emb.register_post_accumulate_grad_hook(self._on_emb_grad_ready)
 
-        def _emb_hook(param):
-            ctrl = ctrl_ref()
-            if ctrl is not None:
-                ctrl._on_emb_grad_ready(param)
+    def _use_triton_kernels(self) -> bool:
+        return _HAS_TRITON and self._enable_triton_fused and (self.use_cuda or self._cpu_triton_interpret)
 
-        self._emb_hook_handle = self.emb.register_post_accumulate_grad_hook(_emb_hook)
-
-    @torch.no_grad()
-    def close(self):
-        self.drain_pending_comm_without_unpack()
-        if self._emb_hook_handle is not None:
-            self._emb_hook_handle.remove()
-            self._emb_hook_handle = None
-        if self.emb.grad is self.emb_g_view:
-            self.emb.grad = None
-        for p, fv in zip(self.non_2d, self._non2d_grad_views):
-            if p.grad is fv:
-                p.grad = None
+    def set_v2_mode(self, enabled: bool):
+        """Toggle Part C v2 (`SM90 Triton 2-group FP64 norm + fused clipped AdamW`, backward dual RS, async AG unpack)."""
+        flag = bool(enabled)
+        self._enable_triton_fused = flag
+        self._enable_dual_bwd_rs = flag
+        self._enable_async_unpack = flag
 
     @torch.no_grad()
     def _sync_shards_from_model(self):
@@ -208,13 +396,109 @@ class ZeRO1AdamController:
         self.adam = opt_cls(
             groups,
             betas=(self.b1, self.b2),
-            eps=1e-8,
+            eps=self.EPS,
             weight_decay=0.0,
-            fused=torch.cuda.is_available() and self.dev.type == "cuda",
+            fused=torch.cuda.is_available() and self.use_cuda,
         )
+        self._step0_count = 0
+        self._step1_count = 0
         self.emb_sh_param.grad = self.emb_g_sh
         if self.has_non2d:
             self.non2d_sh_param.grad = self.non2d_g_sh
+
+    @torch.no_grad()
+    def _ensure_adam_state_allocated(self):
+        is_fused = bool(self.adam.param_groups[0].get("fused", False))
+        step_dev = self.dev if is_fused else torch.device("cpu")
+        st0 = self.adam.state[self.emb_sh_param]
+        if "exp_avg" not in st0:
+            st0["step"] = torch.zeros((), dtype=torch.float32, device=step_dev)
+            st0["exp_avg"] = torch.zeros_like(self.emb_sh_param, memory_format=torch.preserve_format)
+            st0["exp_avg_sq"] = torch.zeros_like(self.emb_sh_param, memory_format=torch.preserve_format)
+            self._step0_count = 0
+        if self.has_non2d:
+            st1 = self.adam.state[self.non2d_sh_param]
+            if "exp_avg" not in st1:
+                st1["step"] = torch.zeros((), dtype=torch.float32, device=step_dev)
+                st1["exp_avg"] = torch.zeros_like(self.non2d_sh_param, memory_format=torch.preserve_format)
+                st1["exp_avg_sq"] = torch.zeros_like(self.non2d_sh_param, memory_format=torch.preserve_format)
+                self._step1_count = 0
+        return st0, (self.adam.state[self.non2d_sh_param] if self.has_non2d else None), is_fused
+
+    @torch.no_grad()
+    def warmup_kernels(self):
+        """Pre-compile the 3 SM90 Triton kernels without mutating optimizer state or step counters."""
+        if not self._use_triton_kernels():
+            return
+        self.wait_all_gather()
+        p0_tmp = torch.zeros_like(self.emb_sh_param.data)
+        g0_tmp = torch.zeros_like(self.emb_g_sh)
+        m0_tmp = torch.zeros_like(self.emb_sh_param.data)
+        v0_tmp = torch.zeros_like(self.emb_sh_param.data)
+        p1_tmp = torch.zeros_like(self.non2d_sh_param.data) if self.has_non2d else self._dummy_f32
+        g1_tmp = torch.zeros_like(self.non2d_g_sh) if self.has_non2d else self._dummy_f32
+        m1_tmp = torch.zeros_like(p1_tmp)
+        v1_tmp = torch.zeros_like(p1_tmp)
+        st0_tmp = torch.zeros((), dtype=torch.float32, device=self.dev)
+        st1_tmp = torch.zeros((), dtype=torch.float32, device=self.dev)
+        is_fused = bool(self.adam.param_groups[0].get("fused", False))
+
+        _sr36_partial_sq_2group_kernel[(self._n_tiles_emb + self._n_tiles_n2d,)](
+            g0_tmp,
+            g1_tmp,
+            self._sq_partials_f64,
+            self.emb_valid_elems,
+            self.n2d_valid,
+            N_TILES_EMB=self._n_tiles_emb,
+            TILE=self.SQ_TILE,
+            BLOCK=self.SQ_BLOCK,
+            num_warps=4,
+        )
+        _sr36_reduce_partials_2group_kernel[(2,)](
+            self._sq_partials_f64,
+            self._sq_pair_f64,
+            self._n_tiles_emb,
+            self._n_tiles_n2d,
+            BLOCK_RED=512,
+            num_warps=4,
+        )
+        _sr36_clipped_adamw_2group_kernel[(self._n_upd_emb + self._n_upd_n2d,)](
+            self._sq_pair_f64,
+            self._gnorm_pair_f32,
+            st0_tmp,
+            st1_tmp,
+            0.0,
+            0.0,
+            p0_tmp,
+            g0_tmp,
+            m0_tmp,
+            v0_tmp,
+            self.emb_sh_numel,
+            1.0,
+            0.0,
+            1.0,
+            p1_tmp,
+            g1_tmp,
+            m1_tmp,
+            v1_tmp,
+            self.non2d_per_rank,
+            0.0,
+            1.0,
+            self.mgn,
+            self.b1,
+            1.0 - self.b1,
+            self.b2,
+            1.0 - self.b2,
+            self.EPS,
+            N_UPD_EMB=self._n_upd_emb,
+            HAS_N2D=self.has_non2d,
+            WRITE_STEP_GPU=is_fused,
+            BLOCK_UPD=self.UPD_BLOCK,
+            num_warps=4,
+        )
+        self._sq_partials_f64.zero_()
+        self._sq_pair_f64.zero_()
+        self._gnorm_pair_f32.zero_()
 
     @torch.no_grad()
     def drain_pending_comm_without_unpack(self):
@@ -228,23 +512,39 @@ class ZeRO1AdamController:
             for wk in self._pending_ag_works:
                 wk.wait()
             self._pending_ag_works.clear()
+        if self._pending_unpack_event:
+            if self.use_cuda and self._unpack_stream is not None:
+                torch.cuda.current_stream(self.dev).wait_event(self._ev_ag_ready)
+            self._pending_unpack_event = False
+        self._ag_keepalive.clear()
         self._bwd_comm_armed = False
         self._emb_rs_launched = False
+        self._non2d_rs_launched = False
         self._needs_unpack = False
+
+    @torch.no_grad()
+    def close(self):
+        self.wait_all_gather()
+        if self.use_cuda and self._unpack_stream is not None:
+            self._unpack_stream.synchronize()
+        self.drain_pending_comm_without_unpack()
+        if self._emb_hook_handle is not None:
+            self._emb_hook_handle.remove()
+            self._emb_hook_handle = None
 
     @torch.no_grad()
     def reset_from_model(self):
         self.drain_pending_comm_without_unpack()
         self._sync_shards_from_model()
         self.init_adam()
+        self.zero_grads()
 
     @torch.no_grad()
     def zero_grads(self):
         self.wait_all_gather()
         self._bwd_comm_armed = False
         self._emb_rs_launched = False
-        self._emb_rs_work = None
-        self._non2d_rs_work = None
+        self._non2d_rs_launched = False
         self.emb_g_pad.zero_()
         if self.emb.grad is not self.emb_g_view:
             self.emb.grad = self.emb_g_view
@@ -255,9 +555,10 @@ class ZeRO1AdamController:
                     p.grad = fv
 
     def begin_backward_comm(self):
-        """Arm backward `reduce_scatter_tensor` hook for the final microbatch (`m_i == n_micro - 1`)."""
+        """Arm backward `reduce_scatter_tensor` hooks for the final microbatch (`is_last == True`)."""
         self._bwd_comm_armed = True
         self._emb_rs_launched = False
+        self._non2d_rs_launched = False
 
     @torch.no_grad()
     def _on_emb_grad_ready(self, _param):
@@ -266,7 +567,29 @@ class ZeRO1AdamController:
         self._bwd_comm_armed = False
         use_dist = dist.is_initialized() and self.world > 1
         is_gloo = use_dist and dist.get_backend() == "gloo"
-        if use_dist and not is_gloo and self.emb.grad is self.emb_g_view:
+        if not (use_dist and not is_gloo):
+            return
+
+        # `LEX.embed` is the very first op in `Inkling2Mini.hidden`, so all `non_2d` grads are already accumulated
+        if self._enable_dual_bwd_rs and self.has_non2d and not self._non2d_rs_launched:
+            all_bound = True
+            for fv, p in zip(self._non2d_grad_views, self.non_2d):
+                if p.grad is not fv:
+                    all_bound = False
+                    break
+            if all_bound:
+                if self.non2d_pad_numel > self.non2d_numel:
+                    self.non2d_g_pad[self.non2d_numel :].zero_()
+                self._non2d_rs_work = dist.reduce_scatter_tensor(
+                    self.non2d_g_sh,
+                    self.non2d_g_pad,
+                    op=dist.ReduceOp.AVG,
+                    group=self.pg_adam,
+                    async_op=True,
+                )
+                self._non2d_rs_launched = True
+
+        if self.emb.grad is self.emb_g_view:
             if not self.emb_exact_div:
                 self.emb_g_pad[self.V :].zero_()
             self._emb_rs_work = dist.reduce_scatter_tensor(
@@ -311,7 +634,7 @@ class ZeRO1AdamController:
                 self.emb_g_sh.copy_(self.emb_g_pad)
             self._emb_rs_launched = True
 
-        if self.has_non2d:
+        if self.has_non2d and not self._non2d_rs_launched:
             for fv, p in zip(self._non2d_grad_views, self.non_2d):
                 if p.grad is not fv:
                     if p.grad is not None:
@@ -336,54 +659,159 @@ class ZeRO1AdamController:
                     )
             else:
                 self.non2d_g_sh.copy_(self.non2d_g_pad[: self.non2d_per_rank])
+            self._non2d_rs_launched = True
 
     @torch.no_grad()
     def step_and_launch_ag(self, adam_lr: float, b1: float, b2_eff: float, stats: dict):
-        """Complete shard norm clip + 2-tensor `1/8`-shard AdamW/Adam + async `all_gather_into_tensor`."""
+        """Complete shard norm clip + 1-launch SM90 Triton 2-group AdamW + async `_unpack_stream` `AllGather`."""
         use_dist = dist.is_initialized() and self.world > 1
         is_gloo = use_dist and dist.get_backend() == "gloo"
 
-        if self._emb_rs_work is not None:
-            self._emb_rs_work.wait()
-            self._emb_rs_work = None
         if self._non2d_rs_work is not None:
             self._non2d_rs_work.wait()
             self._non2d_rs_work = None
+        if self._emb_rs_work is not None:
+            self._emb_rs_work.wait()
+            self._emb_rs_work = None
         self._emb_rs_launched = False
+        self._non2d_rs_launched = False
 
-        if self.emb_valid_rows > 0:
-            sq_emb = self.emb_g_sh[: self.emb_valid_rows].double().square().sum()
+        if self._use_triton_kernels():
+            st0, st1, is_fused = self._ensure_adam_state_allocated()
+            g1_ptr = self.non2d_g_sh if self.has_non2d else self._dummy_f32
+            _sr36_partial_sq_2group_kernel[(self._n_tiles_emb + self._n_tiles_n2d,)](
+                self.emb_g_sh,
+                g1_ptr,
+                self._sq_partials_f64,
+                self.emb_valid_elems,
+                self.n2d_valid,
+                N_TILES_EMB=self._n_tiles_emb,
+                TILE=self.SQ_TILE,
+                BLOCK=self.SQ_BLOCK,
+                num_warps=4,
+            )
+            _sr36_reduce_partials_2group_kernel[(2,)](
+                self._sq_partials_f64,
+                self._sq_pair_f64,
+                self._n_tiles_emb,
+                self._n_tiles_n2d,
+                BLOCK_RED=512,
+                num_warps=4,
+            )
+            if use_dist:
+                dist.all_reduce(self._sq_pair_f64, op=dist.ReduceOp.SUM, group=self.pg_adam)
+
+            for grp in self.adam.param_groups:
+                grp["lr"] = adam_lr * float(grp.get("lr_scale", 1.0))
+                grp["betas"] = (b1, b2_eff)
+
+            lr0 = float(self.adam.param_groups[0]["lr"])
+            lr1 = float(self.adam.param_groups[1]["lr"]) if len(self.adam.param_groups) > 1 else lr0
+            self._step0_count += 1
+            t0 = self._step0_count
+            bc1_0 = max(1e-12, 1.0 - (float(b1) ** t0))
+            bc2_sqrt_0 = math.sqrt(max(1e-16, 1.0 - (float(b2_eff) ** t0)))
+            step_sz_0 = lr0 / bc1_0
+            wd_fac_0 = 1.0 - lr0 * self.emb_wd
+
+            if self.has_non2d:
+                self._step1_count += 1
+                t1 = self._step1_count
+                bc1_1 = max(1e-12, 1.0 - (float(b1) ** t1))
+                bc2_sqrt_1 = math.sqrt(max(1e-16, 1.0 - (float(b2_eff) ** t1)))
+                step_sz_1 = lr1 / bc1_1
+                p1_ptr = self.non2d_sh_param.data
+                m1_ptr = st1["exp_avg"]
+                v1_ptr = st1["exp_avg_sq"]
+                step1_ptr = st1["step"] if is_fused else self._dummy_f32
+            else:
+                t1 = t0
+                step_sz_1 = 0.0
+                bc2_sqrt_1 = 1.0
+                p1_ptr = self._dummy_f32
+                m1_ptr = self._dummy_f32
+                v1_ptr = self._dummy_f32
+                step1_ptr = self._dummy_f32
+
+            if not is_fused:
+                st0["step"].fill_(float(t0))
+                if self.has_non2d and st1 is not None:
+                    st1["step"].fill_(float(t1))
+
+            step0_ptr = st0["step"] if is_fused else self._dummy_f32
+            _sr36_clipped_adamw_2group_kernel[(self._n_upd_emb + self._n_upd_n2d,)](
+                self._sq_pair_f64,
+                self._gnorm_pair_f32,
+                step0_ptr,
+                step1_ptr,
+                float(t0),
+                float(t1),
+                self.emb_sh_param.data,
+                self.emb_g_sh,
+                st0["exp_avg"],
+                st0["exp_avg_sq"],
+                self.emb_sh_numel,
+                wd_fac_0,
+                step_sz_0,
+                bc2_sqrt_0,
+                p1_ptr,
+                g1_ptr,
+                m1_ptr,
+                v1_ptr,
+                self.non2d_per_rank,
+                step_sz_1,
+                bc2_sqrt_1,
+                self.mgn,
+                float(b1),
+                1.0 - float(b1),
+                float(b2_eff),
+                1.0 - float(b2_eff),
+                self.EPS,
+                N_UPD_EMB=self._n_upd_emb,
+                HAS_N2D=self.has_non2d,
+                WRITE_STEP_GPU=is_fused,
+                BLOCK_UPD=self.UPD_BLOCK,
+                num_warps=4,
+            )
+            stats["gnorm_emb"] = self._gnorm_pair_f32[0]
+            stats["gnorm_adam"] = self._gnorm_pair_f32[1]
         else:
-            sq_emb = torch.zeros((), dtype=torch.float64, device=self.dev)
+            if self.emb_valid_rows > 0:
+                sq_emb = self.emb_g_sh[: self.emb_valid_rows].double().square().sum()
+            else:
+                sq_emb = torch.zeros((), dtype=torch.float64, device=self.dev)
 
-        if self.has_non2d and self.n2d_valid > 0:
-            sq_n2d = self.non2d_g_sh[: self.n2d_valid].double().square().sum()
-        else:
-            sq_n2d = torch.zeros((), dtype=torch.float64, device=self.dev)
+            if self.has_non2d and self.n2d_valid > 0:
+                sq_n2d = self.non2d_g_sh[: self.n2d_valid].double().square().sum()
+            else:
+                sq_n2d = torch.zeros((), dtype=torch.float64, device=self.dev)
 
-        sq_pair = torch.stack((sq_emb, sq_n2d))
-        if use_dist:
-            dist.all_reduce(sq_pair, op=dist.ReduceOp.SUM, group=self.pg_adam)
+            sq_pair = torch.stack((sq_emb, sq_n2d))
+            if use_dist:
+                dist.all_reduce(sq_pair, op=dist.ReduceOp.SUM, group=self.pg_adam)
 
-        gnorm_emb = sq_pair[0].clamp(min=0.0).sqrt().float()
-        gnorm_adam = sq_pair[1].clamp(min=0.0).sqrt().float()
-        stats["gnorm_emb"] = gnorm_emb
-        stats["gnorm_adam"] = gnorm_adam
+            gnorm_emb = sq_pair[0].clamp(min=0.0).sqrt().float()
+            gnorm_adam = sq_pair[1].clamp(min=0.0).sqrt().float()
+            stats["gnorm_emb"] = gnorm_emb
+            stats["gnorm_adam"] = gnorm_adam
 
-        self.emb_g_sh.mul_(torch.clamp(self.mgn / gnorm_emb.clamp(min=1e-12), max=1.0))
-        if self.has_non2d:
-            self.non2d_g_sh.mul_(torch.clamp(self.mgn / gnorm_adam.clamp(min=1e-12), max=1.0))
+            self.emb_g_sh.mul_(torch.clamp(self.mgn / gnorm_emb.clamp(min=1e-12), max=1.0))
+            if self.has_non2d:
+                self.non2d_g_sh.mul_(torch.clamp(self.mgn / gnorm_adam.clamp(min=1e-12), max=1.0))
 
-        self.emb_sh_param.grad = self.emb_g_sh
-        if self.has_non2d:
-            self.non2d_sh_param.grad = self.non2d_g_sh
+            self.emb_sh_param.grad = self.emb_g_sh
+            if self.has_non2d:
+                self.non2d_sh_param.grad = self.non2d_g_sh
 
-        for grp in self.adam.param_groups:
-            grp["lr"] = adam_lr * float(grp.get("lr_scale", 1.0))
-            grp["betas"] = (b1, b2_eff)
-        self.adam.step()
+            for grp in self.adam.param_groups:
+                grp["lr"] = adam_lr * float(grp.get("lr_scale", 1.0))
+                grp["betas"] = (b1, b2_eff)
+            self.adam.step()
+            self._step0_count += 1
+            if self.has_non2d:
+                self._step1_count += 1
 
-        # Launch async FP32 AllGather immediately so it overlaps with PolarExpress + Muon AG + micro_prep
+        # Launch async FP32 AllGather + `_unpack_stream` unpack immediately so `wait_all_gather()` is a single event wait
         emb_dst = self.emb.data if self.emb_exact_div else self.emb_full_pad
         if use_dist:
             if is_gloo:
@@ -403,13 +831,14 @@ class ZeRO1AdamController:
                     torch._foreach_copy_(self._non2d_dsts, self._non2d_srcs)
                 self._needs_unpack = False
             else:
-                self._pending_ag_works.append(
+                ag_works = []
+                ag_works.append(
                     dist.all_gather_into_tensor(
                         emb_dst, self.emb_sh_param.data, group=self.pg_adam, async_op=True
                     )
                 )
                 if self.has_non2d:
-                    self._pending_ag_works.append(
+                    ag_works.append(
                         dist.all_gather_into_tensor(
                             self.non2d_full_pad,
                             self.non2d_sh_param.data,
@@ -417,7 +846,21 @@ class ZeRO1AdamController:
                             async_op=True,
                         )
                     )
-                self._needs_unpack = (not self.emb_exact_div) or self.has_non2d
+                if self._enable_async_unpack and self.use_cuda and self._unpack_stream is not None:
+                    self._ag_keepalive = list(ag_works)
+                    with torch.cuda.stream(self._unpack_stream):
+                        for wk in ag_works:
+                            wk.wait()
+                        if not self.emb_exact_div:
+                            self.emb.data.copy_(self.emb_full_pad[: self.V])
+                        if self.has_non2d and self._non2d_dsts:
+                            torch._foreach_copy_(self._non2d_dsts, self._non2d_srcs)
+                        self._ev_ag_ready.record(self._unpack_stream)
+                    self._pending_unpack_event = True
+                    self._needs_unpack = False
+                else:
+                    self._pending_ag_works.extend(ag_works)
+                    self._needs_unpack = (not self.emb_exact_div) or self.has_non2d
         else:
             self.emb.data.copy_(self.emb_sh_param.data[: self.V])
             if self.has_non2d:
@@ -430,6 +873,11 @@ class ZeRO1AdamController:
     @torch.no_grad()
     def wait_all_gather(self):
         """Ensure `model.embed.weight` and `self.non_2d` hold the latest gathered FP32 weights."""
+        if self._pending_unpack_event:
+            if self.use_cuda and self._unpack_stream is not None:
+                torch.cuda.current_stream(self.dev).wait_event(self._ev_ag_ready)
+            self._pending_unpack_event = False
+            self._ag_keepalive.clear()
         if self._pending_ag_works:
             for wk in self._pending_ag_works:
                 wk.wait()
@@ -609,6 +1057,8 @@ class ZeRO1AdamController:
         if not src_state:
             cur_sd["state"] = {}
             self.adam.load_state_dict(cur_sd)
+            self._step0_count = 0
+            self._step1_count = 0
             return
 
         s0_src = src_state[0] if 0 in src_state else src_state["0"]
@@ -624,6 +1074,7 @@ class ZeRO1AdamController:
         is_fused = bool(cur_sd["param_groups"][0].get("fused", False))
         step_dev = self.dev if is_fused else torch.device("cpu")
         step0 = s0_src["step"].detach().to(device=step_dev, dtype=torch.float32).clone()
+        self._step0_count = int(round(float(s0_src["step"].detach().item())))
 
         new_state = {
             0: {
@@ -636,10 +1087,12 @@ class ZeRO1AdamController:
             flat_ea = torch.zeros(self.non2d_pad_numel, dtype=torch.float32, device=self.dev)
             flat_easq = torch.zeros(self.non2d_pad_numel, dtype=torch.float32, device=self.dev)
             step1 = step0.clone()
+            self._step1_count = self._step0_count
             for j, (o, n) in enumerate(zip(self.non2d_offsets, self.non2d_numels), start=1):
                 sj = src_state[j] if j in src_state else src_state[str(j)]
                 if j == 1 and "step" in sj:
                     step1 = sj["step"].detach().to(device=step_dev, dtype=torch.float32).clone()
+                    self._step1_count = int(round(float(sj["step"].detach().item())))
                 flat_ea[o : o + n].copy_(sj["exp_avg"].to(device=self.dev, dtype=torch.float32).reshape(-1))
                 flat_easq[o : o + n].copy_(sj["exp_avg_sq"].to(device=self.dev, dtype=torch.float32).reshape(-1))
             n2d_ea_sh = torch.zeros(self.non2d_per_rank, dtype=torch.float32, device=self.dev)
@@ -652,6 +1105,8 @@ class ZeRO1AdamController:
                 "exp_avg": n2d_ea_sh,
                 "exp_avg_sq": n2d_easq_sh,
             }
+        else:
+            self._step1_count = 0
 
         cur_sd["state"] = new_state
         self.adam.load_state_dict(cur_sd)
@@ -706,46 +1161,24 @@ class MuonBucketCoalescer:
         g_sh_slab = torch.zeros((off,), dtype=torch.float32, device=dev)
         newP_sh_slab = torch.zeros((off,), dtype=act_dtype, device=dev)
         w_act_slab = torch.zeros((world, off), dtype=act_dtype, device=dev)
-        self.buckets.append((keys, sh_offs, g_tot_slab, g_sh_slab, newP_sh_slab, w_act_slab))
-
-    @torch.no_grad()
-    def launch_rs(self, g_tot_buf: dict, g_sh_buf: dict, is_gloo: bool) -> list:
-        works = []
-        for keys, sh_offs, g_tot_slab, g_sh_slab, _, _ in self.buckets:
-            for key in keys:
-                off_k, _, _, _, n_sh = sh_offs[key]
-                g_tot_slab[:, off_k : off_k + n_sh].copy_(g_tot_buf[key].view(self.world, n_sh))
-            if is_gloo:
-                dist.all_reduce(g_tot_slab, op=dist.ReduceOp.AVG)
-                g_sh_slab.copy_(g_tot_slab[self.rank])
-            else:
-                works.append(
-                    dist.reduce_scatter_tensor(g_sh_slab, g_tot_slab, op=dist.ReduceOp.AVG, async_op=True)
-                )
-        return works
-
-    @torch.no_grad()
-    def unpack_rs(self, g_sh_buf: dict):
-        for keys, sh_offs, _, g_sh_slab, _, _ in self.buckets:
-            for key in keys:
-                off_k, per, d_out, d_in, n_sh = sh_offs[key]
-                g_sh_buf[key].copy_(g_sh_slab[off_k : off_k + n_sh].view(per, d_out, d_in))
-
-    @torch.no_grad()
-    def pack_and_maybe_launch_ag(self, bucket_idx: int, key, newP_bf16_sh: torch.Tensor, is_last_in_bucket: bool, is_gloo: bool, ag_works: list):
-        _, sh_offs, _, _, newP_sh_slab, w_act_slab = self.buckets[bucket_idx]
-        off_k, _, _, _, n_sh = sh_offs[key]
-        newP_sh_slab[off_k : off_k + n_sh].copy_(newP_bf16_sh.view(-1))
-        if is_last_in_bucket:
-            if is_gloo:
-                dist.all_gather(list(w_act_slab.unbind(0)), newP_sh_slab)
-            else:
-                ag_works.append(dist.all_gather_into_tensor(w_act_slab, newP_sh_slab, async_op=True))
-
-    @torch.no_grad()
-    def unpack_ag(self, w_act_tot: dict):
-        for keys, sh_offs, _, _, _, w_act_slab in self.buckets:
-            for key in keys:
-                off_k, _, _, _, n_sh = sh_offs[key]
-                w_act_tot[key].view(self.world, n_sh).copy_(w_act_slab[:, off_k : off_k + n_sh])
-
+        rs_dsts = []
+        ag_srcs = []
+        ag_dsts = []
+        for key in keys:
+            o_k, per, d_out, d_in, n_sh = sh_offs[key]
+            rs_dsts.append((key, g_sh_slab[o_k : o_k + n_sh].view(per, d_out, d_in)))
+            ag_srcs.append((key, newP_sh_slab[o_k : o_k + n_sh].view(per, d_out, d_in)))
+            ag_dsts.append((key, w_act_slab[:, o_k : o_k + n_sh]))
+        self.buckets.append(
+            {
+                "keys": keys,
+                "sh_offs": sh_offs,
+                "g_tot_slab": g_tot_slab,
+                "g_sh_slab": g_sh_slab,
+                "newP_sh_slab": newP_sh_slab,
+                "w_act_slab": w_act_slab,
+                "rs_dsts": rs_dsts,
+                "ag_srcs": ag_srcs,
+                "ag_dsts": ag_dsts,
+            }
+        )

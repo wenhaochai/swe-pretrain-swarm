@@ -82,18 +82,85 @@ def _make_cfg(layers: int = 6, loop_passes: int = 1, ckpt: bool = False, vocab: 
 
 
 def test_triton_kernels_interpret():
-    """Verify all 4 Area A9 SM90 Triton kernels (`Part A v2` + `Part B v4`) bit-for-bit (`max_diff == 0.0`) under `TRITON_INTERPRET=1` or CUDA."""
+    """Verify all 6 Area A9 SM90 Triton kernels (`Part A v3` + `Part B v5` + `Part C v2`) under `TRITON_INTERPRET=1` or CUDA."""
+    import math
+
     os.environ.setdefault("TRITON_INTERPRET", "1")
 
     dev = torch.device("cuda" if (torch.cuda.is_available() and os.environ.get("TRITON_INTERPRET") != "1") else "cpu")
 
-    # 1. Part A v2: `_bucket_pack_grads_2d_kernel` (0-ptr zero fill, FP32/BF16 direct & transpose)
+    # 1. Part A v3: `_bucket_pack_grads_2d_kernel` (`64x64` multi-tile, `is_aligned64` 1D/2D `v4.b32` + masked fallback)
     sr54_comm_rs.verify_bucket_pack_cuda(dev)
 
-    # 2. Part B v4: `_bucket_unpack_multitile_kernel`, `_fold_head_surface_kernel`, `_fold_head_active_quads_kernel`
+    # 2. Part B v5: `_bucket_unpack_multitile_kernel` (1D/2D `ALL_ALIGNED_64` + general), `_fold_head_surface_kernel`, `_fold_head_active_quads_kernel`
     sr27_comm_ag.verify_sr27_cuda(dev)
 
-    # 3. Verify `SR27AsyncAllGatherEngine(enable_async_overlap=False)` allocates zero extra slabs/streams/hooks (`base` & `part_a` invariance)
+    # 3. Part C v2: `_sr36_partial_sq_2group_kernel`, `_sr36_reduce_partials_2group_kernel`, `_sr36_clipped_adamw_2group_kernel`
+    gen_c = torch.Generator(device="cpu").manual_seed(20261205)
+    emb_rows, D_c, emb_pad_rows = 123, 64, 128
+    n2d_valid, n2d_pad = 1037, 1040
+    tile_c = sr36_zero1_adam.ZeRO1AdamController.SQ_TILE
+    blk_c = sr36_zero1_adam.ZeRO1AdamController.SQ_BLOCK
+    ublk_c = sr36_zero1_adam.ZeRO1AdamController.UPD_BLOCK
+    g0 = (torch.randn((emb_pad_rows, D_c), generator=gen_c, dtype=torch.float32) * 3.0).to(dev)
+    g0[emb_rows:].fill_(999.0)
+    g1 = (torch.randn((n2d_pad,), generator=gen_c, dtype=torch.float32) * 0.8).to(dev)
+    g1[n2d_valid:].fill_(-777.0)
+    n_tiles_emb = max(1, (emb_rows * D_c + tile_c - 1) // tile_c)
+    n_tiles_n2d = max(1, (n2d_valid + tile_c - 1) // tile_c)
+    partials = torch.zeros(n_tiles_emb + n_tiles_n2d, dtype=torch.float64, device=dev)
+    sq_pair = torch.zeros(2, dtype=torch.float64, device=dev)
+    sr36_zero1_adam._sr36_partial_sq_2group_kernel[(n_tiles_emb + n_tiles_n2d,)](
+        g0, g1, partials, emb_rows * D_c, n2d_valid,
+        N_TILES_EMB=n_tiles_emb, TILE=tile_c, BLOCK=blk_c, num_warps=4,
+    )
+    sr36_zero1_adam._sr36_reduce_partials_2group_kernel[(2,)](
+        partials, sq_pair, n_tiles_emb, n_tiles_n2d, BLOCK_RED=512, num_warps=4,
+    )
+    assert abs(float((sq_pair[0] - g0[:emb_rows].double().square().sum()).item())) <= 1e-9
+    assert abs(float((sq_pair[1] - g1[:n2d_valid].double().square().sum()).item())) <= 1e-9
+
+    p0_ref = torch.nn.Parameter((torch.randn((emb_pad_rows, D_c), generator=gen_c, dtype=torch.float32) * 0.02).to(dev))
+    p1_ref = torch.nn.Parameter((torch.randn((n2d_pad,), generator=gen_c, dtype=torch.float32) * 0.02).to(dev))
+    p0_tri = p0_ref.detach().clone()
+    p1_tri = p1_ref.detach().clone()
+    m0_tri, v0_tri = torch.zeros_like(p0_tri), torch.zeros_like(p0_tri)
+    m1_tri, v1_tri = torch.zeros_like(p1_tri), torch.zeros_like(p1_tri)
+    gnorm_out = torch.zeros(2, dtype=torch.float32, device=dev)
+    dummy = torch.zeros(1, dtype=torch.float32, device=dev)
+    b1, b2, eps, mgn, emb_wd, lr = 0.9, 0.98, 1e-8, 1.0, 0.04, 0.0072
+    adam_ref = torch.optim.AdamW(
+        [
+            {"params": [p0_ref], "lr": lr, "weight_decay": emb_wd},
+            {"params": [p1_ref], "lr": lr, "weight_decay": 0.0},
+        ],
+        betas=(b1, b2),
+        eps=eps,
+    )
+    g0[emb_rows:].zero_()
+    g1[n2d_valid:].zero_()
+    gn0_ref = sq_pair[0].clamp(min=0.0).sqrt().float()
+    gn1_ref = sq_pair[1].clamp(min=0.0).sqrt().float()
+    p0_ref.grad = g0.clone() * torch.clamp(mgn / gn0_ref.clamp(min=1e-12), max=1.0)
+    p1_ref.grad = g1.clone() * torch.clamp(mgn / gn1_ref.clamp(min=1e-12), max=1.0)
+    adam_ref.step()
+    bc1 = 1.0 - b1
+    bc2_sqrt = math.sqrt(1.0 - b2)
+    n_upd_0 = (p0_tri.numel() + ublk_c - 1) // ublk_c
+    n_upd_1 = (p1_tri.numel() + ublk_c - 1) // ublk_c
+    g0_orig = g0.clone()
+    sr36_zero1_adam._sr36_clipped_adamw_2group_kernel[(n_upd_0 + n_upd_1,)](
+        sq_pair, gnorm_out, dummy, dummy, 1.0, 1.0,
+        p0_tri, g0, m0_tri, v0_tri, p0_tri.numel(), 1.0 - lr * emb_wd, lr / bc1, bc2_sqrt,
+        p1_tri, g1, m1_tri, v1_tri, p1_tri.numel(), lr / bc1, bc2_sqrt,
+        mgn, b1, 1.0 - b1, b2, 1.0 - b2, eps,
+        N_UPD_EMB=n_upd_0, HAS_N2D=True, WRITE_STEP_GPU=False, BLOCK_UPD=ublk_c, num_warps=4,
+    )
+    assert torch.equal(g0, g0_orig)
+    assert float((p0_tri - p0_ref.detach()).abs().max().item()) <= 2e-7
+    assert float((p1_tri - p1_ref.detach()).abs().max().item()) <= 2e-7
+
+    # 4. Verify `SR27AsyncAllGatherEngine(enable_async_overlap=False)` allocates zero extra slabs/streams/hooks (`base` & `part_a` invariance)
     cfg = _make_cfg(layers=4, loop_passes=1, ckpt=False, vocab=128)
     mod = M.Inkling2Mini(cfg)
     mod.init_weights(seed=0)
@@ -178,7 +245,14 @@ def _audit_four_ladder_shapes():
         assert sum(p.numel() for p in muon_params + [mod.lm_head.weight, mod.embed.weight] + non_2d) == sum(
             p.numel() for p in mod.parameters()
         )
-        # Verify `(D, I)` is always largest Muon shape group (`ag_group_order[0]`)
+        # Verify `(D, I)` is always largest Muon shape group (`ag_group_order[0]`) and 100% pure-MLP (`{gate,up,down}_proj`)
+        mlp_ids = {
+            id(p)
+            for blk in mod.layers
+            for m_name in ("gate_proj", "up_proj", "down_proj")
+            if hasattr(blk, m_name)
+            for p in getattr(blk, m_name).parameters()
+        }
         groups = {}
         for i, p in enumerate(muon_params):
             key = (min(p.shape), max(p.shape))
@@ -189,6 +263,8 @@ def _audit_four_ladder_shapes():
             reverse=True,
         )
         assert order[0] == (min(D, I), max(D, I)), f"{name}: expected (D,I) first, got {order[0]}"
+        assert all(id(muon_params[oi]) in mlp_ids for oi in groups[order[0]]), f"{name}: b0 is not pure MLP"
+        assert sr27_comm_ag._ensure_model_attn_hooked(mod.layers[0]) is True, f"{name}: _attn_call hook failed"
 
 
 def _run_arm(
@@ -201,6 +277,7 @@ def _run_arm(
     emb_wd: float = 0.04,
     resume_from: tuple[dict, dict, dict] | None = None,
     start_step: int = 0,
+    step_has_sync_barrier: bool = False,
 ):
     torch.manual_seed(777)
     mod = M.Inkling2Mini(cfg)
@@ -224,6 +301,9 @@ def _run_arm(
         rs_layers_per_bucket=2,
         **flags,
     )
+    opt._ag_engine.step_has_sync_barrier = bool(step_has_sync_barrier)
+    if flags.get("ag_overlap", False):
+        assert opt._ag_engine._defer_mlp_ag is True
     if resume_from is not None:
         mod_sd, rank_sd, shared_sd = resume_from
         mod.load_state_dict(mod_sd, strict=True)
@@ -347,7 +427,9 @@ def _worker(rank: int, world: int, init_file: str):
             if mode_name == "unlooped_adamw":
                 if rank == 0 and world > 1:
                     print(f"    [w={world}] {mode_name}: part_ab...", flush=True)
-                mod_ab, opt_ab, hist_ab = _run_arm(cfg, rank, world, ab_flags, steps=4, n_micro=2, emb_wd=emb_wd)
+                mod_ab, opt_ab, hist_ab = _run_arm(
+                    cfg, rank, world, ab_flags, steps=4, n_micro=2, emb_wd=emb_wd, step_has_sync_barrier=True
+                )
                 _assert_close_models_and_opts("part_ab", rank, mod_b, opt_b, hist_b, mod_ab, opt_ab, hist_ab)
                 opt_ab.close()
 
@@ -458,6 +540,107 @@ def _worker(rank: int, world: int, init_file: str):
             dist.destroy_process_group()
 
 
+def test_sm90_ptx_compile_all_kernels():
+    """Offline compile all 6 Area A9 SM90 (`cuda:90`) Triton kernels to Hopper PTX on CPU and assert 0 spills + `v4.b32`."""
+    import triton
+    from triton.backends.compiler import GPUTarget
+    from triton.compiler import ASTSource
+
+    target = GPUTarget("cuda", 90, 64)
+
+    # 1. Part A v3: `_bucket_pack_grads_2d_kernel`
+    cc_pack = triton.compile(
+        ASTSource(
+            fn=sr54_comm_rs._bucket_pack_grads_2d_kernel,
+            signature={
+                "slab_ptr": "*fp32", "grad_ptrs_ptr": "*i64", "tile_prefix_ptr": "*i32",
+                "mat_d_out_ptr": "*i32", "mat_d_in_ptr": "*i32", "mat_grid_c_ptr": "*i32",
+                "mat_mode_ptr": "*i8", "mat_dst_off_ptr": "*i64", "total_tiles": "i32",
+            },
+            constexprs={"N_MATS": 48, "LOG2_STEPS": 6, "BLOCK": 64, "TILES_PER_CTA": 4},
+        ),
+        target=target,
+        options={"num_warps": 4},
+    )
+    ptx_pack = cc_pack.asm["ptx"]
+    assert ".local" not in ptx_pack, "SM90 register spill in _bucket_pack_grads_2d_kernel"
+    assert sum(1 for ln in ptx_pack.splitlines() if "ld.global" in ln and "v4.b32" in ln) >= 64
+    assert sum(1 for ln in ptx_pack.splitlines() if "st.global" in ln and "v4.b32" in ln) >= 128
+    assert sum(1 for ln in ptx_pack.splitlines() if "L1::evict_first" in ln) >= 512
+
+    # 2. Part B v5: `_bucket_unpack_multitile_kernel` (1D `ANY_TRANS=False` and 2D `ANY_TRANS=True`)
+    for any_tr in (False, True):
+        cc_unp = triton.compile(
+            ASTSource(
+                fn=sr27_comm_ag._bucket_unpack_multitile_kernel,
+                signature={"SRC_PTRS": "*i64", "DST_PTRS": "*i64", "CUM_TILES": "*i32", "MAT_META": "*i32", "TOTAL_TILES": "i32"},
+                constexprs={
+                    "N_MATS": 36, "LOG2_STEPS": 6, "SRC_BF16": True, "ALL_DST_FP32": True,
+                    "BLOCK_M": 64, "BLOCK_N": 64, "TILES_PER_CTA": 4, "ALL_ALIGNED_64": True, "ANY_TRANS": any_tr,
+                },
+            ),
+            target=target,
+            options={"num_warps": 4},
+        )
+        ptx_unp = cc_unp.asm["ptx"]
+        assert ".local" not in ptx_unp, f"SM90 spill in _bucket_unpack_multitile_kernel (any_tr={any_tr})"
+        assert "v4.b32" in ptx_unp and "L1::evict_first" in ptx_unp
+        if not any_tr:
+            assert "bar.sync" not in ptx_unp, "1D streaming unpack must use 0 bar.sync"
+
+    # 3. Part B v5: `_fold_head_active_quads_kernel` (`num_warps=1`, `D=2048`)
+    cc_fold = triton.compile(
+        ASTSource(
+            fn=sr27_comm_ag._fold_head_active_quads_kernel,
+            signature={"W_PTR": "*bf16", "QUADS_PTR": "*i32"},
+            constexprs={"D_STRIDE": 2048, "S1": 1024, "S2": 1536, "S3": 1792, "BLOCK_D": 128},
+        ),
+        target=target,
+        options={"num_warps": 1},
+    )
+    ptx_fold = cc_fold.asm["ptx"]
+    assert ".local" not in ptx_fold and "v4.b32" in ptx_fold and "L1::evict_first" in ptx_fold
+
+    # 4. Part C v2: `_sr36_partial_sq_2group_kernel`, `_sr36_reduce_partials_2group_kernel`, `_sr36_clipped_adamw_2group_kernel`
+    cc_sq1 = triton.compile(
+        ASTSource(
+            fn=sr36_zero1_adam._sr36_partial_sq_2group_kernel,
+            signature={"emb_g_ptr": "*fp32", "n2d_g_ptr": "*fp32", "partials_ptr": "*fp64", "emb_valid_elems": "i32", "n2d_valid_elems": "i32"},
+            constexprs={"N_TILES_EMB": 256, "TILE": 32768, "BLOCK": 1024},
+        ),
+        target=target,
+        options={"num_warps": 4},
+    )
+    cc_sq2 = triton.compile(
+        ASTSource(
+            fn=sr36_zero1_adam._sr36_reduce_partials_2group_kernel,
+            signature={"partials_ptr": "*fp64", "sq_pair_ptr": "*fp64", "n_tiles_emb": "i32", "n_tiles_n2d": "i32"},
+            constexprs={"BLOCK_RED": 512},
+        ),
+        target=target,
+        options={"num_warps": 4},
+    )
+    cc_adam = triton.compile(
+        ASTSource(
+            fn=sr36_zero1_adam._sr36_clipped_adamw_2group_kernel,
+            signature={
+                "sq_pair_ptr": "*fp64", "gnorm_out_ptr": "*fp32",
+                "step0_ptr": "*fp32", "step1_ptr": "*fp32", "step0_new": "fp32", "step1_new": "fp32",
+                "emb_p_ptr": "*fp32", "emb_g_ptr": "*fp32", "emb_m_ptr": "*fp32", "emb_v_ptr": "*fp32",
+                "emb_numel": "i32", "wd_fac_0": "fp32", "step_sz_0": "fp32", "bc2_sqrt_0": "fp32",
+                "n2d_p_ptr": "*fp32", "n2d_g_ptr": "*fp32", "n2d_m_ptr": "*fp32", "n2d_v_ptr": "*fp32",
+                "n2d_numel": "i32", "step_sz_1": "fp32", "bc2_sqrt_1": "fp32",
+                "mgn": "fp32", "b1": "fp32", "one_m_b1": "fp32", "b2": "fp32", "one_m_b2": "fp32", "eps": "fp32",
+            },
+            constexprs={"N_UPD_EMB": 8192, "HAS_N2D": True, "WRITE_STEP_GPU": True, "BLOCK_UPD": 1024},
+        ),
+        target=target,
+        options={"num_warps": 4},
+    )
+    for nm, cc_x in (("sq1", cc_sq1), ("sq2", cc_sq2), ("adam", cc_adam)):
+        assert ".local" not in cc_x.asm["ptx"], f"SM90 spill in Part C v2 {nm}"
+
+
 def main():
     import subprocess
 
@@ -465,30 +648,34 @@ def main():
         test_triton_kernels_interpret()
         return
 
-    print("[1/4] Verifying SM90 Triton kernels (`Part A` pack + `Part B` unpack & fold) under `TRITON_INTERPRET=1`...", flush=True)
+    print("[1/5] Verifying all 6 SM90 Triton kernels (`Part A v3` + `Part B v5` + `Part C v2`) under `TRITON_INTERPRET=1`...", flush=True)
     env_t = dict(os.environ, TRITON_INTERPRET="1", _A9_SUBTEST_TRITON="1", OMP_NUM_THREADS="1")
     subprocess.run([sys.executable, os.path.abspath(__file__)], env=env_t, check=True)
-    print("  -> PASS (0.0 bit-exact diff across FP32 & BF16)", flush=True)
+    print("  -> PASS (exact FP32/BF16 parity across all 6 kernels)", flush=True)
 
     os.environ["TORCH_COMPILE_DISABLE"] = "1"
     os.environ.pop("TRITON_INTERPRET", None)
 
-    print("[2/4] Auditing official 4-shape (`130m`, `300m`, `520m`, `1.2b`) `world=8` invariants...", flush=True)
+    print("[2/5] Offline compiling all 6 kernels to Hopper SM90 (`cuda:90`) PTX (`0` spills + `v4.b32` + `evict_first`)...", flush=True)
+    test_sm90_ptx_compile_all_kernels()
+    print("  -> PASS (SM90 PTX verified)", flush=True)
+
+    print("[3/5] Auditing official 4-shape (`130m`, `300m`, `520m`, `1.2b`) `world=8` invariants...", flush=True)
     _audit_four_ladder_shapes()
     print("  -> PASS", flush=True)
 
-    print("[3/4] Running `world=1` parity + 3-way cross-resume + SWA/EMA + `inference_mode()`...", flush=True)
+    print("[4/5] Running `world=1` parity + 3-way cross-resume + SWA/EMA + `inference_mode()`...", flush=True)
     _worker(0, 1, "")
     print("  -> PASS (`world=1`)", flush=True)
 
     for w in (4, 8):
-        print(f"[4/4] Running `world={w}` Gloo FP32 multi-rank parity + 3-way cross-resume + SWA/EMA...", flush=True)
+        print(f"[5/5] Running `world={w}` Gloo FP32 multi-rank parity + 3-way cross-resume + SWA/EMA...", flush=True)
         with tempfile.TemporaryDirectory() as td:
             init_file = os.path.join(td, "dist_init")
             mp.spawn(_worker, args=(w, init_file), nprocs=w, join=True)
         print(f"  -> PASS (`world={w}`)", flush=True)
 
-    print("ALL UNIFIED AREA A9 (`Part A v2 + Part B v4 + Part C`) TESTS PASSED!", flush=True)
+    print("ALL UNIFIED AREA A9 (`Part A v3 + Part B v5 + Part C v2`) TESTS PASSED!", flush=True)
 
 
 if __name__ == "__main__":

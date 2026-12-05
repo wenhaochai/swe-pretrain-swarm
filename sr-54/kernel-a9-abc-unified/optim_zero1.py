@@ -543,6 +543,8 @@ class ShardedInklingMuonH:
             _ = _adamh_sh2_c(h_tmp, u_tmp, sc_tmp, zero, self.act_dtype)
         if self._rs_mgr is not None:
             self._rs_mgr.warmup_kernels()
+        if self.zero1_adam is not None:
+            self.zero1_adam.warmup_kernels()
         self._ag_engine.warmup()
 
     def begin_backward_comm(self):

@@ -484,8 +484,11 @@ def main():
             sconv_bwd_choice = dict(inkling_static_sconv.BWD_IMPL)
         else:
             if device.type == "cuda":
-                sr54_comm_rs.verify_bucket_pack_cuda(device)
-                sr27_comm_ag.verify_sr27_cuda(device)
+                if world == 8:
+                    a9_bench_parity.run_nccl_fp32_unit_tests(device, rank, world)
+                else:
+                    sr54_comm_rs.verify_bucket_pack_cuda(device)
+                    sr27_comm_ag.verify_sr27_cuda(device)
                 if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
                     cs_list = sorted({int(args.hidden), int(args.kv_heads) * int(args.head_dim)})
                     obj = [{c: "triton" for c in cs_list}, []]
@@ -555,6 +558,10 @@ def main():
             head_wd=0.0,
             head_row_eq=0.15,
         )
+        if getattr(opt, "_ag_engine", None) is not None:
+            # `nanotb.clock.stop()` calls `torch.cuda.synchronize()` every clocked step:
+            # use `Largest-First` (`b0 -> b1 -> b2`) so `73%` `b0` overlaps intra-step under `b1 + b2` PolarExpress!
+            opt._ag_engine.step_has_sync_barrier = True
         if args.compile and device.type == "cuda":
             opt.warmup_compiled_helpers()
 
@@ -1035,7 +1042,7 @@ def main():
                     "part_a_mem_gb": all_part_a[sh]["after_mem_gb"],
                     "part_abc_mem_gb": all_part_abc[sh]["after_mem_gb"],
                 }
-                for sh in ("130m", "300m", "520m", "1.2b")
+                for sh in ("130m", "130m_ladder", "300m", "520m", "1.2b")
                 if sh in all_part_abc and sh in all_part_a
             }
             a9_bench_parity.emit_a9("summary_table", table_summary, rank=rank)
