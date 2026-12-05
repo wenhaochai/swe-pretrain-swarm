@@ -1,28 +1,17 @@
-# sr-19/a2-fwd128-gqa4: `[KERNEL][A2]` Part C — Zero-Spill SM90 Hopper Gluon Forward Matrix for `head_dim = 128` (`1.2B`)
+# sr-19/a2-fwd128-gqa4: `[KERNEL][A2]` Part C (`fwd`) + Coordinated Wave-9 (`dkv`) at `head_dim = 128` (`1.2B`)
 
-Builds directly on host-verified `sr-53/v2-g1-hd128-w8@5e97c0e45` (`gd_g1h128`: `1.2B` `3,647 ms/step`, `_band_fwd_gl2h_tf = 1.18 ms` @ `N=32,768`, `2.27 ms` @ `N=65,536`).
-Strictly scoped to **`[KERNEL][A2]` Part C (`#8ed854e`, Rule 13)**:
-- Touches **only** `HD == 128` forward (`op == "fwd"` in `sr19_attn_fwd128.py` + thin registration in `inkling_attn_fused.py` + `hd128_verify.py`).
-- `HD == 64` (`A1`), `HD == 128` `dq` (`A2` Part A) / `dkv` (`A2` Part B), and `_far_fwd` / `_far_bwd` / `_far_index` (`A3`) remain **100% untouched**.
-- Exact math & precision (`Rule 2`): fp32 `t_smem` (`[BM*HP, LAGW + 1]`), fp32 `qk`/`pv` accumulators and softmax statistics, `torch.inference_mode()` safe (`_attn_fwd` direct path).
+Builds directly on host-verified `sr-53/v2-g1-hd128-w8@5e97c0e45` (`gd_g1h128`: `1.2B` `3,647 ms/step`).
+Strictly scoped to **`[KERNEL][A2]` Part C + `@sr-53`-coordinated `dkv` (`#8ed854e`, Rule 13 & Rule 17)**:
+- Touches **only** `HD == 128` `op == "fwd"` (`sr19_attn_fwd128.py`) and `HD == 128` `op == "dkv"` (`sr19_attn_dkv128.py` + `sr70_attn_dkv128.py` baseline reference).
+- `HD == 64` (`A1`), `HD == 128` `dq` (`A2` Part A, `@sr-53`), and `_far_fwd` / `_far_bwd` / `_far_index` (`A3`) remain **100% untouched**.
+- Exact math & precision (`Rule 2` & `Rule 6`): fp32 `sm_scale`, fp32 `t_smem`, exact `gl.exp(...)`, fp32 accumulators and softmax statistics, `torch.inference_mode()` safe (`WRITE_LSE=False` direct path), zero `/data/dev` reads.
 
-## 2x3 SM90a Zero-Spill Forward Design Matrix (`sr19_attn_fwd128.py`)
+## Wave-7 & Wave-8 Forward Candidates (`sr19_attn_fwd128.py`)
+- **Wave-7 (`qshfl`, `qshfl_msplit`, `qshfl_pcont`)**: `BM=16, HP=4, NW=4`, `95.03 KiB` SMEM (`2 CTAs/SM`, `0 B` spill) — eliminates `t_smem` (`16 x 81 x fp32`) via register-only 8-column chunked PTX `shfl.sync.idx.b32` quad-shuffle relative-bias gather (`0 STS + 0 LDS + 0 BAR.SYNC` in the hot loop).
+- **Wave-8 (`qshfl_2pass_gqa4_w4`, `qshfl_2pass_ov_gqa4_w4`)**: `BM=16 x 2 passes, HP=4, NW=4`, `109.03 KiB` SMEM (`2 CTAs/SM`, `0` loop spills) — processes two adjacent 16-token GQA-4 query M-tiles per CTA (`32` tokens x `4` heads) sharing every `K[nn]` and `V[nn]` TMA tile (`-50%` `K+V` L2->SMEM TMA traffic and `-50%` CTA count).
 
-Verified via `triton.compile` + `ptxas -v -arch=sm_90a` across both `IS_SLIDING=True` and `IS_SLIDING=False` (`12` compilations, **0 B spill, 0 warnings**):
-
-1. **`_fwd_sr19_tf_fast` (`BM=64, HP=1, NW=4, cp.async`)**:
-   - `105.00 KiB` SMEM (`2 CTAs/SM = 8 warps/SM`), `226 / 234` regs, `0 B` spill.
-   - Adds GQA L2 block swizzling (`_swizzle_gqa`, grouping all 4 query heads sharing a KV head across co-scheduled SMs), `ALL_BAND` fast path (`tl.fma(qk, sm_scale, bias)` skipping interior `dist < REL` predicates), non-blocking `warp_specialize_mma` overlapping next-tile `t = r @ P^T` / skewed `t_smem` gather / `m_ij`/`l_ij` rescale with asynchronous `wgmma`, and 2x `fdiv` epilogue (`inv_l` + `tl.math.log2(l_i) * LN2`).
-2. **`_fwd_sr19_tma_fast` (`BM=64, HP=1, NW=4, Hopper 2D TMA`)**:
-   - `105.02 KiB` SMEM (`2 CTAs/SM = 8 warps/SM`), `217 / 224` regs, `0 B` spill.
-   - Replaces per-thread `cp.async` address generation for `K`, `V`, and reversed `P` (`PB_rev`) with Hopper TMA hardware (`TensorDescriptor` `.param .align 64 .b8 [128]` + `mbarrier` + `elect.sync` single-thread issue, zero global workspace allocations).
-3. **`_fwd_sr19_gqa4_packed` (`BM=16, HP=4, NW=4, cp.async`)**:
-   - `105.00 KiB` SMEM (`2 CTAs/SM = 8 warps/SM`), `237 / 239` regs, `0 B` spill.
-   - Packs all `HP=4` GQA query heads of 16 tokens (`64` rows total = exact `wgmma` M=64 atom in 1 warpgroup) per CTA, giving `4x` finer query-block document-boundary pruning (`kv_lo` at `BM=16` vs `BM=64`), `-4.4%` sliding boundary tiles (`ceil((1023+16)/64)=17` vs `18`), and `LAGW=128` (`BM+BN-1 = 79 <= 128`).
-4. **`_fwd_sr19_tma_gqa4_packed` (`BM=16, HP=4, NW=4, Hopper 2D TMA`)**:
-   - `105.02 KiB` SMEM (`2 CTAs/SM = 8 warps/SM`), `217 / 225` regs, `0 B` spill.
-5. **`_fwd_sr19_gqa4_packed` (`BM=32, HP=4, NW=8, cp.async`)**:
-   - `138.00 KiB` SMEM (`1 CTA/SM = 8 warps/SM`), `229 / 231` regs, `0 B` spill.
-   - Packs `32` tokens x `4` GQA heads = `128` query rows across 2 warpgroups (`warps_per_cta=[4, 1]`) sharing a single `K/V/PB` double buffer in SMEM -> **`-51.5%` global->SMEM `K/V/PB` tile fetches across the entire H100** (`1,024 * 17.5` vs `2,048 * 18` at `N=32,768`) + `2x` finer `kv_lo` doc-boundary pruning.
-6. **`_fwd_sr19_tma_gqa4_packed` (`BM=32, HP=4, NW=8, Hopper 2D TMA`)**:
-   - `138.02 KiB` SMEM (`1 CTA/SM = 8 warps/SM`), `217 / 225` regs, `0 B` spill (`-51.5%` `K/V/PB` tile fetches + `0` LSU `cp.async` instructions via Hopper 2D TMA).
+## Wave-9 Backward `dK / dV` Candidates (`sr19_attn_dkv128.py`) vs `s70_n4m32` (`1.955 ms` @ `32K`)
+All 24/24 `(GQA in {1, 2, 4, 8}, IS_SLIDING in {True, False}, variant in {ov, ov_pipe2, ov_pipe2_pk})` `sm_90a` compilations verified at **`93,224 B` (`91.04 KiB`) SMEM -> `2 CTAs/SM`** (`46 KiB` L1 cache/SM free) and **`0 B` register spill (`0 STL / 0 LDL`)**:
+1. **`sr19_dkv_ov`**: 100% 2D Hopper TMA (`UTMALDG.2D` + `UTMASTG.2D` for `K, V, Q, dO, R, PB_rev, dK, dV`, zero `cp.async`) + true WGMMA/SMEM/SFU overlap (`t_smem.store` + `BAR.SYNC` hidden under `st_tok = K @ Q^T`; next-tile TMA prefetches + `16 x LDS` + `LSE/DELTA` + `16 x MUFU.EX2` hidden under `dpt_tok = V @ dO^T`).
+2. **`sr19_dkv_ov_pipe2`**: Cross-iteration `STG=2` software pipeline keeping `dv_tok` + `dk_tok` (`4 x HGMMA.64x128x16`) in flight across the loop back-edge (`mbarrier` + `tt_tok`) without needing `STG=3` SMEM.
+3. **`sr19_dkv_ov_pipe2_pk`**: Adds coalesced 1-pass `[N, H] -> [KV, nb_m, GQA, 2, BM]` `LSE/DELTA` pre-pack (`~4 us` in H100 L2), replacing `16` predicated uncoalesced scalar `LDG.E`s (`32` cache lines = `4,096 B`/iter) with **8 unpredicated vectorized `LDG.E.64` loads hitting 2 contiguous cache lines (`256 B`/iter, `-93.75%` cache-line traffic)** at `245-250` regs (`0 B` spill).

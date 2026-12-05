@@ -185,15 +185,15 @@ def run_smoke_checks(device: torch.device, out_dir: str) -> None:
             P = pw.float().contiguous()
             fa = (q, k, v, r, P, sinks.float().contiguous(), ds, de, True, WIN, REL)
             F._gl_check("fwd", fa)
+            out_v3, lse_v3 = F._band_fwd_v3(*fa)
+            g = torch.Generator(device=device).manual_seed(2)
+            do = torch.randn(q.shape, generator=g, device=device).to(q.dtype)
+            delta = (do.float() * out_v3.float()).sum(-1).contiguous()
+            ba = (do, q, k, v, r, P, lse_v3, delta, ds, de, True, WIN, REL)
             if dmode == "mixed":
-                out_v3, lse_v3 = F._band_fwd_v3(*fa)
-                g = torch.Generator(device=device).manual_seed(2)
-                do = torch.randn(q.shape, generator=g, device=device).to(q.dtype)
-                delta = (do.float() * out_v3.float()).sum(-1).contiguous()
-                ba = (do, q, k, v, r, P, lse_v3, delta, ds, de, True, WIN, REL)
                 F._gl_check("dq", ba)
-                F._gl_check("dkv", ba)
-                del out_v3, lse_v3, do, delta, ba
+            F._gl_check("dkv", ba)
+            del out_v3, lse_v3, do, delta, ba
             comp = [_compact_gl(m) for m in F._GL_REPORT]
             _emit(f"ops_{tag_ops}", {"N": n_ops, "mode": dmode, "ops": comp})
             report[f"ops_{tag_ops}"] = comp
@@ -283,34 +283,56 @@ def run_smoke_checks(device: torch.device, out_dir: str) -> None:
         _emit("inf_1_2b", inf_out)
         report["inf_1_2b"] = inf_out
 
-        # 5. Secondary hd=128 GQA shapes (Part C: GQA=2, GQA=8, GQA=1 MHA) fp32 unit + _gl_check("fwd")
+        # 5. Secondary hd=128 GQA shapes (Part C + dkv: GQA=2, GQA=8, GQA=1 MHA) fp32 fwd+bwd unit + _gl_check("fwd","dkv")
         A.GL_REPS = 10
         sec_out = {}
         for slabel, sH, sKV in (("hd128_gqa2_16_8", 16, 8), ("hd128_gqa8_16_2", 16, 2), ("hd128_mha_16_16", 16, 16)):
             t = _inputs(2048, sH, sKV, 128, "mixed", device, seed=5)
             q, k, v, rs, pw, sinks, ds, de = t
-            ref_sl = _ref_attn(q.float(), k.float(), v.float(), rs.float(), pw.float(), sinks.float(), ds, True, WIN)
-            ref_fl = _ref_attn(q.float(), k.float(), v.float(), rs.float(), pw.float(), sinks.float(), ds, False, 1 << 30)
+            g_sec = torch.Generator(device=device).manual_seed(8)
+            dout_s = torch.randn(q.shape, generator=g_sec, device=device)
+            xs_s = [x.detach().float().clone().requires_grad_(True) for x in (q, k, v, rs, pw, sinks)]
+            bwd_errs = {}
+            for is_sl_s, win_s, stag in ((True, WIN, "sl"), (False, 2048, "fl")):
+                ref_s = _ref_attn(*xs_s, ds, is_sl_s, win_s if is_sl_s else (1 << 30))
+                ref_gs = torch.autograd.grad((ref_s * dout_s).sum(), xs_s)
+                _set_gl(True)
+                out_s, ys_s = _run_apply(t, is_sl_s, win_s)
+                gr_s = torch.autograd.grad((out_s.float() * dout_s).sum(), ys_s)
+                mx_s = max(F._cmp(a, b)[0] for a, b in zip([out_s] + list(gr_s), [ref_s] + list(ref_gs)))
+                assert mx_s < 2e-2, f"secondary {slabel} fwd+bwd mismatch {stag}: {mx_s}"
+                bwd_errs[stag] = round(mx_s, 6)
             with torch.inference_mode():
                 _set_gl(True)
                 o_sl = F.inkling_attn_fused(q, k, v, rs, pw, sinks, ds, de, True, WIN, REL)
                 o_fl = F.inkling_attn_fused(q, k, v, rs, pw, sinks, ds, de, False, 2048, REL)
-            rms_sl = F._cmp(o_sl, ref_sl)[0]
-            rms_fl = F._cmp(o_fl, ref_fl)[0]
-            assert max(rms_sl, rms_fl) < 2e-2, f"secondary {slabel} mismatch: sl={rms_sl} fl={rms_fl}"
-            del t, q, k, v, rs, pw, sinks, ds, de, ref_sl, ref_fl, o_sl, o_fl
+            ref_sl_f = _ref_attn(q.float(), k.float(), v.float(), rs.float(), pw.float(), sinks.float(), ds, True, WIN)
+            ref_fl_f = _ref_attn(q.float(), k.float(), v.float(), rs.float(), pw.float(), sinks.float(), ds, False, 1 << 30)
+            rms_sl = F._cmp(o_sl, ref_sl_f)[0]
+            rms_fl = F._cmp(o_fl, ref_fl_f)[0]
+            assert max(rms_sl, rms_fl) < 2e-2, f"secondary {slabel} inf mismatch: sl={rms_sl} fl={rms_fl}"
+            del t, q, k, v, rs, pw, sinks, ds, de, dout_s, xs_s, ref_sl_f, ref_fl_f, o_sl, o_fl
             F._GL_REPORT.clear()
             _set_gl(True)
             t16 = _inputs(16384, sH, sKV, 128, "mixed", device, seed=6)
             q, k, v, rs, pw, sinks, ds, de = t16
-            fa16 = (q, k, v, rs.contiguous(), pw.float().contiguous(), sinks.float().contiguous(), ds, de, True, WIN, REL)
+            r16 = rs.contiguous()
+            P16 = pw.float().contiguous()
+            fa16 = (q, k, v, r16, P16, sinks.float().contiguous(), ds, de, True, WIN, REL)
             F._gl_check("fwd", fa16)
+            out16_v3, lse16_v3 = F._band_fwd_v3(*fa16)
+            g16 = torch.Generator(device=device).manual_seed(9)
+            do16 = torch.randn(q.shape, generator=g16, device=device).to(q.dtype)
+            del16 = (do16.float() * out16_v3.float()).sum(-1).contiguous()
+            ba16 = (do16, q, k, v, r16, P16, lse16_v3, del16, ds, de, True, WIN, REL)
+            F._gl_check("dkv", ba16)
             sec_out[slabel] = {
-                "rms_sl": round(rms_sl, 6),
-                "rms_fl": round(rms_fl, 6),
+                "bwd_max_rms": bwd_errs,
+                "inf_rms_sl": round(rms_sl, 6),
+                "inf_rms_fl": round(rms_fl, 6),
                 "ops_16k": [_compact_gl(m) for m in F._GL_REPORT],
             }
-            del t16, q, k, v, rs, pw, sinks, ds, de, fa16
+            del t16, q, k, v, rs, pw, sinks, ds, de, r16, P16, fa16, out16_v3, lse16_v3, do16, del16, ba16
         _emit("sec_hd128", sec_out)
         report["sec_hd128"] = sec_out
 

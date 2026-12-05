@@ -651,6 +651,44 @@ def _band_fwd_sr19_ws12_pipe_lag96_gqa4(q, k, v, r, P, sinks_f, doc_start, doc_e
                                              True, need_lse=need_lse)
 
 
+def _band_fwd_sr19_tma_ss_qshfl_gqa_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext,
+                                       need_lse: bool = True):
+    bm = 64 // (q.shape[1] // k.shape[1])
+    kv_lo, _ = _block_bounds(doc_start, doc_end, q.shape[0], is_sliding, window, bm, 64)
+    return _GL128_FWD.launch_tma_ss_qshfl_gqa_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window,
+                                                 rel_ext, False, False, need_lse=need_lse)
+
+
+def _band_fwd_sr19_tma_ss_qshfl_msplit_gqa_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext,
+                                              need_lse: bool = True):
+    bm = 64 // (q.shape[1] // k.shape[1])
+    kv_lo, _ = _block_bounds(doc_start, doc_end, q.shape[0], is_sliding, window, bm, 64)
+    return _GL128_FWD.launch_tma_ss_qshfl_gqa_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window,
+                                                 rel_ext, True, False, need_lse=need_lse)
+
+
+def _band_fwd_sr19_tma_ss_qshfl_pcont_gqa_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext,
+                                             need_lse: bool = True):
+    bm = 64 // (q.shape[1] // k.shape[1])
+    kv_lo, _ = _block_bounds(doc_start, doc_end, q.shape[0], is_sliding, window, bm, 64)
+    return _GL128_FWD.launch_tma_ss_qshfl_gqa_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window,
+                                                 rel_ext, True, True, need_lse=need_lse)
+
+
+def _band_fwd_sr19_qshfl_2pass_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext,
+                                       need_lse: bool = True):
+    kv_lo, _ = _block_bounds(doc_start, doc_end, q.shape[0], is_sliding, window, 16, 64)
+    return _GL128_FWD.launch_qshfl_2pass_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window,
+                                                 rel_ext, 0, need_lse=need_lse)
+
+
+def _band_fwd_sr19_qshfl_2pass_ov_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext,
+                                          need_lse: bool = True):
+    kv_lo, _ = _block_bounds(doc_start, doc_end, q.shape[0], is_sliding, window, 16, 64)
+    return _GL128_FWD.launch_qshfl_2pass_gqa4_w4(q, k, v, r, P, sinks_f, doc_start, kv_lo, is_sliding, window,
+                                                 rel_ext, 2, need_lse=need_lse)
+
+
 for _fn_skip_lse in (
     _band_fwd_sr19_tma_ss_pipe_thalf_w4,
     _band_fwd_sr19_tma_ss_pipe_thalf_ov_w4,
@@ -660,6 +698,11 @@ for _fn_skip_lse in (
     _band_fwd_sr19_tma_ss_pipe4_ov_lag80_gqa4_w4,
     _band_fwd_sr19_ws12_lag96_gqa4,
     _band_fwd_sr19_ws12_pipe_lag96_gqa4,
+    _band_fwd_sr19_tma_ss_qshfl_gqa_w4,
+    _band_fwd_sr19_tma_ss_qshfl_msplit_gqa_w4,
+    _band_fwd_sr19_tma_ss_qshfl_pcont_gqa_w4,
+    _band_fwd_sr19_qshfl_2pass_gqa4_w4,
+    _band_fwd_sr19_qshfl_2pass_ov_gqa4_w4,
 ):
     _fn_skip_lse._supports_skip_lse = True
 
@@ -702,6 +745,39 @@ def _dkv_w8(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, windo
     return dk, dv
 
 
+def _dkv_s70_n4m32(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
+    N, H, HD = q.shape
+    KV, DR = k.shape[1], r.shape[-1]
+    BM, BN, NW = 32, 64, 4
+    _, q_hi = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
+    dk, dv = torch.empty_like(k), torch.empty_like(v)
+    _GL128_S70_DKV._bwd_dkv_kernel_s70[(triton.cdiv(N, BN), KV)](
+        q, k, v, r, P.to(torch.bfloat16).contiguous(), do, lse, delta, doc_end, q_hi, dk, dv,
+        q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
+        N, HD ** -0.5,
+        GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN, LAGW=2 * BN,
+        NW=NW, TW=4, SKEWP=8, KVREG=False, PWH=True, TLO=0, STG=2, PIPE=False, num_warps=NW)
+    return dk, dv
+
+
+def _dkv_sr19_ov(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
+    _, q_hi = _block_bounds(doc_start, doc_end, q.shape[0], is_sliding, window, 32, 64)
+    return _GL128_DKV.run_sr19_dkv(do, q, k, v, r, P, lse, delta, doc_end, q_hi, is_sliding, window, rel_ext,
+                                   pipe2=False, pack_ld=False)
+
+
+def _dkv_sr19_ov_pipe2(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
+    _, q_hi = _block_bounds(doc_start, doc_end, q.shape[0], is_sliding, window, 32, 64)
+    return _GL128_DKV.run_sr19_dkv(do, q, k, v, r, P, lse, delta, doc_end, q_hi, is_sliding, window, rel_ext,
+                                   pipe2=True, pack_ld=False)
+
+
+def _dkv_sr19_ov_pipe2_pk(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
+    _, q_hi = _block_bounds(doc_start, doc_end, q.shape[0], is_sliding, window, 32, 64)
+    return _GL128_DKV.run_sr19_dkv(do, q, k, v, r, P, lse, delta, doc_end, q_hi, is_sliding, window, rel_ext,
+                                   pipe2=True, pack_ld=True)
+
+
 def _band_bwd(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
     """Gradients of the band part given the softmax statistics of the whole row (lse, delta = rowsum(do * out))."""
     args = (do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext)
@@ -740,6 +816,16 @@ try:        # sr-19 Area A2 Part C zero-spill SM90 forward head_dim 128 variants
 except Exception as _e:  # noqa: BLE001
     _GL128_FWD = None
     _GL_IMPORT_ERR = (_GL_IMPORT_ERR or "") + " sr19_fwd128: " + repr(_e)[:200]
+try:        # sr-70 Area A2 Part B baseline SM90 dkv head_dim 128 reference (s70_n4m32)
+    import sr70_attn_dkv128 as _GL128_S70_DKV
+except Exception as _e:  # noqa: BLE001
+    _GL128_S70_DKV = None
+    _GL_IMPORT_ERR = (_GL_IMPORT_ERR or "") + " sr70_dkv128: " + repr(_e)[:200]
+try:        # sr-19 Area A2 coordinated Wave-9 zero-spill 2D-TMA SM90 dkv head_dim 128 variants
+    import sr19_attn_dkv128 as _GL128_DKV
+except Exception as _e:  # noqa: BLE001
+    _GL128_DKV = None
+    _GL_IMPORT_ERR = (_GL_IMPORT_ERR or "") + " sr19_dkv128: " + repr(_e)[:200]
 _GL_STATE = {}
 _GL_REPORT = []
 
@@ -786,9 +872,15 @@ _GL_IMPLS = {"fwd": (_band_fwd_v3, _band_fwd_gl, _band_fwd_gl2, _band_fwd_gl2p, 
                      _band_fwd_sr19_tma_ss_pipe4_lag80_gqa4_w4,
                      _band_fwd_sr19_tma_ss_pipe4_ov_lag80_gqa4_w4,
                      _band_fwd_sr19_ws12_lag96_gqa4,
-                     _band_fwd_sr19_ws12_pipe_lag96_gqa4),
+                     _band_fwd_sr19_ws12_pipe_lag96_gqa4,
+                     _band_fwd_sr19_tma_ss_qshfl_gqa_w4,
+                     _band_fwd_sr19_tma_ss_qshfl_msplit_gqa_w4,
+                     _band_fwd_sr19_tma_ss_qshfl_pcont_gqa_w4,
+                     _band_fwd_sr19_qshfl_2pass_gqa4_w4,
+                     _band_fwd_sr19_qshfl_2pass_ov_gqa4_w4),
              "dq": (_dq_v3, _dq_gl, _dq_gl2, _dq_gl2p, _dq_gl2h, _dq_w8),
-             "dkv": (_dkv_v3, _dkv_gl, _dkv_gl2, None, _dkv_gl2h, _dkv_gl2s, _dkv_w8)}
+             "dkv": (_dkv_v3, _dkv_gl, _dkv_gl2, None, _dkv_gl2h, _dkv_gl2s, _dkv_w8,
+                     _dkv_s70_n4m32, _dkv_sr19_ov, _dkv_sr19_ov_pipe2, _dkv_sr19_ov_pipe2_pk)}
 
 
 def _gl_pick(op, args):
@@ -825,11 +917,12 @@ def _gl_check(op, args):
             is128 = (HD == 128)
             gqa = H // k.shape[1]
             hp_ok = (gqa % A.GL_HP == 0)
-            if not hp_ok and not (op == "fwd" and is128):
+            if not hp_ok and not (op in ("fwd", "dkv") and is128):
                 return impls[0]
             gqa_even = (gqa % 2 == 0)
             gqa_pack_ok = gqa in (2, 4, 8)
             gqa_lag80_ok = gqa in (4, 8)
+            gqa_dkv_ok = gqa in (1, 2, 4, 8)
             cand_specs = [
                 ("gl", impls[1], _GL, hp_ok),
                 ("gl2", impls[2], _GL2, hp_ok and A.GL2),
@@ -842,8 +935,12 @@ def _gl_check(op, args):
                     ("gl2p_tf", impls[6], _GL128, is128 and A.GL128 and DR == 16 and gqa_even),
                     ("sr19_tma_ss_pipe_thalf_w4", impls[7], _GL128_FWD, is128 and A.GL128 and A.GL128_SR19 and DR == 16),
                     ("sr19_tma_ss_pipe_lag80_gqa4_w4", impls[9], _GL128_FWD, is128 and A.GL128 and A.GL128_SR19 and DR == 16 and gqa_pack_ok),
-                    ("sr19_tma_ss_pipe4_lag80_gqa4_w4", impls[11], _GL128_FWD, is128 and A.GL128 and A.GL128_SR19 and DR == 16 and gqa_lag80_ok),
                     ("sr19_tma_ss_pipe4_ov_lag80_gqa4_w4", impls[12], _GL128_FWD, is128 and A.GL128 and A.GL128_SR19 and DR == 16 and gqa_lag80_ok),
+                    ("sr19_tma_ss_qshfl_gqa_w4", impls[15], _GL128_FWD, is128 and A.GL128 and A.GL128_SR19 and DR == 16 and gqa_pack_ok),
+                    ("sr19_tma_ss_qshfl_msplit_gqa_w4", impls[16], _GL128_FWD, is128 and A.GL128 and A.GL128_SR19 and DR == 16 and gqa_pack_ok),
+                    ("sr19_tma_ss_qshfl_pcont_gqa_w4", impls[17], _GL128_FWD, is128 and A.GL128 and A.GL128_SR19 and DR == 16 and gqa_pack_ok),
+                    ("sr19_qshfl_2pass_gqa4_w4", impls[18], _GL128_FWD, is128 and A.GL128 and A.GL128_SR19 and DR == 16 and gqa == 4),
+                    ("sr19_qshfl_2pass_ov_gqa4_w4", impls[19], _GL128_FWD, is128 and A.GL128 and A.GL128_SR19 and DR == 16 and gqa == 4),
                 ]
             elif op == "dq":
                 cand_specs += [
@@ -853,6 +950,10 @@ def _gl_check(op, args):
                 cand_specs += [
                     ("gl2s", impls[5], _GL2H, is128 and A.GL2S),
                     ("dkv_w8", impls[6], _GL128, is128 and A.GL128 and DR == 16),
+                    ("s70_n4m32", impls[7], _GL128_S70_DKV, is128 and A.GL128 and A.GL128_SR19 and DR == 16),
+                    ("sr19_dkv_ov", impls[8], _GL128_DKV, is128 and A.GL128 and A.GL128_SR19 and DR == 16 and gqa_dkv_ok),
+                    ("sr19_dkv_ov_pipe2", impls[9], _GL128_DKV, is128 and A.GL128 and A.GL128_SR19 and DR == 16 and gqa_dkv_ok),
+                    ("sr19_dkv_ov_pipe2_pk", impls[10], _GL128_DKV, is128 and A.GL128 and A.GL128_SR19 and DR == 16 and gqa_dkv_ok),
                 ]
             cands = [(name, f) for name, f, mod, on in cand_specs if mod is not None and on and f is not None]
             if not cands:

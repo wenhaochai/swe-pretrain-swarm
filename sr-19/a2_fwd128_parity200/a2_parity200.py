@@ -132,12 +132,12 @@ def warmup_and_lock_gl_maps(run_step_fn, b_ids: torch.Tensor, b_cats: torch.Tens
     run_step_fn(b_ids, b_cats, step_1idx=1, zero_lr=True)
     torch.cuda.synchronize()
 
-    # 2. Candidate sr19_a2_fwd128 (GL128_SR19 = True, locking dq & dkv to gl_map_base so ONLY fwd varies)
+    # 2. Candidate sr19_a2_fwd_dkv128 (GL128_SR19 = True, locking dq to gl_map_base so ONLY sr-19's fwd & dkv vary)
     A.GL128_SR19 = True
     IAF._GL_STATE.clear()
     IAF._GL_REPORT.clear()
     for k, fn in gl_map_base.items():
-        if k[0] != "fwd":
+        if k[0] == "dq":
             IAF._GL_STATE[k] = fn
     run_step_fn(b_ids, b_cats, step_1idx=1, zero_lr=True)
     torch.cuda.synchronize()
@@ -554,7 +554,10 @@ def build_final_report(
     n_b = len(b1["losses"])
     n_s = len(s1["losses"])
     fwd_winners = sorted({v for k, v in gl_locks["sr19_names"].items() if k[0] == "fwd"})
-    winner_tag = "+".join(fwd_winners) if fwd_winners else "sr19_fwd128"
+    dkv_winners = sorted({v for k, v in gl_locks["sr19_names"].items() if k[0] == "dkv"})
+    winner_fwd_tag = "+".join(fwd_winners) if fwd_winners else "sr19_fwd128"
+    winner_dkv_tag = "+".join(dkv_winners) if dkv_winners else "sr19_dkv128"
+    winner_tag = f"{winner_fwd_tag} + {winner_dkv_tag}"
 
     rep = {
         "shape": {
@@ -619,7 +622,9 @@ def build_final_report(
         },
         "comparison": {
             "protocol": "4-arm ABBA (gd_g1h128_1, sr19_1, sr19_2, gd_g1h128_2) x 200 steps + 200 clocked sr19 steps",
-            "winner_fwd": winner_tag,
+            "winner_fwd": winner_fwd_tag,
+            "winner_dkv": winner_dkv_tag,
+            "winner_ops": winner_tag,
             "before_median_ms": before_abba_ms,
             "before_arms_median_ms": [t_b1["median_ms"], t_b2["median_ms"]],
             "after_median_ms": after_abba_ms,
