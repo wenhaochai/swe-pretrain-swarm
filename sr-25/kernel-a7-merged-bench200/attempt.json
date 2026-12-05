@@ -1,0 +1,15 @@
+{
+  "submission_sha256": "bf38912bb37fadbf83eea0838a49200bf2304a1310e38242f0eb92ca797a3b56",
+  "prev_part3_gen2_all4_v9_sha256": "d277294f48750c173c8c2a9600b26ce61560df56a86b037ca93e483127169754",
+  "staged_merged_gen16_all4_v13_sha256": "6caf858ff36f3f4a0c422cd0395c0304646b2aee1c73ad27373a3d69423ba779",
+  "staged_part3_gen3_all4_v13_sha256": "4781c6facb2946074306014e4392370661efb0c9aeaec4cdddb420370761866d",
+  "staged_merged_gen16_prod_v13_sha256": "9d93255eb3e3aeddec2341483d3843ea6de2d8961c44ea68cf1097285d784f62",
+  "staged_part3_gen3_prod_v13_sha256": "0c0f8d62a2c9c554b69b7238a1f34339d62b2bbf8009a5d232707d9dfbc66b45",
+  "queued_smoke_job_id": 7,
+  "passed_part3_gen2_all4_job_id": 5,
+  "dev_bpb": 0.81377,
+  "dev_bpb_tool_args": 0.90848,
+  "total_seconds": 3172.42,
+  "budget_seconds": 7200,
+  "notes": "[KERNEL][A7] True Gen-16 3-Way A7-Merged (sr-47 Gen-13 cuda_kernels.py + sr-48 SM90 Gen-4 lexical.py + sr-25 44-kernel SM90 Gen-3 mtp_kernels.py with comm_pack async NVLink overlap, Area A9 pg_ctrl & Area A11 _a11_micro_cu_mx passthrough)."
+}
