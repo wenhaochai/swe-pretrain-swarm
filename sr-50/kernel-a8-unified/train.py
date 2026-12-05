@@ -540,8 +540,12 @@ def main():
             (_is_smoke_env or int(args.a8_ab_steps) > 0 or int(args.a8_bench_ladder) > 0)
             and device.type == "cuda"
         ):
+            if rank == 0:
+                print("A8_STAGE start=run_smoke_verification_8gpu", flush=True)
             A8O.run_smoke_verification_8gpu(device, args.out)
             if _is_smoke_env or int(args.a8_bench_ladder) > 0:
+                if rank == 0:
+                    print("A8_STAGE start=run_gpu_4shape_optim_bench", flush=True)
                 import a8_verify as _A8V_SMK
                 _smk_opt_bench = _A8V_SMK.run_gpu_4shape_optim_bench(
                     device=device,
@@ -574,7 +578,7 @@ def main():
             )
             if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
                 torch._dynamo.config.accumulated_cache_size_limit = max(
-                    512, int(torch._dynamo.config.accumulated_cache_size_limit)
+                    1024, int(torch._dynamo.config.accumulated_cache_size_limit)
                 )
             M.compile_blocks()
             OZ.compile_optim_helpers()
@@ -1434,6 +1438,9 @@ def main():
         if opt is not None and getattr(opt, "_a8_overlap", None) is not None:
             opt._a8_overlap.destroy_comm_groups()
         SR52.clear_workspaces()
+        if loader is not None:
+            loader.stop()
+            loader = None
         if stream is not None:
             if hasattr(stream, "toks"):
                 stream.toks.clear()

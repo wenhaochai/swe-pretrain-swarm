@@ -640,6 +640,11 @@ def _run_one_shape(
             if hasattr(M._FA, "_BOUNDS_OWNER"):
                 M._FA._BOUNDS_OWNER = (None, None, -1, -1)
         del init_sd, init_mtp_sd, gW_acc, ce_ws, mtp_ws, mtp_zero_amask, mtp_mod, model
+        if device.type == "cuda" and hasattr(torch, "_dynamo") and hasattr(torch._dynamo, "reset"):
+            torch._dynamo.reset()
+            OZ._sr52_stock_compiled = None
+            M.compile_blocks()
+            OZ.compile_optim_helpers()
         gc.collect()
         _empty_dev()
 

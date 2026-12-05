@@ -103,7 +103,7 @@ if _HAS_TRITON:
 
         sm_base = SLOT_META_ptr + slot * 4
         dst_ptr_i64 = tl.multiple_of(tl.load(sm_base + 0), 16)
-        d_out = tl.load(sm_base + 1).to(tl.int32)
+        d_out = tl.multiple_of(tl.load(sm_base + 1).to(tl.int32), 8)
         d_in = tl.multiple_of(tl.load(sm_base + 2).to(tl.int32), 8)
         n_n = tl.load(sm_base + 3).to(tl.int32)
 
@@ -117,10 +117,11 @@ if _HAS_TRITON:
         dst_ptr = tl.multiple_of(dst_ptr_i64.to(tl.pointer_type(tl.float32)), 16)
 
         gm_base = GRAD_META_ptr + slot * 4
-        g_ptr_i64 = tl.multiple_of(tl.load(gm_base + 0), 16)
-        if g_ptr_i64 == 0:
+        g_ptr_raw = tl.load(gm_base + 0)
+        if g_ptr_raw == 0:
             tl.store(dst_ptr + dst_offs, tl.zeros([BLOCK_M, BLOCK_N], dtype=tl.float32), mask=dst_mask)
             return
+        g_ptr_i64 = tl.multiple_of(g_ptr_raw, 16)
 
         row_s = tl.multiple_of(tl.load(gm_base + 1), 8)
         flags = tl.load(gm_base + 3).to(tl.int32)
@@ -128,10 +129,9 @@ if _HAS_TRITON:
         need_trans = (flags & 2) != 0
 
         if need_trans:
-            d_out_al = tl.multiple_of(d_out, 8)
             tr_r = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
             tr_c = pid_m * BLOCK_M + tl.max_contiguous(tl.multiple_of(tl.arange(0, BLOCK_M), BLOCK_M), BLOCK_M)
-            src_mask = (tr_r[:, None] < d_in) & (tr_c[None, :] < d_out_al)
+            src_mask = (tr_r[:, None] < d_in) & (tr_c[None, :] < d_out)
             src_offs = tr_r[:, None].to(tl.int64) * row_s + tr_c[None, :].to(tl.int64)
             if is_bf16:
                 p_bf = tl.multiple_of(g_ptr_i64.to(tl.pointer_type(tl.bfloat16)), 16)
@@ -254,7 +254,7 @@ if _HAS_TRITON:
         dst_ptr_i64 = tl.multiple_of(tl.load(um_base + 0), 16)
         row_s = tl.multiple_of(tl.load(um_base + 1), 8)
         src_ptr_i64 = tl.multiple_of(tl.load(um_base + 3), 16)
-        d_out = tl.load(um_base + 4).to(tl.int32)
+        d_out = tl.multiple_of(tl.load(um_base + 4).to(tl.int32), 8)
         d_in = tl.multiple_of(tl.load(um_base + 5).to(tl.int32), 8)
         n_n = tl.load(um_base + 6).to(tl.int32)
         flags = tl.load(um_base + 7).to(tl.int32)
@@ -278,11 +278,10 @@ if _HAS_TRITON:
         need_trans = (flags & 2) != 0
 
         if need_trans:
-            d_out_al = tl.multiple_of(d_out, 8)
             tile_t = tl.trans(tile)
             tr_r = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
             tr_c = pid_m * BLOCK_M + tl.max_contiguous(tl.multiple_of(tl.arange(0, BLOCK_M), BLOCK_M), BLOCK_M)
-            dst_mask = (tr_r[:, None] < d_in) & (tr_c[None, :] < d_out_al)
+            dst_mask = (tr_r[:, None] < d_in) & (tr_c[None, :] < d_out)
             dst_offs = tr_r[:, None].to(tl.int64) * row_s + tr_c[None, :].to(tl.int64)
             if dst_is_bf16:
                 p_dst_bf = tl.multiple_of(dst_ptr_i64.to(tl.pointer_type(tl.bfloat16)), 16)
@@ -765,6 +764,7 @@ if _HAS_TRITON:
         bc2,              # fp32
         eps,              # fp32
         BLOCK: tl.constexpr,
+        IS_VEC: tl.constexpr,
     ):
         pid = tl.program_id(0)
 
@@ -792,7 +792,6 @@ if _HAS_TRITON:
         flags = tl.load(pm_base + 3).to(tl.int32)
 
         is_grp1 = (flags & 2) != 0
-        is_vec = (flags & 4) != 0
         clip = tl.load(CLIPS_ptr + (1 if is_grp1 else 0))
 
         zero_f = tl.full([], 0.0, dtype=tl.float32)
@@ -806,7 +805,7 @@ if _HAS_TRITON:
         decay_factor = one_f - lr_f * wd_f
         is_bf16 = (flags & 1) != 0
 
-        if is_vec:
+        if IS_VEC:
             r = tl.max_contiguous(tl.multiple_of(tl.arange(0, BLOCK), BLOCK), BLOCK)
             local_offs = local_blk.to(tl.int64) * BLOCK + r.to(tl.int64)
             numel_al = tl.multiple_of(numel, 8)
@@ -865,6 +864,20 @@ if _HAS_TRITON:
 # ==============================================================================
 
 
+def _bump_param_versions(params: Sequence[torch.Tensor]) -> None:
+    """Increment `TensorImpl::version_counter_` in one C++ call (`0` GPU kernels, pointer-invariant)
+    after raw-pointer Triton stores so version-keyed caches (`Area A6/A7/A12`) never read stale weights.
+    """
+    if params and not params[0].is_inference():
+        torch._C._increment_version(params)
+
+
+def _mark_opt_model_dirty(opt) -> None:
+    mdl = getattr(opt, "model", None)
+    if mdl is not None:
+        mdl._ws_dirty = True
+
+
 def _build_fast_runs(
     fast_flags: Sequence[bool],
     tile_offs: Sequence[int],
@@ -896,19 +909,17 @@ def _canon_2d_meta(
 ) -> tuple[int, int, int, int, bool]:
     """Canonicalizes 2D row-major (`s1==1`) or col-major (`s0==1`) metadata for SM90 `v4` pack/unpack."""
     if ptr == 0:
-        return 0, 0, 0, 0, (d_in % 8 == 0)
+        return 0, 0, 0, 0, (d_out % 8 == 0) and (d_in % 8 == 0)
     bf_bit = 1 if is_bf16 else 0
     if s1 == 1:
         need_tr = bool(is_tr)
         row_s = int(s0)
-        inner = d_out if need_tr else d_in
-        ok = (ptr % 16 == 0) and (d_in % 8 == 0) and (row_s % 8 == 0) and (inner % 8 == 0)
+        ok = (ptr % 16 == 0) and (d_out % 8 == 0) and (d_in % 8 == 0) and (row_s % 8 == 0)
         return ptr, row_s, 1, bf_bit | (2 if need_tr else 0), ok
     if s0 == 1:
         need_tr = not bool(is_tr)
         row_s = int(s1)
-        inner = d_out if need_tr else d_in
-        ok = (ptr % 16 == 0) and (d_in % 8 == 0) and (row_s % 8 == 0) and (inner % 8 == 0)
+        ok = (ptr % 16 == 0) and (d_out % 8 == 0) and (d_in % 8 == 0) and (row_s % 8 == 0)
         return ptr, row_s, 1, bf_bit | (2 if need_tr else 0), ok
     return ptr, int(s0), int(s1), bf_bit | (2 if is_tr else 0), False
 
@@ -962,7 +973,7 @@ class MuonPackUnpackPlan:
                 dst_ptr = int(buf_k[pos].data_ptr())
                 slot_meta_rows.append([dst_ptr, d_out, d_in, n_n])
                 slot_shapes.append((d_out, d_in))
-                slot_dst_fast.append((dst_ptr % 16 == 0) and (d_in % 8 == 0))
+                slot_dst_fast.append((dst_ptr % 16 == 0) and (d_out % 8 == 0) and (d_in % 8 == 0))
                 pack_tile_offs.append(pack_tile_offs[-1] + n_tiles)
                 # Positions `pos >= cnt` are ZeRO-1 tail padding (`g_tot_buf[key][cnt:].zero_()`)
                 if pos >= cnt or idx < 0:
@@ -1135,7 +1146,7 @@ class MuonPackUnpackPlan:
                 num_warps=8,
             )
 
-    def unpack_params(self, param_range: tuple[int, int] | None = None) -> None:
+    def unpack_params(self, param_range: tuple[int, int] | None = None, *, _bump_version: bool = True) -> None:
         n_all = len(self.muon_params)
         if n_all == 0:
             return
@@ -1159,6 +1170,8 @@ class MuonPackUnpackPlan:
                 BLOCK_N=self.BLOCK_N,
                 num_warps=8,
             )
+            if _bump_version:
+                _bump_param_versions(self.muon_params if param_range is None else self.muon_params[p_lo:p_hi])
             return
         for r_lo, r_hi, r_tiles, r_fast in _build_fast_runs(self._unpack_fast_ok, self._unpack_tile_offs_cpu, p_lo, p_hi):
             kern = _sr26_unpack_params_kernel if r_fast else _sr26_unpack_params_generic_kernel
@@ -1172,13 +1185,15 @@ class MuonPackUnpackPlan:
                 BLOCK_N=self.BLOCK_N,
                 num_warps=8,
             )
+        if _bump_version:
+            _bump_param_versions(self.muon_params if param_range is None else self.muon_params[p_lo:p_hi])
 
     def warmup(self) -> None:
         if not self.use_triton or self.n_slots == 0:
             return
         saved = [p.detach().clone() for p in self.muon_params]
         self.pack_grads()
-        self.unpack_params()
+        self.unpack_params(_bump_version=False)
         for p, s in zip(self.muon_params, saved):
             p.data.copy_(s)
         for g_buf in self.g_tot_buf.values():
@@ -1556,20 +1571,24 @@ class FusedFlatAdamEngine:
             self._clips_gpu = torch.ones(2, dtype=torch.float32, device=self.device)
             self._zero_scalar = torch.zeros((), dtype=torch.float32, device=self.device)
 
-            tile_offs = [0]
             p_offs = []
             off = 0
-            blk = self.BLOCK
             for p in self.params:
                 n = p.numel()
                 p_offs.append(off)
                 off += n
-                tile_offs.append(tile_offs[-1] + (n + blk - 1) // blk)
             assert off == self.total_n
             self._param_offs = p_offs
-            self.total_tiles = tile_offs[-1]
-            self._tile_offs_gpu = torch.tensor(tile_offs, dtype=torch.int32, device=self.device)
-            self._param_meta_gpu: torch.Tensor | None = None
+            # Preallocated fixed-capacity tables (zero runtime allocations; CUDA-Graph safe)
+            self._vec_meta_gpu = torch.zeros((self.n_params, 4), dtype=torch.int64, device=self.device)
+            self._vec_tile_offs_gpu = torch.zeros(self.n_params + 1, dtype=torch.int32, device=self.device)
+            self._sca_meta_gpu = torch.zeros((self.n_params, 4), dtype=torch.int64, device=self.device)
+            self._sca_tile_offs_gpu = torch.zeros(self.n_params + 1, dtype=torch.int32, device=self.device)
+            self.n_vec_params = 0
+            self.total_vec_tiles = 0
+            self.n_sca_params = 0
+            self.total_sca_tiles = 0
+            self.total_tiles = 0
             self._last_param_ptrs: tuple[int, ...] | None = None
             self._refresh_param_meta()
 
@@ -1592,24 +1611,61 @@ class FusedFlatAdamEngine:
             self._ext_step_dirty = True
 
     def _refresh_param_meta(self) -> None:
-        ptrs = tuple(int(p.data_ptr()) for p in self.params)
-        if ptrs == self._last_param_ptrs and self._param_meta_gpu is not None:
+        ptrs = (
+            tuple(int(p.data_ptr()) for p in self.params)
+            + (
+                int(self.flat_grad_buf.data_ptr()),
+                int(self._exp_avg_slab.data_ptr()),
+                int(self._exp_avg_sq_slab.data_ptr()),
+            )
+        )
+        if ptrs == self._last_param_ptrs:
             return
-        rows = []
+        slab_al16 = (
+            (int(self.flat_grad_buf.data_ptr()) % 16 == 0)
+            and (int(self._exp_avg_slab.data_ptr()) % 16 == 0)
+            and (int(self._exp_avg_sq_slab.data_ptr()) % 16 == 0)
+        )
+        blk = self.BLOCK
+        vec_rows: list[list[int]] = []
+        vec_offs: list[int] = [0]
+        sca_rows: list[list[int]] = []
+        sca_offs: list[int] = [0]
         for i, p in enumerate(self.params):
             n_el = p.numel()
-            is_vec = (ptrs[i] % 16 == 0) and (self._param_offs[i] % 4 == 0) and (n_el % 8 == 0)
-            flags = (
-                (1 if p.dtype == torch.bfloat16 else 0)
-                | (2 if self.param_group_ids[i] > 0 else 0)
-                | (4 if is_vec else 0)
+            if n_el <= 0:
+                continue
+            p_ptr = ptrs[i]
+            p_off = self._param_offs[i]
+            is_vec = slab_al16 and (p_ptr % 16 == 0) and (p_off % 4 == 0) and (n_el % 8 == 0)
+            flags = (1 if p.dtype == torch.bfloat16 else 0) | (2 if self.param_group_ids[i] > 0 else 0)
+            n_t = (n_el + blk - 1) // blk
+            if is_vec:
+                vec_rows.append([p_ptr, p_off, n_el, flags])
+                vec_offs.append(vec_offs[-1] + n_t)
+            else:
+                sca_rows.append([p_ptr, p_off, n_el, flags])
+                sca_offs.append(sca_offs[-1] + n_t)
+        nb = self.device.type == "cuda"
+        self.n_vec_params = len(vec_rows)
+        self.total_vec_tiles = vec_offs[-1]
+        if self.n_vec_params > 0:
+            self._vec_meta_gpu[: self.n_vec_params].copy_(
+                torch.tensor(vec_rows, dtype=torch.int64), non_blocking=nb
             )
-            rows.append([ptrs[i], self._param_offs[i], n_el, flags])
-        t_cpu = torch.tensor(rows, dtype=torch.int64)
-        if self._param_meta_gpu is None:
-            self._param_meta_gpu = t_cpu.to(device=self.device)
-        else:
-            self._param_meta_gpu.copy_(t_cpu, non_blocking=(self.device.type == "cuda"))
+            self._vec_tile_offs_gpu[: self.n_vec_params + 1].copy_(
+                torch.tensor(vec_offs, dtype=torch.int32), non_blocking=nb
+            )
+        self.n_sca_params = len(sca_rows)
+        self.total_sca_tiles = sca_offs[-1]
+        if self.n_sca_params > 0:
+            self._sca_meta_gpu[: self.n_sca_params].copy_(
+                torch.tensor(sca_rows, dtype=torch.int64), non_blocking=nb
+            )
+            self._sca_tile_offs_gpu[: self.n_sca_params + 1].copy_(
+                torch.tensor(sca_offs, dtype=torch.int32), non_blocking=nb
+            )
+        self.total_tiles = self.total_vec_tiles + self.total_sca_tiles
         self._last_param_ptrs = ptrs
 
     def _ensure_state_bound(self) -> None:
@@ -1714,26 +1770,51 @@ class FusedFlatAdamEngine:
         bc1 = 1.0 - (float(b1) ** t)
         bc2 = 1.0 - (float(b2) ** t)
 
-        _sr26_flat_adamw_kernel[(self.total_tiles,)](
-            self.flat_grad_buf,
-            self._exp_avg_slab,
-            self._exp_avg_sq_slab,
-            self._param_meta_gpu,
-            self._tile_offs_gpu,
-            self._clips_gpu,
-            self.n_params,
-            float(lr_0),
-            float(wd_0),
-            float(lr_1),
-            float(wd_1),
-            float(b1),
-            float(b2),
-            float(bc1),
-            float(bc2),
-            float(eps),
-            BLOCK=self.BLOCK,
-            num_warps=4,
-        )
+        if self.total_vec_tiles > 0:
+            _sr26_flat_adamw_kernel[(self.total_vec_tiles,)](
+                self.flat_grad_buf,
+                self._exp_avg_slab,
+                self._exp_avg_sq_slab,
+                self._vec_meta_gpu,
+                self._vec_tile_offs_gpu,
+                self._clips_gpu,
+                self.n_vec_params,
+                float(lr_0),
+                float(wd_0),
+                float(lr_1),
+                float(wd_1),
+                float(b1),
+                float(b2),
+                float(bc1),
+                float(bc2),
+                float(eps),
+                BLOCK=self.BLOCK,
+                IS_VEC=True,
+                num_warps=8,
+            )
+        if self.total_sca_tiles > 0:
+            _sr26_flat_adamw_kernel[(self.total_sca_tiles,)](
+                self.flat_grad_buf,
+                self._exp_avg_slab,
+                self._exp_avg_sq_slab,
+                self._sca_meta_gpu,
+                self._sca_tile_offs_gpu,
+                self._clips_gpu,
+                self.n_sca_params,
+                float(lr_0),
+                float(wd_0),
+                float(lr_1),
+                float(wd_1),
+                float(b1),
+                float(b2),
+                float(bc1),
+                float(bc2),
+                float(eps),
+                BLOCK=self.BLOCK,
+                IS_VEC=False,
+                num_warps=4,
+            )
+        _bump_param_versions(self.params)
         return gnorms
 
     def warmup(self) -> None:
@@ -1745,13 +1826,18 @@ class FusedFlatAdamEngine:
         g_tmp = torch.zeros(self.BLOCK, dtype=torch.float32, device=self.device)
         m_tmp = torch.zeros(self.BLOCK, dtype=torch.float32, device=self.device)
         v_tmp = torch.zeros(self.BLOCK, dtype=torch.float32, device=self.device)
-        meta_tmp = torch.tensor([[int(p_tmp.data_ptr()), 0, self.BLOCK, 5]], dtype=torch.int64, device=self.device)
+        meta_tmp = torch.tensor([[int(p_tmp.data_ptr()), 0, self.BLOCK, 1]], dtype=torch.int64, device=self.device)
         offs_tmp = torch.tensor([0, 1], dtype=torch.int32, device=self.device)
         clips_tmp = torch.ones(2, dtype=torch.float32, device=self.device)
         _sr26_flat_adamw_kernel[(1,)](
             g_tmp, m_tmp, v_tmp, meta_tmp, offs_tmp, clips_tmp,
             1, 0.0, 0.0, 0.0, 0.0, 0.9, 0.98, 0.1, 0.02, 1e-8,
-            BLOCK=self.BLOCK, num_warps=4,
+            BLOCK=self.BLOCK, IS_VEC=True, num_warps=8,
+        )
+        _sr26_flat_adamw_kernel[(1,)](
+            g_tmp, m_tmp, v_tmp, meta_tmp, offs_tmp, clips_tmp,
+            1, 0.0, 0.0, 0.0, 0.0, 0.9, 0.98, 0.1, 0.02, 1e-8,
+            BLOCK=self.BLOCK, IS_VEC=False, num_warps=4,
         )
 
 
@@ -1796,6 +1882,7 @@ def install_into_optim_zero1(oz_module) -> None:
     orig_warmup = cls.warmup_compiled_helpers
     orig_reset = cls.reset_from_model
     orig_step = cls.step
+    orig_load_rank_sd = getattr(cls, "load_rank_state_dict", None)
 
     orig_set_a9_mode = getattr(cls, "set_a9_mode", None)
     orig_close = getattr(cls, "close", None)
@@ -1950,6 +2037,7 @@ def install_into_optim_zero1(oz_module) -> None:
         orig_reset(self)
         if getattr(self, "_sr26_adam_engine", None) is not None:
             self._sr26_adam_engine.rebind_optimizer(self.adam)
+        _mark_opt_model_dirty(self)
 
     @torch.no_grad()
     def patched_warmup(self):
@@ -2145,7 +2233,7 @@ def install_into_optim_zero1(oz_module) -> None:
                     float(max(1e-8, 1.0 - cb2_next)),
                 )
             try:
-                return orig_step(
+                res = orig_step(
                     self,
                     lr,
                     adam_lr,
@@ -2157,6 +2245,9 @@ def install_into_optim_zero1(oz_module) -> None:
                     *extra_args,
                     **extra_kwargs,
                 )
+                _bump_param_versions(self.adam_params)
+                _mark_opt_model_dirty(self)
+                return res
             finally:
                 _a9_ctx[0] = None
 
@@ -2164,7 +2255,7 @@ def install_into_optim_zero1(oz_module) -> None:
             eng = getattr(self, "_sr26_adam_engine", None)
             if eng is not None:
                 eng.mark_external_step()
-            return orig_step(
+            res = orig_step(
                 self,
                 lr,
                 adam_lr,
@@ -2176,6 +2267,8 @@ def install_into_optim_zero1(oz_module) -> None:
                 *extra_args,
                 **extra_kwargs,
             )
+            _mark_opt_model_dirty(self)
+            return res
 
         self.t += 1
         self._final_adam_backup = None
@@ -2392,7 +2485,19 @@ def install_into_optim_zero1(oz_module) -> None:
             self.head.copy_(self.head_act[: self.head_vocab])
         elif self.world == 1:
             self.head.copy_(self.head_sh[: self.head_vocab])
+        _mark_opt_model_dirty(self)
         return stats
+
+    if orig_load_rank_sd is not None:
+        @torch.no_grad()
+        def patched_load_rank_sd(self, *l_args, **l_kwargs):
+            res = orig_load_rank_sd(self, *l_args, **l_kwargs)
+            _bump_param_versions(self.muon_params)
+            _bump_param_versions(self.adam_params)
+            _mark_opt_model_dirty(self)
+            return res
+
+        cls.load_rank_state_dict = patched_load_rank_sd
 
     if orig_set_a9_mode is not None:
         @torch.no_grad()
@@ -2465,7 +2570,7 @@ class A8OverlapMuonPlan:
                 n_n = (d_in + self.BLOCK_N - 1) // self.BLOCK_N
                 slot_rows.append([dst_ptr, d_out, d_in, n_n])
                 sh_l.append((d_out, d_in))
-                if (dst_ptr % 16 != 0) or (d_in % 8 != 0):
+                if (dst_ptr % 16 != 0) or (d_out % 8 != 0) or (d_in % 8 != 0):
                     dst_ok_l = False
                 pack_tile_offs.append(pack_tile_offs[-1] + n_m * n_n)
                 cur_slot += 1
@@ -2476,7 +2581,7 @@ class A8OverlapMuonPlan:
 
         self._pack_tile_offs_cpu = pack_tile_offs
         self._slot_dst_fast_flat: list[bool] = [
-            (r[0] % 16 == 0) and (r[2] % 8 == 0) for r in slot_rows
+            (r[0] % 16 == 0) and (r[1] % 8 == 0) and (r[2] % 8 == 0) for r in slot_rows
         ]
         self._layer_runs: list[tuple[tuple[int, int, int, bool], ...]] = [
             _build_fast_runs(self._slot_dst_fast_flat, pack_tile_offs, lo, hi)
@@ -2501,6 +2606,7 @@ class A8OverlapMuonPlan:
 
         # 2. Bucket-ordered unpack metadata pointing directly from `opt.w_act_tot[key]` to `p`
         self.bucket_bounds: dict[tuple[int, int], tuple[int, int, int]] = {}
+        self._bucket_params: dict[tuple[int, int], list[torch.nn.Parameter]] = {}
         self._unpack_order: list[tuple[torch.nn.Parameter, torch.Tensor, int, int, int, bool]] = []
         unpack_tile_offs: list[int] = [0]
         cur_p = 0
@@ -2510,14 +2616,17 @@ class A8OverlapMuonPlan:
             n_n = (d_in + self.BLOCK_N - 1) // self.BLOCK_N
             w_tot = self.opt.w_act_tot[key]
             lo = cur_p
+            b_params: list[torch.nn.Parameter] = []
             for pos, oi in enumerate(self.opt.groups[key]):
                 p = self.opt.muon_params[oi]
                 is_tr = bool(self.opt.is_transposed[oi])
+                b_params.append(p)
                 self._unpack_order.append((p, w_tot[pos], d_out, d_in, n_n, is_tr))
                 unpack_tile_offs.append(unpack_tile_offs[-1] + n_m * n_n)
                 cur_p += 1
             hi = cur_p
             self.bucket_bounds[key] = (lo, hi, unpack_tile_offs[hi] - unpack_tile_offs[lo])
+            self._bucket_params[key] = b_params
 
         self._unpack_tile_offs_cpu = unpack_tile_offs
         self.unpack_tile_offs_gpu = torch.tensor(unpack_tile_offs, dtype=torch.int32, device=self.dev)
@@ -2650,7 +2759,7 @@ class A8OverlapMuonPlan:
             )
         return grads_to_free
 
-    def unpack_bucket(self, key: tuple[int, int]) -> None:
+    def unpack_bucket(self, key: tuple[int, int], *, _bump_version: bool = True) -> None:
         self._refresh_unpack_meta()
         lo, hi, n_tiles_k = self.bucket_bounds[key]
         n_p = hi - lo
@@ -2668,6 +2777,8 @@ class A8OverlapMuonPlan:
                 BLOCK_N=self.BLOCK_N,
                 num_warps=8,
             )
+            if _bump_version:
+                _bump_param_versions(self._bucket_params[key])
             return
         for r_lo, r_hi, r_tiles, r_fast in self._bucket_runs.get(key, ((lo, hi, n_tiles_k, False),)):
             kern = _sr26_unpack_params_kernel if r_fast else _sr26_unpack_params_generic_kernel
@@ -2681,6 +2792,8 @@ class A8OverlapMuonPlan:
                 BLOCK_N=self.BLOCK_N,
                 num_warps=8,
             )
+        if _bump_version:
+            _bump_param_versions(self._bucket_params[key])
 
     def warmup(self) -> None:
         if not self.use_triton or self.total_slots == 0:
@@ -2701,7 +2814,7 @@ class A8OverlapMuonPlan:
             self.eng.flat_g_tot.zero_()
         first_key = self.eng.sorted_keys_desc[0]
         saved = [p.detach().clone() for p in self.opt.muon_params]
-        self.unpack_bucket(first_key)
+        self.unpack_bucket(first_key, _bump_version=False)
         for p, s in zip(self.opt.muon_params, saved):
             p.data.copy_(s)
 
@@ -3171,6 +3284,7 @@ def install_into_a8_overlap(a8_module) -> None:
 
         if opt.head_surface_rows is None:
             opt.head.copy_(opt.head_act[: opt.head_vocab])
+        _mark_opt_model_dirty(opt)
 
         self._live_tensors.clear()
         return self._step_stats

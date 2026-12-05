@@ -489,7 +489,7 @@ def main():
             )
             if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
                 torch._dynamo.config.accumulated_cache_size_limit = max(
-                    512, int(torch._dynamo.config.accumulated_cache_size_limit)
+                    1024, int(torch._dynamo.config.accumulated_cache_size_limit)
                 )
             M.compile_blocks()
             OZ.compile_optim_helpers()
