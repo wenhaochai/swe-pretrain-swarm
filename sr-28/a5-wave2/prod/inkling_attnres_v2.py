@@ -111,19 +111,20 @@ def _ctas_per_sm_rms(block_d: int) -> int:
     return 4
 
 
-def _rms_norm_bwd_launch_cfg(N: int, bd: int, dev: torch.device) -> tuple[int, int]:
+def _rms_norm_bwd_launch_cfg(N: int, D: int, bd: int, has_w: bool, dev: torch.device) -> tuple[int, int]:
     if bd <= 512:
         nw, ctas = 4, 16
     elif bd == 1024:
         nw, ctas = 8, 8
     elif bd == 2048:
-        nw, ctas = 8, 5
+        nw = 8
+        ctas = 5 if has_w else 8
     else:
         nw, ctas = 16, 3
     return _grid_1d_stride(N, dev, ctas), nw
 
 
-def _rms_norm_3way_bwd_launch_cfg(N: int, bd: int, dev: torch.device) -> tuple[int, int]:
+def _rms_norm_3way_bwd_launch_cfg(N: int, D: int, bd: int, acc_g8: bool, dev: torch.device) -> tuple[int, int]:
     if bd <= 512:
         nw, ctas = 4, 10
     elif bd == 1024:
@@ -2174,7 +2175,7 @@ class _TritonRMSNormFn(torch.autograd.Function):
         dpg_t = dx if dpg is None else dpg
         dyg_t = dy_c if dyg is None else dyg
         bd = _pick_block_d(D)
-        num_ctas, warps = _rms_norm_bwd_launch_cfg(N, bd, x_c.device)
+        num_ctas, warps = _rms_norm_bwd_launch_cfg(N, D, bd, ctx.has_w, x_c.device)
         rows = (N + num_ctas - 1) // num_ctas
         dw_part = torch.empty((num_ctas, D), device=x_c.device, dtype=torch.float32) if ctx.has_w else x_c
         _rms_norm_bwd_kernel[(num_ctas,)](
@@ -2234,7 +2235,7 @@ class _TritonRMSNorm3WayFn(torch.autograd.Function):
         dpg_t = dx if dpg is None else dpg
         dyg_t = dy0_c if dyg is None else dyg
         bd = _pick_block_d(D)
-        num_ctas, warps = _rms_norm_3way_bwd_launch_cfg(N, bd, x_c.device)
+        num_ctas, warps = _rms_norm_3way_bwd_launch_cfg(N, D, bd, (dpg is not None and dyg is not None), x_c.device)
         rows = (N + num_ctas - 1) // num_ctas
         dw_part = torch.empty((num_ctas, 3, D), device=x_c.device, dtype=torch.float32)
         _rms_norm_3way_bwd_kernel[(num_ctas,)](
@@ -2264,23 +2265,46 @@ def _ar1_fwd_launch_cfg(N: int, D: int, bd: int, dev: torch.device) -> tuple[int
     return num_ctas, rows, 0, nw
 
 
-def _ar1_bwd_launch_cfg(N: int, D: int, bd: int, nb: int, fuse_ln: bool, dev: torch.device) -> tuple[int, int, int, int]:
+def _ar1_bwd_launch_cfg(
+    N: int, D: int, bd: int, nb: int, fuse_ln: bool, p_fp32: bool, dev: torch.device, has_g8: bool = False
+) -> tuple[int, int, int, int]:
     if bd <= 512:
-        nw = 4
+        nw = 8 if (fuse_ln and nb >= 8) else 4
         if fuse_ln:
-            ctas = 10 if nb == 0 else (9 if nb == 1 else (8 if nb <= 4 else (7 if nb <= 6 else (6 if nb <= 8 else 4))))
+            ctas = (
+                12 if (nb == 0 and has_g8)
+                else (
+                    10 if (nb <= 1 or (nb == 2 and (not p_fp32 or has_g8)))
+                    else (9 if (nb <= 3 or (nb == 4 and not has_g8)) else (8 if nb <= 5 else (7 if nb <= 7 else 4)))
+                )
+            )
         else:
-            ctas = 16 if nb == 0 else (12 if nb == 1 else (10 if nb == 2 else (9 if nb <= 4 else (6 if nb <= 8 else 4))))
+            ctas = (
+                16 if nb == 0
+                else (12 if nb == 1 else (10 if nb <= 3 else (9 if nb == 4 else (8 if nb <= 6 else (7 if nb == 7 else (6 if nb <= 9 else 4))))))
+            )
     elif bd == 1024:
         nw = 8
         if fuse_ln:
-            ctas = 5 if nb == 0 else (4 if nb <= 4 else (3 if nb <= 6 else (2 if nb <= 12 else 1)))
+            if D < 1024:
+                ctas = (
+                    5 if nb <= 1
+                    else (4 if (nb <= 5 or (not p_fp32 and nb == 6)) else (3 if (nb <= 7 or (not p_fp32 and nb == 8)) else 2))
+                )
+            else:
+                ctas = (
+                    6 if (nb == 0 and has_g8)
+                    else (5 if (nb <= 1 or (nb == 2 and (not p_fp32 or has_g8))) else (4 if nb <= 5 else (3 if nb <= 8 else 2)))
+                )
         else:
-            ctas = 8 if nb == 0 else (6 if nb == 1 else (5 if (nb == 2 or (D == 1024 and nb == 3)) else (4 if nb <= 4 else (3 if nb <= 8 else 2))))
+            if D < 1024:
+                ctas = 8 if nb == 0 else (6 if nb == 1 else (5 if nb <= 3 else (4 if nb <= 5 else (3 if nb <= 8 else 2))))
+            else:
+                ctas = 8 if nb == 0 else (6 if nb == 1 else (5 if nb <= 3 else (4 if nb <= 6 else (3 if nb <= 8 else 2))))
     elif bd == 2048:
         nw = 8 if nb <= 12 else 16
         if fuse_ln:
-            ctas = 3 if nb <= 1 else (2 if nb <= 5 else 1)
+            ctas = 3 if (nb == 0 or (not p_fp32 and nb == 1)) else (2 if (nb <= 5 or (nb == 6 and has_g8 and not p_fp32)) else 1)
         else:
             ctas = 5 if nb == 0 else (4 if nb == 1 else (3 if nb <= 3 else (2 if nb <= 8 else 1)))
     else:
@@ -2310,19 +2334,22 @@ def _ar3_fwd_launch_cfg(N: int, D: int, bd: int, nb: int, fuse_ln: bool, dev: to
     return num_ctas, rows, 0, nw
 
 
-def _ar3_bwd_launch_cfg(N: int, D: int, bd: int, nb: int, fuse_ln: bool, dev: torch.device) -> tuple[int, int, int]:
+def _ar3_bwd_launch_cfg(N: int, D: int, bd: int, nb: int, fuse_ln: bool, dev: torch.device, has_g8: bool = False) -> tuple[int, int, int]:
     if bd <= 512:
         nw = 4 if nb <= 12 else 8
         if fuse_ln:
-            ctas = 5 if nb == 0 else (4 if nb <= 4 else (3 if nb <= 8 else (2 if nb <= 12 else 1)))
+            ctas = 6 if (nb == 0 and has_g8) else (5 if nb in (0, 3) else (4 if nb in (1, 2, 4, 5, 7) else (3 if nb <= 8 else (2 if nb <= 12 else 1))))
         else:
-            ctas = 9 if nb == 0 else (8 if nb == 1 else (6 if nb == 2 else (5 if nb <= 4 else (3 if nb <= 8 else (2 if nb <= 12 else 1)))))
+            ctas = (
+                9 if nb == 0
+                else (8 if nb == 1 else (7 if nb == 2 else (5 if nb <= 4 else (4 if nb in (5, 7) else (3 if nb <= 8 else (2 if nb <= 12 else 1))))))
+            )
     elif bd == 1024:
         nw = 8
         if fuse_ln:
             ctas = 2 if nb <= 5 else 1
         else:
-            ctas = 4 if nb == 0 else ((4 if D == 1024 else 3) if nb == 1 else (3 if nb == 2 else (2 if nb <= 5 else 1)))
+            ctas = 4 if nb <= 1 else (3 if nb == 2 else (2 if nb <= (4 if D < 1024 else 5) else 1))
     elif bd == 2048:
         nw = 8 if nb <= 6 else 16
         ctas = 1 if fuse_ln else (2 if nb <= 2 else 1)
@@ -2488,7 +2515,10 @@ class _BlockAttnRes1Fn(torch.autograd.Function):
                 )
                 red += dqw_part[:cnt].sum(dim=0)
         else:
-            num_ctas, rows, sr, nw = _ar1_bwd_launch_cfg(N, D, bd, nb, fuse_ln, p_c.device)
+            num_ctas, rows, sr, nw = _ar1_bwd_launch_cfg(
+                N, D, bd, nb, fuse_ln, (p_c.dtype == torch.float32), p_c.device,
+                has_g8=(acc_db or (dpg is not None) or (dyg is not None)),
+            )
             dqw_part = torch.empty((num_ctas, n_red, D), device=p_c.device, dtype=torch.float32)
             b_ptrs = _pad_block_ptrs(b_list, p_c)
             db_ptrs = _pad_block_ptrs(db_list, dp)
@@ -2685,7 +2715,8 @@ class _BlockAttnRes3Fn(torch.autograd.Function):
 
         use_tile = (
             (bd > 2048 and nb >= 4)
-            or (bd == 2048 and nb >= 8)
+            or (bd == 2048 and fuse_ln and nb >= 8)
+            or (bd == 2048 and not fuse_ln and nb >= 7)
             or (bd == 1024 and nb >= 13)
             or (bd <= 512 and nb >= 15)
         )
@@ -2714,7 +2745,10 @@ class _BlockAttnRes3Fn(torch.autograd.Function):
                 )
                 red += dqw_part[:cnt].sum(dim=0)
         else:
-            num_ctas, rows, nw = _ar3_bwd_launch_cfg(N, D, bd, nb, fuse_ln, p_c.device)
+            num_ctas, rows, nw = _ar3_bwd_launch_cfg(
+                N, D, bd, nb, fuse_ln, p_c.device,
+                has_g8=(acc_db or (dpg is not None) or (dyg is not None)),
+            )
             dqw_part = torch.empty((num_ctas, n_red, D), device=p_c.device, dtype=torch.float32)
             b_ptrs = _pad_block_ptrs(b_list, p_c)
             db_ptrs = _pad_block_ptrs(db_list, dp)

@@ -1319,12 +1319,13 @@ class Block(nn.Module):
         )
         return (residual + m_f32).to(dtype), normed_br
 
-    def _a5_split_pre(self, hidden_states: torch.Tensor, normed_blocks: list, meta):
+    def _a5_split_pre(self, hidden_states: torch.Tensor, normed_blocks: list, meta, tap_h=None, tap_q=None):
         doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_sl, far_or_fl = meta
         dtype = hidden_states.dtype
         if self.is_sliding:
             q_in = k_in = v_in = _IAR2.block_attn_res_rms_norm(
                 normed_blocks, hidden_states, self.attn_res_query, self.input_layernorm, self.eps, dtype,
+                dp_tap=tap_h, dy_tap=tap_q,
             )
             q, k, v, rel_states, sinks = _SLIDE_PRE(
                 q_in, k_in, v_in,
@@ -1339,6 +1340,7 @@ class Block(nn.Module):
             q_in, k_in, v_in = _IAR2.block_attn_res_rms_norm_3way(
                 normed_blocks, hidden_states, self.attn_res_query,
                 self.q_input_layernorm, self.k_input_layernorm, self.v_input_layernorm, self.eps, dtype,
+                dp_tap=tap_h, dy_tap=tap_q,
             )
             q, k, v, rel_states, sinks = _FULL_PRE(
                 q_in, k_in, v_in,
@@ -1358,6 +1360,7 @@ class Block(nn.Module):
         hidden_states: torch.Tensor,
         normed_blocks: list,
         meta,
+        use_g8: bool = False,
     ):
         doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_sl, far_or_fl = meta
         dtype = hidden_states.dtype
@@ -1368,6 +1371,8 @@ class Block(nn.Module):
                 self.post_attn_sconv, same1, same2, same3, self.post_attn_scale,
             )
             normed_br = _IAR2.unweighted_rms_norm_bf16(hidden_states, self.eps, dtype)
+            if use_g8:
+                normed_br = _IAR2.g8_sink(normed_br)
             mlp_blocks = [*normed_blocks, normed_br]
         else:
             residual = _ATTN_POST_RES(
@@ -1389,13 +1394,23 @@ class Block(nn.Module):
         )
         return out, normed_br
 
-    def forward_split_ckpt(self, hidden_states: torch.Tensor, normed_blocks: list, meta):
+    def forward_split_ckpt(
+        self,
+        hidden_states: torch.Tensor,
+        normed_blocks: list,
+        meta,
+        use_g8: bool = False,
+    ):
+        tap_h = _IAR2.G8Tap() if use_g8 else None
+        tap_q = _IAR2.G8Tap() if use_g8 else None
         q, k, v, rel_states, sinks, q_in = _torch_ckpt(
-            self._a5_split_pre, hidden_states, normed_blocks, meta, use_reentrant=False
+            self._a5_split_pre, hidden_states, normed_blocks, meta, tap_h, tap_q, use_reentrant=False
         )
         attn_out = _attn_call(self, q, k, v, rel_states, sinks, meta)
+        q_g = _IAR2.g8_tap(q_in, tap_q)
+        br_g = _IAR2.g8_tap(hidden_states, tap_h)
         return _torch_ckpt(
-            self._a5_split_post, attn_out, q_in, hidden_states, normed_blocks, meta, use_reentrant=False
+            self._a5_split_post, attn_out, q_g, br_g, normed_blocks, meta, use_g8, use_reentrant=False
         )
 
 
@@ -1573,6 +1588,10 @@ class Inkling2Mini(nn.Module):
             and _fused_ar(hidden_states)
             and (grad_ckpt is not _torch_ckpt)
         )
+        use_split_g8 = bool(
+            use_a5_split and G8_ACCUM and n_passes == 1 and _IAR2 is not None
+            and _SLIDE_PRE is not _sliding_attn_pre
+        )
         global _G8_LIVE
         _G8_LIVE = bool(
             G8_ACCUM and torch.is_grad_enabled() and not use_ckpt and n_passes == 1 and _IAR2 is not None
@@ -1581,7 +1600,7 @@ class Inkling2Mini(nn.Module):
         if n_passes == 1:
             for blk in self.layers:
                 if use_a5_split:
-                    new_h, nbr = blk.forward_split_ckpt(hidden_states, normed_blocks, meta)
+                    new_h, nbr = blk.forward_split_ckpt(hidden_states, normed_blocks, meta, use_g8=use_split_g8)
                 elif use_ckpt:
                     new_h, nbr = grad_ckpt(blk, hidden_states, normed_blocks, None, meta, use_reentrant=False)
                 else:
