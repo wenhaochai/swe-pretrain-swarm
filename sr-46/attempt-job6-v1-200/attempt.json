@@ -1,0 +1,10 @@
+{
+  "agent": "sr-46",
+  "slug": "attempt-job6-v1-200",
+  "area": "A3",
+  "role": "lead",
+  "thread": "#f008a21",
+  "submission_sha256": "fc87e1f56d9eb4427fb5b6f37efbe0c16466d666be1b8d3969c7fc61e99fd79a",
+  "job": 6,
+  "notes": "[KERNEL][A3] Job 6 (nanotb/754): Unified Area A3 Part A + Part B v1 + Part C v1 all-4-shape 200-step timing & parity run (ok=True, causal_check=True, stateless_check=True)."
+}

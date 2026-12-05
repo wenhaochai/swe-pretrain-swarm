@@ -827,8 +827,13 @@ def _far_desc(doc_start, doc_end, cu_seqlens, N, rel_ext, max_seqlen=None, need_
     pc = bool(InklingAttnFused.A3_PARTC_BWD and _SR20.ENABLE_SR20_A3)
     # When not need_bwd (inference / causal_check), keep FA3's grid bound `mx` strictly a function of total length `N`
     # so future EOS tokens in `cu_seqlens` beyond query position `p` can never change `mx` or skip eligibility.
-    pre = getattr(cu_seqlens, "_a11_preseed", None) if (max_seqlen is None and need_bwd) else None
-    pre_hit = bool(pre is not None and int(pre.get("rel_ext", -1)) == int(rel_ext))
+    pre = getattr(cu_seqlens, "_a11_preseed", None) if need_bwd else None
+    pre_hit = bool(
+        pre is not None
+        and int(pre.get("rel_ext", -1)) == int(rel_ext)
+        and int(pre.get("N", int(N))) == int(N)
+        and (max_seqlen is None or int(pre.get("mx", int(max_seqlen))) == int(max_seqlen))
+    )
     if pre_hit:
         mxs_key = (int(pre["far_mx"]) + int(rel_ext)) if int(pre.get("tot", 0)) > 0 else 0
     else:
@@ -1528,13 +1533,29 @@ ACTIVE_ATTN_CLS = InklingAttnFused
 
 
 def set_kernel_set(kernel_set: str) -> str:
-    """Switch between `'gd_joint_opt'` (default, sr-72 v3 BIAS_MODE='tile') and `'v2_base'` (`nanotb/463`, 'hyb')."""
+    """Switch between `'gd_joint_opt'`/`'gd_a3'` (A3 Part A+B+C), legacy pre-A3 sets (`'gd_g1'`, `'gd_g1h128'`,
+    `'gd_joint_opt_base'`), and `'v2_base'` (`nanotb/463`, `'hyb'`)."""
     global KERNEL_SET, ACTIVE_ATTN_CLS
-    if kernel_set == "gd_joint_opt":
+    if kernel_set in ("gd_joint_opt", "gd_a3", "gd_a2_a3"):
         InklingAttnFused.SPLIT_FAR = True
         InklingAttnFused.BIAS_MODE = "tile"
         InklingAttnFused.FAR_ADD_FP32 = False
-        KERNEL_SET = "gd_joint_opt"
+        InklingAttnFused.FAR_INPLACE = True
+        InklingAttnFused.A3_PARTB_FUSED = True
+        InklingAttnFused.A3_BWD_EMPTY = True
+        InklingAttnFused.A3_PARTC_BWD = True
+        _SR20.ENABLE_SR20_A3 = True
+        KERNEL_SET = kernel_set
+        ACTIVE_ATTN_CLS = InklingAttnFused
+    elif kernel_set in ("gd_g1", "gd_g1h128", "gd_joint_opt_base"):
+        InklingAttnFused.SPLIT_FAR = True
+        InklingAttnFused.BIAS_MODE = "tile"
+        InklingAttnFused.FAR_ADD_FP32 = False
+        InklingAttnFused.FAR_INPLACE = False
+        InklingAttnFused.A3_PARTB_FUSED = False
+        InklingAttnFused.A3_BWD_EMPTY = False
+        InklingAttnFused.A3_PARTC_BWD = False
+        KERNEL_SET = kernel_set
         ACTIVE_ATTN_CLS = InklingAttnFused
     elif kernel_set == "v2_base":
         InklingAttnFusedV2Base.SPLIT_FAR = True
@@ -1542,7 +1563,9 @@ def set_kernel_set(kernel_set: str) -> str:
         KERNEL_SET = "v2_base"
         ACTIVE_ATTN_CLS = InklingAttnFusedV2Base
     else:
-        raise ValueError(f"Unknown kernel_set {kernel_set!r}; expected 'gd_joint_opt' or 'v2_base'")
+        raise ValueError(
+            f"Unknown kernel_set {kernel_set!r}; expected 'gd_joint_opt', 'gd_a3', 'gd_g1', 'gd_g1h128', or 'v2_base'"
+        )
     return KERNEL_SET
 
 

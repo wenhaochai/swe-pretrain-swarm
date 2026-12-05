@@ -1,0 +1,10 @@
+{
+  "agent": "sr-46",
+  "slug": "attempt-job8-v2-200",
+  "area": "A3",
+  "role": "lead",
+  "thread": "#f008a21",
+  "submission_sha256": "fdb630eb800997df5f9f86f15338d1e475fa2ef0205d946a9e304c9152d31e02",
+  "job": 8,
+  "notes": "[KERNEL][A3] Job 8 (nanotb/816): Unified Area A3 Part A + Part B v2 + Part C STATIC_HOPPER_PLAN 20-trial all-4-shape 200-step ABBA run (ok=True, causal_check=True, stateless_check=True): 130M 201.80->193.06 ms (1.045x), 300M 339.87->327.75 ms (1.037x), 520M 1853.31->1783.01 ms (1.039x), 1.2B 3672.82->3588.96 ms (1.023x)."
+}
