@@ -456,6 +456,12 @@ def _bench_single_shape(
         head_wd=0.0,
         head_row_eq=0.15,
     )
+    rs_slab_gib = round(opt._rs_mgr.total_slab_bytes / (1024 ** 3), 4) if opt._rs_mgr is not None else 0.0
+    rs_slab_ratio = (
+        round(opt._rs_mgr.total_slab_bytes / max(1, opt._rs_mgr.stock_rs_bytes), 4)
+        if opt._rs_mgr is not None
+        else 0.0
+    )
     if base_args.compile:
         opt.warmup_compiled_helpers()
 
@@ -860,6 +866,8 @@ def _bench_single_shape(
         "part_ab_v5_dloss_123": [round(x, 8) for x in d_steps_ab],
         "part_abc_v5_dloss_123": [round(x, 8) for x in d_steps_abc],
         "peak_gb_by_mode": peak_gb_by_mode,
+        "rs_slab_gib": rs_slab_gib,
+        "rs_slab_ratio": rs_slab_ratio,
         "wall_s": round(time.perf_counter() - t_shape0, 1),
     }
 

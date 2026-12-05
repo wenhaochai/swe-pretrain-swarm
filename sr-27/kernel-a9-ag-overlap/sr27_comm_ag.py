@@ -627,10 +627,66 @@ class _UnpackBucketPlan:
             torch._foreach_copy_(self._fallback_dsts, self._fallback_srcs)
 
 
-def _ensure_inkling_ckpt_hooked():
-    """Idempotently hook `inkling_ckpt.split_block` (and `dispatch_block` when present, e.g. Area A10)
-    so `1.2B` (`ckpt=split` / `sac_mm` / `sac_post` / `mlp_only`) fires block-entry callbacks.
+def _try_hook_sr43_sac(state: list | None) -> bool:
+    """Idempotently wrap `sr43_sac_ckpt.sac_mm_linear_swiglu(h, wg, ...)` (`Area A10` `sac_mm` / `sac_post`)
+    so Layer-0 `b0_L0` pre-MLP wait fires right before `wg` is read even when `_MLP_POST*` is bypassed.
     """
+    if state is None:
+        return False
+    try:
+        import sr43_sac_ckpt as _sac
+    except Exception:
+        return False
+    fn = getattr(_sac, "sac_mm_linear_swiglu", None)
+    if not callable(fn):
+        return False
+    if getattr(fn, "_sr27_is_mlp_wrapper", False):
+        return True
+
+    def _wrapped_sac_mm(*args, **kwargs):
+        if state[0]:
+            wg = args[1] if len(args) > 1 else kwargs.get("wg")
+            cb = getattr(wg, "_sr27_pre_mlp_cb", None) if wg is not None else None
+            if cb is not None:
+                cb()
+        return fn(*args, **kwargs)
+
+    _wrapped_sac_mm._sr27_is_mlp_wrapper = True
+    _wrapped_sac_mm._sr27_inner_fn = fn
+    _sac.sac_mm_linear_swiglu = _wrapped_sac_mm
+    return True
+
+
+def _ensure_a6_mlp_hooked(g: dict) -> None:
+    """Idempotently wrap `_A6_MLP.refresh_model_mlp_cache` (`Area A6` `sr41_mlp_packed`) so microbatch-0
+    `hidden()` entry never packs stale `b0` weights before `_unpack_stream` finishes, while keeping full
+    `Attention-First` split `b0_L0` / `b0_rest` overlap!
+    """
+    a6_mod = g.get("_A6_MLP")
+    if a6_mod is None:
+        return
+    orig_refresh = getattr(a6_mod, "refresh_model_mlp_cache", None)
+    if not callable(orig_refresh) or getattr(orig_refresh, "_sr27_a6_wrapped", False):
+        return
+
+    def _wrapped_a6_refresh(mdl):
+        ref = getattr(mdl, "_sr27_eng_ref", None)
+        eng = ref() if ref is not None else None
+        if eng is not None and (eng._pending_b0 or eng._pending_b0_l0 or eng._pending_b0_rest):
+            eng._defer_a6_mlp_refresh(mdl, orig_refresh, a6_mod)
+            return
+        return orig_refresh(mdl)
+
+    _wrapped_a6_refresh._sr27_a6_wrapped = True
+    _wrapped_a6_refresh._sr27_inner_fn = orig_refresh
+    a6_mod.refresh_model_mlp_cache = _wrapped_a6_refresh
+
+
+def _ensure_inkling_ckpt_hooked(mlp_hook_state: list | None = None):
+    """Idempotently hook `inkling_ckpt.split_block` (and `dispatch_block` + `sr43_sac_ckpt` when present, e.g. Area A10)
+    so `1.2B` (`ckpt=split` / `sac_mm` / `sac_post` / `mlp_only`) fires block-entry and pre-MLP callbacks.
+    """
+    _try_hook_sr43_sac(mlp_hook_state)
     try:
         import inkling_ckpt as _ickpt
     except Exception:
@@ -648,7 +704,12 @@ def _ensure_inkling_ckpt_hooked():
     _ickpt.split_block = _hooked_split_block
     orig_dispatch = getattr(_ickpt, "dispatch_block", None)
     if callable(orig_dispatch):
+        sac_hooked = [False]
+
         def _hooked_dispatch_block(M, blk, hidden_states, normed_blocks, messages, meta):
+            st = getattr(M, "_sr27_mlp_hook_state", None)
+            if st is not None and st[0] and not sac_hooked[0]:
+                sac_hooked[0] = _try_hook_sr43_sac(st)
             cb = getattr(blk, "_sr27_ag_cb", None)
             if cb is not None:
                 cb()
@@ -659,10 +720,10 @@ def _ensure_inkling_ckpt_hooked():
 
 
 def _install_mlp_hooks_into_globals(blk0) -> list | None:
-    """Idempotently wrap `_MLP_POST`, `_MLP_POST_NORMED`, and `compile_blocks` via `Block.forward.__globals__`
-    (never `sys.modules`) so Layer-0 `b0_L0` wait fires right before `_MLP_POST_NORMED` / `_MLP_POST`
-    (after `_attn_call` + `_ATTN_POST` + `block_attn_res_rms_norm`) across eager, `torch.compile`,
-    `inkling_ckpt.split_block`, and `A10` `dispatch_block`, with zero `_attn_call` wrapper overhead.
+    """Idempotently wrap `_MLP_POST`, `_MLP_POST_NORMED`, `_MLP_POST_RES{,_K}`, `compile_blocks`, and `set_a6_mode`
+    via `Block.forward.__globals__` (never `sys.modules`) so Layer-0 `b0_L0` wait fires right before Layer-0 MLP
+    (after `_attn_call` + `_ATTN_POST` + `block_attn_res_rms_norm`) across eager, `torch.compile`, `G2_EPILOGUE`,
+    `Area A6`, `inkling_ckpt.split_block`, and `Area A10` `dispatch_block`, with zero `_attn_call` wrapper overhead.
     """
     cls_fwd = getattr(type(blk0), "forward", None)
     g = getattr(cls_fwd, "__globals__", None)
@@ -671,8 +732,10 @@ def _install_mlp_hooks_into_globals(blk0) -> list | None:
         g = getattr(fwd_fn, "__globals__", None)
     if not isinstance(g, dict) or ("_MLP_POST" not in g and "_MLP_POST_NORMED" not in g):
         return None
+    _ensure_a6_mlp_hooked(g)
     state = g.get("_sr27_mlp_hook_state")
     if isinstance(state, list) and len(state) == 1:
+        _try_hook_sr43_sac(state)
         return state
 
     state = [0]  # active armed count across live SR27AsyncAllGatherEngine instances
@@ -693,25 +756,41 @@ def _install_mlp_hooks_into_globals(blk0) -> list | None:
         _wrapped._sr27_inner_fn = fn
         return _wrapped
 
-    if "_MLP_POST" in g and callable(g["_MLP_POST"]):
-        g["_MLP_POST"] = _wrap_mlp_fn(g["_MLP_POST"], 2)
-    if "_MLP_POST_NORMED" in g and callable(g["_MLP_POST_NORMED"]):
-        g["_MLP_POST_NORMED"] = _wrap_mlp_fn(g["_MLP_POST_NORMED"], 1)
+    def _reapply_mlp_wrappers():
+        _ensure_a6_mlp_hooked(g)
+        for fn_name, wg_idx in (
+            ("_MLP_POST", 2),
+            ("_MLP_POST_NORMED", 1),
+            ("_MLP_POST_RES", 1),
+            ("_MLP_POST_RES_K", 1),
+        ):
+            if fn_name in g and callable(g[fn_name]):
+                g[fn_name] = _wrap_mlp_fn(g[fn_name], wg_idx)
+
+    _reapply_mlp_wrappers()
+
+    orig_set_a6 = g.get("set_a6_mode")
+    if callable(orig_set_a6) and not getattr(orig_set_a6, "_sr27_set_a6_wrapped", False):
+        def _wrapped_set_a6_mode(*args, **kwargs):
+            res = orig_set_a6(*args, **kwargs)
+            _reapply_mlp_wrappers()
+            return res
+
+        _wrapped_set_a6_mode._sr27_set_a6_wrapped = True
+        g["set_a6_mode"] = _wrapped_set_a6_mode
 
     orig_compile = g.get("compile_blocks")
     if callable(orig_compile) and not getattr(orig_compile, "_sr27_compile_wrapped", False):
         def _wrapped_compile_blocks(*args, **kwargs):
             res = orig_compile(*args, **kwargs)
-            if "_MLP_POST" in g and callable(g["_MLP_POST"]):
-                g["_MLP_POST"] = _wrap_mlp_fn(g["_MLP_POST"], 2)
-            if "_MLP_POST_NORMED" in g and callable(g["_MLP_POST_NORMED"]):
-                g["_MLP_POST_NORMED"] = _wrap_mlp_fn(g["_MLP_POST_NORMED"], 1)
+            _reapply_mlp_wrappers()
             return res
 
         _wrapped_compile_blocks._sr27_compile_wrapped = True
         g["compile_blocks"] = _wrapped_compile_blocks
 
     g["_sr27_mlp_hook_state"] = state
+    _try_hook_sr43_sac(state)
     return state
 
 
@@ -849,6 +928,7 @@ class SR27AsyncAllGatherEngine:
         self._pending_head = False
         self._active_attn_first = False
         self._pre_mlp_armed = False
+        self._deferred_a6_refresh = None
         self._ag_srcs_keepalive = []
         self._ag_works_keepalive = []
         self._prelaunched_srcs = []
@@ -976,12 +1056,79 @@ class SR27AsyncAllGatherEngine:
         else:
             LEX.fold_surface_rows_(opt.head_act, hsr)
 
+    def _mark_model_weights_dirty(self):
+        """Mark `model._ws_dirty = True` whenever raw-pointer Triton unpack updates `p.data` (which does not
+        increment `TensorImpl::_version`), so `Area A6` (`sr41_mlp_packed`) never reuses stale packed slabs.
+        """
+        opt = self._opt_ref()
+        if opt is not None:
+            mdl = getattr(opt, "model", None)
+            if mdl is not None:
+                mdl._ws_dirty = True
+
+    def _defer_a6_mlp_refresh(self, mdl, orig_refresh, a6_mod):
+        mdl._ws_dirty = True
+        self._deferred_a6_refresh = (mdl, orig_refresh, a6_mod)
+        layers = getattr(mdl, "layers", None)
+        ptr_map = getattr(a6_mod, "_PTR_TO_PACKED", None)
+        if layers and len(layers) > 0 and isinstance(ptr_map, dict):
+            blk0 = layers[0]
+            wg0 = blk0.gate_proj.weight
+            wu0 = blk0.up_proj.weight
+            wd0 = blk0.down_proj.weight
+            dev_idx = int(wg0.device.index or 0) if wg0.is_cuda else -1
+            pk0 = (int(wg0.data_ptr()), int(wu0.data_ptr()), int(wd0.data_ptr()), dev_idx)
+            ptr_map.pop(pk0, None)
+
+    def _refresh_a6_layer0_slice(self):
+        if self._deferred_a6_refresh is None:
+            return
+        if not self._pending_b0_rest:
+            self._flush_deferred_a6_refresh()
+            return
+        mdl, _orig_refresh, a6_mod = self._deferred_a6_refresh
+        layers = getattr(mdl, "layers", None)
+        cache = getattr(mdl, "_a6_mlp_cache", None)
+        ptr_map = getattr(a6_mod, "_PTR_TO_PACKED", None)
+        if (
+            layers
+            and len(layers) > 0
+            and isinstance(cache, dict)
+            and len(cache.get("dsts", ())) >= 3
+            and len(cache.get("w_gu", ())) >= 1
+            and len(cache.get("wd", ())) >= 1
+            and isinstance(ptr_map, dict)
+        ):
+            blk0 = layers[0]
+            wg0 = blk0.gate_proj.weight
+            wu0 = blk0.up_proj.weight
+            wd0 = blk0.down_proj.weight
+            if cache.get("device") == wg0.device:
+                torch._foreach_copy_(cache["dsts"][:3], [wg0.detach(), wu0.detach(), wd0.detach()])
+                safe_ver = getattr(a6_mod, "_safe_ver", None)
+                wg_v = int(safe_ver(wg0)) if callable(safe_ver) else int(wg0._version)
+                wu_v = int(safe_ver(wu0)) if callable(safe_ver) else int(wu0._version)
+                wd_v = int(safe_ver(wd0)) if callable(safe_ver) else int(wd0._version)
+                dev_idx = int(wg0.device.index or 0) if wg0.is_cuda else -1
+                pk0 = (int(wg0.data_ptr()), int(wu0.data_ptr()), int(wd0.data_ptr()), dev_idx)
+                ptr_map[pk0] = (cache["w_gu"][0], cache["wd"][0], wg_v, wu_v, wd_v)
+
+    def _flush_deferred_a6_refresh(self):
+        pending = self._deferred_a6_refresh
+        if pending is None:
+            return
+        self._deferred_a6_refresh = None
+        mdl, orig_refresh, _a6_mod = pending
+        mdl._ws_dirty = True
+        orig_refresh(mdl)
+
     def unpack_all_sync(self):
         self.sync_w_act_tot_to_b2_slab()
         use_triton = self._use_triton_kernels()
         self.bucket0.launch(use_triton)
         self.bucket1.launch(use_triton)
         self.bucket2.launch(use_triton)
+        self._mark_model_weights_dirty()
 
     def warmup(self):
         """Pre-compiles Triton unpack & `DualSurface` fold kernels during untimed setup."""
@@ -1019,6 +1166,8 @@ class SR27AsyncAllGatherEngine:
             self.last_hook_trace.append("blk0_pre_mlp")
             self.wait_b0_l0()
             self.wait_b0()
+        if self._deferred_a6_refresh is not None:
+            self._refresh_a6_layer0_slice()
 
     def _maybe_release_keepalive(self):
         if not (
@@ -1098,9 +1247,12 @@ class SR27AsyncAllGatherEngine:
             self.wait_b0_rest()
             self.wait_b1()
             self.wait_b2()
+        if self._deferred_a6_refresh is not None:
+            self._flush_deferred_a6_refresh()
         self._active_attn_first = False
 
     def close(self):
+        self._deferred_a6_refresh = None
         self.finish_all()
         opt = self._opt_ref()
         if opt is not None:
@@ -1128,7 +1280,7 @@ class SR27AsyncAllGatherEngine:
         self._prelaunched_works.clear()
 
     def _install_model_hooks(self, model):
-        _ensure_inkling_ckpt_hooked()
+        _ensure_inkling_ckpt_hooked(self._mlp_hook_state)
         model._sr27_eng_ref = weakref.ref(self)
 
         def _get_eng():
@@ -1152,6 +1304,8 @@ class SR27AsyncAllGatherEngine:
                     eng.wait_b0_rest()
                     eng.wait_b1()
                     eng.wait_b2()
+                if eng._deferred_a6_refresh is not None:
+                    eng._flush_deferred_a6_refresh()
 
         def _cb_blk1_entry(*_a):
             eng = _get_eng()
@@ -1163,6 +1317,8 @@ class SR27AsyncAllGatherEngine:
                 eng.wait_b0()
                 eng.wait_b0_l0()
                 eng.wait_b0_rest()
+            if eng._deferred_a6_refresh is not None:
+                eng._flush_deferred_a6_refresh()
 
         if self.num_layers > 0:
             blk0 = model.layers[0]
@@ -1572,6 +1728,7 @@ class SR27AsyncAllGatherEngine:
                     grp["lr"] = adam_lr * float(grp.get("lr_scale", 1.0))
                     grp["betas"] = (opt.b1, b2_head_eff)
                 opt.adam.step()
+            self._mark_model_weights_dirty()
             return
 
         # Synchronous / reference (`OFF`) / Gloo path
@@ -1765,6 +1922,7 @@ class SR27AsyncAllGatherEngine:
             opt.head.copy_(opt.head_act[:opt.head_vocab])
         elif opt.world == 1:
             opt.head.copy_(opt.head_sh[:opt.head_vocab])
+        self._mark_model_weights_dirty()
 
 
 @torch.no_grad()

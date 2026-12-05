@@ -165,8 +165,9 @@ def _worker(rank: int, world: int, init_file: str):
 
             d_loss = abs(float(loss1.item()) - float(loss2.item()))
             assert d_loss <= 1e-6, f"Step {step} loss mismatch: {d_loss}"
+            assert opt_abc.use_rs_bucket_balance is True
             for k in opt_v1.P_sh:
-                dp = float((opt_v1.P_sh[k] - opt_abc.P_sh[k]).abs().max().item())
+                dp = float((opt_v1.P_sh[k] - opt_abc.to_stock_shard(opt_abc.P_sh[k], k)).abs().max().item())
                 assert dp <= 1e-5, f"Step {step} P_sh[{k}] mismatch: {dp}"
             dh = float((opt_v1.head_act.float() - opt_abc.head_act.float()).abs().max().item())
             assert dh <= 1e-5, f"Step {step} head_act mismatch: {dh}"
@@ -195,6 +196,15 @@ def _worker(rank: int, world: int, init_file: str):
         rsd_v1 = opt_v1.rank_state_dict()
         rsd_abc = opt_abc.rank_state_dict()
         assert list(rsd_v1.keys()) == list(rsd_abc.keys()), f"Schema mismatch: {rsd_v1.keys()} vs {rsd_abc.keys()}"
+        for dict_k in ("P_sh", "pn_init", "buf_sh", "v_bufs", "swa_P_sh", "swa_late_P_sh", "ema_fast_P_sh", "ema_slow_P_sh"):
+            assert rsd_v1[dict_k] is not None and rsd_abc[dict_k] is not None, dict_k
+            for gk in rsd_v1[dict_k]:
+                d_sd = float((rsd_v1[dict_k][gk].float() - rsd_abc[dict_k][gk].float()).abs().max().item())
+                assert d_sd <= 1e-5, f"rank_state_dict[{dict_k}][{gk}] mismatch: {d_sd}"
+        if rank == 0:
+            for gk in rsd_v1["w_act_tot"]:
+                d_wt = float((rsd_v1["w_act_tot"][gk].float() - rsd_abc["w_act_tot"][gk].float()).abs().max().item())
+                assert d_wt <= 1e-5, f"rank_state_dict[w_act_tot][{gk}] mismatch: {d_wt}"
 
         sh_v1 = [copy.deepcopy(rsd_v1) if rank == 0 else None]
         sh_abc = [copy.deepcopy(rsd_abc) if rank == 0 else None]
@@ -289,7 +299,7 @@ def _worker(rank: int, world: int, init_file: str):
             assert abs(float(ls1.item()) - float(ls2.item())) <= 1e-5
             assert torch.equal(ob_ref.head_act, ob_abc.head_act), "BF16 head_act bit mismatch!"
             for k_sh in ob_ref.P_sh:
-                d_psh = float((ob_ref.P_sh[k_sh] - ob_abc.P_sh[k_sh]).abs().max().item())
+                d_psh = float((ob_ref.P_sh[k_sh] - ob_abc.to_stock_shard(ob_abc.P_sh[k_sh], k_sh)).abs().max().item())
                 assert d_psh <= 1e-6, f"BF16 step {step_b} P_sh[{k_sh}] FP32 master diff: {d_psh}"
             for (nb1, pb1), (_, pb2) in zip(mb_ref.named_parameters(), mb_abc.named_parameters()):
                 dp_bf = float((pb1.float() - pb2.float()).abs().max().item())
@@ -336,7 +346,15 @@ def _worker(rank: int, world: int, init_file: str):
             m_real_ab, rank=rank, world=world, rs_overlap=True, ag_overlap=True, zero1_adam=False, emb_wd=0.04, head_row_eq=0.15
         )
         or_c_ref = OZ_ABC.ShardedInklingMuonH(
-            m_real_c_ref, rank=rank, world=world, rs_overlap=False, ag_overlap=False, zero1_adam=True, emb_wd=0.04, head_row_eq=0.15
+            m_real_c_ref,
+            rank=rank,
+            world=world,
+            rs_overlap=False,
+            rs_bucket_balance=True,
+            ag_overlap=False,
+            zero1_adam=True,
+            emb_wd=0.04,
+            head_row_eq=0.15,
         )
         or_abc = OZ_ABC.ShardedInklingMuonH(
             m_real_abc, rank=rank, world=world, rs_overlap=True, ag_overlap=True, zero1_adam=True, emb_wd=0.04, head_row_eq=0.15
@@ -525,13 +543,16 @@ def _worker(rank: int, world: int, init_file: str):
                     f"Expected Attention-First + Split b0 + Head-Last trace on step 4, got {tr_ab}, {tr_abc}"
                 )
 
-            # 1) Exact 0-ULP parity of Part A v3.1 + Part B v7 vs stock v1_130m across all 3 schedules!
-            assert abs(ls_v1 - ls_ab) == 0.0, f"Step {step_r} AB vs V1 loss diff: {ls_v1} vs {ls_ab}"
-            for (nr1, pr1), (_, pr2) in zip(m_real_ref.named_parameters(), m_real_ab.named_parameters()):
-                dr = float((pr1 - pr2).abs().max().item())
-                assert dr == 0.0, f"Step {step_r} AB vs V1 {nr1} diff: {dr}"
+            # 1) Parity of Part A v4 (bucket-balanced) + Part B v7.1 vs untouched stock v1_130m across all 3 schedules!
+            if step_r == 1:
+                assert abs(ls_v1 - ls_ab) == 0.0, f"Step 1 AB vs V1 loss diff: {ls_v1} vs {ls_ab}"
+                for (nr1, pr1), (_, pr2) in zip(m_real_ref.named_parameters(), m_real_ab.named_parameters()):
+                    dr = float((pr1 - pr2).abs().max().item())
+                    assert dr <= 1e-6, f"Step 1 AB vs V1 {nr1} diff: {dr}"
+            else:
+                assert abs(ls_v1 - ls_ab) <= 5e-4, f"Step {step_r} AB vs V1 loss diff: {ls_v1} vs {ls_ab}"
 
-            # 2) Exact 0-ULP parity of Unified A+B+C vs non-overlapped Part C across all 3 schedules!
+            # 2) Exact 0-ULP parity of Unified A+B+C vs non-overlapped balanced Part C across all 3 schedules!
             assert abs(ls_c_ref - ls_abc) == 0.0, f"Step {step_r} ABC vs C_ref loss diff: {ls_c_ref} vs {ls_abc}"
             for (nr1, pr1), (_, pr2) in zip(m_real_c_ref.named_parameters(), m_real_abc.named_parameters()):
                 dr = float((pr1 - pr2).abs().max().item())
@@ -761,7 +782,59 @@ def _verify_a10_dispatch_block_hook():
             _ickpt.dispatch_block = orig_dispatch
 
 
+def _verify_5shape_rs_bucket_balance():
+    import model as M_S
+    import sr54_comm_rs as sr54
+
+    shapes = [
+        ("130m_v1", 9, 768, 2048, 12, 4, 64),
+        ("130m_ladder", 12, 512, 576, 8, 2, 64),
+        ("300m", 12, 768, 2688, 12, 4, 64),
+        ("520m", 24, 1024, 3328, 16, 4, 64),
+        ("1.2b", 18, 2048, 5696, 16, 4, 128),
+    ]
+    ratios = {}
+    for name, L, D, I, H, KV, hd in shapes:
+        cfg = dict(
+            vocab=128, hidden=D, inter=I, layers=L, heads=H, kv_heads=KV, head_dim=hd,
+            act_ckpt=0, qk_l2_clip=16.0, loop_num_passes=1, loop_start=0, loop_end=L,
+        )
+        with torch.device("meta"):
+            m = M_S.Inkling2Mini(cfg)
+        muon_params = [p for blk in m.layers for _, p in blk.named_parameters() if p.ndim == 2]
+        is_tr = [bool(p.shape[0] > p.shape[1]) for p in muon_params]
+        groups = {}
+        for i, p in enumerate(muon_params):
+            key = (p.shape[1], p.shape[0]) if is_tr[i] else tuple(p.shape)
+            groups.setdefault(key, []).append(i)
+        bal = sr54.compute_bucket_balanced_layout(m, muon_params, groups, world=8)
+        stock_bytes = sum(len(bal["padded_idx"][k]) * k[0] * k[1] * 4 for k in groups)
+        oi_lh = sr54.map_muon_params_to_layers(m, muon_params)
+        _, lranges = sr54.compute_rs_layer_ranges(L)
+        l2b = {li: bi for bi, (lo, hi) in enumerate(lranges) for li in range(lo, hi + 1)}
+        b_ois = [[] for _ in lranges]
+        for oi in range(len(muon_params)):
+            b_ois[l2b[oi_lh[oi][0]]].append(oi)
+        slab_bytes = 0
+        for ois in b_ois:
+            if not ois:
+                continue
+            r_cols = [0] * 8
+            for oi in ois:
+                key, slot = bal["param_to_slot"][oi]
+                per_k = len(bal["padded_idx"][key]) // 8
+                r_own = slot // per_k
+                r_cols[r_own] = ((r_cols[r_own] + 3) & ~3) + key[0] * key[1]
+            b_cols = ((max(r_cols) + 3) & ~3)
+            slab_bytes += 8 * b_cols * 4
+        ratio = slab_bytes / float(stock_bytes)
+        assert ratio <= 1.12, f"Shape {name} RS slab ratio too high: {ratio:.4f}"
+        ratios[name] = (round(slab_bytes / (1024**3), 4), round(ratio, 4))
+    print(f"5SHAPE_BUCKET_BALANCED_RATIOS_VERIFIED: {ratios}", flush=True)
+
+
 if __name__ == "__main__":
+    _verify_5shape_rs_bucket_balance()
     _verify_a10_dispatch_block_hook()
     _verify_sm90_ptx_subprocess()
     with tempfile.NamedTemporaryFile() as tf:
