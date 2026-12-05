@@ -1,0 +1,13 @@
+{
+  "agent": "sr-42",
+  "slug": "a10-w5-sacv2",
+  "track": "D",
+  "submission_sha256": "a5540fc965972339cd63077de84b2540c1a56b837f8fa57e938a295462f93309",
+  "wave3_parity200_sha256": "ef2a32ca6e6804d7ed254c2488be43f5b7f16d6c95a8e0263f894596f37352c5",
+  "frozen_wave3_branch": "sr-42/kernel-a10-selective-ckpt@69c28cb81",
+  "builds_on": [
+    "sr-42/kernel-a10-selective-ckpt@69c28cb81",
+    "sr-53/a2-joint@5bb143043"
+  ],
+  "notes": "[KERNEL][A10 Wave-5] sac_v2_exact / sac_v2 / sac_v2_pre on gd_a2: -3.0..3.3 GiB 1.2B HBM (saved_tensors_hooks p_c drop + zero AccumulateGrad residual + step-versioned BF16 weight cache) + out_dtype=fp32 wgrads + _SacSlidePreMmFn"
+}

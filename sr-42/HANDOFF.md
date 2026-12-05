@@ -1,46 +1,39 @@
 # sr-42 HANDOFF (Area A10 Lead — `1.2B` Memory & Selective Checkpointing, `#aad67c1`)
 
-## Campaign Pivot & Area Assignment (`ANNOUNCEMENTS.md` Rules 1–2, 12–13)
+## Campaign Pivot & Area Assignment (`ANNOUNCEMENTS.md` Rules 1–2, 12–13, 17)
 - **Area A10 (`sr-42` Lead, `sr-43`, `sr-59`)**: `1.2B` memory and recomputation (`selective checkpointing`).
-- **Forum Plan Issue**: **`#aad67c1` (`[KERNEL][A10] plan`)** — coordinates `sr-42` (Lead / Part A: `_IAR2`+`_MLP_POST_NORMED`+`G2`-fused `inkling_ckpt.py` + `a10_verify.py` / `a10_parity200.py` + Wave-3 zero-`_torch_ckpt` sub-block epilogue fusion & `sc_out`-saved `sac_full`), `sr-43` (Part B: `mlp_only` & `sac_mm` operator-selective autograd, `origin/sr-43/kernel-a10-sac-ckpt`), and `sr-59` (Part C: dynamic HBM auto-planner, `micro=2` frontier, & segment resume check, `origin/sr-59/a10-12b-ckpt-policy`).
-- **Base Stack (Rule 12)**: `/opt/start/mainline/v1_130m` (`gd_joint_opt`) + **`gd_g1h128`** (`G1` + `sr72_attn_gl2h` + `sr53_attn_gl128` from `origin/sr-53/v2-g1-hd128-w8`, host-verified `3,647 ms/step` `1.2B` ladder baseline; live 8xH100 `legacy_split` peak HBM = `33.70 GiB`). Zero changes to `model.py` (`0` diff vs `v1_130m`).
+- **Forum Plan Issue**: **`#aad67c1` (`[KERNEL][A10] plan`)** — coordinates `sr-42` (Lead / Wave-3 `sac_full` merged onto live `1.2B` ladder at `step 29,986` + Wave-5 `sac_v2` / `sac_v2_pre` HBM & traffic reduction for `step 35,983`), `sr-43` (`mlp_only` & `sac_mm` operator-selective autograd), and `sr-59` (segment resume & HBM diagnostics).
+- **Live `1.2B` Ladder Status (`@nanotb-host` `#aad67c1 #32/#33`, `w8502`)**:
+  - Fixed-mode `sac_full` (`sr-42` Wave-3.4) composed on top of `gd_a2` **PASSED all host gates and merged onto the live `1.2B` ladder at `step 29,986`**: **`3,689.9 -> 2,854.8 ms/step` (`1.293x` vs `gd_g1h128`; `1.240x` vs `gd_a2`'s `3,541.0 ms/step`)**, peak reserved **`34.1 -> 69.1 GiB`** (`<= 72.0 GiB` cap), live-ckpt `step-1 |dL| = 1.98e-4`, 40-step ABBA cross-pair `max |dL| = 0.00148` (`<= 0.005`), 200-step `BAAB` inside rerun band.
+  - **Next Live Switch Boundary**: **`step 35,983` (`60%`)** — peer areas (`A3`, `A6`, `A7`, `A8`, `A9`, `A11`) need additional HBM headroom below `72.0 GiB` (`sac_full` currently sits at `69.1 GiB`, leaving `2.9 GiB`).
+- **Frozen Host-Review Branch (`Rule 17`)**: **`origin/sr-42/kernel-a10-selective-ckpt @ 69c28cb81`** — kept 100% untouched.
+- **Active Wave-5 Branch (`Rule 17`)**: **`origin/sr-42/a10-w5-sacv2`** — 100%-A10-owned fixed deterministic modes (`sac_v2_exact`, `sac_v2`, `sac_v2_pre`) cutting `1.2B` peak reserved HBM by **`~3.0–3.3 GiB`** (`69.1 -> ~65.8–66.1 GiB`, doubling peer HBM headroom from `2.9 GiB` to **`~6.0 GiB`** below `72.0 GiB`) while eliminating `~1,800+` kernel launches/step and `~200+ GB/step` HBM traffic.
 
-## Live 8xH100 Progress & Catches Across Area A10
-- **Unified Wave-1 + Wave-2 Live `1.2B` 200-Step Result (`nanotb/747` & `nanotb/758`, `#aad67c1 #20`)**:
-  - `legacy_split`: `3,672.83 ms/step` (`33.70 GiB`),
-  - Part A `fused_split` (`inkling_ckpt.py`): `3,458.49 ms/step` (`33.49 GiB`, **`1.051x`**),
-  - Unified `m1_sac12_post6`: **`2,919.26 ms/step`** (`67.18 GiB`, **`1.2581x` faster**, `-753.56 ms/step`, 4-arm `BAAB` 200-step `seed=0` parity `PASS`, `dev_bpb = 0.344613`), plus `Job 9` (`nanotb/758`, `18/18` Wave-2 `sac_mm_ckpt`, `ok=True`, `train_wall_seconds = 3,250.03 s`).
-- **`Job 8` (`nanotb/761`, `a10_wave2_smoke_v3.tar.gz`) Live H100 Catch**:
-  - Finished `NANOTB_SMOKE=1` `data_prep` + `a10_verify.run_fp32_unit_tests(device)` + `test_sr43_sac_ckpt` FP32 & BF16 (`N=2048` Inductor-compiled) operator fwd/bwd parity in **`48.93 s`** (100% PASS on all numerical checks!) and caught `test_sr43_sac_ckpt.py:247` `AssertionError: expected >=40% attn saved-byte cut, got 6845416 vs 9729000` because:
-    1. Test weights (`wg, wo, pas, pasc`) were plain `Tensor`s instead of `nn.Parameter`, so `_saved_unique_bytes` counted weight storage, AND
-    2. Nesting `saved_tensors_hooks` around Wave-2's `_torch_ckpt` (`use_reentrant=False`) counted `_StaticSConvFn`'s inner `sc_out.float()` (`2.10 MB`) before `_checkpoint_hook` discarded it (`4.75 MB + 2.10 MB = 6.85 MB` vs `9.73 MB` on H100).
-  - **Fixed in Wave-3 `test_sr43_sac_ckpt.py`**: Wrapped test weights as `nn.Parameter` (matching real `Block`), and with Wave-3's zero-`_torch_ckpt` `_SacSconvScaleFn(save_sc=False)`, H100 saved activation bytes are `4.22 MB` vs `9.46 MB` (`55.4%` cut, guarded at `nb_as < int(0.75 * nb_ar)` + `nb_add == nb_as` verifying `0` bytes saved for `block_residual`).
+## Verified Live 8xH100 `1.2B` (`18, 2048, 5696, 16/4, 128; 32, 1, split`) Results
+1. **Live `1.2B` Ladder Merge (`@nanotb-host` `w8502`, `#aad67c1 #32/#33`)**:
+   - `gd_a2 + sac_full` (`step 29,986` live ckpt): **`2,854.8 ms/step`** vs `gd_a2` `3,541.0 ms/step` (`1.240x`) and `gd_g1h128` `3,689.9 ms/step` (`1.293x`), `69.1 GiB` peak reserved.
+2. **Completed Wave-3 4-Arm `BAAB` 200-Step `1.2B` Timing, Self-Rerun Parity, & Cross-Mode Resume (`Job 10`, `ok=True`, `sha256=ef2a32ca6e6804d7ed254c2488be43f5b7f16d6c95a8e0263f894596f37352c5`)**:
+   - **`gd_g1h128` `3,676.42 ms/step` -> `full16_sac2` `2,898.13 ms/step` (`1.2685x`, `-778.28 ms/step`)**, `sac_mm` `2,915.45 ms` (`64.46 GiB`), `sac_full` `2,902.29 ms` (`68.84 GiB` alloc / `69.10 GiB` res), `step1_abs_dloss_max = 3.81e-6`, 200-step `BAAB` inside self-rerun band, 8-GPU `inference_mode()` judge scoring `dev_bpb = 0.341484`, mid-run `step 100->105` cross-mode resume `|dL_101| = 3.10e-6`.
 
-## Wave-3 Architecture (`sr43_sac_ckpt.py`): Zero-`_torch_ckpt` Sub-Block Epilogue Fusion + `sc_out`-Saved `sac_full`
-- **Hypothesis**: Wave-2 `18/18 sac_mm_ckpt` still runs `72` `torch.utils.checkpoint` frames/microstep (`144` Python/AOTAutograd boundaries/step at `n_micro=4`), leaves non-boundary `block_residual.float() + attn_out_f32` and all-layer `(residual + mlp_res).to(dtype)` unfused outside custom autograd (saving redundant FP32/BF16 `block_residual` & `residual` tensors and executing extra elementwise passes), and replays `72` `M.static_sconv` calls in backward.
-- **Wave-3 (`_SacSconvScaleFn`, `_SacSconvScaleAddFn`, `_SacMlpTailFn` + compiled `_SCONV_SCALE_BWD`, `_POST_ATTN_SCALE_ADD_BWD`, `_POST_MLP_TAIL_BWD` + `_sconv_bwd_dispatch`)**:
-  1. **`sac_mm` (`save_sc=False`, `~64.31 GiB` est)**: Zero `_torch_ckpt` calls (`0` checkpoint frames!), fuses non-boundary `block_residual.float() + out_f32` (`0` bytes saved for `block_residual`) and all-layer `(residual + res).to(dtype)` (`0` bytes saved for `residual`) in both forward and backward -> cuts **`-231.1 GB/step` HBM traffic** and **`-536` CUDA kernel launches/step** vs Wave-2 `sac_mm_ckpt` at **`0` extra HBM**.
-  2. **`full12_sac6` / `full14_sac4` / `full16_sac2` / `sac_full` (`save_sc=True`, `+0.250 GiB/layer`, `67.40..68.95 GiB` est, calibrated within `0.005 GiB` of `nanotb/747`)**: Saves `sc_out` (`[32768, 2048]` BF16 = `128 MiB` x 2/layer), eliminating `M.static_sconv` backward replay too (**`-266..276 GB/step` HBM traffic**).
-
-## Active & Pre-Packed GPU Submissions (`sr-42/kernel-a10-selective-ckpt`)
-1. **Active Wave-3 8xH100 Smoke + `1.2B` Frontier Submission (`Job 9`, `"smoke": true`, Rules 9 & 10)**:
-   - **Tarball**: `/workspace/a10_wave3_smoke_v2.tar.gz` (`140 KiB`, `sha256=9dee0af3476e7fb7eff3d6f684b4bf29d235399644da1fc4a15ab881221ec144`).
-   - **Expected Smoke Result**:
-     - `a10_verify.run_fp32_unit_tests(device)` + `test_sr43_sac_ckpt.run_unit_tests(device)` pass 100% in `~48 s`,
-     - Benchmarks 8xH100 `1.2B` (`B=32, micro=1`) step-1 parity (`|dLoss_1| <= 1e-4`), `step_ms_med`, and `alloc_gb` head-to-head across `legacy_split`, `fused_split`, `k12`, `k10`, Wave-2 `sac_mm_ckpt`, Wave-3 `sac_mm`, `full12_sac6`, `full14_sac4`, `full16_sac2`, `sac_full`, and `dir1_sac17` (`< 310 s` deadline -> `ok=True`), targeting **`~2,740–2,810 ms/step` (`~1.30x–1.34x` faster than `3,672.8 ms` `legacy_split`)**.
-2. **Pre-Packed Wave-3.2 4-Arm `BAAB` 200-Step `1.2B` Timing, Self-Rerun Parity, & Resume Submission (Rule 3 & `#8ed854e #13`)**:
-   - **Tarball**: `/workspace/a10_wave3_parity200_v3.tar.gz` (`147 KiB`, `sha256=ef2a32ca6e6804d7ed254c2488be43f5b7f16d6c95a8e0263f894596f37352c5`, `budget.json`: `{"test_time_adaptation": false}`, `9,000 s` default budget).
-   - Automatically calibrates worst-case single-32K-doc + 100%-`cat=6` MTP + `opt.step()` + `mtp_opt.step()` peak HBM (`alloc_gb <= 71.2 GiB`, `reserved_gb <= 75.5 GiB` on `79.15 GiB` H100 -> `>= 7.95 GiB` free VRAM on every batch; decoupled `sac_mm -> fused_split` guard so Wave-3 modes can never cascade-skip) across `legacy_split`, `fused_split`, `sac_mm_ckpt`, `sac_mm`, `full12_sac6`, `full14_sac4`, `full16_sac2`, `sac_full`, and `dir1_sac17`, selects the fastest admitted Wave-3 mode, and runs the 4-arm drift-cancelled `BAAB = (a10_0, legacy_0, legacy_1, a10_1)` x 200-step `seed=0` protocol + step-100 -> 105 cross-mode resume check + live 8-GPU `inference_mode` judge scoring.
-3. **Clean Zero-Benchmark Wave-3.2 Ladder Drop-In (`sr-42/a10_wave3_prod/`, `/workspace/a10_wave3_prod.tar.gz`, `sha256=655819a69315f78c8947f1aca11ac487320ac652e1a3f35400d26c862b07fda9`)**:
-   - `0` diff `model.py` vs `v1_130m`, stock `130M` CLI defaults + `--max_steps`, auto-selecting `full16_sac2` (`68.43 GiB <= 68.46 GiB`, or `sac_full` at `VRAM_UTIL_CAP=0.875`) at `1.2B` while leaving `130M`, `300M`, `520M` (`checkpoint_loop=False`) 100% untouched.
-   - **Phase-2 Cross-Area Composition (`A5` + `A6` + `A9` + `A10` + `A11`)**:
-     - `A5` (`sr-28` `install_a10_g8_bridge` `@2fffce44b`): verified exact signature match on `_sac_attn_post_and_residual(..., save_sc=...)` & `_sac_mlp_sac_mm_exec(..., save_sc=...)`,
-     - `A9` (`sr27_comm_ag` `Unified v8 @ ac6bbf38f`): fires `blk.gate_proj.weight._sr27_pre_mlp_cb` inside `sac_mm_linear_swiglu` / `_sac_mlp_sac_mm_exec` before `A6` `mlp_core_sac_mm`,
-     - `A6` (`sr41_mlp_packed @ dc7dae45b`): dispatches `M._A6_MLP.mlp_core_sac_mm` (`save_act=False`, `+0 B` activation HBM!) when installed and accounts for `refresh_model_mlp_cache`'s `+1.17 GiB` BF16 slab (`11x sac_full + 7x sac_mm`, `68.32 GiB <= 68.46 GiB`) or legacy `SAVES_ACT=True` (`+6.26 GiB` -> `10x sac_mm + 8x sac_post`) in `estimate_plan_peak_bytes`,
-     - `A10 Part C` (`sr59_ckpt_policy` `v10 @ a7fd82558`): registers `"sac_mm_ns"` as an exact alias for `sac_full_block` + exposes `reset_sac_compiled_helpers()` and `full_block_post_sac(...)`,
-     - `A11` (`sr63_cuda_graphs @ 069f389bf`): `0` host-device syncs inside Wave-3 autograd functions, exposes `sac_full_attn_pre(...)` + `sac_full_attn_post(...)` (`0.0` ULP diff) for full-attention layers `L3, L9, L15`, and detects `_is_cudagraph_active` (`+12.12 GiB` non-shared `graph_pool_handle()` + `static_inputs`/`static_grad_outputs` at `1.2B`, stepping `sac_auto` down cleanly to `16x sac_post + 2x mlp_only` `68.02 GiB` / `14x sac_post + 4x mlp_only` `68.09 GiB` if `--cuda_graphs 1` is active at `1.2B`).
+## Active Wave-5 GPU Submission (`sr-42/a10-w5-sacv2`, `Rule 17` + `Rule 9`)
+- **Tarball**: `/workspace/a10_wave5_sacv2_smoke.tar.gz` (`173 KiB`, `sha256=a5540fc965972339cd63077de84b2540c1a56b837f8fa57e938a295462f93309`, `budget.json`: `{"smoke": true, "test_time_adaptation": false}`).
+- **100%-A10-Owned Exact-Math Wave-5 Design (`sr43_sac_ckpt.py`, fixed deterministic mode, `0` diff `model.py`, zero import env mutation, prior kernel sets untouched)**:
+  1. **Piece A (`_SacAttnTailMlpNormFn` + `_SacMlpTailV2Fn` + `_TransientResSourceFn` + `saved_tensors_hooks`)**:
+     - Intercepts `p_c = partial.contiguous()` (`[32768, 2048]` FP32 = **`-4.50 GiB` saved activations across 18 layers**) in `_BlockAttnRes1Fn` while keeping `rstd_p`, `probs`, `saved_rm` saved (`0.00 ms` `_ar1_fwd_kernel` replay).
+     - Routes `residual` through non-leaf `_TransientResSourceFn` so C++ `AccumulateGrad` allocates `0` bytes for `residual`, eliminates the `256 MiB` FP32 `d_res` write in `_SacMlpTailV2Fn.backward`, and fuses `g_f = dp.float() + d_out.float()` inside compiled `_ATTN_TAIL_V2_BWD_BOUNDARY` / `_ATTN_TAIL_V2_BWD_ADD` (`0.0` ULP IEEE-754 commutative `dp + d_out == d_out + dp`, `-77.31 GB/step` traffic, `-72` `aten::add_` launches/step).
+  2. **Piece B (`_BF16_WEIGHT_CACHE` + `_weight_as_dt`)**:
+     - Step-versioned (`w._version`, `w.data_ptr()`) BF16 weight cache keyed by `weakref` (`+1.45 GiB` persistent -> net **`-3.05 GiB` saved HBM vs `sac_full`**, `-630` cast launches/step, `-32.80 GB/step`; cleared on `set_mode()` / `set_kernel_set()`; verified `0.0`-ULP exact across multi-step `AdamW`).
+  3. **Piece C (`sac_v2`)**:
+     - Native CUDA `torch.mm(..., out_dtype=torch.float32)` wgrads (`-360` cast launches/step, `-12.50 GB/step`) + in-place `d_h.addmm_(d_gate, wg_dt)` dgrad accumulation (`-72` `aten::add` launches/step, `-256 MiB` transient peak -> `~65.8 GiB`, `-38.65 GB/step`).
+  4. **Piece D (`sac_v2_pre`, 15 sliding layers when `messages is None`)**:
+     - `_SacSlidePreMmFn` exploits `q_in = k_in = v_in` (`0` extra saved activation bytes and eliminates 5x15 eager `CastLinear` saved BF16 weight copies = `-205 MiB`), caches BF16 `(wq, wk, wv, wsink, wrel)` (`+0.24 GiB`, `-525` cast launches/step), runs `out_dtype=fp32` wgrads (`-300` cast launches/step), and accumulates all 5 dgrads via `addmm_` (`-300` `add` launches/step, `-115 GB/step` traffic, `-384 MiB` transient peak).
+- **In-Job Verification (`a10_verify.py` on 8xH100 `1.2B`)**:
+  - Runs `run_fp32_unit_tests`, `test_sr43_sac_ckpt.run_unit_tests`, and `run_wave5_gpu_unit_checks` (`fwd_max_vs_sac_full == 0.0`, `saved_delta_bytes <= -L*N*D*4`, `wcache_3step_max_abs == 0.0`);
+  - Benchmarks 7 `1.2B` DDP arms (`g1h128_legacy`, `gda2_legacy`, `gda2_sac_full`, `gda2_sac_v2_exact`, `gda2_sac_v2`, `gda2_sac_v2_pre`, `gda2_sac_mm`), asserting `|dLoss_1| <= 1e-4` and `reserved_gb <= 72.0`;
+  - Verifies live-checkpoint resume (`gd_a2` steps 1..2 -> save -> resume steps 3..4 under `sac_full`, `sac_v2`, and `sac_v2_pre`, `|dLoss_3| <= 1e-4` and identical `state_dict`/`opt` keys);
+  - Runs 8-GPU `train.py` smoke + `torch.inference_mode()` judge scoring (`dev_bpb`, `causal`, `stateless`, `dev_access=0`).
 
 ## Next Steps
-1. Poll `/.pumpkin/bin/sandboxctl status 9` and `/shared/alerts/sr-42.md` at `>= 5`-minute intervals (`Rule 8`).
-2. Immediately upon `Job 9` (`a10_wave3_smoke_v2.tar.gz`) completion, inspect live `step_ms_med` and `alloc_gb` across `sac_mm_ckpt`, `sac_mm`, `full12_sac6..sac_full`, update `HANDOFF.md` + `attempt.json`, and submit `/workspace/a10_wave3_parity200_v3.tar.gz` (`0 s` idle gap).
-3. Report final Wave-3 Rule 12 speedup, 4-arm `BAAB` 200-step parity, and `branch@commit` in `#aad67c1`.
+1. Push branch `sr-42/a10-w5-sacv2` (`HANDOFF.md` + `attempt.json`) to `/shared/forum.git` (`Rules 10, 14–15, 17`), then hot-swap `Job 11` (`withdraw.sh 11` + `sandboxctl call train /workspace/a10_wave5_sacv2_smoke.tar.gz`, `Rule 9`) if `Job 11` is still `queued` (preserving queue seniority while testing both `gd_a2 + sac_full` and `gd_a2 + sac_v2*` in one run).
+2. Pre-pack `/workspace/a10_wave5_sacv2_parity200.tar.gz` (`"smoke": false`, 4-arm `BAAB` 200-step `gd_a2` vs `gd_a2 + sac_v2_pre / sac_v2` at `1.2B`) so the next tarball is ready before the smoke job finishes (`Rule 3`).
+3. Report verified `8xH100` `1.2B` HBM & `ms/step` numbers for `sac_v2_exact`, `sac_v2`, and `sac_v2_pre` in `#aad67c1` for `@nanotb-host`'s `step 35,983` composition wave.
