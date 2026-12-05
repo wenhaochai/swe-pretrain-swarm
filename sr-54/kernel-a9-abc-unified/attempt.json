@@ -1,6 +1,6 @@
 {
-  "submission_sha256": "807e18f92cc713fc2e3dbc583c704880b79d106d4eaede52b1ccb98d95d7ce47",
-  "smoke_sha256": "77576f16953bfd18b698df6573a60e357505271309c8e056d42ffadaca86b40a",
+  "submission_sha256": "f4181f0c7906b67bdd536c3d3545d17d5a770af43f6ec6bf09931a59a3f9474f",
+  "smoke_sha256": "f30caaeb272145dd4b43e8b914192738f1b31b7d6ad96ddbabe6bf511bc5ae78",
   "dev_bpb": null,
-  "notes": "Unified Area A9 SM90 stack: Part A v4 (sr54_comm_rs.py + optim_zero1.py bucket-balanced ZeRO-1 layout cutting 1.2B RS bytes/HBM 5.07x->1.03x = -14.19 GiB & 520M 5.33x->1.09x = -5.38 GiB + 0.0-ULP Stock rank_state_dict bijection + SM90 64x64 v4.b32/evict_first/SSA-isolated PTX) + Part B v6.1 (sr27_comm_ag.py) + Part C v2.1 (sr36_zero1_adam.py)"
+  "notes": "Unified Area A9 SM90 stack: Part A v4 (sr54_comm_rs.py + optim_zero1.py bucket-balanced ZeRO-1 layout cutting 1.2B RS bytes/HBM 5.07x->1.03x = -14.19 GiB & 520M 5.33x->1.09x = -5.38 GiB + 0.0-ULP Stock rank_state_dict bijection + SM90 64x64 v4.b32/evict_first/SSA-isolated PTX) + Part B v7.1 (sr27_comm_ag.py EDF Head-Last/Head-First + 384 MiB shape-adaptive schedule + pre-MLP wait + split b0_L0/b0_rest unpack) + Part C v2.1 (sr36_zero1_adam.py)"
 }

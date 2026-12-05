@@ -321,7 +321,8 @@ def _audit_four_ladder_shapes():
         )
         assert order[0] == (min(D, I), max(D, I)), f"{name}: expected (D,I) first, got {order[0]}"
         assert all(id(muon_params[oi]) in mlp_ids for oi in groups[order[0]]), f"{name}: b0 is not pure MLP"
-        assert sr27_comm_ag._ensure_model_attn_hooked(mod.layers[0]) is True, f"{name}: _attn_call hook failed"
+        mlp_state = sr27_comm_ag._install_mlp_hooks_into_globals(mod.layers[0])
+        assert isinstance(mlp_state, list) and len(mlp_state) == 1, f"{name}: _MLP_POST hook failed"
 
 
 def _run_arm(
@@ -335,6 +336,7 @@ def _run_arm(
     resume_from: tuple[dict, dict, dict] | None = None,
     start_step: int = 0,
     step_has_sync_barrier: bool = False,
+    force_attn_first: bool = False,
 ):
     torch.manual_seed(777)
     mod = M.Inkling2Mini(cfg)
@@ -359,8 +361,11 @@ def _run_arm(
         **flags,
     )
     opt._ag_engine.step_has_sync_barrier = bool(step_has_sync_barrier)
+    if force_attn_first:
+        opt._ag_engine._shape_prefers_attn_first = True
     if flags.get("ag_overlap", False):
         assert opt._ag_engine._defer_mlp_ag is True
+        assert opt._ag_engine._has_split_b0 is True
     if resume_from is not None:
         mod_sd, rank_sd, shared_sd = resume_from
         mod.load_state_dict(mod_sd, strict=True)
@@ -385,6 +390,8 @@ def _run_arm(
             cu, mx = M.doc_boundaries(ids, eos_id=cfg["eos_id"])
 
             h = mod.hidden(ids.reshape(-1), cu, mx)
+            if s > start_step and m_i == 0:
+                opt._last_completed_hook_trace = list(opt._ag_engine.last_hook_trace)
             h_req = h.detach().requires_grad_(True)
             W_req = opt.head_act.detach().requires_grad_(True)
             logits = h_req @ W_req.t()
@@ -480,8 +487,19 @@ def _worker(rank: int, world: int, init_file: str):
             mod_b, opt_b, hist_b = _run_arm(cfg, rank, world, base_flags, steps=n_steps, n_micro=2, emb_wd=emb_wd)
             if rank == 0 and world > 1:
                 print(f"    [w={world}] {mode_name}: abc...", flush=True)
-            mod_abc, opt_abc, hist_abc = _run_arm(cfg, rank, world, abc_flags, steps=n_steps, n_micro=2, emb_wd=emb_wd)
+            mod_abc, opt_abc, hist_abc = _run_arm(
+                cfg, rank, world, abc_flags, steps=n_steps, n_micro=2, emb_wd=emb_wd,
+                force_attn_first=(mode_name == "split_ckpt_adam"),
+            )
             _assert_close_models_and_opts(mode_name, rank, mod_b, opt_b, hist_b, mod_abc, opt_abc, hist_abc)
+            if mode_name == "unlooped_adamw":
+                assert opt_abc._last_completed_hook_trace == ["blk0_entry", "head_wait"], (
+                    f"Largest-First hook trace mismatch: {opt_abc._last_completed_hook_trace}"
+                )
+            elif mode_name == "split_ckpt_adam":
+                assert opt_abc._last_completed_hook_trace == ["blk0_entry", "blk0_pre_mlp", "blk1_entry", "head_wait"], (
+                    f"Attention-First split-b0 hook trace mismatch: {opt_abc._last_completed_hook_trace}"
+                )
 
             if mode_name == "unlooped_adamw":
                 if rank == 0 and world > 1:
@@ -640,14 +658,21 @@ def test_sm90_ptx_compile_all_kernels():
     assert len(pk_st_preds) >= 256, f"Part A v3.1 unaligned store predicate collapse detected: {len(pk_st_preds)}"
     assert len(pk_ld_preds) >= 384, f"Part A v3.1 unaligned load predicate collapse detected: {len(pk_ld_preds)}"
 
-    # 2. Part B v6.1: `_bucket_unpack_multitile_kernel` (`64x64` 1D/2D + `16x64` aligned & predicated tail sub-plans)
-    for bm_u, any_tr, a64 in ((64, False, True), (64, True, True), (16, True, True), (16, True, False)):
+    # 2. Part B v7.1: `_bucket_unpack_multitile_kernel` (`64x64` 1D/2D + `N_MATS=3,51` split-b0 + `16x64` tail sub-plans)
+    for n_m_u, log2_u, bm_u, any_tr, a64 in (
+        (36, 6, 64, False, True),
+        (36, 6, 64, True, True),
+        (3, 2, 64, True, True),
+        (51, 6, 64, True, True),
+        (36, 6, 16, True, True),
+        (36, 6, 16, True, False),
+    ):
         cc_unp = triton.compile(
             ASTSource(
                 fn=sr27_comm_ag._bucket_unpack_multitile_kernel,
                 signature={"SRC_PTRS": "*i64", "DST_PTRS": "*i64", "CUM_TILES": "*i32", "MAT_META": "*i32", "TOTAL_TILES": "i32"},
                 constexprs={
-                    "N_MATS": 36, "LOG2_STEPS": 6, "SRC_BF16": True, "ALL_DST_FP32": True,
+                    "N_MATS": n_m_u, "LOG2_STEPS": log2_u, "SRC_BF16": True, "ALL_DST_FP32": True,
                     "BLOCK_M": bm_u, "BLOCK_N": 64, "TILES_PER_CTA": 4, "ALL_ALIGNED_64": a64, "ANY_TRANS": any_tr,
                 },
             ),
