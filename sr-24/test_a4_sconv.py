@@ -770,6 +770,170 @@ def audit_sm90_ptx(ss_mod, sc_mod, kv_mod=None):
             check_kernel(f"sr35_bwd_{nm}", fn_bwd[mode], kv_ptrs, {"ROWS": rows, "BLOCK_C": bc}, nw, 2)
 
 
+def test_rule12e_ckpt_and_resume(sub_dir: str, quick: bool = False):
+    stock_dir = "/opt/start/mainline/v1_130m"
+    sub_model_py = os.path.join(sub_dir, "model.py")
+    if not (os.path.isfile(sub_model_py) and os.path.isdir(stock_dir)):
+        return
+    print("=== [4] Testing Rule 12(e) checkpoint keys, bidirectional v1_130m cross-load, & mid-run resume ===")
+    import io
+    import model as M
+
+    shape_specs = [
+        ("130m", dict(vocab=256, bos_id=254, eos_id=255, hidden=512, inter=576, layers=6, heads=8, kv_heads=2, head_dim=64, loop_num_passes=1, loop_start=0, loop_end=6, checkpoint_loop=False)),
+        ("300m", dict(vocab=256, bos_id=254, eos_id=255, hidden=768, inter=2688, layers=6, heads=12, kv_heads=4, head_dim=64, loop_num_passes=1, loop_start=0, loop_end=6, checkpoint_loop=False)),
+        ("520m", dict(vocab=256, bos_id=254, eos_id=255, hidden=1024, inter=3328, layers=6, heads=16, kv_heads=4, head_dim=64, loop_num_passes=1, loop_start=0, loop_end=6, checkpoint_loop=False)),
+        ("1_2b", dict(vocab=256, bos_id=254, eos_id=255, hidden=2048, inter=5696, layers=6, heads=16, kv_heads=4, head_dim=128, qk_l2_clip_threshold=16.0, loop_num_passes=1, loop_start=0, loop_end=6, checkpoint_loop=True)),
+    ]
+    if quick:
+        shape_specs = [shape_specs[0], shape_specs[3]]
+
+    with tempfile.TemporaryDirectory() as td:
+        helper_py = os.path.join(td, "stock_ref.py")
+        with open(helper_py, "w", encoding="utf-8") as f:
+            f.write(
+                "import sys, os, json, torch\n"
+                "sys.path.insert(0, sys.argv[1])\n"
+                "import model as SM\n"
+                "mode, cfg_json, pt_path, out_path = sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]\n"
+                "cfg = json.loads(cfg_json)\n"
+                "m = SM.Inkling2Mini(cfg).eval()\n"
+                "ids = torch.tensor([[254, 11, 22, 255, 254, 33, 44, 55], [254, 66, 77, 88, 99, 255, 254, 12]], dtype=torch.long)\n"
+                "cu, mx = SM.doc_boundaries(ids, eos_id=255)\n"
+                "ids_flat = ids.reshape(-1)\n"
+                "if mode == 'save':\n"
+                "    m.init_weights(0)\n"
+                "    with torch.inference_mode():\n"
+                "        h = m.hidden(ids_flat, cu_seqlens=cu, max_seqlen=mx)\n"
+                "    torch.save({'sd': m.state_dict(), 'h': h}, pt_path)\n"
+                "else:\n"
+                "    pay = torch.load(pt_path, map_location='cpu', weights_only=True)\n"
+                "    m.load_state_dict(pay['sd'], strict=True)\n"
+                "    with torch.inference_mode():\n"
+                "        h = m.hidden(ids_flat, cu_seqlens=cu, max_seqlen=mx)\n"
+                "    torch.save({'h': h}, out_path)\n"
+            )
+        import json
+        ids = torch.tensor([[254, 11, 22, 255, 254, 33, 44, 55], [254, 66, 77, 88, 99, 255, 254, 12]], dtype=torch.long)
+        cu, mx = M.doc_boundaries(ids, eos_id=255)
+        ids_flat = ids.reshape(-1)
+        env_clean = dict(os.environ)
+        env_clean.pop("TRITON_INTERPRET", None)
+        env_clean["PYTHONDONTWRITEBYTECODE"] = "1"
+
+        for sname, cfg in shape_specs:
+            pt_s2c = os.path.join(td, f"s2c_{sname}.pt")
+            pt_c2s = os.path.join(td, f"c2s_{sname}.pt")
+            pt_out = os.path.join(td, f"out_{sname}.pt")
+            subprocess.run(
+                [sys.executable, helper_py, stock_dir, "save", json.dumps(cfg), pt_s2c, pt_out],
+                check=True, env=env_clean,
+            )
+            ref_pay = torch.load(pt_s2c, map_location="cpu", weights_only=True)
+            ref_sd, ref_h = ref_pay["sd"], ref_pay["h"]
+
+            cm = M.Inkling2Mini(cfg).eval()
+            cm.init_weights(0)
+            cand_sd = cm.state_dict()
+            assert list(cand_sd.keys()) == list(ref_sd.keys()), f"state_dict key mismatch on {sname}"
+            for k in ref_sd:
+                assert cand_sd[k].shape == ref_sd[k].shape and cand_sd[k].dtype == ref_sd[k].dtype, f"{sname} {k}"
+                assert torch.equal(cand_sd[k], ref_sd[k]), f"init_weights(0) mismatch on {sname} {k}"
+
+            cm.load_state_dict(ref_sd, strict=True)
+            with torch.inference_mode():
+                ch = cm.hidden(ids_flat, cu_seqlens=cu, max_seqlen=mx)
+            s2c_err = (ch - ref_h).abs().max().item()
+            assert s2c_err < 5e-6, f"stock->cand hidden mismatch on {sname}: {s2c_err}"
+
+            # Self-roundtrip cand -> save -> fresh cand load_state_dict(strict=True) must be bitwise 0-ULP
+            cm_rt = M.Inkling2Mini(cfg).eval()
+            cm_rt.load_state_dict(cm.state_dict(), strict=True)
+            with torch.inference_mode():
+                ch_rt = cm_rt.hidden(ids_flat, cu_seqlens=cu, max_seqlen=mx)
+            assert torch.equal(ch, ch_rt), f"cand->cand load_state_dict mismatch on {sname}"
+
+            # Perturb weights, save from cand, load into stock v1_130m, verify FP32 < 5e-6
+            with torch.no_grad():
+                for p in cm.parameters():
+                    p.mul_(0.97)
+            with torch.inference_mode():
+                ch2 = cm.hidden(ids_flat, cu_seqlens=cu, max_seqlen=mx)
+            torch.save({"sd": cm.state_dict()}, pt_c2s)
+            subprocess.run(
+                [sys.executable, helper_py, stock_dir, "load", json.dumps(cfg), pt_c2s, pt_out],
+                check=True, env=env_clean,
+            )
+            sh2 = torch.load(pt_out, map_location="cpu", weights_only=True)["h"]
+            c2s_err = (ch2 - sh2).abs().max().item()
+            assert c2s_err < 5e-6, f"cand->stock hidden mismatch on {sname}: {c2s_err}"
+            print(
+                f"  PASS Rule 12(e) {sname}: {len(cand_sd)} keys bitwise init_weights(0), "
+                f"0-ULP cand roundtrip, v1_130m<->cand max|dh|=({s2c_err:.2e}, {c2s_err:.2e})"
+            )
+
+        # Mid-run checkpoint & optimizer resume test (steps 1..4 uninterrupted vs steps 1..2 -> save -> load -> steps 3..4)
+        rcfg = shape_specs[0][1]
+        batches = [
+            torch.randint(0, 250, (2, 16), generator=torch.Generator().manual_seed(900 + i), dtype=torch.long)
+            for i in range(4)
+        ]
+        for b in batches:
+            b[:, 0] = 254
+            b[:, 7] = 255
+            b[:, 8] = 254
+
+        def step_loss(mod, b):
+            c_b, m_b = M.doc_boundaries(b, eos_id=255)
+            h_b = mod.hidden(b.reshape(-1), cu_seqlens=c_b, max_seqlen=m_b).reshape(b.shape[0], b.shape[1], -1)
+            logits = mod.lm_head(h_b)
+            return F.cross_entropy(logits[:, :-1].reshape(-1, 256), b[:, 1:].reshape(-1))
+
+        m_full = M.Inkling2Mini(rcfg).train()
+        m_full.init_weights(0)
+        opt_full = torch.optim.AdamW(m_full.parameters(), lr=1e-3)
+        losses_full = []
+        for b in batches:
+            opt_full.zero_grad(set_to_none=True)
+            ls = step_loss(m_full, b)
+            ls.backward()
+            opt_full.step()
+            losses_full.append(float(ls.detach().item()))
+
+        m_part = M.Inkling2Mini(rcfg).train()
+        m_part.init_weights(0)
+        opt_part = torch.optim.AdamW(m_part.parameters(), lr=1e-3)
+        losses_res = []
+        for b in batches[:2]:
+            opt_part.zero_grad(set_to_none=True)
+            ls = step_loss(m_part, b)
+            ls.backward()
+            opt_part.step()
+            losses_res.append(float(ls.detach().item()))
+
+        buf = io.BytesIO()
+        torch.save({"model": m_part.state_dict(), "opt": opt_part.state_dict()}, buf)
+        buf.seek(0)
+        ckpt_mid = torch.load(buf, map_location="cpu", weights_only=False)
+
+        m_res = M.Inkling2Mini(rcfg).train()
+        m_res.load_state_dict(ckpt_mid["model"], strict=True)
+        opt_res = torch.optim.AdamW(m_res.parameters(), lr=1e-3)
+        opt_res.load_state_dict(ckpt_mid["opt"])
+        for b in batches[2:]:
+            opt_res.zero_grad(set_to_none=True)
+            ls = step_loss(m_res, b)
+            ls.backward()
+            opt_res.step()
+            losses_res.append(float(ls.detach().item()))
+
+        assert losses_full == losses_res, f"Mid-run resume loss mismatch: {losses_full} vs {losses_res}"
+        sd_full, sd_res = m_full.state_dict(), m_res.state_dict()
+        for k in sd_full:
+            assert torch.equal(sd_full[k], sd_res[k]), f"Mid-run resume param mismatch on {k}"
+        print("  PASS Rule 12(e) mid-run checkpoint + optimizer resume (steps 1..2 -> save -> load -> steps 3..4 bitwise 0-ULP)")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dir", required=True, help="Submission directory containing inkling_static_sconv.py & inkling_sconv.py")
@@ -794,6 +958,7 @@ def main():
     test_dynamic_sconv_suite(sc_mod, device, quick=args.quick)
     if not args.skip_ptx:
         audit_sm90_ptx(ss_mod, sc_mod, kv_mod=kv_mod)
+    test_rule12e_ckpt_and_resume(args.dir, quick=args.quick)
     print("ALL AREA A4 CHECKS PASSED.")
 
 
