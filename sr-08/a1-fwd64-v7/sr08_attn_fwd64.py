@@ -722,6 +722,7 @@ def _ws_consumer_gqa4(
         )
         p1_bf16, acc1, m1_i, l1_i = _softmax_prep(qk1, acc1, m1_i, l1_i, HD, NW, USE_EXP2)
         acc1 = warpgroup_mma(p1_bf16, vb, acc1)
+        gl.thread_barrier()
         mbarrier.arrive(empty_bars.index(buf))
 
     om = m0 + gl.arange(0, BM, layout=gl.SliceLayout(1, mma_o))
@@ -954,6 +955,7 @@ def _ws_consumer_gqa4_pipe(
         p1_bf16, acc1, m1_i, l1_i = _softmax_prep(qk1, acc1, m1_i, l1_i, HD, NW, USE_EXP2)
         acc1_tok = warpgroup_mma(p1_bf16, vb, acc1, is_async=True)
         acc0, _, acc1, _ = warpgroup_mma_wait(num_outstanding=0, deps=(acc0_tok, p0_bf16, acc1_tok, p1_bf16))
+        gl.thread_barrier()
         mbarrier.arrive(empty_bars.index(buf))
 
     om = m0 + gl.arange(0, BM, layout=gl.SliceLayout(1, mma_o))
@@ -1194,6 +1196,7 @@ def _ws_consumer_gqa4_xpipe(
                 qk1_l = gl.where((on1_l[None, :] >= lo_m[:, None]) & (on1_l[None, :] <= gl.where(om1_l < N, om1_l, -1)[:, None]), qk1_l, -float("inf"))
             p1_l, acc1, m1_i, l1_i = _softmax_prep(qk1_l, acc1, m1_i, l1_i, HD, NW, USE_EXP2)
             acc1 = warpgroup_mma(p1_l, vb_l, acc1)
+            gl.thread_barrier()
             mbarrier.arrive(empty_bars.index(buf_l))
     else:
         for step in range(0, n_steps):
@@ -1241,6 +1244,7 @@ def _ws_consumer_gqa4_xpipe(
             p1_bf16, acc1, m1_i, l1_i = _softmax_prep(qk1, acc1, m1_i, l1_i, HD, NW, USE_EXP2)
             pv1_tok = warpgroup_mma(p1_bf16, vb, acc1, is_async=True)
             acc0, _, acc1, _ = warpgroup_mma_wait(num_outstanding=0, deps=(pv0_tok, p0_bf16, pv1_tok, p1_bf16))
+            gl.thread_barrier()
             mbarrier.arrive(empty_bars.index(buf))
 
     om = m0 + gl.arange(0, BM, layout=gl.SliceLayout(1, mma_o))
@@ -1500,6 +1504,7 @@ def _ws_consumer_pair_gqa3(
                 q_wg.index(2), r_wg.index(2), kb, vb, pwb, t_wg, acc2, m2_i, l2_i, lo_m, m0_cur, N,
                 n0, sm_scale, inv_scale, has_bias, need_mask, BM, BN, HD, LAGW, NW, SCALE_EIGHTH, USE_EXP2,
             )
+            gl.thread_barrier()
         mbarrier.arrive(empty_bars.index(buf))
 
     m0_end = (2 * gl.program_id(0) + WG_ID) * BM
@@ -1791,6 +1796,7 @@ def _ws_consumer_pair_gqa3_s192(
                 q_wg.index(2), r_wg.index(2), kb, vb, pwb, t_wg, acc2, m2_i, l2_i, lo_m, m0_cur, N,
                 n0, sm_scale, inv_scale, has_bias, need_mask, PW_OFF, BM, BN, HD, LAGW, NW, SCALE_EIGHTH, USE_EXP2,
             )
+            gl.thread_barrier()
         mbarrier.arrive(empty_bars.index(buf))
 
     m0_end = (2 * gl.program_id(0) + WG_ID) * BM
@@ -2046,6 +2052,7 @@ def _ws_consumer_pair_gqa3_s192_ovlp(
                     q_wg.index(2), r_wg.index(2), kb, vb, pwb, t_wg, acc2, m2_i, l2_i, lo_m, m0_cur, N,
                     n0, sm_scale, inv_scale, has_bias, need_mask, PW_OFF, BM, BN, HD, LAGW, NW, SCALE_EIGHTH, USE_EXP2,
                 )
+                gl.thread_barrier()
         mbarrier.arrive(empty_bars.index(buf))
 
     m0_end = (2 * gl.program_id(0) + WG_ID) * BM
@@ -3758,6 +3765,7 @@ def _ws_consumer_1h_xpipe(
                 gl.thread_barrier()
             else:
                 acc = warpgroup_mma(p_bf16, vb, acc)
+                gl.thread_barrier()
             mbarrier.arrive(empty_bars.index(buf))
         else:
             mbarrier.wait(full_bars.index(buf), (step // NST) & 1, deps=(k_smem, v_smem, pw_smem))
@@ -3785,6 +3793,7 @@ def _ws_consumer_1h_xpipe(
                 qk = gl.where((on_f[None, :] >= lom_f[:, None]) & (on_f[None, :] <= gl.where(om_f < N, om_f, -1)[:, None]), qk, -float("inf"))
             p_f, acc, m_i, l_i = _softmax_prep(qk, acc, m_i, l_i, HD, NW, USE_EXP2)
             acc = warpgroup_mma(p_f, vb, acc)
+            gl.thread_barrier()
             mbarrier.arrive(empty_bars.index(buf))
 
     m0_e = gl.program_id(0) * BM
@@ -5392,10 +5401,11 @@ def get_variant_runners(
             if include_tma:
                 cands.append(("sr08_ws_gqa4_tma_xpipe", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
                               launch_ws_gqa4_tma_xpipe(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True, nst=5)))
-            cands.append(("sr08_ws_gqa4_xpipe", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                          launch_ws_gqa4_xpipe(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True, nst=5)))
-            cands.append(("sr08_ws_gqa4_qs_pv1", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                          launch_ws_gqa4_pipe(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True, pv0_early=True, nst=5)))
+            if bench_all or not include_tma:
+                cands.append(("sr08_ws_gqa4_xpipe", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
+                              launch_ws_gqa4_xpipe(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True, nst=5)))
+                cands.append(("sr08_ws_gqa4_qs_pv1", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
+                              launch_ws_gqa4_pipe(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True, pv0_early=True, nst=5)))
             if bench_all:
                 cands.append(("sr08_ws_gqa4_qs_pv0", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
                               launch_ws_gqa4_pipe(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True, pv0_early=False, nst=5)))
@@ -5441,15 +5451,15 @@ def get_variant_runners(
             if include_tma:
                 cands.append(("sr08_ws_gqa3_3wg_tma_xpipe", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
                               launch_ws_gqa3_3wg_tma_xpipe(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True, nst=4)))
-            cands.append(("sr08_ws_gqa3_3wg_xpipe", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                          launch_ws_gqa3_3wg_xpipe(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True, nst=4)))
-            if include_tma:
                 cands.append(("sr08_ws_gqa3p_tma_s192", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
                               launch_ws_gqa3_pair_tma_s192(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True, nst=4)))
-            cands.append(("sr08_ws_gqa3p_s192_ovlp", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                          launch_ws_gqa3_pair_s192_ovlp(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True)))
-            cands.append(("sr08_ws_gqa3p_s192_qs", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
-                          launch_ws_gqa3_pair_s192(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True)))
+            if bench_all or not include_tma:
+                cands.append(("sr08_ws_gqa3_3wg_xpipe", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
+                              launch_ws_gqa3_3wg_xpipe(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True, nst=4)))
+                cands.append(("sr08_ws_gqa3p_s192_ovlp", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
+                              launch_ws_gqa3_pair_s192_ovlp(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True)))
+                cands.append(("sr08_ws_gqa3p_s192_qs", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
+                              launch_ws_gqa3_pair_s192(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True)))
             if bench_all:
                 cands.append(("sr08_ws_gqa3p_e2", lambda q, k, v, r, pb, sf, ds, kl, sl, w, re, nl:
                               launch_ws_gqa3_pair(q, k, v, r, pb, sf, ds, kl, sl, w, re, need_lse=nl, use_exp2=True)))
@@ -5494,7 +5504,7 @@ def band_fwd_a1(
     key = (N >= 16384, bool(is_sliding), int(window), int(rel_ext), H, KV, HD, tma_ok)
     runner = _SR08_PICK.get(key)
     if runner is None:
-        cands = get_variant_runners(H // KV)
+        cands = get_variant_runners(H // KV, include_tma=(None if tma_ok else False))
         if len(cands) == 1:
             runner = cands[0][1]
         else:
