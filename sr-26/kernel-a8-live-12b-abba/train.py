@@ -495,13 +495,6 @@ def main():
             sr43_sac_ckpt._SAC_PLAN_CACHE.clear()
             if device.type == "cuda" and hasattr(torch, "_dynamo") and hasattr(torch._dynamo, "reset"):
                 torch._dynamo.reset()
-                torch._dynamo.config.cache_size_limit = max(
-                    256, int(getattr(torch._dynamo.config, "cache_size_limit", 8))
-                )
-                if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
-                    torch._dynamo.config.accumulated_cache_size_limit = max(
-                        1024, int(torch._dynamo.config.accumulated_cache_size_limit)
-                    )
                 OZ._sr52_stock_compiled = None
                 if hasattr(sr43_sac_ckpt, "reset_sac_compiled_helpers"):
                     sr43_sac_ckpt.reset_sac_compiled_helpers()

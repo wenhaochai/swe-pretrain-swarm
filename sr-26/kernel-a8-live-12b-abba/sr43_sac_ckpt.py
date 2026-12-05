@@ -1433,15 +1433,6 @@ def register_modes(register_fn, model_mod=None) -> None:
     """Part C (`sr59_ckpt_policy.try_autoload_part_b_modes`) 5-arg `(blk, h, nb, msg, meta)` registration hook."""
     if model_mod is None:
         import model as model_mod  # type: ignore
-    try:
-        import torch._dynamo as _dynamo
-        _dynamo.config.recompile_limit = max(int(getattr(_dynamo.config, "recompile_limit", 8)), 64)
-        if hasattr(_dynamo.config, "accumulated_recompile_limit"):
-            _dynamo.config.accumulated_recompile_limit = max(
-                int(getattr(_dynamo.config, "accumulated_recompile_limit", 64)), 256
-            )
-    except Exception:
-        pass
     if torch.cuda.is_available():
         compile_sac_helpers()
     install_a11_sr63_bridge()
@@ -1458,15 +1449,6 @@ def register_modes(register_fn, model_mod=None) -> None:
 
 def install(inkling_ckpt_mod, compile_helpers: bool = True) -> None:
     """Register `"sac_full"`, `"sac_mm_ns"`, `"sac_mm"`, `"sac_mm_ckpt"`, `"sac_post"`, `"mlp_only"`, and `"sac_ctx"` into `inkling_ckpt`."""
-    try:
-        import torch._dynamo as _dynamo
-        _dynamo.config.recompile_limit = max(int(getattr(_dynamo.config, "recompile_limit", 8)), 64)
-        if hasattr(_dynamo.config, "accumulated_recompile_limit"):
-            _dynamo.config.accumulated_recompile_limit = max(
-                int(getattr(_dynamo.config, "accumulated_recompile_limit", 64)), 256
-            )
-    except Exception:
-        pass
     if compile_helpers and torch.cuda.is_available():
         compile_sac_helpers()
     install_a11_sr63_bridge()

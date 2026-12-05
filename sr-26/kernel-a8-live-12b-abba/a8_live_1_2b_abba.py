@@ -1,22 +1,24 @@
-"""Area A8 Live 1.2B (`gd_a2 + sac_full + A4`, `scan_r32_u1_w1` pinned) 40-Step Palindrome Benchmark (`#aad67c1 #37/#38`).
+"""Area A8 Live 1.2B (`gd_a2 + sac_full + A4`, Static Zero-Atomic Defaults) Palindrome Benchmark (`#aad67c1 #37/#38`).
 
-Measures exact live `step 35,983 -> 41,980` `1.2B` (`w7880`: `18L, hidden=2048, inter=5696, 16/4 heads, hd=128,
-B=32, micro=1, T=32768`) with:
+Measures exact live `w7880` `70%` switch window (`step 41,980..42,019` of `59,971`) on `1.2B`
+(`18L, hidden=2048, inter=5696, 16/4 heads, hd=128, B=32, micro=1, T=32768`) with:
   - `gd_a2` (`inkling_attn_fused.set_a2_attn_mode("a2")`: `GL_FWD_A2 + GL_DQ128 + GL_DKV_A2`)
   - `sac_full` (`sr43_sac_ckpt.install(inkling_ckpt) + inkling_ckpt.MODE = "sac_full"`)
-  - `A4` (`gd_joint_opt` static + KV + dynamic sconv with deterministic `scan_r32_u1_w1` backward pinned)
+  - `A4` (`gd_joint_opt` static + KV + dynamic sconv with `0` runtime `select_*` calls and all 4
+    `inkling_sconv.BWD_IMPL` keys pinned to deterministic zero-atomic `"scan_r32_u1_w1"`)
 
-Evaluates 4 optimizer modes from identical `seed = 0` weights, RNG, and data stream in symmetric 8-arm
-palindrome order `ABCDDCBA` (`A1=off, B1=c_v4, C1=bc_v4, D1=abc_v4, D2=abc_v4, C2=bc_v4, B2=c_v4, A2=off`):
-  - `off`    : stock `optim_zero1` (`gd_a2 + sac_full + A4` live `1.2B` baseline)
-  - `c_v4`   : standalone `Part C_v4` (`sr26_optim_elem.py`, `0` `atomic_add`s, `0-line diff` to `optim_zero1.py`)
-  - `bc_v4`  : `Part B_v4 + Part C_v4` (`sr52_muon_ns.py` static `_pick_ns_impl` + `sr26_optim_elem.py`, `0-line diff` to `optim_zero1.py`)
-  - `abc_v4` : Unified `Part A + Part B_v4 + Part C_v4` (`a8_bwd_overlap.py` + `sr52_muon_ns.py` + `sr26_optim_elem.py`)
+Primary suite: 8-arm symmetric palindrome `ABCDDCBA` (`A1=off, B1=c_v4, C1=bc_v4, D1=abc_v4,
+D2=abc_v4, C2=bc_v4, B2=c_v4, A2=off`, `40` steps/arm) at live `step 41,980..42,019` (`t_frac = 0.7000`,
+`mtp_active = False`, `beta_conj = 0.0`, `head_drop = 0.03`, `mom_cd_frac = 0.6154`), with all 4
+late-run shard-local FP32 averages (`swa`, `swa_late`, `ema_fast`, `ema_slow`) pre-allocated before
+`reset_peak_memory_stats` and updated on exact live cadence (`step % 6 == 0` / `step % 4 == 0`).
 
-Records per-arm steady `ms/step` (steps `11..40`, max over ranks), exposed post-backward `opt_ms`,
-per-rank `Peak reserved GiB` (`torch.cuda.max_memory_reserved`) & `Peak allocated GiB`, rerun-pair spreads
-(`A1-A2`, `B1-B2`, `C1-C2`, `D1-D2`), and cross-pair spreads vs `off` (`B-A`, `C-A`, `D-A`).
-Zero import-time side effects and zero collectives inside `finally` blocks.
+Secondary suite (`cold_step1_mtp`): 4-arm `ABBA` (`M1=off, M2=abc_v4, M3=abc_v4, M4=off`, `20` steps/arm)
+at `step 1..20` (`mtp_active = True`, `beta_conj = 0.10`) verifying `Part A` MTP hook overlap and
+`Part C_v4` `make_mtp_adam_engine` on `8xH100` `1.2B`.
+
+Zero import-time side effects, zero `torch._dynamo.config` mutations, zero runtime selector calls,
+and zero collectives inside `finally` blocks.
 """
 from __future__ import annotations
 
@@ -24,7 +26,6 @@ import gc
 import json
 import os
 import time
-import traceback
 import types
 
 import numpy as np
@@ -45,6 +46,9 @@ try:
     import sr35_static_sconv_kv
 except ImportError:
     sr35_static_sconv_kv = None  # type: ignore[assignment]
+
+LIVE_W7880_TOTAL_STEPS: int = 59971
+LIVE_SWITCH_STEP_1IDX: int = 41980
 
 LIVE_1_2B_SPEC: dict = dict(
     label="1.2B",
@@ -81,6 +85,69 @@ SMOKE_ARM_PLAN: tuple[tuple[str, str], ...] = (
     ("D1", "abc_v4"),
 )
 
+FULL_MTP_ARM_PLAN: tuple[tuple[str, str], ...] = (
+    ("M1", "off"),
+    ("M2", "abc_v4"),
+    ("M3", "abc_v4"),
+    ("M4", "off"),
+)
+
+SMOKE_MTP_ARM_PLAN: tuple[tuple[str, str], ...] = (
+    ("M1", "off"),
+    ("M2", "abc_v4"),
+)
+
+
+def pin_deterministic_a4(N_micro: int, kv_heads: int, head_dim: int, *, is_cuda: bool) -> dict:
+    """Pin static zero-atomic Hopper A4 defaults (`0` runtime `select_*`/`check_*` calls)."""
+    inkling_static_sconv.BWD_IMPL.clear()
+    inkling_static_sconv.RES_BWD_IMPL.clear()
+    inkling_static_sconv.RES3_BWD_IMPL.clear()
+
+    if is_cuda:
+        M.G2_EPILOGUE = True
+        M.G2_KERNEL = True
+        M.G2_BWD2 = 3
+        M.G2_BOUNDARY = True
+        if sr35_static_sconv_kv is not None:
+            sr35_static_sconv_kv.FWD_KV_BY_C.clear()
+            sr35_static_sconv_kv.BWD_KV_BY_C.clear()
+            sr35_static_sconv_kv.FWD_KV_IMPL = "split_u4_r128_bc128_w4"
+            sr35_static_sconv_kv.BWD_KV_IMPL = "split_u4_r128_bc128_w4"
+            M.set_kv_sconv_mode(True)
+        inkling_sconv.set_mode(1)
+
+    inkling_sconv.FWD_IMPL.clear()
+    inkling_sconv.BWD_IMPL.clear()
+    if hasattr(inkling_sconv, "PACKED_KV_PROJ"):
+        inkling_sconv.PACKED_KV_PROJ.clear()
+
+    # Exact `#dbc99fe #25` Note 4 & `#aad67c1 #37` deterministic Part B backward pin across all 4 lookup keys:
+    for bwd_key in (
+        ("kv", int(N_micro), int(kv_heads), int(head_dim)),
+        ("kv", int(kv_heads), int(head_dim)),
+        (int(N_micro), int(kv_heads), int(head_dim)),
+        (int(kv_heads), int(head_dim)),
+    ):
+        inkling_sconv.BWD_IMPL[bwd_key] = "scan_r32_u1_w1"
+
+    bwd_cfg_kv = inkling_sconv._default_bwd_cfg(int(N_micro), int(kv_heads), int(head_dim), paired=True)
+    bwd_cfg_1 = inkling_sconv._default_bwd_cfg(int(N_micro), int(kv_heads), int(head_dim), paired=False)
+    assert bwd_cfg_kv == ("scan", 32, 1, 1, 2, 0), f"Expected zero-atomic scan_r32_u1_w1 paired cfg, got {bwd_cfg_kv}"
+    assert bwd_cfg_1 == ("scan", 32, 1, 1, 2, 0), f"Expected zero-atomic scan_r32_u1_w1 unpaired cfg, got {bwd_cfg_1}"
+
+    return {
+        "runtime_selectors_called": 0,
+        "static_sconv_bwd_default": "sr54",
+        "static_sconv_res_bwd_default": getattr(inkling_static_sconv, "RES_BWD_DEFAULT", "r64_c256w2"),
+        "static_sconv_kv_impl": getattr(sr35_static_sconv_kv, "BWD_KV_IMPL", None) if sr35_static_sconv_kv is not None else None,
+        "sconv_dyn_fwd": {str(k): v for k, v in inkling_sconv.FWD_IMPL.items()},
+        "sconv_dyn_bwd": {str(k): v for k, v in inkling_sconv.BWD_IMPL.items()},
+        "sconv_dyn_bwd_cfg_paired": list(bwd_cfg_kv),
+        "g2_bwd2": int(getattr(M, "G2_BWD2", 0)),
+        "g2_boundary": bool(getattr(M, "G2_BOUNDARY", False)),
+    }
+
 
 def _configure_live_1_2b_stack(
     *,
@@ -91,12 +158,10 @@ def _configure_live_1_2b_stack(
     compile_on: bool,
     is_smoke: bool = False,
 ) -> dict:
-    """Configure exact live `step 35,983` `gd_a2 + sac_full + A4` (`scan_r32_u1_w1` pinned)."""
-    sel_iters = 5 if is_smoke else 20
-    hid_c = int(LIVE_1_2B_SPEC["hidden"])
+    """Configure exact live `w7880` `gd_a2 + sac_full + A4` (`0` runtime selectors, `0` `_dynamo.config` writes)."""
+    del rank, world, is_smoke
     kv_heads = int(LIVE_1_2B_SPEC["kv_heads"])
     head_dim = int(LIVE_1_2B_SPEC["head_dim"])
-    kv_c = kv_heads * head_dim
 
     inkling_sconv.patch(M)
     inkling_static_sconv.patch(M)
@@ -119,6 +184,7 @@ def _configure_live_1_2b_stack(
         if hasattr(iaf, "_BOUNDS_OWNER"):
             iaf._BOUNDS_OWNER = (None, None, -1, -1)
 
+    a4_pin_info = pin_deterministic_a4(N_micro, kv_heads, head_dim, is_cuda=(device.type == "cuda"))
     info: dict = {
         "kernel_set": kernel_set,
         "ckpt_mode": inkling_ckpt.MODE,
@@ -126,148 +192,15 @@ def _configure_live_1_2b_stack(
         "gl_fwd_a2": bool(getattr(iaf, "GL_FWD_A2", False)) if iaf is not None else False,
         "gl_dq128": bool(getattr(iaf, "GL_DQ128", False)) if iaf is not None else False,
         "gl_dkv_a2": bool(getattr(iaf, "GL_DKV_A2", False)) if iaf is not None else False,
+        **a4_pin_info,
     }
 
     if device.type == "cuda":
-        if hasattr(inkling_static_sconv, "select_bwd_impl"):
-            cs_list = sorted({hid_c, kv_c})
-            obj = [{}, [], None]
-            if rank == 0:
-                try:
-                    ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=sel_iters)
-                    obj = [ch, ln, None]
-                except BaseException as exc:
-                    tb_s = traceback.format_exc()
-                    traceback.print_exc()
-                    obj = [{}, [], f"{exc!r}\n{tb_s}"]
-            if world > 1:
-                dist.broadcast_object_list(obj, src=0)
-            if obj[2] is not None:
-                raise RuntimeError(f"rank 0 1.2B select_bwd_impl failed: {obj[2]}")
-            inkling_static_sconv.BWD_IMPL.clear()
-            inkling_static_sconv.BWD_IMPL.update(obj[0])
-
-        g2_lv = 0
-        if hasattr(inkling_static_sconv, "select_res_bwd_impl"):
-            o2 = [{}, None]
-            if rank == 0:
-                try:
-                    c2, _ = inkling_static_sconv.select_res_bwd_impl(device, [hid_c], N=N_micro, iters=sel_iters)
-                    o2 = [c2, None]
-                except BaseException as exc:
-                    o2 = [{}, f"{exc!r}\n{traceback.format_exc()}"]
-            if world > 1:
-                dist.broadcast_object_list(o2, src=0)
-            if o2[1] is not None:
-                raise RuntimeError(f"rank 0 1.2B select_res_bwd_impl failed: {o2[1]}")
-            inkling_static_sconv.RES_BWD_IMPL.clear()
-            inkling_static_sconv.RES_BWD_IMPL.update(o2[0])
-            if o2[0]:
-                g2_lv = 1
-        if hasattr(inkling_static_sconv, "select_res3_bwd_impl"):
-            o3 = [{}, None]
-            if rank == 0:
-                try:
-                    c3, _ = inkling_static_sconv.select_res3_bwd_impl(device, [hid_c], N=N_micro, iters=sel_iters)
-                    o3 = [c3, None]
-                except BaseException as exc:
-                    o3 = [{}, f"{exc!r}\n{traceback.format_exc()}"]
-            if world > 1:
-                dist.broadcast_object_list(o3, src=0)
-            if o3[1] is not None:
-                raise RuntimeError(f"rank 0 1.2B select_res3_bwd_impl failed: {o3[1]}")
-            inkling_static_sconv.RES3_BWD_IMPL.clear()
-            inkling_static_sconv.RES3_BWD_IMPL.update(o3[0])
-            if o3[0]:
-                g2_lv = 2
-        if g2_lv >= 2 and hasattr(inkling_static_sconv, "check_res4_bwd"):
-            o4 = [[], None]
-            if rank == 0:
-                try:
-                    ok4, _ = inkling_static_sconv.check_res4_bwd(device, [hid_c], N=N_micro)
-                    o4 = [list(ok4 or []), None]
-                except BaseException as exc:
-                    o4 = [[], f"{exc!r}\n{traceback.format_exc()}"]
-            if world > 1:
-                dist.broadcast_object_list(o4, src=0)
-            if o4[1] is not None:
-                raise RuntimeError(f"rank 0 1.2B check_res4_bwd failed: {o4[1]}")
-            if hid_c in (o4[0] or []):
-                g2_lv = 3
-        if g2_lv >= 3 and hasattr(inkling_static_sconv, "check_scale3"):
-            o5 = [[], None]
-            if rank == 0:
-                try:
-                    ok5, _ = inkling_static_sconv.check_scale3(device, [hid_c], N=N_micro)
-                    o5 = [list(ok5 or []), None]
-                except BaseException as exc:
-                    o5 = [[], f"{exc!r}\n{traceback.format_exc()}"]
-            if world > 1:
-                dist.broadcast_object_list(o5, src=0)
-            if o5[1] is not None:
-                raise RuntimeError(f"rank 0 1.2B check_scale3 failed: {o5[1]}")
-            if hid_c in (o5[0] or []):
-                g2_lv = 4
-
-        M.G2_EPILOGUE = True
-        M.G2_KERNEL = True
-        M.G2_BWD2 = min(g2_lv, 3)
-        M.G2_BOUNDARY = (g2_lv >= 4)
-
-        if sr35_static_sconv_kv is not None and hasattr(sr35_static_sconv_kv, "select_kv_impl"):
-            kv_o = [sr35_static_sconv_kv.FWD_KV_IMPL, sr35_static_sconv_kv.BWD_KV_IMPL, None]
-            if rank == 0:
-                try:
-                    fk, bk, _ = sr35_static_sconv_kv.select_kv_impl(int(N_micro), kv_c, device=device, warmup=4, iters=sel_iters)
-                    kv_o = [fk, bk, None]
-                except BaseException as exc:
-                    kv_o = [sr35_static_sconv_kv.FWD_KV_IMPL, sr35_static_sconv_kv.BWD_KV_IMPL, f"{exc!r}\n{traceback.format_exc()}"]
-            if world > 1:
-                dist.broadcast_object_list(kv_o, src=0)
-            if kv_o[2] is not None:
-                raise RuntimeError(f"rank 0 1.2B select_kv_impl failed: {kv_o[2]}")
-            sr35_static_sconv_kv.FWD_KV_IMPL = kv_o[0]
-            sr35_static_sconv_kv.BWD_KV_IMPL = kv_o[1]
-            sr35_static_sconv_kv.FWD_KV_BY_C[kv_c] = kv_o[0]
-            sr35_static_sconv_kv.BWD_KV_BY_C[kv_c] = kv_o[1]
-            M.set_kv_sconv_mode(True)
-
-        inkling_sconv.set_mode(1)
-        if hasattr(inkling_sconv, "select_impl"):
-            cur_dyn_shape = (int(N_micro), kv_heads, head_dim, hid_c)
-            d_obj = [{}, {}, None]
-            if rank == 0:
-                try:
-                    f_ch, b_ch, _ = inkling_sconv.select_impl(device, [cur_dyn_shape], N=N_micro, iters=sel_iters)
-                    d_obj = [f_ch, b_ch, None]
-                except BaseException as exc:
-                    d_obj = [{}, {}, f"{exc!r}\n{traceback.format_exc()}"]
-            if world > 1:
-                dist.broadcast_object_list(d_obj, src=0)
-            if d_obj[2] is not None:
-                raise RuntimeError(f"rank 0 1.2B inkling_sconv.select_impl failed: {d_obj[2]}")
-            inkling_sconv.FWD_IMPL.clear()
-            inkling_sconv.FWD_IMPL.update(d_obj[0])
-            inkling_sconv.BWD_IMPL.clear()
-            inkling_sconv.BWD_IMPL.update(d_obj[1])
-
-        # Exact `#dbc99fe #25` Note 4 & `#aad67c1 #37` deterministic Part B backward pin:
-        inkling_sconv.BWD_IMPL[("kv", kv_heads, head_dim)] = "scan_r32_u1_w1"
-        inkling_sconv.BWD_IMPL[(kv_heads, head_dim)] = "scan_r32_u1_w1"
-        info["sconv_dyn_fwd"] = {str(k): v for k, v in inkling_sconv.FWD_IMPL.items()}
-        info["sconv_dyn_bwd"] = {str(k): v for k, v in inkling_sconv.BWD_IMPL.items()}
-        info["g2_bwd2"] = int(M.G2_BWD2)
-        info["g2_boundary"] = bool(M.G2_BOUNDARY)
         torch.cuda.empty_cache()
 
     if compile_on and device.type == "cuda":
         if hasattr(torch, "_dynamo") and hasattr(torch._dynamo, "reset"):
             torch._dynamo.reset()
-            torch._dynamo.config.cache_size_limit = max(256, int(getattr(torch._dynamo.config, "cache_size_limit", 8)))
-            if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
-                torch._dynamo.config.accumulated_cache_size_limit = max(
-                    1024, int(torch._dynamo.config.accumulated_cache_size_limit)
-                )
         OZ._sr52_stock_compiled = None
         if hasattr(sr43_sac_ckpt, "reset_sac_compiled_helpers"):
             sr43_sac_ckpt.reset_sac_compiled_helpers()
@@ -277,6 +210,84 @@ def _configure_live_1_2b_stack(
         OZ.compile_optim_helpers()
 
     return info
+
+
+def _pair_diff(a: dict, b: dict, n_steps: int) -> dict:
+    dm = [abs(a["ls_mean"][i] - b["ls_mean"][i]) for i in range(n_steps)]
+    dr = [abs(a["ls_r0"][i] - b["ls_r0"][i]) for i in range(n_steps)]
+    return {
+        "step1_abs_dloss_mean": round(dm[0], 8),
+        "max_abs_dloss_mean": round(max(dm), 8),
+        "final_abs_dloss_mean": round(dm[-1], 8),
+        "step1_abs_dloss_r0": round(dr[0], 8),
+        "max_abs_dloss_r0": round(max(dr), 8),
+        "final_abs_dloss_r0": round(dr[-1], 8),
+    }
+
+
+def _summarize_arms(
+    arm_runs: dict[str, dict],
+    mode_arm_keys: dict[str, tuple[str, ...]],
+    n_steps: int,
+    world: int,
+) -> dict[str, dict]:
+    modes_summary: dict[str, dict] = {}
+    mode_to_arms = {m: [arm_runs[k] for k in ks if k in arm_runs] for m, ks in mode_arm_keys.items()}
+    off_arms = mode_to_arms["off"]
+    off_med = float(np.mean([x["steady_median_ms"] for x in off_arms]))
+    off_opt_med = float(np.mean([x["steady_opt_median_ms"] for x in off_arms]))
+    off_resv = max(x["peak_reserved_gib_max"] for x in off_arms)
+    off_resv_pre = max(x["peak_reserved_pre_swa_ema_gib_max"] for x in off_arms)
+    a1_ref = off_arms[0]
+    a2_ref = off_arms[1] if len(off_arms) >= 2 else None
+
+    for m_key, a_list in mode_to_arms.items():
+        if not a_list:
+            continue
+        med_ms = float(np.mean([x["steady_median_ms"] for x in a_list]))
+        mean_ms = float(np.mean([x["steady_mean_ms"] for x in a_list]))
+        opt_ms = float(np.mean([x["steady_opt_median_ms"] for x in a_list]))
+        resv_max = max(x["peak_reserved_gib_max"] for x in a_list)
+        resv_pre_max = max(x["peak_reserved_pre_swa_ema_gib_max"] for x in a_list)
+        alloc_max = max(x["peak_allocated_gib_max"] for x in a_list)
+        resv_ranks = [max(x["peak_reserved_gib_per_rank"][r] for x in a_list) for r in range(world)]
+
+        c_x1_a1 = _pair_diff(a_list[0], a1_ref, n_steps)
+        cross_max = c_x1_a1["max_abs_dloss_mean"]
+        entry: dict = {
+            "arms": [x["arm"] for x in a_list],
+            "steady_median_ms": round(med_ms, 3),
+            "steady_mean_ms": round(mean_ms, 3),
+            "delta_ms_vs_off": round(med_ms - off_med, 3),
+            "speedup_pct_vs_off": round(100.0 * (off_med - med_ms) / max(1e-6, off_med), 3),
+            "steady_opt_exposed_ms": round(opt_ms, 3),
+            "opt_exposed_saved_ms_vs_off": round(off_opt_med - opt_ms, 3),
+            "peak_reserved_gib_max": round(resv_max, 3),
+            "delta_reserved_gib_vs_off": round(resv_max - off_resv, 3),
+            "peak_reserved_pre_swa_ema_gib_max": round(resv_pre_max, 3),
+            "delta_reserved_pre_swa_ema_gib_vs_off": round(resv_pre_max - off_resv_pre, 3),
+            "peak_reserved_gib_per_rank": resv_ranks,
+            "peak_allocated_gib_max": round(alloc_max, 3),
+            "cross_vs_A1": c_x1_a1,
+        }
+        if len(a_list) == 2:
+            entry["rerun_pair"] = _pair_diff(a_list[0], a_list[1], n_steps)
+        if a2_ref is not None and len(a_list) == 2:
+            c_x2_a2 = _pair_diff(a_list[1], a2_ref, n_steps)
+            c_x1_a2 = _pair_diff(a_list[0], a2_ref, n_steps)
+            c_x2_a1 = _pair_diff(a_list[1], a1_ref, n_steps)
+            entry["cross_vs_A2"] = c_x2_a2
+            entry["cross_1_vs_A2"] = c_x1_a2
+            entry["cross_2_vs_A1"] = c_x2_a1
+            cross_max = max(
+                c_x1_a1["max_abs_dloss_mean"],
+                c_x2_a2["max_abs_dloss_mean"],
+                c_x1_a2["max_abs_dloss_mean"],
+                c_x2_a1["max_abs_dloss_mean"],
+            )
+        entry["max_cross_abs_dloss_mean"] = round(float(cross_max), 8)
+        modes_summary[m_key] = entry
+    return modes_summary
 
 
 def run_live_1_2b_abba_suite(
@@ -307,6 +318,7 @@ def run_live_1_2b_abba_suite(
     sr52_mod,
     sr26_mod,
 ) -> dict:
+    del a8o_mod
     t_suite0 = time.perf_counter()
     spec = LIVE_1_2B_SPEC
     B = int(spec["batch"]) if world == 8 else max(world * int(spec["micro"]), world * max(1, int(spec["batch"]) // 8))
@@ -321,6 +333,7 @@ def run_live_1_2b_abba_suite(
         device=device, rank=rank, world=world, N_micro=N_micro, compile_on=compile_on, is_smoke=is_smoke
     )
     if device.type == "cuda":
+        assert inkling_sconv.BWD_IMPL.get(("kv", N_micro, 4, 128)) == "scan_r32_u1_w1"
         assert inkling_sconv.BWD_IMPL.get(("kv", 4, 128)) == "scan_r32_u1_w1"
         assert stack_info["ckpt_mode"] == "sac_full"
         assert stack_info["a2_attn_mode"] == "a2"
@@ -353,8 +366,11 @@ def run_live_1_2b_abba_suite(
         act_ckpt=spec["act_ckpt"],
     )
     mcfg = build_model_config_fn(shape_ns, ctok)
-    total_steps = max(1, stream.n // B)
-    n_run = int(warmup_steps) + int(measure_steps)
+    total_steps_sched = int(LIVE_W7880_TOTAL_STEPS)
+    n_run_primary = int(warmup_steps) + int(measure_steps)
+    mtp_warmup_steps = int(os.environ.get("NANOTB_A8_MTP_WARMUP", "1" if is_smoke else "5"))
+    mtp_measure_steps = int(os.environ.get("NANOTB_A8_MTP_MEASURE", "2" if is_smoke else "15"))
+    n_run_mtp = mtp_warmup_steps + mtp_measure_steps
 
     model = M.Inkling2Mini(mcfg).to(device)
     model.init_weights(seed)
@@ -403,7 +419,7 @@ def run_live_1_2b_abba_suite(
     peak_lr = 0.02 * base_scale
     peak_adam_lr = 0.008 * base_scale
     peak_mtp_lr = 0.003 * base_scale
-    sched_warm = min(200, max(1, total_steps // 100))
+    sched_warm = min(200, max(1, total_steps_sched // 100))
 
     anneal_min = 0.15
     w_dead_lut = torch.tensor([0.11, 0.0, 0.0, 0.20, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=torch.float32, device=device)
@@ -429,7 +445,16 @@ def run_live_1_2b_abba_suite(
         if device.type == "cuda":
             torch.cuda.reset_peak_memory_stats(device)
 
-    def _run_arm(arm_id: str, mode: str) -> dict:
+    def _run_arm(
+        arm_id: str,
+        mode: str,
+        *,
+        base_step_1idx: int,
+        n_steps_arm: int,
+        warmup_steps_arm: int,
+        enable_swa_ema: bool,
+        regime_tag: str,
+    ) -> dict:
         use_part_a = (mode == "abc_v4")
         use_part_b = mode in ("bc_v4", "abc_v4")
         use_part_c = mode in ("c_v4", "bc_v4", "abc_v4")
@@ -456,7 +481,7 @@ def run_live_1_2b_abba_suite(
                 rank=rank,
                 world=world,
                 horizon_b2=True,
-                mom_warm_steps=min(200, max(2, total_steps // 20)),
+                mom_warm_steps=min(200, max(2, total_steps_sched // 20)),
                 emb_wd=0.04,
                 muon_wd=0.0,
                 head_wd=0.0,
@@ -494,9 +519,16 @@ def run_live_1_2b_abba_suite(
 
         mtp_opt = _make_mtp_opt()
 
-        def _step_once(ids_bl: torch.Tensor, cats_bl: torch.Tensor, step_1idx: int, zero_lr: bool = False):
+        def _step_once(
+            ids_bl: torch.Tensor,
+            cats_bl: torch.Tensor,
+            step_1idx: int,
+            *,
+            zero_lr: bool = False,
+            do_avg_updates: bool = False,
+        ):
             t_frac, lr_cur, af_cur, mom_cd_cur = step_wsd_fn(
-                step_1idx=step_1idx, total_steps=total_steps, peak_lr=peak_lr,
+                step_1idx=step_1idx, total_steps=total_steps_sched, peak_lr=peak_lr,
                 warmup_steps=sched_warm, anneal_min=anneal_min,
             )
             if zero_lr:
@@ -702,16 +734,24 @@ def run_live_1_2b_abba_suite(
                             grp["lr"] = mtp_lr
                         mtp_opt.step()
 
+            if do_avg_updates and not zero_lr:
+                if step_1idx % 6 == 0:
+                    opt.update_swa(include_late=True)
+                if step_1idx % 4 == 0:
+                    opt.update_ema(beta_fast=0.94, beta_slow=0.98, pema_gamma=2.50)
+
             if ev_step_end is not None:
                 ev_step_end.record()
             return loss_step, (time.perf_counter() - t_bwd_cpu) * 1000.0
 
-        # Untimed zero-LR compile step + exact state & peak-memory reset
-        w_ld = loader_cls(stream, B, rank, world, 42 + seed, start_step=0, pin=(device.type == "cuda"))
+        start_step_idx = max(0, int(base_step_1idx) - 1)
+
+        # Untimed zero-LR compile/buffer step + exact state & peak-memory reset
+        w_ld = loader_cls(stream, B, rank, world, 42 + seed, start_step=start_step_idx, pin=(device.type == "cuda"))
         wb_ids, wb_cats = w_ld.next(device)
         w_ld.stop()
         model.train()
-        _step_once(wb_ids, wb_cats, step_1idx=1, zero_lr=True)
+        _step_once(wb_ids, wb_cats, step_1idx=base_step_1idx, zero_lr=True, do_avg_updates=False)
         _sync_dev()
         del wb_ids, wb_cats
 
@@ -723,35 +763,51 @@ def run_live_1_2b_abba_suite(
         opt.zero_grads()
         gc.collect()
         _empty_dev()
+
+        swa_ema_alloc_gib_loc = 0.0
+        if enable_swa_ema:
+            alloc_before = float(torch.cuda.memory_allocated(device) / (2 ** 30)) if device.type == "cuda" else 0.0
+            opt.update_swa(include_late=True)
+            opt.update_ema(beta_fast=0.94, beta_slow=0.98, pema_gamma=2.50)
+            _sync_dev()
+            alloc_after = float(torch.cuda.memory_allocated(device) / (2 ** 30)) if device.type == "cuda" else 0.0
+            swa_ema_alloc_gib_loc = max(0.0, alloc_after - alloc_before)
+
         _reset_peak()
 
-        torch.manual_seed(133700 + seed * 100 + rank)
-        np.random.seed(133700 + seed * 100 + rank)
+        rng_seed = 133700 + seed * 100 + rank + (70000 if base_step_1idx > 1 else 0)
+        torch.manual_seed(rng_seed)
+        np.random.seed(rng_seed)
         if device.type == "cuda":
-            torch.cuda.manual_seed(133700 + seed * 100 + rank)
-        ld = loader_cls(stream, B, rank, world, 42 + seed, start_step=0, pin=(device.type == "cuda"))
+            torch.cuda.manual_seed(rng_seed)
+        ld = loader_cls(stream, B, rank, world, 42 + seed, start_step=start_step_idx, pin=(device.type == "cuda"))
         model.train()
 
         ms_loc: list[float] = []
         opt_ms_loc: list[float] = []
         ls_gpu: list[torch.Tensor] = []
-        for s_i in range(n_run):
+        for s_i in range(n_steps_arm):
+            cur_step_1idx = int(base_step_1idx) + s_i
             ids_b, cats_b = ld.next(device)
             _sync_dev()
             t0 = time.perf_counter()
-            ls_v, opt_cpu_ms = _step_once(ids_b, cats_b, step_1idx=s_i + 1, zero_lr=False)
+            ls_v, opt_cpu_ms = _step_once(
+                ids_b, cats_b, step_1idx=cur_step_1idx, zero_lr=False, do_avg_updates=enable_swa_ema
+            )
             _sync_dev()
             ms_loc.append((time.perf_counter() - t0) * 1000.0)
             opt_ms_loc.append(float(ev_bwd_end.elapsed_time(ev_step_end)) if ev_bwd_end is not None else opt_cpu_ms)
             ls_gpu.append(ls_v.detach())
-            if rank == 0 and ((s_i + 1) == 1 or (s_i + 1) % 10 == 0 or (s_i + 1) == n_run):
+            if rank == 0 and ((s_i + 1) == 1 or (s_i + 1) % 10 == 0 or (s_i + 1) == n_steps_arm):
                 print(
                     "A8_LIVE12B_HEARTBEAT "
                     + json.dumps({
+                        "regime": regime_tag,
                         "arm": arm_id,
                         "mode": mode,
                         "step": s_i + 1,
-                        "n_run": n_run,
+                        "live_step": cur_step_1idx,
+                        "n_run": n_steps_arm,
                         "ms_r0": round(ms_loc[-1], 2),
                         "opt_ms_r0": round(opt_ms_loc[-1], 2),
                         "loss_r0": round(float(ls_gpu[-1].item()), 6),
@@ -762,9 +818,10 @@ def run_live_1_2b_abba_suite(
 
         alloc_gib_loc = float(torch.cuda.max_memory_allocated(device) / (2 ** 30)) if device.type == "cuda" else 0.0
         resv_gib_loc = float(torch.cuda.max_memory_reserved(device) / (2 ** 30)) if device.type == "cuda" else 0.0
+        resv_pre_loc = max(0.0, resv_gib_loc - swa_ema_alloc_gib_loc)
         t_ms = torch.tensor(ms_loc, dtype=torch.float64, device=device)
         t_opt_ms = torch.tensor(opt_ms_loc, dtype=torch.float64, device=device)
-        t_mem_loc = torch.tensor([alloc_gib_loc, resv_gib_loc], dtype=torch.float64, device=device)
+        t_mem_loc = torch.tensor([alloc_gib_loc, resv_gib_loc, resv_pre_loc, swa_ema_alloc_gib_loc], dtype=torch.float64, device=device)
         t_ls_r0 = torch.stack(ls_gpu).to(torch.float64)
         t_ls_mean = t_ls_r0.clone()
 
@@ -777,13 +834,19 @@ def run_live_1_2b_abba_suite(
 
         alloc_per_rank = [round(float(x[0].item()), 3) for x in mem_per_rank]
         resv_per_rank = [round(float(x[1].item()), 3) for x in mem_per_rank]
+        resv_pre_per_rank = [round(float(x[2].item()), 3) for x in mem_per_rank]
+        swa_ema_gib_max = round(max(float(x[3].item()) for x in mem_per_rank), 3)
 
-        w_idx = min(int(warmup_steps), max(0, len(ms_loc) - 1))
+        w_idx = min(int(warmup_steps_arm), max(0, len(ms_loc) - 1))
         ms_max_list = t_ms.cpu().tolist()
         opt_ms_max_list = t_opt_ms.cpu().tolist()
         out = {
+            "regime": regime_tag,
             "arm": arm_id,
             "mode": mode,
+            "live_step_range": [int(base_step_1idx), int(base_step_1idx) + int(n_steps_arm) - 1],
+            "swa_ema_enabled": bool(enable_swa_ema),
+            "swa_ema_alloc_gib": swa_ema_gib_max,
             "ms_max": ms_max_list,
             "opt_ms_max": opt_ms_max_list,
             "steady_median_ms": round(float(np.median(ms_max_list[w_idx:])), 3),
@@ -793,6 +856,7 @@ def run_live_1_2b_abba_suite(
             "peak_allocated_gib_per_rank": alloc_per_rank,
             "peak_reserved_gib_max": round(max(resv_per_rank), 3),
             "peak_reserved_gib_per_rank": resv_per_rank,
+            "peak_reserved_pre_swa_ema_gib_max": round(max(resv_pre_per_rank), 3),
             "ls_mean": t_ls_mean.cpu().tolist(),
             "ls_r0": t_ls_r0.cpu().tolist(),
         }
@@ -809,12 +873,16 @@ def run_live_1_2b_abba_suite(
             print(
                 "A8_LIVE12B_ARM_DONE "
                 + json.dumps({
+                    "regime": regime_tag,
                     "arm": arm_id,
                     "mode": mode,
+                    "live_step_range": out["live_step_range"],
                     "steady_median_ms": out["steady_median_ms"],
                     "steady_mean_ms": out["steady_mean_ms"],
                     "steady_opt_median_ms": out["steady_opt_median_ms"],
                     "peak_reserved_gib_max": out["peak_reserved_gib_max"],
+                    "peak_reserved_pre_swa_ema_gib_max": out["peak_reserved_pre_swa_ema_gib_max"],
+                    "swa_ema_alloc_gib": out["swa_ema_alloc_gib"],
                     "peak_reserved_gib_per_rank": out["peak_reserved_gib_per_rank"],
                     "peak_allocated_gib_max": out["peak_allocated_gib_max"],
                     "step1_loss_mean": round(float(out["ls_mean"][0]), 6),
@@ -825,10 +893,30 @@ def run_live_1_2b_abba_suite(
         return out
 
     arm_plan = SMOKE_ARM_PLAN if is_smoke else FULL_ARM_PLAN
+    mtp_arm_plan = SMOKE_MTP_ARM_PLAN if is_smoke else FULL_MTP_ARM_PLAN
     arm_runs: dict[str, dict] = {}
+    mtp_arm_runs: dict[str, dict] = {}
     try:
         for arm_id, mode in arm_plan:
-            arm_runs[arm_id] = _run_arm(arm_id, mode)
+            arm_runs[arm_id] = _run_arm(
+                arm_id,
+                mode,
+                base_step_1idx=LIVE_SWITCH_STEP_1IDX,
+                n_steps_arm=n_run_primary,
+                warmup_steps_arm=int(warmup_steps),
+                enable_swa_ema=True,
+                regime_tag="step41980_70pct_swa_pema",
+            )
+        for arm_id, mode in mtp_arm_plan:
+            mtp_arm_runs[arm_id] = _run_arm(
+                arm_id,
+                mode,
+                base_step_1idx=1,
+                n_steps_arm=n_run_mtp,
+                warmup_steps_arm=mtp_warmup_steps,
+                enable_swa_ema=False,
+                regime_tag="cold_step1_mtp",
+            )
     finally:
         if sr52_mod is not None and hasattr(sr52_mod, "set_sr52_enabled"):
             sr52_mod.set_sr52_enabled(OZ, True)
@@ -846,72 +934,73 @@ def run_live_1_2b_abba_suite(
         gc.collect()
         _empty_dev()
 
-    def _pair_diff(a: dict, b: dict) -> dict:
-        dm = [abs(a["ls_mean"][i] - b["ls_mean"][i]) for i in range(n_run)]
-        dr = [abs(a["ls_r0"][i] - b["ls_r0"][i]) for i in range(n_run)]
-        return {
-            "step1_abs_dloss_mean": round(dm[0], 8),
-            "max_abs_dloss_mean": round(max(dm), 8),
-            "final_abs_dloss_mean": round(dm[-1], 8),
-            "step1_abs_dloss_r0": round(dr[0], 8),
-            "max_abs_dloss_r0": round(max(dr), 8),
-            "final_abs_dloss_r0": round(dr[-1], 8),
-        }
+    modes_summary = _summarize_arms(
+        arm_runs,
+        {
+            "off": ("A1", "A2"),
+            "c_v4": ("B1", "B2"),
+            "bc_v4": ("C1", "C2"),
+            "abc_v4": ("D1", "D2"),
+        },
+        n_steps=n_run_primary,
+        world=world,
+    )
+    mtp_modes_summary = _summarize_arms(
+        mtp_arm_runs,
+        {
+            "off": ("M1", "M4"),
+            "abc_v4": ("M2", "M3"),
+        },
+        n_steps=n_run_mtp,
+        world=world,
+    )
 
-    modes_summary: dict[str, dict] = {}
-    mode_to_arms = {
-        "off": [arm_runs[k] for k in ("A1", "A2") if k in arm_runs],
-        "c_v4": [arm_runs[k] for k in ("B1", "B2") if k in arm_runs],
-        "bc_v4": [arm_runs[k] for k in ("C1", "C2") if k in arm_runs],
-        "abc_v4": [arm_runs[k] for k in ("D1", "D2") if k in arm_runs],
-    }
-    off_med = float(np.mean([x["steady_median_ms"] for x in mode_to_arms["off"]]))
-    off_opt_med = float(np.mean([x["steady_opt_median_ms"] for x in mode_to_arms["off"]]))
-    off_resv = max(x["peak_reserved_gib_max"] for x in mode_to_arms["off"])
-
-    for m_key, a_list in mode_to_arms.items():
-        med_ms = float(np.mean([x["steady_median_ms"] for x in a_list]))
-        mean_ms = float(np.mean([x["steady_mean_ms"] for x in a_list]))
-        opt_ms = float(np.mean([x["steady_opt_median_ms"] for x in a_list]))
-        resv_max = max(x["peak_reserved_gib_max"] for x in a_list)
-        alloc_max = max(x["peak_allocated_gib_max"] for x in a_list)
-        resv_ranks = [max(x["peak_reserved_gib_per_rank"][r] for x in a_list) for r in range(world)]
-        entry: dict = {
-            "arms": [x["arm"] for x in a_list],
-            "steady_median_ms": round(med_ms, 3),
-            "steady_mean_ms": round(mean_ms, 3),
-            "delta_ms_vs_off": round(med_ms - off_med, 3),
-            "speedup_pct_vs_off": round(100.0 * (off_med - med_ms) / max(1e-6, off_med), 3),
-            "steady_opt_exposed_ms": round(opt_ms, 3),
-            "opt_exposed_saved_ms_vs_off": round(off_opt_med - opt_ms, 3),
-            "peak_reserved_gib_max": round(resv_max, 3),
-            "delta_reserved_gib_vs_off": round(resv_max - off_resv, 3),
-            "peak_reserved_gib_per_rank": resv_ranks,
-            "peak_allocated_gib_max": round(alloc_max, 3),
-            "cross_vs_A1": _pair_diff(a_list[0], arm_runs["A1"]),
-        }
-        if len(a_list) == 2:
-            entry["rerun_pair"] = _pair_diff(a_list[0], a_list[1])
-        if "A2" in arm_runs and len(a_list) == 2:
-            entry["cross_vs_A2"] = _pair_diff(a_list[1], arm_runs["A2"])
-        modes_summary[m_key] = entry
+    t70_sched = step_wsd_fn(
+        step_1idx=LIVE_SWITCH_STEP_1IDX,
+        total_steps=total_steps_sched,
+        peak_lr=peak_lr,
+        warmup_steps=sched_warm,
+        anneal_min=anneal_min,
+    )
+    t70_aux = aux_sched_fn(t70_sched[0], has_conj_vocab=has_conj_vocab, use_mtp=True, anneal_min=anneal_min)
 
     summary = {
-        "suite": "a8_live_1_2b_gd_a2_sac_full_a4_abba",
+        "suite": "a8_live_1_2b_gd_a2_sac_full_a4_abba_v2",
         "is_smoke": bool(is_smoke),
+        "primary_regime": {
+            "name": "step41980_70pct_swa_pema",
+            "live_total_steps": int(total_steps_sched),
+            "live_step_start": int(LIVE_SWITCH_STEP_1IDX),
+            "live_step_end": int(LIVE_SWITCH_STEP_1IDX) + int(n_run_primary) - 1,
+            "t_frac": round(float(t70_sched[0]), 6),
+            "mom_cd_frac": round(float(t70_sched[3]), 6),
+            "mtp_active": bool(t70_aux[5] > 0.0 or t70_aux[6] > 0.0),
+            "beta_conj": round(float(t70_aux[4]), 6),
+            "head_drop": round(float(t70_aux[7]), 6),
+            "swa_pema_preallocated_and_active": True,
+        },
         "arm_order": "".join(k for k, _ in arm_plan),
         "warmup_steps": int(warmup_steps),
         "measured_steps": int(measure_steps),
-        "n_run_per_arm": int(n_run),
+        "n_run_per_arm": int(n_run_primary),
         "stack_info": stack_info,
         "host_ref_ms": spec["host_ref_ms"],
         "host_ref_reserved_gib": spec["host_ref_reserved_gib"],
         "modes": modes_summary,
         "arms": {
-            k: {
-                kk: vv for kk, vv in v.items() if kk not in ("ms_max", "opt_ms_max")
-            }
+            k: {kk: vv for kk, vv in v.items() if kk not in ("ms_max", "opt_ms_max")}
             for k, v in arm_runs.items()
+        },
+        "cold_step1_mtp": {
+            "arm_order": "".join(k for k, _ in mtp_arm_plan),
+            "warmup_steps": int(mtp_warmup_steps),
+            "measured_steps": int(mtp_measure_steps),
+            "n_run_per_arm": int(n_run_mtp),
+            "modes": mtp_modes_summary,
+            "arms": {
+                k: {kk: vv for kk, vv in v.items() if kk not in ("ms_max", "opt_ms_max")}
+                for k, v in mtp_arm_runs.items()
+            },
         },
         "suite_wall_s": round(time.perf_counter() - t_suite0, 2),
     }
