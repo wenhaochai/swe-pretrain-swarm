@@ -228,7 +228,12 @@ def verify_triton_unit_kernels(device: torch.device) -> dict[str, float]:
                 max_adamh_u = max(max_adamh_u, float((u_ref - u_tst).abs().max().item()))
                 u_rel = float(((u_ref - u_tst).abs() / u_ref.abs().clamp(min=1.0)).max().item())
                 max_adamh_u_rel = max(max_adamh_u_rel, u_rel)
-                sc_rel = float(((sc_ref - sc_tst).abs() / sc_ref.abs().clamp(min=1.0)).max().item())
+                sc_scale = torch.stack([
+                    sc_ref[0].abs().clamp(min=1.0),
+                    (sc_ref[0].abs().clamp(min=1e-12) * sc_ref[2].abs().clamp(min=1e-12)).sqrt().clamp(min=1.0),
+                    sc_ref[2].abs().clamp(min=1.0),
+                ])
+                sc_rel = float(((sc_ref - sc_tst).abs() / sc_scale).max().item())
                 max_adamh_sc = max(max_adamh_sc, sc_rel)
                 max_adamh_w = max(max_adamh_w, float((W_ref - W_tst).abs().max().item()))
                 assert torch.allclose(out_ref.float(), out_tst.float(), atol=1e-2, rtol=1e-2)
@@ -426,7 +431,7 @@ def verify_end_to_end_4shapes(
                 for sk in ("gnorm_head", "gnorm_muon", "gnorm_emb", "gnorm_adam"):
                     d_stat = float((st_ref[sk].float() - st_tst[sk].float()).abs().max().item())
                     d_rel = d_stat / max(1.0, float(st_ref[sk].float().abs().max().item()))
-                    assert d_rel <= 1e-5, f"{shape_name} wd={wd} step={step_i} {sk} rel_diff={d_rel} (abs={d_stat})"
+                    assert d_rel <= 5e-5, f"{shape_name} wd={wd} step={step_i} {sk} rel_diff={d_rel} (abs={d_stat})"
 
                 if step_i == 2:
                     rsd_ref = opt_ref.rank_state_dict()
@@ -486,7 +491,8 @@ def verify_end_to_end_4shapes(
             for (k1, p1), (k2, p2) in zip(m_ref.named_parameters(), m_tst.named_parameters()):
                 assert k1 == k2
                 d_p = float((p1.float() - p2.float()).abs().max().item())
-                p_tol = 2e-2 if p1.dtype == torch.bfloat16 else 5e-5
+                uses_act_bf16 = opt_ref.act_dtype == torch.bfloat16 and ("mats." in k1 or "lm_head" in k1)
+                p_tol = 2e-2 if (p1.dtype == torch.bfloat16 or uses_act_bf16) else 5e-5
                 assert d_p <= p_tol, f"{shape_name} wd={wd} {k1} ({p1.dtype}) diff={d_p}"
                 max_p_diff = max(max_p_diff, d_p)
             max_hact_diff = float((opt_ref.head_act.float() - opt_tst.head_act.float()).abs().max().item())

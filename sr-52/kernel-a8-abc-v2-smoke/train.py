@@ -50,7 +50,7 @@ if _local_rank_env == "0":
 # Default `FRAC = 0.1` (~11,994 steps, ~6.29B CopyTikTok tokens, ~1.4 h on 8xH100).
 FRAC = float(os.environ.get("V2_FRAC", "0.1"))
 _is_smoke_env = os.environ.get("NANOTB_SMOKE") == "1"
-MAX_STEPS = int(os.environ.get("NANOTB_MAX_STEPS", "3" if _is_smoke_env else "200"))
+MAX_STEPS = int(os.environ.get("NANOTB_MAX_STEPS", "25" if _is_smoke_env else "200"))
 A8_AB_STEPS = int(os.environ.get("NANOTB_A8_AB_STEPS", "0" if _is_smoke_env else "200"))
 A8_BENCH_LADDER = int(os.environ.get("NANOTB_A8_BENCH_LADDER", "0" if _is_smoke_env else "1"))
 
@@ -936,90 +936,120 @@ def main():
         ref_ab_peak_gb = None
         ref_ab_loss_mean = None
         ref_ab_loss_r0 = None
+        ref2_ab_ms_max = None
+        ref2_ab_opt_ms_max = None
+        ref2_ab_loss_mean = None
+        cand0_ab_ms_max = None
+        cand0_ab_opt_ms_max = None
+        cand0_ab_loss_mean = None
         if ab_steps > 0 and device.type == "cuda":
             init_sd_ab = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
             init_mtp_ab = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
-            if getattr(opt, "_a8_overlap", None) is not None:
-                opt._a8_overlap.destroy_comm_groups()
-            del opt
-            gc.collect()
-            torch.cuda.empty_cache()
 
-            SR52.set_sr52_enabled(OZ, False)
-            if hasattr(SR52, "clear_workspaces"):
-                SR52.clear_workspaces()
-            torch.cuda.empty_cache()
-            prev_dis = os.environ.get("NANOTB_DISABLE_A8_OVERLAP")
-            prev_sr26 = os.environ.get("NANOTB_DISABLE_SR26")
-            os.environ["NANOTB_DISABLE_A8_OVERLAP"] = "1"
-            os.environ["NANOTB_DISABLE_SR26"] = "1"
-            try:
-                opt = _make_opt()
-            finally:
-                if prev_dis is None:
-                    os.environ.pop("NANOTB_DISABLE_A8_OVERLAP", None)
-                else:
-                    os.environ["NANOTB_DISABLE_A8_OVERLAP"] = prev_dis
-                if prev_sr26 is None:
-                    os.environ.pop("NANOTB_DISABLE_SR26", None)
-                else:
-                    os.environ["NANOTB_DISABLE_SR26"] = prev_sr26
-            mtp_opt = _make_mtp_opt(use_sr26=False)
+            def _run_pre_arm(disable_all_a8: bool):
+                nonlocal opt, mtp_opt
+                if opt is not None and getattr(opt, "_a8_overlap", None) is not None:
+                    opt._a8_overlap.destroy_comm_groups()
+                del opt
+                gc.collect()
+                torch.cuda.empty_cache()
 
-            if args.compile:
-                opt.warmup_compiled_helpers()
-                w_ld = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
-                wb_ids, wb_cats = w_ld.next(device)
-                w_ld.stop()
-                run_step(wb_ids, wb_cats, step_1idx=1, zero_lr=True)
-                torch.cuda.synchronize()
-                del wb_ids, wb_cats
+                SR52.set_sr52_enabled(OZ, not disable_all_a8)
+                if disable_all_a8 and hasattr(SR52, "clear_workspaces"):
+                    SR52.clear_workspaces()
+                torch.cuda.empty_cache()
                 model.load_state_dict({k: v.to(device) for k, v in init_sd_ab.items()})
                 mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_ab.items()})
-                mtp_opt = _make_mtp_opt(use_sr26=False)
                 mtp_flat_buf.zero_()
-                opt.reset_from_model()
-                opt.zero_grads()
+                for fv, p in zip(mtp_flat_views, mtp_params):
+                    p.grad = fv
 
-            gc.collect()
-            torch.cuda.empty_cache()
-            torch.cuda.reset_peak_memory_stats(device)
-            torch.manual_seed(133700 + args.seed * 100 + rank)
-            np.random.seed(133700 + args.seed * 100 + rank)
-            torch.cuda.manual_seed(133700 + args.seed * 100 + rank)
-            ref_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
-            model.train()
-            ref_ms_loc = []
-            ref_opt_ms_loc = []
-            ref_ls_gpu = []
-            for s_ab in range(ab_steps):
-                r_ids, r_cats = ref_loader.next(device)
-                torch.cuda.synchronize()
-                t_ab0 = time.perf_counter()
-                l_ab, _, _, _ = run_step(r_ids, r_cats, step_1idx=s_ab + 1, zero_lr=False)
-                torch.cuda.synchronize()
-                ref_ms_loc.append((time.perf_counter() - t_ab0) * 1000.0)
-                ref_opt_ms_loc.append(float(ev_bwd_end.elapsed_time(ev_step_end)))
-                ref_ls_gpu.append(l_ab.detach())
-            ref_loader.stop()
+                prev_dis = os.environ.get("NANOTB_DISABLE_A8_OVERLAP")
+                prev_sr26 = os.environ.get("NANOTB_DISABLE_SR26")
+                if disable_all_a8:
+                    os.environ["NANOTB_DISABLE_A8_OVERLAP"] = "1"
+                    os.environ["NANOTB_DISABLE_SR26"] = "1"
+                try:
+                    opt = _make_opt()
+                finally:
+                    if prev_dis is None:
+                        os.environ.pop("NANOTB_DISABLE_A8_OVERLAP", None)
+                    else:
+                        os.environ["NANOTB_DISABLE_A8_OVERLAP"] = prev_dis
+                    if prev_sr26 is None:
+                        os.environ.pop("NANOTB_DISABLE_SR26", None)
+                    else:
+                        os.environ["NANOTB_DISABLE_SR26"] = prev_sr26
+                mtp_opt = _make_mtp_opt(use_sr26=(not disable_all_a8))
+                if getattr(opt, "_a8_overlap", None) is not None:
+                    opt._a8_overlap.bind_mtp_module(mtp_params, mtp_flat_views, mtp_flat_buf)
 
-            ref_peak_loc = float(torch.cuda.max_memory_allocated(device) / (2 ** 30))
-            t_ms_ref = torch.tensor(ref_ms_loc, dtype=torch.float64, device=device)
-            t_opt_ms_ref = torch.tensor(ref_opt_ms_loc, dtype=torch.float64, device=device)
-            t_peak_ref = torch.tensor([ref_peak_loc], dtype=torch.float64, device=device)
-            t_ls_ref_r0 = torch.stack(ref_ls_gpu).to(torch.float64)
-            t_ls_ref_mean = t_ls_ref_r0.clone()
-            if world > 1:
-                dist.all_reduce(t_ms_ref, op=dist.ReduceOp.MAX)
-                dist.all_reduce(t_opt_ms_ref, op=dist.ReduceOp.MAX)
-                dist.all_reduce(t_peak_ref, op=dist.ReduceOp.MAX)
-                dist.all_reduce(t_ls_ref_mean, op=dist.ReduceOp.AVG)
-            ref_ab_ms_max = t_ms_ref.cpu().tolist()
-            ref_ab_opt_ms_max = t_opt_ms_ref.cpu().tolist()
-            ref_ab_peak_gb = float(t_peak_ref.item())
-            ref_ab_loss_mean = t_ls_ref_mean.cpu().tolist()
-            ref_ab_loss_r0 = t_ls_ref_r0.cpu().tolist()
+                if args.compile:
+                    opt.warmup_compiled_helpers()
+                    w_ld = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
+                    wb_ids, wb_cats = w_ld.next(device)
+                    w_ld.stop()
+                    run_step(wb_ids, wb_cats, step_1idx=1, zero_lr=True)
+                    torch.cuda.synchronize()
+                    del wb_ids, wb_cats
+                    model.load_state_dict({k: v.to(device) for k, v in init_sd_ab.items()})
+                    mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_ab.items()})
+                    mtp_opt = _make_mtp_opt(use_sr26=(not disable_all_a8))
+                    mtp_flat_buf.zero_()
+                    for fv, p in zip(mtp_flat_views, mtp_params):
+                        p.grad = fv
+                    if getattr(opt, "_a8_overlap", None) is not None:
+                        opt._a8_overlap.bind_mtp_module(mtp_params, mtp_flat_views, mtp_flat_buf)
+                    opt.reset_from_model()
+                    opt.zero_grads()
 
+                gc.collect()
+                torch.cuda.empty_cache()
+                torch.cuda.reset_peak_memory_stats(device)
+                torch.manual_seed(133700 + args.seed * 100 + rank)
+                np.random.seed(133700 + args.seed * 100 + rank)
+                torch.cuda.manual_seed(133700 + args.seed * 100 + rank)
+                arm_loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=True)
+                model.train()
+                ms_loc, opt_ms_loc, ls_gpu = [], [], []
+                for s_ab in range(ab_steps):
+                    r_ids, r_cats = arm_loader.next(device)
+                    torch.cuda.synchronize()
+                    t_ab0 = time.perf_counter()
+                    l_ab, _, _, _ = run_step(r_ids, r_cats, step_1idx=s_ab + 1, zero_lr=False)
+                    torch.cuda.synchronize()
+                    ms_loc.append((time.perf_counter() - t_ab0) * 1000.0)
+                    opt_ms_loc.append(float(ev_bwd_end.elapsed_time(ev_step_end)))
+                    ls_gpu.append(l_ab.detach())
+                arm_loader.stop()
+
+                pk_loc = float(torch.cuda.max_memory_allocated(device) / (2 ** 30))
+                t_ms_a = torch.tensor(ms_loc, dtype=torch.float64, device=device)
+                t_opt_a = torch.tensor(opt_ms_loc, dtype=torch.float64, device=device)
+                t_pk_a = torch.tensor([pk_loc], dtype=torch.float64, device=device)
+                t_ls_r0_a = torch.stack(ls_gpu).to(torch.float64)
+                t_ls_mn_a = t_ls_r0_a.clone()
+                if world > 1:
+                    dist.all_reduce(t_ms_a, op=dist.ReduceOp.MAX)
+                    dist.all_reduce(t_opt_a, op=dist.ReduceOp.MAX)
+                    dist.all_reduce(t_pk_a, op=dist.ReduceOp.MAX)
+                    dist.all_reduce(t_ls_mn_a, op=dist.ReduceOp.AVG)
+                return (
+                    t_ms_a.cpu().tolist(),
+                    t_opt_a.cpu().tolist(),
+                    float(t_pk_a.item()),
+                    t_ls_mn_a.cpu().tolist(),
+                    t_ls_r0_a.cpu().tolist(),
+                )
+
+            # True 4-arm ABBA across 200 steps on 130M: cand0 (A), ref0 (B), ref1 (B), then clocked cand1 (A)!
+            cand0_ab_ms_max, cand0_ab_opt_ms_max, _, cand0_ab_loss_mean, _ = _run_pre_arm(disable_all_a8=False)
+            ref_ab_ms_max, ref_ab_opt_ms_max, ref0_pk, ref_ab_loss_mean, ref_ab_loss_r0 = _run_pre_arm(disable_all_a8=True)
+            ref2_ab_ms_max, ref2_ab_opt_ms_max, ref1_pk, ref2_ab_loss_mean, _ = _run_pre_arm(disable_all_a8=True)
+            ref_ab_peak_gb = max(ref0_pk, ref1_pk)
+
+            if opt is not None and getattr(opt, "_a8_overlap", None) is not None:
+                opt._a8_overlap.destroy_comm_groups()
             del opt
             gc.collect()
             torch.cuda.empty_cache()
@@ -1028,6 +1058,8 @@ def main():
             mtp_mod.load_state_dict({k: v.to(device) for k, v in init_mtp_ab.items()})
             mtp_opt = _make_mtp_opt(use_sr26=True)
             mtp_flat_buf.zero_()
+            for fv, p in zip(mtp_flat_views, mtp_params):
+                p.grad = fv
             opt = _make_opt()
             if getattr(opt, "_a8_overlap", None) is not None:
                 opt._a8_overlap.bind_mtp_module(mtp_params, mtp_flat_views, mtp_flat_buf)
@@ -1045,6 +1077,10 @@ def main():
                 opt.zero_grads()
                 mtp_opt = _make_mtp_opt(use_sr26=True)
                 mtp_flat_buf.zero_()
+                for fv, p in zip(mtp_flat_views, mtp_params):
+                    p.grad = fv
+                if getattr(opt, "_a8_overlap", None) is not None:
+                    opt._a8_overlap.bind_mtp_module(mtp_params, mtp_flat_views, mtp_flat_buf)
             del init_sd_ab, init_mtp_ab
             gc.collect()
             torch.cuda.empty_cache()
@@ -1231,29 +1267,56 @@ def main():
                 try:
                     if ref_ab_ms_max is not None:
                         n_cmp = min(len(ref_ab_ms_max), len(cand_ms_max))
-                        ref_tail = ref_ab_ms_max[20:n_cmp] if n_cmp > 20 else ref_ab_ms_max[:n_cmp]
-                        cand_tail = cand_ms_max[20:n_cmp] if n_cmp > 20 else cand_ms_max[:n_cmp]
-                        med_ref = float(np.median(ref_tail))
-                        med_cand = float(np.median(cand_tail))
+                        def _tail_med(arr):
+                            if not arr:
+                                return None
+                            sl = arr[20:n_cmp] if n_cmp > 20 else arr[:n_cmp]
+                            return float(np.median(sl))
+                        med_ref0 = _tail_med(ref_ab_ms_max)
+                        med_ref1 = _tail_med(ref2_ab_ms_max)
+                        med_cand0 = _tail_med(cand0_ab_ms_max)
+                        med_cand1 = _tail_med(cand_ms_max)
+                        med_ref = 0.5 * (med_ref0 + med_ref1) if (med_ref1 is not None) else med_ref0
+                        med_cand = 0.5 * (med_cand0 + med_cand1) if (med_cand0 is not None) else med_cand1
+
+                        med_opt_ref0 = _tail_med(ref_ab_opt_ms_max)
+                        med_opt_ref1 = _tail_med(ref2_ab_opt_ms_max)
+                        med_opt_cand0 = _tail_med(cand0_ab_opt_ms_max)
+                        med_opt_cand1 = _tail_med(cand_opt_max)
                         med_opt_ref = (
-                            float(np.median(ref_ab_opt_ms_max[20:n_cmp] if n_cmp > 20 else ref_ab_opt_ms_max[:n_cmp]))
-                            if ref_ab_opt_ms_max
-                            else None
+                            0.5 * (med_opt_ref0 + med_opt_ref1)
+                            if (med_opt_ref0 is not None and med_opt_ref1 is not None)
+                            else med_opt_ref0
                         )
                         med_opt_cand = (
-                            float(np.median(cand_opt_max[20:n_cmp] if n_cmp > 20 else cand_opt_max[:n_cmp]))
-                            if cand_opt_max
-                            else None
+                            0.5 * (med_opt_cand0 + med_opt_cand1)
+                            if (med_opt_cand0 is not None and med_opt_cand1 is not None)
+                            else med_opt_cand1
                         )
                         d_mean = [abs(cand_ls_mean[i] - ref_ab_loss_mean[i]) for i in range(n_cmp)]
                         d_r0 = [abs(cand_ls_r0[i] - ref_ab_loss_r0[i]) for i in range(n_cmp)]
+                        d_base_self = (
+                            [abs(ref2_ab_loss_mean[i] - ref_ab_loss_mean[i]) for i in range(n_cmp)]
+                            if ref2_ab_loss_mean is not None
+                            else None
+                        )
+                        d_cand_self = (
+                            [abs(cand_ls_mean[i] - cand0_ab_loss_mean[i]) for i in range(n_cmp)]
+                            if cand0_ab_loss_mean is not None
+                            else None
+                        )
                         ab_rep = {
                             "shape": "130M",
+                            "arm_order": "ABBA_4arm",
                             "steps_compared": n_cmp,
                             "ref_median_ms_after20_max_rank": round(med_ref, 3),
                             "cand_median_ms_after20_max_rank": round(med_cand, 3),
                             "speedup_ratio": round(med_ref / max(1e-6, med_cand), 5),
                             "delta_ms_per_step": round(med_cand - med_ref, 3),
+                            "cand0_median_ms": round(med_cand0, 3) if med_cand0 is not None else None,
+                            "ref0_median_ms": round(med_ref0, 3) if med_ref0 is not None else None,
+                            "ref1_median_ms": round(med_ref1, 3) if med_ref1 is not None else None,
+                            "cand1_median_ms": round(med_cand1, 3) if med_cand1 is not None else None,
                             "ref_opt_exposed_ms_after20_max_rank": round(med_opt_ref, 3) if med_opt_ref is not None else None,
                             "cand_opt_exposed_ms_after20_max_rank": round(med_opt_cand, 3) if med_opt_cand is not None else None,
                             "opt_exposed_saved_ms": (
@@ -1265,6 +1328,10 @@ def main():
                             "max_abs_dloss_mean": round(max(d_mean), 6),
                             "final_abs_dloss_mean": round(d_mean[-1], 6),
                             "rms_dloss_mean": round(float(np.sqrt(np.mean(np.square(d_mean)))), 6),
+                            "base_self_max_abs_dloss": round(max(d_base_self), 6) if d_base_self else None,
+                            "base_self_final_abs_dloss": round(d_base_self[-1], 6) if d_base_self else None,
+                            "cand_self_max_abs_dloss": round(max(d_cand_self), 6) if d_cand_self else None,
+                            "cand_self_final_abs_dloss": round(d_cand_self[-1], 6) if d_cand_self else None,
                             "step1_abs_dloss_r0": round(d_r0[0], 8),
                             "max_abs_dloss_r0": round(max(d_r0), 6),
                             "final_abs_dloss_r0": round(d_r0[-1], 6),
@@ -1320,10 +1387,18 @@ def main():
         # Clean distributed teardown ONLY on normal completion (never inside finally, per ANNOUNCEMENTS 01:48 UTC)
         if opt is not None and getattr(opt, "_a8_overlap", None) is not None:
             opt._a8_overlap.destroy_comm_groups()
+        if loader is not None:
+            loader.stop()
+            loader = None
+        if stream is not None:
+            stream.toks.clear()
+            stream.cats.clear()
+            stream = None
         if use_ddp and dist.is_initialized():
             dist.barrier()
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
+            tmp_store_dir = None
         if use_ddp and dist.is_initialized():
             dist.barrier()
             dist.destroy_process_group()

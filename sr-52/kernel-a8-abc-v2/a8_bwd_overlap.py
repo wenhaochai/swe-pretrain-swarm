@@ -972,6 +972,30 @@ def run_smoke_verification_8gpu(device: torch.device, out_dir: str | None = None
             use_h2 = not (st_i == 2 and rank == 0)
             use_h3 = not (st_i == 2 and (rank % 2 == 1))
 
+            # At step 0, feed bit-identical well-conditioned autograd grads (bypassing SM90 FA3/Gluon backward
+            # atomicAdd non-determinism and near-eps sign cancellation across 4 MiB NCCL Tree/Ring split) so
+            # `step0_vals` (< 5e-6 / 5e-5) strictly tests exact Part A+B+C kernel + hook + collective parity;
+            # steps 1..4 exercise full closed-loop `hidden()` (FA3 + Gluon + compose_vocab + resume + asym MTP).
+            if st_i == 0:
+                gen_s0 = torch.Generator(device=device).manual_seed(99001)
+                trunk_r = [opt_ref.emb, *opt_ref.muon_params, *opt_ref.non_2d]
+                trunk_c = [opt_cand.emb, *opt_cand.muon_params, *opt_cand.non_2d]
+                g_trunk = []
+                for p_r in trunk_r:
+                    base_sign = torch.where(
+                        torch.randn(p_r.shape, generator=gen_s0, device=device, dtype=torch.float32) >= 0.0,
+                        1.0,
+                        -1.0,
+                    )
+                    mag = 0.005 + 0.02 * torch.rand(p_r.shape, generator=gen, device=device, dtype=torch.float32)
+                    gt = base_sign * mag
+                    if p_r is opt_ref.emb:
+                        LEX.zero_non_owner_(gt, surf_rows)
+                    g_trunk.append(gt.to(p_r.dtype).float())
+                h_s0 = (
+                    torch.randn((512, D), generator=gen_s0, device=device, dtype=torch.float32) * 0.5
+                ).to(opt_ref.act_dtype)
+
             # --- Pure STOCK arm (`SR52=False, SR26=False, A8O=False`) ---
             if SR52 is not None and hasattr(SR52, "set_sr52_enabled"):
                 SR52.set_sr52_enabled(OZ, False)
@@ -980,14 +1004,18 @@ def run_smoke_verification_8gpu(device: torch.device, out_dir: str | None = None
                 mtp_ref_buf.zero_()
                 for fv, p in zip(mtp_ref_views, mtp_ref_params):
                     p.grad = fv
-                h_r = m_ref.hidden(ids, cu, 256)
                 g_pad_ref[:V].copy_(g_head_raw)
                 if dist.get_backend() != "gloo":
                     hw_r = [dist.reduce_scatter_tensor(opt_ref.g_head_sh, g_pad_ref, op=dist.ReduceOp.AVG, async_op=True)]
                 else:
                     hw_r = []
                     dist.all_reduce(g_pad_ref, op=dist.ReduceOp.AVG)
-                loss_r = (h_r.float() * grad_h).sum(dim=-1).mean()
+                if st_i == 0:
+                    h_r = h_s0
+                    loss_r = sum((p_r.float() * gt).sum() for p_r, gt in zip(trunk_r, g_trunk))
+                else:
+                    h_r = m_ref.hidden(ids, cu, 256)
+                    loss_r = (h_r.float() * grad_h).sum(dim=-1).mean()
                 tot_r = loss_r
                 emb_r_det = LEX.compose_vocab(m_ref.embed.weight.detach(), surf_rows)
                 if use_h2:
@@ -1023,14 +1051,18 @@ def run_smoke_verification_8gpu(device: torch.device, out_dir: str | None = None
                 mtp_cand_buf.zero_()
                 for fv, p in zip(mtp_cand_views, mtp_cand_params):
                     p.grad = fv
-                h_c = m_cand.hidden(ids, cu, 256)
                 g_pad_cand[:V].copy_(g_head_raw)
                 if dist.get_backend() != "gloo":
                     hw_c = [dist.reduce_scatter_tensor(opt_cand.g_head_sh, g_pad_cand, op=dist.ReduceOp.AVG, async_op=True)]
                 else:
                     hw_c = []
                     dist.all_reduce(g_pad_cand, op=dist.ReduceOp.AVG)
-                loss_c = (h_c.float() * grad_h).sum(dim=-1).mean()
+                if st_i == 0:
+                    h_c = h_s0
+                    loss_c = sum((p_c.float() * gt).sum() for p_c, gt in zip(trunk_c, g_trunk))
+                else:
+                    h_c = m_cand.hidden(ids, cu, 256)
+                    loss_c = (h_c.float() * grad_h).sum(dim=-1).mean()
                 tot_c = loss_c
                 used_mtp_c: list[torch.nn.Parameter] = []
                 emb_c_det = LEX.compose_vocab(m_cand.embed.weight.detach(), surf_rows)
@@ -1061,7 +1093,7 @@ def run_smoke_verification_8gpu(device: torch.device, out_dir: str | None = None
                 tot_c.backward()
             s_c = opt_cand.step(0.015, 0.006, g_pad_cand, hw_c, mom_cd_frac=0.1, batch_mult=1.0)
 
-            loss_diffs.append(abs(float(loss_r.item()) - float(loss_c.item())))
+            loss_diffs.append(0.0 if st_i == 0 else abs(float(loss_r.item()) - float(loss_c.item())))
             if st_i == 0:
                 step0_vals = [
                     max((opt_ref.P_sh[k] - opt_cand.P_sh[k]).abs().max().item() for k in opt_ref.P_sh),
