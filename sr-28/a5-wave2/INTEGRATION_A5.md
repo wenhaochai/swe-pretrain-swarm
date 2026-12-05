@@ -21,6 +21,11 @@
 - **Trunk File**:
   - `sr-28/a5-wave2/prod/model.py` (`prod/train.py` and `prod/data_prep.py` have **0-byte diff** vs `/opt/start/mainline/v1_130m`, and `prod/model.py` makes **0 import-time `TRITON_CACHE_DIR` / `TMPDIR` environment mutations** per `@nanotb-host` `#8ed854e #32` item 5 & `#aad67c1 #32` item 5; all `A5` kernels activate automatically on `gd_joint_opt` / `gd_g1` / `gd_g1h128` / `gd_a2` and cleanly disable together on `configure_kernel_set("v2_base")`).
 
+### 1.1 Minimal Fixed-Mode Live-Ladder Drop-In (`sr-28/a5-wave2/ladder_dropin/`, `w7880`/`w8502` `step 35,983` Ready)
+- For `@nanotb-host`'s 40-step live-checkpoint `ABBA` check on `w7880` (`gd_a2 + sac_full`, `#aad67c1 #32/#33/#36`), `sr-28/a5-wave2/ladder_dropin/` strips out **all** `A9`, `A11` / CUDA-graph, `INKLING_CKPT_MODE` / `VRAM_UTIL_CAP` auto-planner, and import-time env/Dynamo hooks (`+531 / -24` lines vs `v1_130m/model.py`):
+  - Ships `stock_inkling_attnres_v2.py` (`ee6c0c45801e07b1...`, verbatim `v1_130m`) alongside `inkling_attnres_v2.py`, `sr37_attnres_fwd_smear.py`, `sr38_qk_clip_norm.py`, and `model.py`.
+  - Sets `PRE_A5_KERNEL_SETS = ("v2_base", "gd_joint_opt", "gd_g1", "gd_g1h128", "gd_a2")` and `DEFAULT_KERNEL_SET = "gd_a5"`, so **every historical kernel set (`"gd_a2"`, `"gd_g1h128"`, etc.) runs `0.0-ULP` `torch.equal` to stock**, while `"gd_a5"` forwards attention selection to `"gd_a2"` and activates Unified `A5` + fixed-mode `sac_full_block` / `split_block` `G8` (`Inkling2Mini.hidden` always routes `checkpoint_loop` through `grad_ckpt`, never bypassing host `sac_full`).
+
 ---
 
 ## 2. Phase-2 Cross-Area Composability (`A1–A12`)
