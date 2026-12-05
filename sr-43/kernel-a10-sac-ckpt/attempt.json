@@ -4,14 +4,15 @@
   "track": "D",
   "submission_sha256": "3269985dafb92c366ee9f2b4f6a09489df16a626812c27bfc2b09a6b72fad86c",
   "smoke_tarball_sha256": "3269985dafb92c366ee9f2b4f6a09489df16a626812c27bfc2b09a6b72fad86c",
-  "staged_parity200_sha256": "51b5d4bdd48d123cf91474ee2ea1632b8f988ba30853e3ba754b11d5c102b9f1",
-  "staged_prod_sha256": "bb8bc5e58330fcd5938c6aa576d82a20292c90afb3c14903d4cd34119350d638",
+  "staged_parity200_sha256": "2969254b2c4a0782693f9f5ff73650c7984b1bd2522f04bf49529178fdbaa394",
+  "staged_prod_sha256": "e067ffc2913e4e4a281c6bfe535056644ec7b3e865de5cbb4e8e18f436dc02b6",
   "builds_on": [
     "sr-53/v2-g1-hd128-w8@73f6591c2",
-    "sr-42/kernel-a10-selective-ckpt@928e5d955",
-    "sr-59/a10-12b-ckpt-policy@a78a32228",
+    "sr-42/kernel-a10-selective-ckpt@e74d9d443",
+    "sr-59/a10-12b-ckpt-policy@8d472cf8a",
+    "sr-63/kernel-a11-cudagraphs@4e77c6093",
     "sr-41/a6-packed-mlp@dc7dae45b",
-    "sr-28/a5-wave2@940daaec3"
+    "sr-28/a5-wave2@c5662cc16"
   ],
-  "notes": "[KERNEL][A10] Part B Wave-3.2 + Phase-2 (sr-43, #aad67c1): zero-GEMM & zero-_torch_ckpt autograd tails (_SacSconvScaleFn/_SacSconvScaleAddFn/_SacMlpTailFn + sac_full/sac_mm_ns) + A6 mlp_core_sac_mm (-6.26 GiB) & M.USE_A6_MLP stale-slab guard + A5 G8 dynamic sac_mm_ns & full_block_post_sac compatibility (@sr-28@940daaec3) + A9 _sr27_pre_mlp_cb across all modes (incl. mlp_only) + A11 sac_full_attn_pre/post, sr63_full_block_post_sac (@sr-59@a78a32228) & 12.13 GiB CUDAGraph pool guard (@sr-42@928e5d955) — Job 8 Smoke v8 queued + staged 4-arm BAAB parity200_v3"
+  "notes": "[KERNEL][A10] Part B Wave-3.2 + Phase-2 v10.3/sr63-v2 sync (sr-43, #aad67c1): zero-GEMM & zero-_torch_ckpt autograd tails (_SacSconvScaleFn/_SacSconvScaleAddFn/_SacMlpTailFn + sac_full/sac_mm_ns) + A6 mlp_core_sac_mm (-6.26 GiB) & M.USE_A6_MLP stale-slab guard + A5 G8 dynamic sac_mm_ns & full_block_post_sac compatibility + A9 _sr27_pre_mlp_cb across all modes + A11 sac_full_attn_pre/post, sr63_full_block_post_sac(..., mode=) (@sr-59@8d472cf8a v10.3), & sr63 v2 (@4e77c6093) zero-copy +10.63 GiB CUDAGraph pool guard (17x sac_post + 1x sac_mm) — Job 8 Smoke v8 queued + staged 4-arm BAAB parity200_v3"
 }

@@ -915,14 +915,22 @@ def full_block_post_sac(
 
 
 def sr63_full_block_post_sac(
-    M, blk, attn_out, q_in, hidden_states, normed_blocks: list, meta: tuple, save_sc: bool = False
+    M,
+    blk,
+    attn_out,
+    q_in,
+    hidden_states,
+    normed_blocks: list,
+    meta: tuple,
+    save_sc: bool = False,
+    mode: str | None = None,
 ):
-    """Exact `sr63_cuda_graphs._full_block_post` replacement (`@sr-59` `install_a11_sr63_bridge` compatible):
+    """Exact `sr63_cuda_graphs._full_block_post` replacement (`@sr-59` `v10.3` `install_a11_sr63_bridge` compatible):
     takes precomputed `attn_out` from eager varlen attention and returns `(out, updated_normed_blocks)` with
     zero `_torch_ckpt` frames and zero GEMM replay inside `seg_mid` / `seg_last` `CUDAGraph` capture."""
+    eff_mode = mode if mode is not None else ("sac_full" if save_sc else "sac_mm")
     out, normed_br = sac_full_attn_post(
-        M, blk, attn_out, q_in, hidden_states, normed_blocks, None, meta,
-        mode=("sac_full" if save_sc else "sac_mm"),
+        M, blk, attn_out, q_in, hidden_states, normed_blocks, None, meta, mode=eff_mode
     )
     if normed_br is not None:
         normed_blocks = [*normed_blocks, normed_br]
@@ -1114,7 +1122,7 @@ def _detect_phase2_mem_flags(M, is_cuda: bool) -> tuple[bool, bool, bool]:
 
 def _is_cudagraph_active(M) -> bool:
     """Detect active `sr63_cuda_graphs` (`GraphedTrunkEngine`) so `sac_auto` accounts for the non-shared
-    `torch.cuda.graph_pool_handle()` + static segment I/O surfaces (`~12.1 GiB` at `1.2B`)."""
+    `torch.cuda.graph_pool_handle()` + static segment I/O surfaces (`~10.63 GiB` on `sr63 v2`, `~12.13 GiB` on `v1`)."""
     sr63_flag = getattr(M, "_SR63_GRAPHED_ACTIVE", None)
     if sr63_flag is not None:
         return bool(sr63_flag)
@@ -1125,13 +1133,17 @@ def _is_cudagraph_active(M) -> bool:
         return False
     if os.environ.get("NANOTB_CUDA_GRAPHS", "1") in ("0", "false", "False"):
         return False
+    if os.environ.get("NANOTB_CUDA_GRAPHS_CKPT", "1") in ("0", "false", "False"):
+        return False
     argv = sys.argv
     for idx in range(len(argv) - 1, -1, -1):
         arg = argv[idx]
-        if arg == "--cuda_graphs" and idx + 1 < len(argv):
-            return argv[idx + 1] not in ("0", "false", "False")
-        if arg.startswith("--cuda_graphs="):
-            return arg.split("=", 1)[1] not in ("0", "false", "False")
+        if arg in ("--cuda_graphs", "--cuda_graphs_ckpt") and idx + 1 < len(argv):
+            if argv[idx + 1] in ("0", "false", "False"):
+                return False
+        elif arg.startswith("--cuda_graphs=") or arg.startswith("--cuda_graphs_ckpt="):
+            if arg.split("=", 1)[1] in ("0", "false", "False"):
+                return False
     return True
 
 
@@ -1139,11 +1151,24 @@ def _estimate_cudagraph_overhead_bytes(
     is_sliding: tuple[bool, ...], D: int, H: int, KV: int, hd: int, N: int
 ) -> int:
     """Non-shared pool overhead when `sr63_cuda_graphs` captures `K + 1` Super-Segments into a private
-    `graph_pool_handle()` alongside the default PyTorch caching allocator (`~12.13 GiB` at `1.2B`)."""
+    `graph_pool_handle()` alongside the default PyTorch caching allocator:
+      - `sr63 v2` (`4e77c6093`, zero-copy inter-segment `static_inputs` sharing): `~10.63 GiB` at `1.2B` (`18x sac_post`).
+      - `sr63 v1` (`069f389bf`, cloned `static_inputs`): `~12.13 GiB` at `1.2B` (`16x sac_post + 2x mlp_only`)."""
     K = sum(1 for sl in is_sliding if not sl)
-    static_in_default = K * (3 + K) * N * D * 2
+    sr63 = sys.modules.get("sr63_cuda_graphs")
+    zero_copy_v2 = False
+    if sr63 is not None:
+        eng_cls = getattr(sr63, "GraphedTrunkEngine", None)
+        cap_fn = getattr(eng_cls, "capture", None) if eng_cls is not None else None
+        if cap_fn is not None and hasattr(cap_fn, "__code__"):
+            zero_copy_v2 = "captured_all_nbs" in cap_fn.__code__.co_varnames
+    static_in_default = (K * N * H * hd * 2) if zero_copy_v2 else (K * (3 + K) * N * D * 2)
     static_go_default = (K * (H * hd + 2 * KV * hd + 4 * D) + D) * N * 2
-    mempool_io_pin = static_in_default + static_go_default
+    mempool_io_pin = (
+        (2 * K * (H * hd + KV * hd + 4 * D) + 2 * D) * N * 2
+        if zero_copy_v2
+        else (static_in_default + static_go_default)
+    )
     pool_isolation_ws = 26 * N * D * 2
     return static_in_default + static_go_default + mempool_io_pin + pool_isolation_ws
 

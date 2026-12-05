@@ -795,9 +795,9 @@ def check_phase2_a6_a9_integration(device: torch.device) -> dict:
         # With SAVES_ACT=False (-6.26 GiB freed), planner upgrades all 18 layers to `sac_mm`/`sac_full` (`0` `_pre` replay too!)
         assert all(m in ("sac_mm", "sac_full") for m in plan_a6_noact), f"bad plan_a6_noact: {plan_a6_noact}"
 
-        # 3e. Phase-2 A11 (`sr63_cuda_graphs`) full-attn SAC helpers (`0.0` ULP diff) + `+12.13 GiB` CUDAGraph pool budget guard
+        # 3e. Phase-2 A11 (`sr63_cuda_graphs` v1 & v2) full-attn SAC helpers (`0.0` ULP diff) + CUDAGraph pool budget guard
         cg_bytes = SAC._estimate_cudagraph_overhead_bytes(is_sl18, 2048, 16, 4, 128, 32768)
-        assert 11.5 * (2 ** 30) <= cg_bytes <= 13.0 * (2 ** 30), f"unexpected cg_bytes: {cg_bytes}"
+        assert 11.5 * (2 ** 30) <= cg_bytes <= 13.0 * (2 ** 30), f"unexpected cg_bytes v1: {cg_bytes}"
         plan_cg = SAC.auto_select_sac_plan(
             L18, is_sl18, 2048, 5696, 16, 4, 128, 32768, h100_cap, False, 0, cg_bytes
         )
@@ -805,6 +805,43 @@ def check_phase2_a6_a9_integration(device: torch.device) -> dict:
             plan_cg, is_sl18, 2048, 5696, 16, 4, 128, 32768, False, 0, cg_bytes
         )
         assert est_cg <= h100_cap and all(m in ("sac_post", "mlp_only", "fused_split") for m in plan_cg), f"bad plan_cg: {plan_cg}"
+
+        # Also verify `sr63 v2 @ 4e77c6093` zero-copy `captured_all_nbs` (`~10.63 GiB` -> `18/18 sac_post`)
+        class _MockSr63V2Engine:
+            def capture(self):
+                captured_all_nbs = []
+                return captured_all_nbs
+
+        saved_sr63_mod = sys.modules.get("sr63_cuda_graphs")
+        try:
+            sys.modules["sr63_cuda_graphs"] = types.SimpleNamespace(GraphedTrunkEngine=_MockSr63V2Engine)
+            cg_bytes_v2 = SAC._estimate_cudagraph_overhead_bytes(is_sl18, 2048, 16, 4, 128, 32768)
+            assert 10.0 * (2 ** 30) <= cg_bytes_v2 <= 11.2 * (2 ** 30), f"unexpected cg_bytes v2: {cg_bytes_v2}"
+            plan_cg_v2 = SAC.auto_select_sac_plan(
+                L18, is_sl18, 2048, 5696, 16, 4, 128, 32768, h100_cap, False, 0, cg_bytes_v2
+            )
+            est_cg_v2 = SAC.estimate_plan_peak_bytes(
+                plan_cg_v2, is_sl18, 2048, 5696, 16, 4, 128, 32768, False, 0, cg_bytes_v2
+            )
+            assert (
+                est_cg_v2 <= h100_cap
+                and all(m in ("sac_mm", "sac_post") for m in plan_cg_v2)
+                and "mlp_only" not in plan_cg_v2
+            ), f"bad plan_cg_v2: {plan_cg_v2}"
+            saved_cg_ckpt_env = os.environ.get("NANOTB_CUDA_GRAPHS_CKPT")
+            try:
+                os.environ["NANOTB_CUDA_GRAPHS_CKPT"] = "0"
+                assert SAC._is_cudagraph_active(types.SimpleNamespace()) is False
+            finally:
+                if saved_cg_ckpt_env is None:
+                    os.environ.pop("NANOTB_CUDA_GRAPHS_CKPT", None)
+                else:
+                    os.environ["NANOTB_CUDA_GRAPHS_CKPT"] = saved_cg_ckpt_env
+        finally:
+            if saved_sr63_mod is None:
+                sys.modules.pop("sr63_cuda_graphs", None)
+            else:
+                sys.modules["sr63_cuda_graphs"] = saved_sr63_mod
 
         M._A6_MLP = None
         m_test.load_state_dict(base_sd)
@@ -833,15 +870,16 @@ def check_phase2_a6_a9_integration(device: torch.device) -> dict:
             for p_cur, g_ref in zip(full_blk.parameters(), pg_ref_f):
                 assert float((p_cur.grad - g_ref).abs().max().item()) == 0.0, f"full_attn pg {fmode}"
 
-        for sv_sc in (False, True):
+        for sv_sc, explicit_m in ((False, None), (True, None), (False, "sac_post"), (False, "mlp_only")):
             full_blk.zero_grad(set_to_none=True)
             h_f = h_ref_f.detach().clone().requires_grad_(True)
+            pre_m = explicit_m if explicit_m is not None else ("sac_full" if sv_sc else "sac_mm")
             q_f, k_f, v_f, rs_f, sk_f, qin_f = SAC.sac_full_attn_pre(
-                M, full_blk, h_f, [h_f.detach()], None, meta_full, mode=("sac_full" if sv_sc else "sac_mm")
+                M, full_blk, h_f, [h_f.detach()], None, meta_full, mode=pre_m
             )
             ao_f = inkling_ckpt._attn(M, full_blk, q_f, k_f, v_f, rs_f, sk_f, meta_full)
             out_sr63, nb_sr63 = SAC.sr63_full_block_post_sac(
-                M, full_blk, ao_f, qin_f, h_f, [h_f.detach()], meta_full, save_sc=sv_sc
+                M, full_blk, ao_f, qin_f, h_f, [h_f.detach()], meta_full, save_sc=sv_sc, mode=explicit_m
             )
             (out_sr63 * 0.37).sum().backward()
             assert len(nb_sr63) == (2 if nb_ref_f is not None else 1)
