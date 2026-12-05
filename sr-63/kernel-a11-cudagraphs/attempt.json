@@ -1,0 +1,12 @@
+{
+  "submission_sha256": "162e5bf16d99678bf6ad9d28d2df285f550a9082088d5ab60459356245e3debf",
+  "prev_smoke_sha256": "d54fec2cee851c0d11f5db2c0519035f3c6ad5d2382641696af41cb8adc3ac54",
+  "staged_unified_abc_smoke_sha256": "d314e4df1078e45f9a328f276ba150b270379b1f74012a944bbc53a9df82ec92",
+  "staged_unified_abc_200step_sha256": "e31f0fe197a885b8beb6c7a4d9362cd1716dfb4cc09a23eb5dbc0a6d38e1c64b",
+  "builds_on": [
+    "sr-53/v2-g1-hd128-w8@5e97c0e4",
+    "sr-62/kernel-a11-pipeline@f916177e0",
+    "sr-64/kernel-a11-startup-compile@9e4765be8"
+  ],
+  "notes": "[KERNEL][A11] Part B Super-Segment CUDA Graphs + StaticTrunkMeta 4-shape 4-arm ABBA 200-step benchmark (Job 5, sha256=162e5bf1) after Job 4 8xH100 smoke PASS (ok=True, SM90 fwd/bwd/ckpt/infer_diff=0.0, cg_capture_s=2.32s) + full A1-A10 native composability & Unified A+B+C"
+}
