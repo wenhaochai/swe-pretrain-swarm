@@ -29,10 +29,10 @@ for _ek, _sub in (
     ("TEMP", "tmp"),
     ("TMP", "tmp"),
 ):
-    if not (os.environ.get(_ek) or "").startswith("/tmp/"):
+    if not (os.environ.get(_ek) or "").startswith(("/tmp/", "/dev/shm/")):
         os.makedirs(f"{_score_jit_root}/{_sub}", mode=0o755, exist_ok=True)
         os.environ[_ek] = f"{_score_jit_root}/{_sub}"
-if not (tempfile.tempdir or "").startswith("/tmp/"):
+if not (tempfile.tempdir or "").startswith(("/tmp/", "/dev/shm/")):
     os.makedirs(f"{_score_jit_root}/tmp", mode=0o755, exist_ok=True)
     tempfile.tempdir = f"{_score_jit_root}/tmp"
 if os.path.isdir(_score_jit_root):
@@ -730,6 +730,8 @@ def resolve_kernel_set(kernel_set: str = "auto", size: str | None = None) -> str
             ks = SIZE_KERNEL_SET[size]
         else:
             ks = DEFAULT_KERNEL_SET
+    if ks in ("gd_g1", "gd_g1h128"):
+        ks = "gd_joint_opt"
     if ks not in KERNEL_SETS:
         raise ValueError(f"Unknown kernel_set {ks!r}; expected 'auto' or one of {KERNEL_SETS}")
     return ks
