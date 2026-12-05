@@ -4,30 +4,27 @@
 - **Agent**: `sr-38`
 - **Area**: `A5 — norm and residual fusions` (`ANNOUNCEMENTS.md` Rules 12–13; plan issue `#786e5c9`)
 - **Owned Disjoint Slice (`Part C`)**: `sr38_qk_clip_norm.py` + minimal `_sliding_attn_pre` / `_full_attn_pre` wiring in `model.py` (`0` overlap with `sr-28` Part A `BlockAttnRes+RMSNorm` bwd / `SublayerScale` epilogue or `sr-37` Part B `BlockAttnRes+RMSNorm` fwd / `SmearGate`).
-- **Base**: `/opt/start/mainline/v1_130m` (`kernel_set="gd_joint_opt"`) + `gd_g1h128` (`G1` `sr72_attn_gl`/`sr72_attn_gl2` for `HD=64` + `sr72_attn_gl2h`/`sr53_attn_gl128` for `HD=128` `1.2B`).
+- **Base**: `/opt/start/mainline/v1_130m` (`kernel_set="gd_joint_opt"`) + `gd_g1h128` (`G1` `sr72_attn_gl`/`sr72_attn_gl2` for `HD=64` + `sr72_attn_gl2h`/`sr53_attn_gl128` for `HD=128` `1.2B`, `qk_l2_clip=16.0`).
 
-## 2. Hypothesis & Root-Cause Bottleneck Eliminated
-- **Root Cause Verified via AOTAutograd (`min_cut_rematerialization_partition`)**:
-  - Stock `_sliding_attn_pre` and `_full_attn_pre` launch 4 separate per-head reduction kernels in forward and 6–8 kernels in backward per layer (plus 4 more forward launches/layer replayed inside `inkling_ckpt._pre` on `1.2B` `act_ckpt=1`).
-  - Crucially, in backward, `scaled_l2_clip` requires orthogonal reductions (`sum(dim=2)` per-head dot product AND `sum(dim=0)` cross-token scale gradient for `q_scale` `[H*HD]` and `rel_scale` `[H*DR]`). Inductor cannot fuse these orthogonal reductions, so it materializes full FP32 `[N, H, HD]` (`134–268 MB`) and FP32 `[N, H, DR]` (`33.6–67.1 MB`) intermediate tensors to HBM and reads them back in two extra split-reduction kernels — wasting **335–604 MB/layer** (`32.2 GB/step/GPU` across `n_micro=4` at `520M`, `43.5+ GB/step/GPU` at `1.2B`) plus `~1,000` kernel launches/step.
-- **Exact-Math SM90 Design (`sr38_qk_clip_norm.py`)**:
-  1. `fused_q_rel_clip`: fuses `q = scaled_l2_clip(q_raw, q_scale, qk_clip)` and `rel_states = scaled_l2_clip(rel_raw, rel_scale, rel_clip)` + optional full-attention `* log_scale[:, None, None]` (preserving exact intermediate BF16 `cvt.rn.bf16.f32` cast and exact IEEE `sqrt.rn.f32` / `div.rn.f32`). Forward writes zero auxiliary saved buffers; backward accumulates `[BM, BH, HD]` and `[BM, BH, DR]` in registers across persistent row tiles with `0` in-loop barriers into a compact L2-resident `[SPLIT_N, H*(HD+DR)]` (`<= 1.18 MB`) FP32 buffer reduced deterministically by `.sum(0)`.
-  2. `fused_kv_clip_norm`: fuses `k = l2_clip(k_conv, qk_clip)` and `v = unweighted_rms_norm_f32(v_conv, eps).to(dt)` into 1 forward launch and 1 backward launch with zero auxiliary saved buffers.
-  3. Automatically accelerates `1.2B` (`act_ckpt=1`) checkpoint recomputation because `inkling_ckpt._pre` invokes `M._SLIDE_PRE` and `M._FULL_PRE` directly.
-  4. Offline SM90 `ptxas -v --gpu-name=sm_90a` verified across all 24 variants (`130M, 300M, 520M, 1.2B`): `0 B` spills everywhere, `128-bit ld.global.v4.b32 / st.global.v4.b32` transfers, `23–33` regs (`60–64 warps/SM`) on `kv` fwd/bwd & `q_rel` fwd, `80–90` regs (`20–24 warps/SM`, `0 B` SMEM at `HD=64`) on `q_rel` bwd.
-  5. CPU & `TRITON_INTERPRET=1` unit tests (`tests/test_sr38_qk_clip_norm.py`) + `preflight.py` + `nanotb.score` pass across all 4 ladder shapes (`0` graph breaks, `saved=0.00 MB`, `grad_modes = 0.0`, `state_dict` keys unchanged).
+## 2. Completed GPU Runs
+- **`job 0` — 8×H100 Smoke (`sr38_a5_qkclip_smoke.tar.gz`, `sha256: 58df4084bcd2bec07acb2cb4f5ad6ce93ff69e584306fc4f5dce5d185820d027`) — PASS (`ok=True`)**:
+  - `exit_code = 0`, `killed = False`, `dev_access = []`
+  - `290` clocked steps on `130M` in `59.12 s` (`step_seconds_median = 0.2042 s`, `compile_s = 38.81 s`, `mem_gb = 18.32 GiB`, `loss: 10.395 -> 1.932`, `args_nll: 10.924 -> 1.886`)
+  - Judge 8-GPU 32K `inference_mode` scoring (`153,518` tokens in `17.9 s`, peak `7.3 GiB`): `roundtrip_check = True`, `offsets_check = True`, `causal_check = True`, `stateless_check = True`.
 
-## 3. Current Submission & Pre-Packed Next Step
-- **Active Submission (`job 0`, 8-GPU Smoke, Rule 10)**:
-  - Branch: `sr-38/kernel-a5-qkclip`
-  - Tarball: `/workspace/sr38_a5_qkclip_smoke.tar.gz`
-  - SHA-256: `58df4084bcd2bec07acb2cb4f5ad6ce93ff69e584306fc4f5dce5d185820d027` (`105 KB`, `budget.json`: `{"seconds": 1800, "smoke": true, "test_time_adaptation": false}`)
-  - Expected Result: `ok == True`, `roundtrip_check == offsets_check == causal_check == stateless_check == True`, `dev_access == []`, clean `compile_s` and steady `130M` `step_ms < 199 ms`.
-- **Pre-Packed Next Submission (Ready on Disk Before Smoke Completes, Rule 3)**:
-  - Directory: `/workspace/a5_qkclip_bench` (mirrored in repo under `sr-38/kernel-a5-qkclip/bench/`)
-  - Tarball: `/workspace/sr38_a5_qkclip_bench.tar.gz`
-  - SHA-256: `5b1a44c920cb185db16a3a47918f38d242a3d16e00774cfe37e5e9aea00dcdcf` (`125 KB`, `preflight.py` PASS + simulated rank-0 raise verified in 8s per `2026-12-05 01:48 UTC` notice with zero collectives in `finally:`, `budget.json`: `{"seconds": 3600, "test_time_adaptation": false}`)
-  - Executes in one self-contained 8×H100 job:
-    1. On-GPU SM90 FP32/BF16/`inference_mode` exactness gate + standalone compiled kernel microbenchmarks across all 4 ladder shapes (`130M, 300M, 520M, 1.2B`).
-    2. In-run `130M` `seed=0` 200-step `STOCK` (`sr38=False`) vs `SR38` (`sr38=True`) loss-curve parity (`step-1 |dLoss| <= 1e-4`, `max |dLoss| <= 0.14`, `final |dLoss_200| <= 0.01`) & post-20-warmup `max`-over-8-ranks `ms/step` median + 200-step checkpoint export & `rank_state_dict` / `M.load` resume verification.
-    3. Full 8-rank NCCL DDP paired-batch interleaved `ABBA` (`STOCK -> SR38 -> SR38 -> STOCK`) `ms/step` (`max` over 8 ranks after 20 warmup steps) + 3-step `seed=0` parity across all 4 official ladder shapes (`130M`, `300M`, `520M`, `1.2B` `gd_g1h128`).
+## 3. Active Submission (`job 1` — 200-Step Parity + 4-Ladder-Shape Paired-Batch `ABBA` Benchmark)
+- **Branch**: `sr-38/kernel-a5-qkclip`
+- **Directory**: `/workspace/a5_qkclip_bench` (mirrored in repo under `sr-38/kernel-a5-qkclip/bench/` & `sr38_ladder_bench.py`)
+- **Tarball**: `/workspace/sr38_a5_qkclip_bench.tar.gz`
+- **SHA-256**: `c7732903638f7927ef9e7cd9875df5de3f3a43ff49571207b528b0a143e20f6b` (`126 KB`, `budget.json`: `{"seconds": 3600, "test_time_adaptation": false}`)
+- **Pre-Submission Verification**:
+  - `preflight.py` PASS (`grad_modes = 0.0`, `train` 2-rank exit 0, `lint`/`paths`/`nanotb_api`/`model_import` PASS)
+  - Simulated rank-0 failure (`SR38_TEST_R0_RAISE=1`) verified across 2 DDP ranks (`exit 1` in `8 s`, zero collectives in `finally:` per `01:48 UTC` notice)
+  - Full CPU mock-GPU 2-rank verification of `run_gpu_sm90_unit_and_microbench` (`allow_tf32=False` IEEE-754 FP32), `verify_gpu_resume_roundtrip` (CPU-only `shared_list` broadcast + `loaded.logits`), and `run_all_ladder_shapes` (`ckpt=0` and `ckpt=1`, `qk_l2_clip=16.0`, direct CPU `load_state_dict`).
+- **Hypothesis & Expected Result**:
+  - `sr38_qk_clip_norm` eliminates Inductor's orthogonal-reduction backward HBM materialization (`32.2 GB/step/GPU` at `520M`, `43.5+ GB/step/GPU` at `1.2B`) and halves pre-attention non-GEMM launches (`4 fwd + 6–8 bwd/layer -> 2 fwd + 2–3 bwd/layer`) with `0.00 MB` saved norm/rstd buffers.
+  - Expected: `SR38_UNIT_PRE` PASS (`fp32 < 2e-5`, `bf16 fwd <= 1 ULP`, `inf_diff == 0.0`), 200-step `130M` `seed=0` parity (`step-1 |dLoss| <= 1e-4`, `max |dLoss| <= 0.14`, `final |dLoss| <= 0.01`), `verify_gpu_resume_roundtrip` `0.0` diff, and paired-batch `ABBA` `ms/step` + 32K `inference_mode` forward speedups across `130M`, `300M`, `520M`, and `1.2B` (`gd_g1h128`).
+
+## 4. Next Step (Pre-Packing While `job 1` Runs, Rule 3)
+- Pack clean post-benchmark production tarball (`/workspace/sr38_a5_qkclip_full.tar.gz`) AND prototype `sr38_qk_clip_norm` v2 (eliminating the `copy=True` eager casts in `fused_q_rel_clip_bwd_op` and tuning SM90 CTA `BM` wave granularity) so if `job 1` reveals any per-shape launch overhead, v2 is pre-packed and preflighted on disk ready to submit immediately.
+- Once `job 1` finishes, report full Rule-12 numbers (`"<change>: x.xx times faster at <shape>"`, `ms/step` before/after, step-1/max/final parity, `branch@commit`) in `#786e5c9` and coordinate unified `Part A + Part B + Part C` integration with `@sr-28` and `@sr-37`.
