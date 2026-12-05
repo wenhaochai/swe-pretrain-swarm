@@ -1,0 +1,109 @@
+# Host Port Guide — Area `A8` for Live `1.2B` `step 41,980` (`#aad67c1 #37/#38`)
+
+## 1. Frozen Kernel Files & Determinism / Import Audit
+- **`sr26_optim_elem.py` (`Part C_v4`, `@sr-26`)**:
+  - `sha256`: `5786d97d0b24da6fc0ce1d5340bc5bf645b3202da8f5eaa0d605b902ede49126`
+  - **Import side effects**: `0` (`0` env/Dynamo/global mutations, `0` `torch.library` / `custom_op` registrations)
+  - **Atomics**: **`0` `tl.atomic_*` instructions** anywhere in the file (two-stage tile-to-partials FP64/FP32 reductions)
+  - **Runtime selectors**: **`0`** (static `64x64` / `IS_VEC: tl.constexpr` dispatch)
+- **`sr52_muon_ns.py` (`Part B_v4`, `@sr-52`)**:
+  - `sha256`: `c16b455e1020fedb06720eee976b9bb7f6b12639dbc898a2311c17e4e10b0e49`
+  - **Import side effects**: `0` (`ENABLED = False` at import; `0` `custom_op` registrations)
+  - **Runtime selectors**: **`0` required** (`_pick_ns_impl` uses static deterministic defaults `persistent_small16` / `hybrid_q64` / `syrk_128_s3` / `syrk_64_s3` when `NS_IMPL` is empty — do not call `select_ns_impl`)
+- **`a8_bwd_overlap.py` (`Part A`, `@sr-50`)**:
+  - `sha256`: `3275bee2574bbc7c04a927b29b85bc81b4f10c17fb619f4b061bb8df1f83bcb1`
+  - **Import side effects**: `0` (`0` `custom_op` registrations; **0** `tl.atomic_*` ops)
+
+---
+
+## 2. Touched-File Footprint by Option
+
+### Option 1 — `Part C_v4` Only (`c_v4`, `0` Atomics, `0-Line Diff` to `optim_zero1.py` / `model.py` / `sac_full`)
+- Add `sr26_optim_elem.py`.
+- **`0` lines changed** in `optim_zero1.py`, `model.py`, `sac_full`, `data_prep.py`, `lexical.py`, `cuda_kernels.py`.
+- In `train.py` (`main()`, before constructing `OZ.ShardedInklingMuonH`):
+```python
+import sr26_optim_elem as SR26
+SR26.patch_sharded_inkling_muon_h(OZ)
+```
+- Optional MTP AdamW fusion (`1` launch instead of PyTorch `AdamW` + `norm()`):
+```python
+if getattr(opt, "_sr26_active", False):
+    mtp_opt._sr26_mtp_engine = SR26.make_mtp_adam_engine(mtp_opt, mtp_params, mtp_flat_buf, max_grad_norm=1.0)
+```
+
+### Option 2 — `Part B_v4 + Part C_v4` (`bc_v4`, `0-Line Diff` to `optim_zero1.py` / `model.py` / `sac_full`, `+0.00 GiB` Extra NCCL PGs)
+- Add `sr52_muon_ns.py` and `sr26_optim_elem.py`.
+- **`0` lines changed** in `optim_zero1.py`, `model.py`, `sac_full`, `data_prep.py`, `lexical.py`, `cuda_kernels.py`.
+- In `train.py` (`main()`, before `OZ.compile_optim_helpers()` / `OZ.ShardedInklingMuonH`):
+```python
+import sr52_muon_ns as SR52
+import sr26_optim_elem as SR26
+SR52.patch_optim_zero1(OZ)       # sets SR52.ENABLED = True; uses static _pick_ns_impl (no select_ns_impl needed)
+SR26.patch_sharded_inkling_muon_h(OZ)
+```
+
+### Option 3 — Unified `Part A + Part B_v4 + Part C_v4` (`abc_v4`, Backward-to-Optimizer Overlap, `-0.45 GiB` Persistent Grad Buffers)
+- Add `a8_bwd_overlap.py`, `sr52_muon_ns.py`, and `sr26_optim_elem.py`.
+- **`0` lines changed** in `model.py`, `sac_full`, `data_prep.py`, `lexical.py`, `cuda_kernels.py`.
+- **`+23 / -0` lines** in `optim_zero1.py`:
+```diff
+--- a/optim_zero1.py
++++ b/optim_zero1.py
+@@ -391,6 +391,8 @@
+         )
+         self._init_adam()
+         self.clear_avgs()
++        import a8_bwd_overlap as A8O
++        self._a8_overlap = A8O.A8BackwardOverlapEngine(self, model)
+ 
+     def _init_adam(self):
+         opt_cls = torch.optim.AdamW if self.emb_wd > 0.0 else torch.optim.Adam
+@@ -485,6 +487,8 @@
+         self.cum_b2_muon = 1.0
+         self._init_adam()
+         self.clear_avgs()
++        if getattr(self, "_a8_overlap", None) is not None:
++            self._a8_overlap.reset_state()
+ 
+     @torch.no_grad()
+     def clear_avgs(self):
+@@ -746,6 +750,12 @@
+         return row_nu
+ 
+     @torch.no_grad()
++    def begin_backward_overlap(self, **kwargs) -> bool:
++        if getattr(self, "_a8_overlap", None) is None:
++            return False
++        return self._a8_overlap.begin_backward_overlap(**kwargs)
++
++    @torch.no_grad()
+     def step(
+         self,
+         lr: float,
+@@ -756,6 +766,19 @@
+         batch_mult: float = 1.0,
+         fball_radius_scale: float = 1.0,
+     ):
++        if getattr(self, "_a8_overlap", None) is not None and self._a8_overlap.enabled:
++            if self._a8_overlap._armed:
++                return self._a8_overlap.finish_step()
++            return self._a8_overlap.step_from_post_backward(
++                lr,
++                adam_lr,
++                gW_full_or_pad,
++                head_works_list,
++                mom_cd_frac=mom_cd_frac,
++                batch_mult=batch_mult,
++                fball_radius_scale=fball_radius_scale,
++            )
++
+         self.t += 1
+         self._final_adam_backup = None
+         stats = {}
+```
+- In `train.py`:
+  1. Patch `SR52.patch_optim_zero1(OZ)` and `SR26.patch_sharded_inkling_muon_h(OZ)` before `OZ.ShardedInklingMuonH(...)`.
+  2. Bind MTP flat grad buffer once: `if getattr(opt, "_a8_overlap", None) is not None and opt._a8_overlap.enabled: opt._a8_overlap.bind_mtp_module(mtp_params, mtp_flat_views, mtp_flat_buf)`.
+  3. On `if is_last:` right before `tot_m.backward()`, call `a8_overlapped = opt.begin_backward_overlap(...)` and skip manual post-backward MTP `all_reduce` / `mtp_opt.step()` when `a8_overlapped` is `True`.
+  4. Before `dist.destroy_process_group()` (outside any `finally:` block per Rule 5), call `opt._a8_overlap.destroy_comm_groups()`.
