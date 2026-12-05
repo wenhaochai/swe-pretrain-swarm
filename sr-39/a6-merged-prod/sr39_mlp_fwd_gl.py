@@ -1105,18 +1105,19 @@ def select_fwd_impl(
                             if D % bk != 0 or D < stg * bk or N < bm:
                                 continue
                             cands.append((cname, _make_cand_fn(cname)))
-                    for cfg in _TMA_CANDIDATES:
-                        cname, bm, _bn, bk, _, _, _ = cfg
-                        if D % bk != 0:
-                            continue
-                        if N < bm and cname != "tma_64x64x64_w4_s4":
-                            continue
-                        cands.append((cname, _make_cand_fn(cname)))
-                    for cfg in _PERS_CANDIDATES:
-                        cname, bm, _bn, bk, _, _, _ = cfg
-                        if D % bk != 0 or N < bm:
-                            continue
-                        cands.append((cname, _make_cand_fn(cname)))
+                    if not _HAS_GLUON:
+                        for cfg in _TMA_CANDIDATES:
+                            cname, bm, _bn, bk, _, _, _ = cfg
+                            if D % bk != 0:
+                                continue
+                            if N < bm and cname != "tma_64x64x64_w4_s4":
+                                continue
+                            cands.append((cname, _make_cand_fn(cname)))
+                        for cfg in _PERS_CANDIDATES:
+                            cname, bm, _bn, bk, _, _, _ = cfg
+                            if D % bk != 0 or N < bm:
+                                continue
+                            cands.append((cname, _make_cand_fn(cname)))
                     timings: list[str] = []
                     best_name = cands[0][0]
                     best_ms = 1e9
@@ -1189,6 +1190,17 @@ def _pick_fwd(
                 _FWD_STATE[key] = (pre_name, pre_fn)
                 return (pre_name, pre_fn)
 
+    # CUDA Graph capture safety (Area A11 `GraphedTrunkEngine.capture`): never synchronize inside capture
+    if torch.cuda.is_current_stream_capturing():
+        cname = FORCE_BACKEND or (
+            "gl_128x64_s3_w8" if _HAS_GLUON else ("cublas_packed_act" if has_packed else "cublas_act")
+        )
+        cfn = _make_cand_fn(cname)
+        if cfn is not None:
+            return (cname, cfn)
+        fn = lambda hh, wgg, wuu, gc, uc, sgu, wgu: _run_cublas_act(hh, wgg, wuu, gc, uc, sgu, wgu)  # noqa: E731
+        return ("cublas_act", fn)
+
     with torch.inference_mode(False), torch.no_grad(), torch.random.fork_rng(devices=[h.device]):
         # Fresh non-inference buffers at representative power-of-2 bucket size (<= 7 buckets across dev scoring)
         h_b = torch.randn((n_bkt, D), device=h.device, dtype=h.dtype) * 0.25
@@ -1234,28 +1246,33 @@ def _pick_fwd(
                         ),
                     )
                 )
-        for cfg in _TMA_CANDIDATES:
-            cname, bm, bn, bk, _, _, _ = cfg
-            if D % bk != 0:
-                continue
-            if n_bkt < bm and cname != "tma_64x64x64_w4_s4":
-                continue
-            cands.append(
-                (
-                    cname,
-                    lambda hh, wgg, wuu, gc, uc, sgu, wgu, _c=cfg: _run_tma_candidate(_c, hh, wgg, wuu, gc, uc, sgu),
+        if (not _HAS_GLUON) or FORCE_BACKEND.startswith(("tma_", "pers_")):
+            for cfg in _TMA_CANDIDATES:
+                cname, bm, bn, bk, _, _, _ = cfg
+                if D % bk != 0:
+                    continue
+                if n_bkt < bm and cname != "tma_64x64x64_w4_s4":
+                    continue
+                cands.append(
+                    (
+                        cname,
+                        lambda hh, wgg, wuu, gc, uc, sgu, wgu, _c=cfg: _run_tma_candidate(
+                            _c, hh, wgg, wuu, gc, uc, sgu
+                        ),
+                    )
                 )
-            )
-        for cfg in _PERS_CANDIDATES:
-            cname, bm, bn, bk, _, _, _ = cfg
-            if D % bk != 0 or n_bkt < bm:
-                continue
-            cands.append(
-                (
-                    cname,
-                    lambda hh, wgg, wuu, gc, uc, sgu, wgu, _c=cfg: _run_pers_candidate(_c, hh, wgg, wuu, gc, uc, sgu),
+            for cfg in _PERS_CANDIDATES:
+                cname, bm, bn, bk, _, _, _ = cfg
+                if D % bk != 0 or n_bkt < bm:
+                    continue
+                cands.append(
+                    (
+                        cname,
+                        lambda hh, wgg, wuu, gc, uc, sgu, wgu, _c=cfg: _run_pers_candidate(
+                            _c, hh, wgg, wuu, gc, uc, sgu
+                        ),
+                    )
                 )
-            )
 
         if FORCE_BACKEND:
             forced = [c for c in cands if c[0] == FORCE_BACKEND]

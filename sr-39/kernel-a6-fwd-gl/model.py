@@ -19,8 +19,8 @@ import shutil
 import sys
 import tempfile
 
-# Guard standalone model.py import during judge scoring against noexec TMPDIR
-if os.path.isdir("/tmp") and not os.environ.get("TMPDIR", "").startswith("/tmp"):
+# Guard standalone model.py import during judge scoring against noexec TMPDIR (preserving /tmp and /dev/shm)
+if os.path.isdir("/tmp") and not os.environ.get("TMPDIR", "").startswith(("/tmp", "/dev/shm")):
     _orig_mdl_tmp = os.environ.get("TMPDIR", "")
     if _orig_mdl_tmp and os.path.isdir(_orig_mdl_tmp):
         os.environ.setdefault("NANOTB_DATA_TMPDIR", _orig_mdl_tmp)
@@ -33,9 +33,9 @@ if os.path.isdir("/tmp") and not os.environ.get("TMPDIR", "").startswith("/tmp")
     os.environ["TEMP"] = f"{_mdl_jit}/tmp"
     os.environ["TMP"] = f"{_mdl_jit}/tmp"
     tempfile.tempdir = f"{_mdl_jit}/tmp"
-    if not os.environ.get("TRITON_CACHE_DIR", "").startswith("/tmp"):
+    if not os.environ.get("TRITON_CACHE_DIR", "").startswith(("/tmp", "/dev/shm")):
         os.environ["TRITON_CACHE_DIR"] = f"{_mdl_jit}/triton"
-    if not os.environ.get("TORCHINDUCTOR_CACHE_DIR", "").startswith("/tmp"):
+    if not os.environ.get("TORCHINDUCTOR_CACHE_DIR", "").startswith(("/tmp", "/dev/shm")):
         os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_mdl_jit}/inductor"
 
 import numpy as np
@@ -112,6 +112,7 @@ if sr40_mlp_bwd_gl is not None and _A6_MLP is not None:
 #   2 = sr39_mlp_fwd_gl + sr41_mlp_packed (Part A + Part C)
 #   3 = sr39_mlp_fwd_gl + sr40_mlp_bwd_gl + sr41_mlp_packed (Full A + B + C, default)
 A6_MODE = 3
+USE_A6_MLP = True
 
 _INKLING_SB = None   # v1's separate split-band module is replaced by SPLIT_FAR inside inkling_attn_fused
 
@@ -1137,8 +1138,9 @@ _MLP_POST_NORMED = _MLP_POST_NORMED_A6AC
 
 
 def set_a6_mode(mode: int) -> None:
-    global A6_MODE, _MLP_POST, _MLP_POST_NORMED
+    global A6_MODE, USE_A6_MLP, _MLP_POST, _MLP_POST_NORMED
     A6_MODE = int(mode)
+    USE_A6_MLP = bool(A6_MODE > 0)
     if A6_MODE <= 0:
         _MLP_POST = _MLP_POST_STOCK
         _MLP_POST_NORMED = _MLP_POST_NORMED_STOCK
@@ -1158,6 +1160,10 @@ def set_a6_mode(mode: int) -> None:
                 _A6_MLP.register_wgrad_backend(None)
         _MLP_POST = _MLP_POST_A6AC
         _MLP_POST_NORMED = _MLP_POST_NORMED_A6AC
+
+
+def set_a6_mlp_enabled(enabled: bool) -> None:
+    set_a6_mode(3 if enabled else 0)
 
 
 def compile_blocks(all_a6_modes: bool = False, **kw):

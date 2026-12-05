@@ -96,6 +96,7 @@ LADDER_PRESETS = {
     "520m": dict(layers=24, hidden=1024, inter=3328, heads=16, kv_heads=4, head_dim=64, qk_l2_clip=16.0, batch=32, micro=1, act_ckpt=0),
     "1.2b": dict(layers=18, hidden=2048, inter=5696, heads=16, kv_heads=4, head_dim=128, qk_l2_clip=16.0, batch=32, micro=1, act_ckpt=1),
     "1_2b": dict(layers=18, hidden=2048, inter=5696, heads=16, kv_heads=4, head_dim=128, qk_l2_clip=16.0, batch=32, micro=1, act_ckpt=1),
+    "tiny": dict(layers=2, hidden=128, inter=192, heads=4, kv_heads=2, head_dim=32, qk_l2_clip=16.0, batch=2, micro=1, act_ckpt=0),
 }
 
 
@@ -552,7 +553,7 @@ def main():
                 wall_stop_s=preclock_wall_stop_s,
             )
             a6_summary_lines.extend(suite_lines)
-            preclock_ran = len(suite_lines) > 0
+            preclock_ran = True
 
         kernel_set = M.configure_kernel_set(args.kernel_set, size=size_tag)
         OZ.ShardedInklingMuonH.TAIL_ONLY_ZERO = (kernel_set == "gd_joint_opt")
@@ -1315,6 +1316,8 @@ def main():
             "ctok_path": os.path.basename(ctok_path),
         }
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
+        if rank == 0:
+            print(f"[a6_ckpt_done] elapsed_s={time.perf_counter() - t_proc0:.2f}", flush=True)
 
         if run_a6_bench and bool(args.a6_ladder_sweep) and (not preclock_ran) and bench_ids_cpu is not None:
             run_lad = torch.tensor(
