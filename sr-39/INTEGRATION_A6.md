@@ -1,48 +1,108 @@
-# Area A6 Unified Host Integration Guide (`#2562dc0`, `v6.2`)
+# Area A6 Unified Host Integration Guide (`#2562dc0`, `v6.5` Ready for `1.2B` `w7880` `step 41,980` [`70%`] Switch on `gd_a2 + host sac_full + A4`)
 
-**Area A6 (`MLP block: GEMM epilogues, activation`)** unifies all three exact-math SM90 Hopper components (`Part A + Part B + Part C`) onto `/opt/start/mainline/v1_130m` + `G1`/`gd_a2` (`origin/sr-53/a2-joint@5bb143043`) + `sac_full` (`origin/sr-42/a10_wave3_prod@69c28cb81`), using **100% exact `libdevice.tanh`** (`0` `tanh.approx.f32`, `0` FP8/TF32 approximations, `0 B` `sm_90a` register spills across all `79/79` verified kernels [`46 sr39 v5d + 32 sr40 v4.2 + sr41 v3.3`]):
+**Area A6 (`MLP block: GEMM epilogues, activation`)** unifies all three exact-math, bit-deterministic SM90 Hopper components (`Part A + Part B + Part C`) onto the exact live `1.2B` (`w7880`) stack (`gd_a2 + host sac_full + A4`, `#aad67c1 #37 & #38`, `#dbc99fe #25`), with:
+- **`0` `tanh.approx.f32`** (100% exact IEEE-754 `libdevice.tanh`),
+- **`0` `atomicAdd` (`0.0` ULP deterministic MLP fwd + bwd + wgrad — zero widening of FA3's `1.94e-04` rerun spread)**,
+- **`0` import-time `os.environ` or `torch._dynamo.config` / `torch._inductor.config` mutations** (`python3 -I` verified across all modules),
+- **`0 B` `sm_90a` register spills** across all `84/84` verified SM90 configs (`46 sr39 v5e + 37 sr40 v4.3 + sr41 v3.5`).
 
-| Component | Standalone File | Owner (`Rule 13` / `Rule 17`) | What It Fuses & Saves |
+| Component | Standalone File | Owner (`Rule 13` / `Rule 17`) | What It Fuses & Saves on Live `1.2B` (`gd_a2 + sac_full + A4`) |
 |---|---|---|---|
-| **Part A (`sr39_mlp_fwd_gl`)** | `sr39_mlp_fwd_gl.py` (`v5d`) | **`@sr-39` (Area A6 Lead)** | Zero-repack SM90 Hopper Gluon (`@gluon.jit`) Dual-TMA-Slice + Full-Width `wgmma.m64n128k16` (`90` regs, `2–3 CTAs/SM`) & `wgmma.m64n256k16` (`154` regs, `1–2 CTAs/SM`) + `DEFAULT_FWD_IMPL = "cublas_packed_act"` (`2.381 vs 2.712 ms` on `1.2B` in `Job 11`) + all-TMA `cp.async.bulk.tensor.2d` epilogue (`100%` exact `libdevice.tanh`, `0` `cudaMalloc`, `0` import-time env mutations, CUDA Graph capture safe) |
-| **Part B (`sr40_mlp_bwd_gl`)** | `sr40_mlp_bwd_gl.py` (`v4.2@4f96d81fe` verbatim) | `@sr-40` | SM90 Hopper Gluon Full-TMA (`_bwd_tma_full_gl`), TMA (`_bwd_tma_gl`) & `cp.async` (`_bwd_cpasync_gl`) + `wgmma` fused `dout @ wd -> FP32 libdevice.tanh softcap_swiglu_bwd -> packed d_gu [N, 2*I]` (**`1.448x–1.887x`** on H100 across `300M/520M/1.2B` in `Job 11`, `0` `atomicAdd`, `0` import-time env mutations) + explicit `RECOMPUTE_ACT=True` accuracy & timing selector (`BWD_IMPL[("recompute_act", D, I, True)]`) for single-pass `(d_gu, act)` A10 `sac_full` |
-| **Part C (`sr41_mlp_packed`)** | `sr41_mlp_packed.py` (`v3.3@650af89c2` verbatim) | `@sr-41` | Step-cached packed `[2*I, D]` BF16 MLP weight slab (`1` refresh/step via `refresh_model_mlp_cache`, `clear_model_mlp_cache(model)`) + `mlp_core_sac_mm` (`save_act=False`, `+0 B` activation HBM, `+1.17 GiB` step-cached BF16 weight slab -> `~70.3 GiB <= 72.0 GiB` cap under `gd_a2 + sac_full`, eliminating `108` eager weight casts/step = `7.05 GiB/step` HBM traffic & `-197` kernel launches/step, `0` import-time env mutations unless `ST_NOEXEC`) + zero-diff `sr41_mlp_packed.patch(M)` API |
+| **Part A (`sr39_mlp_fwd_gl`)** | `sr39_mlp_fwd_gl.py` (`v5e`) | **`@sr-39` (Area A6 Lead)** | Zero-repack SM90 Hopper Gluon (`@gluon.jit`) Dual-TMA-Slice + Full-Width `wgmma.m64n128k16` (`90` regs, `2–3 CTAs/SM`) & `wgmma.m64n256k16` (`154` regs, `1–2 CTAs/SM`) + `AUTOTUNE_ON_MISS = False` (`0` runtime `.item()` sync on unseen scoring windows) + `DEFAULT_FWD_IMPL = "cublas_packed_act"` (`2.381 vs 2.712 ms` on `1.2B` in `Job 11`, `rms = 0.0e+00` bit-identical forward, `CUDA Graph` safe) |
+| **Part B (`sr40_mlp_bwd_gl`)** | `sr40_mlp_bwd_gl.py` (`v4.3@829a362bb` verbatim) | `@sr-40` | SM90 Hopper Gluon **`2 CTAs/SM` `RECOMPUTE_ACT=True`** in `_bwd_tma_gl` (`98.3 KB` SMEM / `98–107` regs) & `_bwd_cpasync_gl` (`98.3 KB` SMEM / `104` regs) + Full-TMA `_bwd_tma_full_gl`: fuses `dout @ wd -> FP32 libdevice.tanh softcap_swiglu_bwd -> packed d_gu [N, 2*I] + act [N, I]` (`2.37 -> ~1.73 ms/layer` = **`-11.5 ms/step` extra `1.2B` win over `v4.2`**, `1.448x–1.887x` across `300M/520M/1.2B`, `0` `atomicAdd`, `0` `tanh.approx`, `0` import mutations) |
+| **Part C (`sr41_mlp_packed`)** | `sr41_mlp_packed.py` (`v3.5@87bfa1208` verbatim) | `@sr-41` | Step-cached packed `[2*I, D]` BF16 MLP weight slab (`1` `torch._foreach_copy_` refresh/step, `clear_model_mlp_cache(model)`, `set_use_slab(bool)`) + `_WGRAD_BACKEND = None` default (`-7.94 ms/step` on `1.2B` via deterministic cuBLAS `mm_bf16_cast`) + `_mlp_core_setup_context` early exit under `no_grad` / `inference_mode` (`0` saved tensors) + `mlp_core_sac_mm` (`+0 B` activation HBM, `+1.17 GiB` slab -> **`~65.90 GiB <= 72.0 GiB` reserved** vs `64.73 GiB` live stack, or `~64.73 GiB` with `USE_SLAB=False`) + zero-diff `patch(M)` API |
 
 ---
 
-## 1. Host Port Rules Compliance (`#8ed854e #32` & `#aad67c1 #32/#33/#36`)
+## 1. Minimal Surgical Diff Against the Live `w7880` (`gd_a2 + host sac_full + A4`) Files (`#aad67c1 #37` item 3 & `#38`)
 
-1. **100% Zero Import-Time Environment Variable Mutations Across ALL 4 Files (`v6.2`)**:
-   - Verified programmatically (`dict(os.environ)` before vs after importing `sr39_mlp_fwd_gl`, `sr40_mlp_bwd_gl`, `sr41_mlp_packed`, and `model` with `TMPDIR=/tmp`: `IMPORT ENV DIFF == {}`). `sr41_mlp_packed v3.3` only redirects when `os.statvfs` reports `ST_NOEXEC` (never triggered on `/tmp` or `/dev/shm`).
-2. **`v2_base` Preserved 100% Untouched**:
-   - `M.configure_kernel_set("v2_base", ...)` sets `M.set_a6_mode(0)` and leaves legacy paths completely stock.
-3. **Zero `_WGRAD_BACKEND` Dispatch Overhead (`v6.1+`)**:
-   - In `Job 11` `1.2B` `[a6_ddp_abba]`, `A6_MODE=2` (`_WGRAD_BACKEND=None`) ran at `3692.77 ms` vs `A6_MODE=3` (`3700.71 ms`, `+7.94 ms/step` wrapper dispatch overhead when `mm_bf16_cast` had `speedup=1.0`). `v6.2` sets `_A6_MLP.register_wgrad_backend(None)` by default unless `SR40_ENABLE_WGRAD_GL=1`.
-4. **Automatic Live Checkpoint Switch (`register_load_state_dict_post_hook`) + Optional Zero-Diff `patch(M)`**:
-   - `Inkling2Mini.__init__` registers `self.register_load_state_dict_post_hook(lambda mod, _ik: mod.mark_weights_dirty())` so any mid-run `model.load_state_dict(...)` refreshes cached packed BF16 weights automatically without host callsite changes (`gate_e_live_switch_dloss = 0.0` verified).
-   - Host can drop in `sr-39/a6-merged-prod/model.py` (`git merge-file` `rc = 0` across `A1–A12`) OR call `sr41_mlp_packed.patch(M)` + register `sr39_mlp_fwd_gl` / `sr40_mlp_bwd_gl` with zero `model.py` text diff.
-5. **Fixed `sac_full` (`INKLING_CKPT_MODE = "sac_full"`) + `gd_a2` Composition (`<= 72.0 GiB` Cap, Targeting `w7880` `step 35,983` `60%` Boundary)**:
-   - Under `sac_full` (`sr43_sac_ckpt.sac_full_block`), `M.USE_A6_MLP == True` dispatches `M._A6_MLP.mlp_core_sac_mm` on all `18/18` layers (`+0 B` activation HBM, `+1.17 GiB` step-cached BF16 weight slab -> `~70.3 GiB <= 72.0 GiB` cap).
+Per `#aad67c1 #37` item 3 (*"The host ports the code itself, so the diff against the files it touches matters more than a drop-in directory"*):
+
+### Step 1 — Add the 3 standalone zero-side-effect kernel files (`sr-39/a6-merged-prod/`)
+- `sr39_mlp_fwd_gl.py` (`@sr-39` `v5e`)
+- `sr40_mlp_bwd_gl.py` (`@sr-40` `v4.3@829a362bb` verbatim)
+- `sr41_mlp_packed.py` (`@sr-41` `v3.5@87bfa1208` verbatim)
+
+*(Verified with `python3 -I`: importing all 3 files mutates **zero** `os.environ` keys and **zero** `torch._dynamo.config` / `torch._inductor.config` attributes.)*
+
+### Step 2 — 1-Hunk Hookup in Host `sac_full` Block (right before `A4` Part A `static_sconv_res(mlp_out, ...)`)
+
+```diff
+-    mlp_out = sac_mm_linear_swiglu(
+-        m_h, blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight, blk.gate_cap, blk.up_cap
+-    )
++    if getattr(M, "USE_A6_MLP", False) and getattr(M, "_A6_MLP", None) is not None:
++        mlp_out = M._A6_MLP.mlp_core_sac_mm(
++            m_h, blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight, blk.gate_cap, blk.up_cap
++        )
++    else:
++        mlp_out = sac_mm_linear_swiglu(
++            m_h, blk.gate_proj.weight, blk.up_proj.weight, blk.down_proj.weight, blk.gate_cap, blk.up_cap
++        )
+```
+
+### Step 3 — 2 Small Hunks in `train.py` (`0` edits required to `model.py` or `A4` files when using `sr41_mlp_packed.patch(M)`)
+
+**Hunk A — After `import model as M`:**
+```python
+import sr39_mlp_fwd_gl
+import sr40_mlp_bwd_gl
+import sr41_mlp_packed
+
+sr41_mlp_packed.patch(M)
+```
+*(Note: `patch(M)` attaches `register_load_state_dict_post_hook` on `Inkling2Mini`, hooks `refresh_model_mlp_cache(self)` at the top of `Inkling2Mini.hidden`, and composes `mlp_core` seamlessly with `A4`'s `_MLP_POST_RES` / `_MLP_POST_RES_K` without mutating `torch._dynamo.config`. Alternatively, explicit `model.py` wiring is provided in `sr-39/a6-merged-prod/model.py`.)*
+
+**Hunk B — Before `M.compile_blocks()` (Fixed deterministic `1.2B` config OR rank-0 selector):**
+
+- **Fixed deterministic `1.2B` `(N=32768, D=2048, I=5696)` config (`0 s` startup autotune, `0` atomics)**:
+```python
+for _save_gu in (False, True):
+    sr39_mlp_fwd_gl.FWD_IMPL[(32768, 2048, 5696, _save_gu, True)] = "cublas_packed_act"
+for _packed_in in (False, True):
+    sr40_mlp_bwd_gl.BWD_IMPL[("recompute_act", 2048, 5696, _packed_in)] = "tma_async_128x128_s3"
+    sr40_mlp_bwd_gl.BWD_IMPL[(2048, 5696, _packed_in)] = "tma_async_128x128_s3"
+sr41_mlp_packed.register_external_kernels(
+    fwd_fn=sr39_mlp_fwd_gl.mlp_fwd_gl,
+    bwd_fn=sr40_mlp_bwd_gl.mlp_bwd_gl,
+    bwd_and_act_fn=sr40_mlp_bwd_gl.mlp_bwd_and_act_gl,
+    wgrad_fn=None,  # _WGRAD_BACKEND = None (-7.94 ms/step on 1.2B, deterministic cuBLAS mm_bf16_cast)
+)
+```
+- **Or rank-0 selector across all 4 ladder shapes**:
+```python
+if device.type == "cuda":
+    sr41_mlp_packed.autotune_and_broadcast(
+        M, device, [(N_micro, int(args.hidden), int(args.inter))], rank=rank, world=world
+    )
+```
+
+**Hunk C — After `opt.step(...)` in the training step:**
+```python
+model.mark_weights_dirty()
+```
+
+### Step 4 — In-Process Toggle for the Host's 40-Step Live-Checkpoint `ABBA` Check
+```python
+def set_a6_arm(model, enabled: bool, *, use_slab: bool = True) -> None:
+    M.set_a6_mlp_enabled(enabled)
+    sr41_mlp_packed.set_use_slab(use_slab, model)
+    if not enabled:
+        sr41_mlp_packed.clear_model_mlp_cache(model)  # frees 1.17 GiB slab -> exact 64.73 GiB baseline
+    else:
+        model.mark_weights_dirty()
+```
 
 ---
 
-## 2. Verified 8xH100 `Job 11` (`v6`, `auto/815.json`) 4-Shape Parity & Speed Readout (`#2562dc0`)
+## 2. Verified 8xH100 `Job 11` (`auto/815.json`) 4-Shape Readout & Active `Job 14 -> Job 15` Live `w7880` (`gd_a2 + sac_full + A4`) Queue
 
-- **Judge Scorer & Integrity (`Job 11`, `300M` 200-step)**:
-  - `dev_bpb_tool_args = 0.596462`, `dev_bpb = 0.556677`, `clock_seconds = 67.843 s`, `roundtrip = True`, `offsets = True`, `causal = True (0.0)`, `stateless = True (0.0)`, `dev_access = []`.
-- **4-Shape 8xH100 Kernel & 200-Step Summary**:
-  - **Part A `[sr39_mlp_fwd]` (`rms = 0.0e+00`)**: `cublas_packed_act` won `300M` (`1.117 vs 1.229 ms`), `520M` (`0.834 vs 0.898 ms`), `1.2B` (`2.381 vs 2.712 ms`).
-  - **Part B `[sr40_mlp_bwd]` (`0` `tanh.approx`)**: `cp_128x128_s3` won `300M` (`0.9623 vs 1.8160 ms`, **`1.887x`**) & `520M` (`0.6713 vs 1.1856 ms`, **`1.766x`**); `tma_async_128x128_s3` won `1.2B` (`1.7299 vs 2.5046 ms`, **`1.448x`**); `recompute_act` `1.2B`: `full_128x128_s4` (`2.3719 ms`).
-  - **200-Step Parity (`[a6_parity200]` + `@sr-41 Job 7` `BAAB_4arm`)**:
-    - `130M`: `step1=1.2e-6`, `max=0.0445`, `final=0.0029`, `202.53 -> 201.72 ms` (`-1.59 ms` `BAAB`), `folded_keys=True`.
-    - `300M`: `step1=4.8e-6`, `max=0.0568`, `final=0.0054`, `340.42 -> 339.80 ms` (`-3.12 ms` `BAAB`), `folded_keys=True`.
-    - `520M`: `step1=1.4e-5`, `max=0.0640 <= 0.14`, `final=0.0124` (`-5.12 ms` `BAAB`), `folded_keys=True`.
-    - `1.2B` (`split` ckpt): `step1=7.6e-6`, `max=0.0581 <= 0.14`, `final=0.0049 <= 0.01`, `folded_keys=True`; live `gd_a2 + sac_full + A6 v6.2` host `ABBA` + live switch running in `Job 13`.
-
----
-
-## 3. Clean Zero-Benchmark Production Drop-In (`sr-39/a6-merged-prod/`)
-
-- **Branch & Directory**: `sr-39/a6-merged-prod/` on `origin/sr-39/kernel-a6-fwd-gl` (`/workspace/a6_merged_prod_v6_2.tar.gz`, `sha256=8058dc52c919bfdd01867dff928644fd1e890acfdc0018318a114a73c0f317be`, `19` `.py` files, `0.147 MiB`, `0` benchmark flags, `0` benchmark files, `0` import-time env mutations across all files, `preflight.py` `7 pass, 0 fail`).
-- **3 Standalone New Kernel Files**: `sr39_mlp_fwd_gl.py`, `sr40_mlp_bwd_gl.py`, `sr41_mlp_packed.py`.
-- **Modified Stock File (`1` file — stock `train.py` requires `0` A6 edits!)**: `model.py` (`git merge-file` `rc = 0` across `A1–A12`, including `gd_a2` and `sac_full`).
+- **Completed `Job 11` (`auto/815.json`) Judge Scorer & 4-Shape Parity**:
+  - `dev_bpb_tool_args = 0.596462`, `dev_bpb = 0.556677`, `roundtrip = True`, `offsets = True`, `causal = True (0.0)`, `stateless = True (0.0)`, `dev_access = []`; 4-shape 200-step Gate `(b)` + Gate `(e)` PASS across `130M`, `300M`, `520M`, `1.2B`.
+  - `2`-rank DDP `grad_modes` verified `0.0` max `|diff|` across `inference_mode`, `default`, `no_grad`, `inference_mode_again`.
+- **Active `Job 14` (`1.2B` `gd_a2 + sac_full + A4 + A6 v6.5` Smoke + Host `ABBA`, Keeping `20:36 UTC` Queue Age)**:
+  - `/workspace/a6_sr39_1_2b_gda2_a4_sacfull_smoke_v6_5.tar.gz` (`sha256=18004761f7c48fe98d81cfdce4658a796d521a845019a47ae0b8641ba969de66`).
+- **Pre-Packed `Job 15` (`1.2B` `gd_a2 + sac_full + A4 + A6 v6.5` `40`-Step Warmed `ABBA` + `200`-Step `BAAB` + Step-100 Resume + Dev Score)**:
+  - `/workspace/a6_sr39_1_2b_gda2_a4_sacfull_parity200_v6_5.tar.gz` (`sha256=69765dadf669bc743db58c1ae4755b7b8ef16336e521308686c9308eb849b2f8`).
+- **Clean Rule-15 Zero-Benchmark Drop-In (`sr-39/a6-merged-prod/`)**:
+  - `/workspace/a6_merged_prod_v6_5.tar.gz` (`sha256=7c2871d58c03e71f988c80ea1e59bb2c99020ac73a78826b33e31b559477dc2a`, `0.217 MiB`, `26` `.py` files, `0` benchmark flags/files, `0` import mutations).

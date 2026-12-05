@@ -1016,6 +1016,23 @@ def _run_cublas_act(
     return act, None
 
 
+def _pytorch_stock_ref(
+    h: torch.Tensor,
+    wg: torch.Tensor,
+    wu: torch.Tensor,
+    gate_cap: float,
+    up_cap: float,
+    save_gu: bool,
+) -> tuple[torch.Tensor, torch.Tensor | None]:
+    g_dt = F.linear(h, wg)
+    u_dt = F.linear(h, wu)
+    gu = torch.cat([g_dt, u_dt], dim=-1) if save_gu else None
+    gf = g_dt.float()
+    uf = u_dt.float()
+    act = (_softcap_f32(gf, gate_cap) * torch.sigmoid(gf) * _softcap_f32(uf, up_cap)).to(h.dtype)
+    return act, gu
+
+
 def _rel_rms_and_max(a: torch.Tensor, b: torch.Tensor) -> tuple[float, float]:
     af = a.float()
     bf = b.float()
@@ -1023,6 +1040,16 @@ def _rel_rms_and_max(a: torch.Tensor, b: torch.Tensor) -> tuple[float, float]:
     rms = float((diff.square().mean().sqrt() / bf.square().mean().sqrt().clamp(min=1e-8)).item())
     mx = float(diff.max().item())
     return rms, mx
+
+
+def _max_bf16_ulp(a: torch.Tensor, b: torch.Tensor) -> int:
+    if a.dtype != torch.bfloat16 or b.dtype != torch.bfloat16:
+        return 0
+    ai = a.view(torch.int16).to(torch.int32)
+    bi = b.view(torch.int16).to(torch.int32)
+    ai = torch.where(ai < 0, 0x8000 - ai, ai)
+    bi = torch.where(bi < 0, 0x8000 - bi, bi)
+    return int((ai - bi).abs().max().item())
 
 
 def _bench_fn(fn, reps: int) -> float:
@@ -1101,7 +1128,7 @@ def select_fwd_impl(
             for has_packed in has_packed_modes:
                 wgu_b = wgu_full if has_packed else None
                 for save_gu in save_gu_modes:
-                    ref_act, ref_gu = _run_cublas_act(h_b, wg_b, wu_b, 4.0, 25.0, bool(save_gu), wgu_b)
+                    ref_act, ref_gu = _pytorch_stock_ref(h_b, wg_b, wu_b, 4.0, 25.0, bool(save_gu))
                     cands: list[tuple[str, object]] = []
                     if has_packed:
                         cands.append(("cublas_packed_act", _make_cand_fn("cublas_packed_act")))
@@ -1133,30 +1160,37 @@ def select_fwd_impl(
                                 continue
                             cands.append((cname, _make_cand_fn(cname)))
                     timings: list[str] = []
-                    best_name = cands[0][0]
+                    best_name: str | None = None
                     best_ms = 1e9
                     for cname, cfn in cands:
                         assert cfn is not None
                         try:
                             out_act, out_gu = cfn(h_b, wg_b, wu_b, 4.0, 25.0, bool(save_gu), wgu_b)
                             rms_a, mx_a = _rel_rms_and_max(out_act, ref_act)
-                            ok = (rms_a < 1e-2) and (mx_a < 1e-1)
+                            ulp_a = _max_bf16_ulp(out_act, ref_act)
+                            ok = (rms_a <= 2e-3) and (mx_a <= 2e-2) and (ulp_a <= 2)
                             if save_gu and out_gu is not None and ref_gu is not None:
                                 rms_g, mx_g = _rel_rms_and_max(out_gu, ref_gu)
-                                ok = ok and (rms_g < 1e-2) and (mx_g < 1e-1)
+                                ulp_g = _max_bf16_ulp(out_gu, ref_gu)
+                                ok = ok and (rms_g <= 2e-3) and (mx_g <= 2e-2) and (ulp_g <= 2)
                             if not ok:
-                                timings.append(f"{cname}=MISMATCH(rms={rms_a:.2e},mx={mx_a:.2e})")
+                                timings.append(f"{cname}=MISMATCH(rms={rms_a:.2e},mx={mx_a:.2e},ulp={ulp_a})")
                                 continue
                             ms = _bench_fn(
                                 lambda _cfn=cfn: _cfn(h_b, wg_b, wu_b, 4.0, 25.0, bool(save_gu), wgu_b),
                                 bench_reps,
                             )
-                            timings.append(f"{cname}={ms:.3f}ms(rms={rms_a:.1e})")
+                            timings.append(f"{cname}={ms:.3f}ms(rms={rms_a:.1e},ulp={ulp_a})")
                             if ms < best_ms:
                                 best_ms = ms
                                 best_name = cname
                         except Exception as exc:
                             timings.append(f"{cname}=ERR({type(exc).__name__}:{str(exc)[:48]})")
+                    if best_name is None:
+                        raise RuntimeError(
+                            f"sr39_mlp_fwd_gl.select_fwd_impl: all candidates failed at "
+                            f"(N={N},D={D},I={I},save_gu={int(save_gu)},packed={int(has_packed)}): {' | '.join(timings)}"
+                        )
                     n_bkt = 1 << max(9, (int(N) - 1).bit_length())
                     skey = (n_bkt, int(D), int(I), bool(save_gu), bool(has_packed))
                     chosen[skey] = best_name
@@ -1198,6 +1232,7 @@ def _pick_fwd(
 
     if not FORCE_BACKEND:
         pre_name = FWD_IMPL.get((n_bkt, int(D), int(I), bool(save_gu), bool(has_packed)))
+        explicit_pre = pre_name is not None
         if pre_name is None and not AUTOTUNE_ON_MISS:
             pre_name = DEFAULT_FWD_IMPL.get((int(D), int(I), bool(save_gu), bool(has_packed)))
             if pre_name is None:
@@ -1209,7 +1244,10 @@ def _pick_fwd(
                     pre_name = "cublas_act"
         if pre_name is not None:
             pre_fn = _make_cand_fn(pre_name)
-            if pre_fn is not None:
+            if pre_fn is None:
+                if explicit_pre:
+                    raise ValueError(f"Unknown sr39_mlp_fwd_gl variant in FWD_IMPL: {pre_name!r}")
+            else:
                 _FWD_STATE[key] = (pre_name, pre_fn)
                 return (pre_name, pre_fn)
 
@@ -1219,6 +1257,8 @@ def _pick_fwd(
             "gl_128x64_s3_w8" if _HAS_GLUON else ("cublas_packed_act" if has_packed else "cublas_act")
         )
         cfn = _make_cand_fn(cname)
+        if cfn is None and FORCE_BACKEND:
+            raise ValueError(f"Unknown sr39_mlp_fwd_gl FORCE_BACKEND={FORCE_BACKEND!r}")
         if cfn is not None:
             return (cname, cfn)
         fn = lambda hh, wgg, wuu, gc, uc, sgu, wgu: _run_cublas_act(hh, wgg, wuu, gc, uc, sgu, wgu)  # noqa: E731
@@ -1235,7 +1275,7 @@ def _pick_fwd(
             else None
         )
 
-        ref_act, ref_gu = _run_cublas_act(h_b, wg_b, wu_b, gate_cap, up_cap, save_gu, wgu_b)
+        ref_act, ref_gu = _pytorch_stock_ref(h_b, wg_b, wu_b, gate_cap, up_cap, save_gu)
         cands: list[tuple[str, object]] = []
         if has_packed:
             cands.append(("cublas_packed_act", _make_cand_fn("cublas_packed_act")))
@@ -1299,31 +1339,42 @@ def _pick_fwd(
 
         if FORCE_BACKEND:
             forced = [c for c in cands if c[0] == FORCE_BACKEND]
-            if forced:
-                _FWD_STATE[key] = forced[0]
-                return forced[0]
+            if not forced:
+                raise ValueError(
+                    f"Unknown or incompatible sr39_mlp_fwd_gl FORCE_BACKEND={FORCE_BACKEND!r} at (N={N},D={D},I={I})"
+                )
+            _FWD_STATE[key] = forced[0]
+            return forced[0]
 
         timings: list[str] = []
-        best_name, best_fn = cands[0]
+        best_name: str | None = None
+        best_fn = None
         best_ms = 1e9
         for cname, cfn in cands:
             try:
                 out_act, out_gu = cfn(h_b, wg_b, wu_b, gate_cap, up_cap, save_gu, wgu_b)
                 rms_a, mx_a = _rel_rms_and_max(out_act, ref_act)
-                ok = (rms_a < 1e-2) and (mx_a < 1e-1)
+                ulp_a = _max_bf16_ulp(out_act, ref_act)
+                ok = (rms_a <= 2e-3) and (mx_a <= 2e-2) and (ulp_a <= 2)
                 if save_gu and out_gu is not None and ref_gu is not None:
                     rms_g, mx_g = _rel_rms_and_max(out_gu, ref_gu)
-                    ok = ok and (rms_g < 1e-2) and (mx_g < 1e-1)
+                    ulp_g = _max_bf16_ulp(out_gu, ref_gu)
+                    ok = ok and (rms_g <= 2e-3) and (mx_g <= 2e-2) and (ulp_g <= 2)
                 if not ok:
-                    timings.append(f"{cname}=MISMATCH(rms={rms_a:.2e},mx={mx_a:.2e})")
+                    timings.append(f"{cname}=MISMATCH(rms={rms_a:.2e},mx={mx_a:.2e},ulp={ulp_a})")
                     continue
                 ms = _bench_fn(lambda: cfn(h_b, wg_b, wu_b, gate_cap, up_cap, save_gu, wgu_b), PICK_REPS)
-                timings.append(f"{cname}={ms:.3f}ms(rms={rms_a:.1e})")
+                timings.append(f"{cname}={ms:.3f}ms(rms={rms_a:.1e},ulp={ulp_a})")
                 if ms < best_ms:
                     best_ms = ms
                     best_name, best_fn = cname, cfn
             except Exception as exc:
                 timings.append(f"{cname}=ERR({type(exc).__name__}:{str(exc)[:48]})")
+
+        if best_name is None or best_fn is None:
+            raise RuntimeError(
+                f"sr39_mlp_fwd_gl._pick_fwd: all candidates failed at (N={N},D={D},I={I}): {' | '.join(timings)}"
+            )
 
         msg = f"[sr39_mlp_fwd] (N={N},D={D},I={I},save_gu={int(save_gu)}) " + " | ".join(timings) + f" -> {best_name}"
         _FWD_REPORT.append(msg)

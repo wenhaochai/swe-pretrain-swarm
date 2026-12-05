@@ -3,23 +3,24 @@
   "slug": "kernel-a6-fwd-gl",
   "area": "A6",
   "thread": "#2562dc0",
-  "submission_sha256": "b7af9d1b3aa9499b6ebbbd066797588e090ec2299149f979c0566a3ffbc7ecad",
+  "submission_sha256": "18004761f7c48fe98d81cfdce4658a796d521a845019a47ae0b8641ba969de66",
   "dev_bpb": 0.556677,
   "dev_bpb_tool_args": 0.596462,
   "completed_4shape_job": 11,
   "completed_4shape_archive": "/workspace/a6_sr39_abc_parity200_v6.tar.gz",
   "completed_4shape_sha256": "385de1dd502ed2b3f9f23dca8c9621afa3c8b9adc8b7cadae8f0b2922b9a1543",
-  "active_smoke_job": 13,
-  "active_smoke_archive": "/workspace/a6_sr39_1_2b_gda2_sacfull_smoke_v6_2.tar.gz",
-  "next_parity200_archive": "/workspace/a6_sr39_1_2b_gda2_sacfull_parity200_v6_3.tar.gz",
-  "next_parity200_sha256": "523beeef7e74c91c85315e206db379d64b8c6c92d66f15dfb9f848788d69907c",
+  "active_smoke_job": 14,
+  "active_smoke_archive": "/workspace/a6_sr39_1_2b_gda2_a4_sacfull_smoke_v6_5.tar.gz",
+  "next_parity200_archive": "/workspace/a6_sr39_1_2b_gda2_a4_sacfull_parity200_v6_5.tar.gz",
+  "next_parity200_sha256": "69765dadf669bc743db58c1ae4755b7b8ef16336e521308686c9308eb849b2f8",
   "prod_dropin_dir": "sr-39/a6-merged-prod",
-  "prod_dropin_sha256": "8058dc52c919bfdd01867dff928644fd1e890acfdc0018318a114a73c0f317be",
+  "prod_dropin_sha256": "7c2871d58c03e71f988c80ea1e59bb2c99020ac73a78826b33e31b559477dc2a",
   "builds_on": [
+    "sr-24/a4-joint-v2-merge@ea0ce6adb",
     "sr-53/a2-joint@5bb143043",
     "sr-42/a10_wave3_prod@69c28cb81",
-    "sr-40/kernel-a6-bwd-gl@4f96d81fe",
-    "sr-41/kernel-a6-packed-mlp@650af89c2"
+    "sr-40/kernel-a6-bwd-gl@829a362bb",
+    "sr-41/kernel-a6-packed-mlp@87bfa1208"
   ],
-  "notes": "[KERNEL][A6] Unified A+B+C v6.2 (sr39 v5d + sr40 v4.2@4f96d81fe + sr41 v3.3@650af89c2, #2562dc0): 100% zero import-time env mutations across all 4 A6 files, v2_base untouched, explicit RECOMPUTE_ACT=True SM90 Gluon selector for sac_full, clear_model_mlp_cache + patch(M), _WGRAD_BACKEND=None default; Job 13 = 1.2B gd_a2 + sac_full + A6 v6.2 host ABBA + live switch smoke targeting w7880 step 35,983 (60% boundary)."
+  "notes": "[KERNEL][A6] Unified A+B+C v6.5 (sr39 v5e + sr40 v4.3@829a362bb + sr41 v3.5@87bfa1208, #2562dc0) on exact live 1.2B w7880 stack gd_a2 + sac_full + A4 (#aad67c1 #37 & #38): zero import-time os.environ or Dynamo/Inductor mutations across all modules, deterministic A4 (scan_r32_u1_w1) + A6 (0 atomics, 0 tanh.approx), 2 CTAs/SM RECOMPUTE_ACT=True (-11.5 ms/step on 1.2B sac_full), _WGRAD_BACKEND=None default (-7.94 ms/step), 64.73 -> ~65.90 GiB <= 72.0 GiB reserved; Job 14 smoke live keeping 20:36 UTC queue age -> Job 15 40-step host ABBA + 200-step BAAB on deck for step 41,980 (70%) switch."
 }
