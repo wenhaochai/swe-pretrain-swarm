@@ -325,7 +325,11 @@ def prepare_shape_kernels(
 ) -> dict:
     """Reset Dynamo per shape so Arm 0 (`kv_sconv=False`) and Arm 1 (`kv_sconv=True`) share identical compiled code."""
     torch._dynamo.reset()
-    torch._dynamo.config.cache_size_limit = max(64, int(torch._dynamo.config.cache_size_limit))
+    torch._dynamo.config.cache_size_limit = max(256, int(torch._dynamo.config.cache_size_limit))
+    if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
+        torch._dynamo.config.accumulated_cache_size_limit = max(
+            512, int(torch._dynamo.config.accumulated_cache_size_limit)
+        )
     gc.collect()
     torch.cuda.empty_cache()
 
@@ -787,10 +791,12 @@ def run_shape_abba(
         _ = float((args_nll_sum / args_cnt_sum.clamp(min=1.0)).item())
         return loss_step
 
-    def _reset_state(sd_cpu: dict, mtp_sd_cpu: dict) -> None:
+    def _reset_state() -> None:
         nonlocal mtp_opt
-        model.load_state_dict({k: v.to(device) for k, v in sd_cpu.items()})
-        mtp_mod.load_state_dict({k: v.to(device) for k, v in mtp_sd_cpu.items()})
+        model.init_weights(seed)
+        LEX.zero_non_owner_(model.embed.weight.data, surf_rows_all)
+        LEX.zero_non_owner_(model.lm_head.weight.data, surf_rows_all)
+        mtp_mod.init_weights(seed)
         mtp_opt = _make_mtp_opt()
         mtp_flat_buf.zero_()
         for fv, p in zip(mtp_flat_views, mtp_params):
@@ -805,8 +811,6 @@ def run_shape_abba(
             torch.cuda.reset_peak_memory_stats(device)
 
     # Untimed compile warmup (`zero_lr=True`) for BOTH `_SLIDE_PRE_STOCK_COMP` and `_SLIDE_PRE_KV_COMP`
-    init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-    init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
     warm_loader = train_mod.InklingLoader(stream, B, rank, world, 42 + seed, start_step=0, pin=True)
     b_ids, b_cats = warm_loader.next(device)
     warm_loader.stop()
@@ -814,12 +818,12 @@ def run_shape_abba(
     M.set_kv_sconv_mode(False)
     _run_step(b_ids, b_cats, step_1idx=1, zero_lr=True, rec_ev=False)
     torch.cuda.synchronize()
-    _reset_state(init_sd, init_mtp_sd)
+    _reset_state()
     M.set_kv_sconv_mode(True)
     _run_step(b_ids, b_cats, step_1idx=1, zero_lr=True, rec_ev=False)
     torch.cuda.synchronize()
     _sync_gl_choices(world)
-    _reset_state(init_sd, init_mtp_sd)
+    _reset_state()
 
     # Full-trunk `model.hidden` bit-exactness check across all layers (`no_grad` + `inference_mode`)
     ids_chk = b_ids[:micro]
@@ -846,10 +850,10 @@ def run_shape_abba(
     trunk_h_ulp = int(round(float(h_chk_t[0].item())))
     trunk_h_abs = float(h_chk_t[1].item())
     del h_ref_ng, h_opt_ng, h_ref_im, h_opt_im, ids_chk, cu_chk, mx_chk, ids_1d_chk, b_ids, b_cats
-    _reset_state(init_sd, init_mtp_sd)
+    _reset_state()
 
     def _run_pass(kv_flag: bool, arm_tag: str, max_s: int) -> dict:
-        _reset_state(init_sd, init_mtp_sd)
+        _reset_state()
         M.set_kv_sconv_mode(kv_flag)
         torch.manual_seed(133700 + seed * 100 + rank)
         np.random.seed(133700 + seed * 100 + rank)
@@ -985,7 +989,7 @@ def run_shape_abba(
                 r_arm = _run_pass(kv_f, a_tag, eff_steps)
                 arms_out[a_tag] = r_arm
 
-    del init_sd, init_mtp_sd, model, opt, mtp_mod, mtp_opt, mtp_ws, ce_ws, gW_acc
+    del model, opt, mtp_mod, mtp_opt, mtp_ws, ce_ws, gW_acc
     gc.collect()
     if device.type == "cuda":
         torch.cuda.empty_cache()
