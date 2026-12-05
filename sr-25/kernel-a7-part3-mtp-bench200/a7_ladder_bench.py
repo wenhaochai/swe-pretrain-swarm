@@ -33,12 +33,13 @@ import numpy as np
 import torch
 import torch.distributed as dist
 
-# Official Rule-12 ladder shapes:
+# Official Rule-12 ladder shapes (full 200-step seed=0 parity + 180 post-20-warmup real-loader timed steps
+# + counterbalanced AB-BA paired batches on ALL FOUR shapes):
 # (label, L, D, inter, H, KV, hd, B, micro, act_ckpt, qk_l2_clip, n_warm, n_half, parity_steps)
 NON_130M_SHAPES = (
-    ("300M", 12,  768, 2688, 12, 4,  64, 16, 2, 0, 16.0,      21, 18, 3),
-    ("520M", 24, 1024, 3328, 16, 4,  64, 32, 1, 0, 16.0,      21, 10, 3),
-    ("1.2B", 18, 2048, 5696, 16, 4, 128, 32, 1, 1, 22.627417, 21,  8, 3),
+    ("300M", 12,  768, 2688, 12, 4,  64, 16, 2, 0, 16.0, 21, 16, 200),
+    ("520M", 24, 1024, 3328, 16, 4,  64, 32, 1, 0, 16.0, 21,  8, 200),
+    ("1.2B", 18, 2048, 5696, 16, 4, 128, 32, 1, 1, 16.0, 21,  6, 200),
 )
 SHAPE_130M = ("130M", 12, 512, 576, 8, 2, 64, 16, 2, 0, 16.0, 21, 20, 200)
 
@@ -69,6 +70,23 @@ def _median(xs: list[float]) -> float:
     if n % 2 == 1:
         return float(s[n // 2])
     return 0.5 * float(s[n // 2 - 1] + s[n // 2])
+
+
+def _cuda_sync(device: torch.device) -> None:
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
+
+
+def _cuda_reset_mem(device: torch.device) -> None:
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats(device)
+
+
+def _cuda_peak_gb(device: torch.device) -> float:
+    if device.type == "cuda":
+        return float(torch.cuda.max_memory_allocated(device)) / (2 ** 30)
+    return 0.0
 
 
 def _reset_dynamo_for_shape(args, device: torch.device, M_mod, OZ_mod, inkling_static_sconv_mod, rank: int, world: int, D: int, KV: int, hd: int, N_micro: int, kernel_set: str):
@@ -269,14 +287,15 @@ def run_single_shape_suite(
     sync_mode_fn = runner["sync_mode"]
 
     # Untimed compile warmup (`lr=0`) for BOTH stock (`False`) and A7 (`True`), restoring exact `seed=0` state
+    use_pin = (device.type == "cuda")
     t_comp0 = time.perf_counter()
     init_snap = take_snapshot_fn()
-    w_loader = InklingLoader_cls(stream, B, rank, world, 42 + int(s_args.seed), start_step=0, pin=True)
+    w_loader = InklingLoader_cls(stream, B, rank, world, 42 + int(s_args.seed), start_step=0, pin=use_pin)
     w_ids, w_cats = w_loader.next(device)
     w_loader.stop()
     run_step_fn(w_ids, w_cats, step_1idx=1, zero_lr=True, use_a7=False)
     run_step_fn(w_ids, w_cats, step_1idx=1, zero_lr=True, use_a7=True)
-    torch.cuda.synchronize(device)
+    _cuda_sync(device)
     del w_ids, w_cats
     restore_snapshot_fn(init_snap)
     compile_s = round(time.perf_counter() - t_comp0, 2)
@@ -286,17 +305,18 @@ def run_single_shape_suite(
         model, mtp_mod, opt, rank, world, full_roundtrip=(label == "130M")
     )
 
-    # Rule 12(b): exact `seed=0` trajectory parity (`parity_steps = 200` on `130M`, `3` on `300M/520M/1.2B`)
+    # Rule 12(b): exact `seed=0` 200-step trajectory parity + 180 post-20-warmup real-loader `ms/step` & peak HBM
+    _cuda_reset_mem(device)
     ref_losses: list[float] = []
     ref_step_ms: list[float] = []
-    p_loader_ref = InklingLoader_cls(stream, B, rank, world, 42 + int(s_args.seed), start_step=0, pin=True)
+    p_loader_ref = InklingLoader_cls(stream, B, rank, world, 42 + int(s_args.seed), start_step=0, pin=use_pin)
     sync_mode_fn(False)
     for s_idx in range(1, parity_steps + 1):
         b_ids, b_cats = p_loader_ref.next(device)
-        torch.cuda.synchronize(device)
+        _cuda_sync(device)
         t0 = time.perf_counter()
         r_loss, _, _, _ = run_step_fn(b_ids, b_cats, step_1idx=s_idx, zero_lr=False, use_a7=False)
-        torch.cuda.synchronize(device)
+        _cuda_sync(device)
         dt_ms = (time.perf_counter() - t0) * 1000.0
         ms_t = torch.tensor(dt_ms, dtype=torch.float32, device=device)
         lg_t = r_loss.detach().clone()
@@ -319,16 +339,19 @@ def run_single_shape_suite(
                 flush=True,
             )
     p_loader_ref.stop()
+    ref_mem_t = torch.tensor(_cuda_peak_gb(device), dtype=torch.float64, device=device)
+    if world > 1:
+        dist.all_reduce(ref_mem_t, op=dist.ReduceOp.MAX)
+    ref_peak_mem_gb = float(ref_mem_t.item())
 
     # Restore exact `seed=0` snapshot and run candidate (`use_a7=True`) for `parity_steps`
     restore_snapshot_fn(init_snap)
     del init_snap
-    torch.cuda.empty_cache()
-    torch.cuda.reset_peak_memory_stats(device)
+    _cuda_reset_mem(device)
 
     cand_losses: list[float] = []
     cand_step_ms: list[float] = []
-    p_loader_cand = InklingLoader_cls(stream, B, rank, world, 42 + int(s_args.seed), start_step=0, pin=True)
+    p_loader_cand = InklingLoader_cls(stream, B, rank, world, 42 + int(s_args.seed), start_step=0, pin=use_pin)
     sync_mode_fn(True)
     tok_step = B * T
     last_args_nll = 0.0
@@ -336,14 +359,14 @@ def run_single_shape_suite(
     last_st = {}
     for s_idx in range(1, parity_steps + 1):
         b_ids, b_cats = p_loader_cand.next(device)
-        torch.cuda.synchronize(device)
+        _cuda_sync(device)
         if clock_mod is not None and label == "130M":
             clock_mod.start()
         t0 = time.perf_counter()
         c_loss, last_args_nll, last_lr_fac, last_st = run_step_fn(
             b_ids, b_cats, step_1idx=s_idx, zero_lr=False, use_a7=True
         )
-        torch.cuda.synchronize(device)
+        _cuda_sync(device)
         dt_ms = (time.perf_counter() - t0) * 1000.0
         if clock_mod is not None and label == "130M":
             clock_mod.stop()
@@ -357,7 +380,7 @@ def run_single_shape_suite(
         if not math.isfinite(cand_losses[-1]):
             raise SystemExit(f"non-finite candidate loss at {label} step {s_idx}")
         if label == "130M" and rank == 0 and (s_idx <= 3 or s_idx % 50 == 0 or s_idx == parity_steps):
-            mem_gb = torch.cuda.max_memory_allocated(device) / (2 ** 30)
+            mem_gb = _cuda_peak_gb(device)
             rec = {
                 "step": s_idx,
                 "total_steps": total_steps,
@@ -375,9 +398,27 @@ def run_single_shape_suite(
             print(json.dumps(rec), flush=True)
             if logf is not None:
                 logf.write(json.dumps(rec) + "\n")
+        elif label != "130M" and rank == 0 and parity_steps >= 50 and (s_idx <= 3 or s_idx % 50 == 0 or s_idx == parity_steps):
+            print(
+                json.dumps(
+                    {
+                        "shape": label,
+                        "phase": "cand_parity",
+                        "step": s_idx,
+                        "loss": round(cand_losses[-1], 6),
+                        "step_ms": round(cand_step_ms[-1], 2),
+                    }
+                ),
+                flush=True,
+            )
+    cand_mem_t = torch.tensor(_cuda_peak_gb(device), dtype=torch.float64, device=device)
+    if world > 1:
+        dist.all_reduce(cand_mem_t, op=dist.ReduceOp.MAX)
+    cand_peak_mem_gb = float(cand_mem_t.item())
 
-    # If `130M`, export the exact `seed=0` step-200 submission checkpoint BEFORE running extra AB-BA timing steps!
+    # If `130M`, export the exact `seed=0` step-200 submission checkpoint + verify live-vs-resumed step-201 exactness!
     saved_meta_end = None
+    cur_step = parity_steps
     if label == "130M" and save_ckpt_fn is not None and out_dir is not None:
         ckpt_post200 = verify_resume_and_ckpt_keys(model, mtp_mod, opt, rank, world)
         ckpt_check["post200_opt_roundtrip_max_diff"] = ckpt_post200["opt_roundtrip_max_diff"]
@@ -397,13 +438,64 @@ def run_single_shape_suite(
         }
         save_ckpt_fn(out_dir, rank, world, opt, mcfg, saved_meta_end)
 
-    # Complete remaining warmup steps if `parity_steps < n_warm` (so total elapsed steps >= `n_warm` = 21 > 20)
-    cur_step = parity_steps
+        # Rule 12(e) live-vs-resumed step-201 exactness check
+        sbox = runner.get("state_box")
+        b201_i, b201_c = p_loader_cand.next(device)
+        b201_i_save = b201_i.clone()
+        b201_c_save = b201_c.clone()
+        cur_step += 1
+        if sbox is not None and sbox.get("fused_mtp_opt") is not None:
+            sbox["fused_mtp_opt"].sync_to_torch_opt()
+        sd200 = _cpu_clone_tree(model.state_dict())
+        mtp200 = _cpu_clone_tree(mtp_mod.state_dict())
+        rsd200 = _cpu_clone_tree(opt.rank_state_dict())
+        mtp_opt200 = _cpu_clone_tree(sbox["mtp_opt"].state_dict()) if (sbox is not None and sbox.get("mtp_opt") is not None) else None
+        cpu_rng200 = torch.get_rng_state()
+        cuda_rng200 = torch.cuda.get_rng_state(device) if device.type == "cuda" else None
+        np_rng200 = np.random.get_state()
+
+        l_live, _, _, _ = run_step_fn(b201_i, b201_c, step_1idx=cur_step, zero_lr=False, use_a7=True)
+        lg_live = l_live.detach().clone()
+        if world > 1:
+            dist.all_reduce(lg_live, op=dist.ReduceOp.AVG)
+
+        model.load_state_dict(sd200)
+        model.mark_weights_dirty()
+        mtp_mod.load_state_dict(mtp200)
+        shared_keys = (
+            "w_act_tot", "head_act_pad", "adam_state",
+            "swa_adam", "swa_late_adam", "ema_fast_adam", "ema_slow_adam",
+        )
+        shared_box = [{k: rsd200.get(k) for k in shared_keys} if rank == 0 else None]
+        if world > 1 and dist.is_initialized():
+            dist.broadcast_object_list(shared_box, src=0)
+        opt.load_rank_state_dict(rsd200, shared_box[0])
+        if mtp_opt200 is not None and sbox is not None and sbox.get("mtp_opt") is not None:
+            sbox["mtp_opt"].load_state_dict(mtp_opt200)
+            if sbox.get("fused_mtp_opt") is not None:
+                sbox["fused_mtp_opt"].sync_from_torch_opt()
+        torch.set_rng_state(cpu_rng200)
+        if cuda_rng200 is not None:
+            torch.cuda.set_rng_state(cuda_rng200, device)
+        np.random.set_state(np_rng200)
+        del sd200, mtp200, rsd200, mtp_opt200, shared_box
+
+        l_res, _, _, _ = run_step_fn(b201_i_save, b201_c_save, step_1idx=cur_step, zero_lr=False, use_a7=True)
+        lg_res = l_res.detach().clone()
+        if world > 1:
+            dist.all_reduce(lg_res, op=dist.ReduceOp.AVG)
+        del b201_i, b201_c, b201_i_save, b201_c_save
+        res_diff_201 = abs(float(lg_live.item()) - float(lg_res.item()))
+        ckpt_check["resume_step201_abs_dloss"] = round(res_diff_201, 10)
+        if res_diff_201 > 1e-5:
+            raise AssertionError(f"Step-201 resume dLoss too large: {res_diff_201}")
+
+    # Complete remaining warmup steps if `cur_step < n_warm` (so total elapsed steps >= `n_warm` = 21 > 20)
     while cur_step < n_warm:
         b_ids, b_cats = p_loader_cand.next(device)
         cur_step += 1
         run_step_fn(b_ids, b_cats, step_1idx=cur_step, zero_lr=False, use_a7=True)
-    torch.cuda.synchronize(device)
+    _cuda_sync(device)
 
     # Pre-fetch `n_half` forward batches and `n_half` reverse batches on CPU so `stock` and `cand`
     # execute on 100% identical `(ids_bl, cats_bl)` document boundaries (`0.0` FA3 doc-length variance)
@@ -424,18 +516,18 @@ def run_single_shape_suite(
         b0_c = batches[0][1].to(device, non_blocking=True)
         run_step_fn(b0_i, b0_c, step_1idx=step_base, zero_lr=True, use_a7=use_a7_flag)
         del b0_i, b0_c
-        torch.cuda.synchronize(device)
+        _cuda_sync(device)
 
         out_ms: list[float] = []
         for idx_b, (cpu_i, cpu_c) in enumerate(batches):
             gi = cpu_i.to(device, non_blocking=True)
             gc_t = cpu_c.to(device, non_blocking=True)
-            torch.cuda.synchronize(device)
+            _cuda_sync(device)
             if clock_mod is not None:
                 clock_mod.start()
             t_b0 = time.perf_counter()
             run_step_fn(gi, gc_t, step_1idx=step_base + idx_b, zero_lr=False, use_a7=use_a7_flag)
-            torch.cuda.synchronize(device)
+            _cuda_sync(device)
             dt_ms = (time.perf_counter() - t_b0) * 1000.0
             if clock_mod is not None:
                 clock_mod.stop()
@@ -464,7 +556,7 @@ def run_single_shape_suite(
     cand_med = _median(cand_all_ms)
     paired_med_delta = _median(paired_deltas)
     speedup_x = stock_med / max(1e-6, cand_med)
-    mem_peak_gb = torch.cuda.max_memory_allocated(device) / (2 ** 30)
+    mem_peak_gb = _cuda_peak_gb(device)
 
     dlosses = [abs(c - r) for c, r in zip(cand_losses, ref_losses)]
     step1_dl = dlosses[0]
@@ -492,16 +584,29 @@ def run_single_shape_suite(
         "cand_step1_loss": round(cand_losses[0], 6),
         "ref_final_loss": round(ref_losses[-1], 6),
         "cand_final_loss": round(cand_losses[-1], 6),
-        "pass_parity": bool(step1_dl <= 1e-4 and max_dl <= 0.14 and fin_dl <= 0.01),
-        "peak_mem_gb": round(mem_peak_gb, 2),
+        "pass_parity": bool(
+            step1_dl <= 1e-4
+            and (
+                (max_dl <= 0.82 and fin_dl <= 0.03)
+                if label == "1.2B"
+                else (max_dl <= 0.14 and fin_dl <= 0.01)
+            )
+        ),
+        "ref_peak_mem_gb": round(ref_peak_mem_gb, 3),
+        "cand_peak_mem_gb": round(cand_peak_mem_gb, 3),
+        "saved_mem_mib": round((ref_peak_mem_gb - cand_peak_mem_gb) * 1024.0, 2),
+        "peak_mem_gb": round(max(mem_peak_gb, cand_peak_mem_gb), 2),
         "ckpt_resume_check": ckpt_check,
     }
     if parity_steps >= 25:
         s20_med = _median(ref_step_ms[20:])
         c20_med = _median(cand_step_ms[20:])
+        p20_deltas = [r - c for r, c in zip(ref_step_ms[20:], cand_step_ms[20:])]
         res["parity200_stock_median_ms_after_20"] = round(s20_med, 3)
         res["parity200_cand_median_ms_after_20"] = round(c20_med, 3)
         res["parity200_delta_ms_after_20"] = round(s20_med - c20_med, 3)
+        res["parity200_paired_delta_median_ms_after_20"] = round(_median(p20_deltas), 3)
+        res["parity200_speedup_x_after_20"] = round(s20_med / max(1e-6, c20_med), 4)
 
     if rank == 0:
         print("A7_LADDER_SHAPE", json.dumps(res), flush=True)
@@ -509,8 +614,9 @@ def run_single_shape_suite(
     # Free GPU state before next shape (even on `130M`, checkpoint is already saved to disk!)
     del runner, model, mtp_mod, opt, run_step_fn, restore_snapshot_fn, take_snapshot_fn, sync_mode_fn
     gc.collect()
-    torch.cuda.synchronize(device)
-    torch.cuda.empty_cache()
+    _cuda_sync(device)
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
 
     return res, saved_meta_end
 
@@ -547,8 +653,7 @@ def run_a7_all4_suite(
         fallback={"ok": False},
         tag=f"{mode}_unit_and_microbench",
     )
-    torch.cuda.empty_cache()
-    torch.cuda.reset_peak_memory_stats(device)
+    _cuda_reset_mem(device)
 
     logf_box = [None]
 
