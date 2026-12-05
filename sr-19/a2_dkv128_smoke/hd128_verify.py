@@ -355,6 +355,34 @@ def run_smoke_checks(device: torch.device, out_dir: str) -> None:
         _emit("sec_hd128", sec_out)
         report["sec_hd128"] = sec_out
 
+        # 6. Standalone plugin entrypoint contract check (@nanotb-host #32 item 3: ValueError on unsupported GQA=3 + GQA=4 parity)
+        import sr19_attn_fwd128 as SF128
+        import sr19_attn_dkv128 as SDKV128
+        t_st = _inputs(512, 12, 4, 128, "mixed", device, seed=19)  # GQA=3 unsupported
+        q3, k3, v3t, rs3, pw3, sk3, ds3, de3 = t_st
+        r3, P3 = rs3.contiguous(), pw3.float().contiguous()
+        for fn_bad in (
+            SF128.launch_fwd_sr19_tma_ss_pipe_lag80_gqa4_w4,
+            SF128.launch_fwd_sr19_qshfl_2pass_gqa4_w4,
+        ):
+            try:
+                fn_bad(q3, k3, v3t, r3, P3, sk3.float().contiguous(), ds3, de3, True, WIN, REL, F._block_bounds)
+                raise AssertionError(f"{fn_bad.__name__} failed to raise ValueError on GQA=3")
+            except ValueError:
+                pass
+        for fn_dkv_bad in (
+            SDKV128.launch_dkv_sr19_ov_pipe2_pk,
+            SDKV128.launch_dkv_sr19_ws12_pk,
+            SDKV128.launch_dkv_sr19_ws12_rm64_pk,
+        ):
+            try:
+                fn_dkv_bad(q3, q3, k3, v3t, r3, P3, sk3.float().contiguous(), sk3.float().contiguous(),
+                           ds3, de3, True, WIN, REL, F._block_bounds)
+                raise AssertionError(f"{fn_dkv_bad.__name__} failed to raise ValueError on GQA=3")
+            except ValueError:
+                pass
+        del t_st, q3, k3, v3t, rs3, pw3, sk3, ds3, de3, r3, P3
+
         os.makedirs(out_dir, exist_ok=True)
         with open(os.path.join(out_dir, "hd128_verify.json"), "w", encoding="utf-8") as f:
             json.dump(report, f, indent=2)
