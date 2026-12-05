@@ -1068,6 +1068,66 @@ def test_rule12e_ckpt_and_resume(sub_dir: str, quick: bool = False):
                     h_inf = m_sc.hidden(sb.reshape(-1), cu_seqlens=sc_cu, max_seqlen=sc_mx)
                 assert torch.equal(h_inf, h_cand.detach()), "split-ckpt inference_mode mismatch"
                 print("  PASS [4b] 1.2B split-ckpt static_sconv_scale hook (24 fwd+replay calls, 0-ULP fwd/inference_mode, <1e-5 bwd)")
+
+                # [4c] Live segment-boundary hot-swap (base steps 1..2 -> save -> Unified A4 v3 reload -> steps 3..4)
+                import inkling_sconv as _isc_hs
+                hs_cfg = dict(
+                    vocab=256, bos_id=254, eos_id=255, hidden=512, inter=768, layers=6,
+                    heads=4, kv_heads=2, head_dim=128, qk_l2_clip_threshold=16.0,
+                    loop_num_passes=1, loop_start=0, loop_end=0, checkpoint_loop=True,
+                )
+                orig_isc_mode = _isc_hs.MODE
+                orig_kv_mode = getattr(M, "USE_KV_SCONV", False)
+                try:
+                    def _set_hs(on: bool):
+                        M.ACTIVE_KERNEL_SET = "gd_joint_opt" if on else "v2_base"
+                        M.G2_EPILOGUE = on
+                        M.G2_KERNEL = on
+                        M.G2_BWD2 = 3 if on else 0
+                        M.G2_BOUNDARY = on
+                        _isc_hs.set_mode(1 if on else 0)
+                        if hasattr(M, "set_kv_sconv_mode"):
+                            M.set_kv_sconv_mode(on)
+
+                    _set_hs(False)
+                    m_b = M.Inkling2Mini(hs_cfg).train()
+                    m_b.init_weights(0)
+                    o_b = torch.optim.AdamW(m_b.parameters(), lr=1e-3)
+                    for b in batches[:2]:
+                        o_b.zero_grad(set_to_none=True)
+                        step_loss(m_b, b).backward()
+                        o_b.step()
+                    seg_buf = io.BytesIO()
+                    torch.save({"model": m_b.state_dict(), "opt": o_b.state_dict()}, seg_buf)
+                    base_post = []
+                    for b in batches[2:]:
+                        o_b.zero_grad(set_to_none=True)
+                        lb = step_loss(m_b, b)
+                        lb.backward()
+                        o_b.step()
+                        base_post.append(float(lb.detach().item()))
+
+                    seg_buf.seek(0)
+                    seg_ckpt = torch.load(seg_buf, map_location="cpu", weights_only=False)
+                    _set_hs(True)
+                    m_sw = M.Inkling2Mini(hs_cfg).train()
+                    m_sw.load_state_dict(seg_ckpt["model"], strict=True)
+                    o_sw = torch.optim.AdamW(m_sw.parameters(), lr=1e-3)
+                    o_sw.load_state_dict(seg_ckpt["opt"])
+                    sw_post = []
+                    for b in batches[2:]:
+                        o_sw.zero_grad(set_to_none=True)
+                        lc = step_loss(m_sw, b)
+                        lc.backward()
+                        o_sw.step()
+                        sw_post.append(float(lc.detach().item()))
+                    seg_sw_dl = max(abs(a - c) for a, c in zip(base_post, sw_post))
+                    assert seg_sw_dl < 1e-5, f"segment-boundary hot-swap |dL|={seg_sw_dl:.3e} >= 1e-5"
+                    print(f"  PASS [4c] 1.2B hd=128 split-ckpt segment-boundary hot-swap (base->A4 v3 max|dL|={seg_sw_dl:.2e})")
+                finally:
+                    _isc_hs.set_mode(orig_isc_mode)
+                    if hasattr(M, "set_kv_sconv_mode"):
+                        M.set_kv_sconv_mode(orig_kv_mode)
             finally:
                 M.static_sconv_scale = orig_scale_fn
                 M.grad_ckpt = orig_grad_ckpt
