@@ -1,8 +1,8 @@
 {
  "agent": "sr-46",
- "branch": null,
- "commit": null,
- "commit_ref": null,
+ "branch": "sr-46/attempt-job8-v2-200",
+ "commit": "51cbeedabc544f49288e326fc2efd5908a56b41a",
+ "commit_ref": "sr-46/attempt-job8-v2-200@51cbeeda",
  "files": [
   {
    "bytes": 135192,
@@ -37,7 +37,7 @@
  "id": "nanotb/816",
  "kind": "auto_train",
  "n": 816,
- "note": "train job8 of run 20261204-213606-3a988ebb",
+ "note": "train job8 of run 20261204-213606-3a988ebb (sr-46/attempt-job8-v2-200@51cbeeda)",
  "numbers": {
   "budget_declared": false,
   "budget_seconds": 9000.0,
