@@ -864,6 +864,21 @@ def main():
                 if rank == 0:
                     print("EP_PASS_END " + json.dumps(pass_rec), flush=True)
             ep_near = args.ep_passes > 1 and (step % pass_steps <= 3 or step % pass_steps >= pass_steps - 2)
+            if rank == 0 and args.ep_passes > 1 and step >= pass_steps - 1 and (step % pass_steps <= 2 or step % pass_steps == pass_steps - 1):
+                # carry-over check (host, #2153d44): rank-0 shard norms of optimizer state after this step; no math change
+                try:
+                    k0 = next(iter(opt.buf_sh))
+                    carry = {"pass": ep_pass(step), "step": step, "opt_t": int(opt.t), "muon_key": str(k0),
+                             "muon_mom_norm": float(opt.buf_sh[k0].float().norm().item()),
+                             "muon_v_norm": float(opt.v_bufs[k0].float().norm().item()),
+                             "head_adam_v_norm": float(opt.h_nu_sh.float().norm().item()),
+                             "cum_b2_head": float(opt.cum_b2_head)}
+                    st0 = opt.adam.state.get(opt.adam_params[0], {})
+                    if "exp_avg_sq" in st0:
+                        carry["emb_adam_v_norm"] = float(st0["exp_avg_sq"].float().norm().item())
+                    print("EP_CARRY " + json.dumps(carry), flush=True)
+                except Exception:
+                    traceback.print_exc()
 
             if step % args.log_every == 0 or step <= 3 or step == total_steps or not go or ep_near:
                 ls = torch.stack(losses).float().mean().item()
