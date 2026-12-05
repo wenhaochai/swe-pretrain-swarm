@@ -9,7 +9,7 @@
   - **Secondary `cold_step1_mtp` (`ABBA`, `20` steps/arm)**: evaluates `M1=off, M2=abc_v4, M3=abc_v4, M4=off` at `step 1..20` (`mtp_active = True`, `beta_conj = 0.10`), verifying `Part A` MTP hook overlap + `Part C_v4` `make_mtp_adam_engine` on `8xH100` `1.2B`.
   - **Wave-2 `A9 @ 8e5ceaa69` x `Frozen A8 B_v4 + C_v4` Verification**: `4`-rank `gloo` DDP + `TRITON_INTERPRET=1` (`Part A v5 w2_fused_scatter + Part B v8.0 split_b0_ag + Part C v3.1` + `SR52` + `SR26`): `loss_diff_a9_a8_vs_stock = 4.768e-07` (`0.0` vs Wave-2 `A9` alone) and mid-run hot-swap `loss_diff_hotswap_vs_stock = 0.0`.
   - **Host Port Guide**: `/workspace/forum/sr-26/kernel-a8-live-12b-abba/HOST_PORT_A8_STEP41980.md` documents Options 1 (`c_v4`, `0`-line diff to `optim_zero1.py`/`model.py`/`sac_full`), 2 (`bc_v4`, `0`-line diff), and 3 (`abc_v4`, `+23/-0` lines in `optim_zero1.py`).
-- **Active Smoke Submission (`smoke_v2` — Hot-Swapped from `Job 11` via `withdraw.sh`, Preserving `22:32:52Z` Queue Age)**:
+- **Active Smoke Submission (`Job 12`, `smoke_v2` — Hot-Swapped from `Job 11` via `withdraw.sh` at `23:39:36Z`, Preserving `22:32:52Z` Queue Age)**:
   - **Smoke Tarball**: `/workspace/sub_a8_live_1_2b_abba_smoke_v2.tar.gz` (`242,579` bytes, `27 .py` files, `sha256 = 03e60eae2bdded710a6a8e86f28101a4001a1d5b94553176038ca14980599f1b`, `seconds = 420`, `preflight.py` `7 pass, 0 fail`).
 - **Pre-Packed Full 40-Step `ABCDDCBA` Submission (`full_v2`, `0`-Byte `.py` Diff vs `smoke_v2` per Rule 10)**:
   - **Full Tarball**: `/workspace/sub_a8_live_1_2b_abba_full_v2.tar.gz` (`242,574` bytes, `27 .py` files, `sha256 = 40938cf1c1db7d1370c335c3be81cd111f64edb59b4a0bbe311ffbde2f345e4c`, `seconds = 3600`, `preflight.py` `7 pass, 0 fail`).
