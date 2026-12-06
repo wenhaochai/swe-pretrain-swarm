@@ -1,1 +1,5 @@
-{"smoke": true, "test_time_adaptation": false}
+{
+  "budget_seconds": 9000,
+  "test_time_adaptation": false,
+  "smoke": true
+}

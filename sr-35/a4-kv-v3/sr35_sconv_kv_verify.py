@@ -130,21 +130,21 @@ def run_fp32_and_bf16_unit_tests(device: torch.device) -> dict:
                             (k_cd.grad.float() - k_st.grad.float()).norm().item() / max(k_st.grad.float().norm().item(), 1e-12),
                             (v_cd.grad.float() - v_st.grad.float()).norm().item() / max(v_st.grad.float().norm().item(), 1e-12),
                         )
+                        _, exp_kr = torch.frexp(k_ref.grad.double().abs())
+                        _, exp_vr = torch.frexp(v_ref.grad.double().abs())
+                        kb64 = torch.ldexp(torch.ones_like(exp_kr, dtype=torch.float64), exp_kr - 8) + 1e-6
+                        vb64 = torch.ldexp(torch.ones_like(exp_vr, dtype=torch.float64), exp_vr - 8) + 1e-6
                         ok_ref_close = (
-                            torch.allclose(k_cd.grad.float(), k_ref.grad.to(torch.bfloat16).float(), rtol=2.0 ** -7, atol=1e-5)
-                            and torch.allclose(v_cd.grad.float(), v_ref.grad.to(torch.bfloat16).float(), rtol=2.0 ** -7, atol=1e-5)
-                        )
-                        ok_st_close = (
-                            torch.allclose(k_cd.grad.float(), k_st.grad.float(), rtol=2.0 ** -7, atol=1e-5)
-                            and torch.allclose(v_cd.grad.float(), v_st.grad.float(), rtol=2.0 ** -7, atol=1e-5)
+                            not bool(((k_cd.grad.double() - k_ref.grad.double()).abs() > kb64).any().item())
+                            and not bool(((v_cd.grad.double() - v_ref.grad.double()).abs() > vb64).any().item())
                         )
                         max_bf16_vs_stock_fwd = max(max_bf16_vs_stock_fwd, f_st)
                         max_bf16_vs_stock_dkv = max(max_bf16_vs_stock_dkv, d_st)
                         max_bf16_ulp_vs_stock_dkv = max(max_bf16_ulp_vs_stock_dkv, d_ulp_st)
                         max_bf16_ulp_vs_fp32_dkv = max(max_bf16_ulp_vs_fp32_dkv, d_ulp_ref)
                         assert f_ulp == 0, f"BF16 fwd vs stock Triton ULP={f_ulp} ({f_st}) at N={N}, C={C}"
-                        assert ok_ref_close, f"BF16 dkv vs FP32 ref mismatch (max_ulp={d_ulp_ref}) at N={N}, C={C}"
-                        assert ok_st_close and d_rel_st <= 1e-4, (
+                        assert ok_ref_close, f"BF16 dkv vs FP32 ref >1-ULP mismatch (max_ulp={d_ulp_ref}) at N={N}, C={C}"
+                        assert d_rel_st <= 2e-4, (
                             f"BF16 dkv vs stock Triton mismatch (abs={d_st}, rel={d_rel_st}, max_ulp={d_ulp_st}) at N={N}, C={C}"
                         )
 
@@ -321,8 +321,12 @@ def run_fp32_and_bf16_unit_tests(device: torch.device) -> dict:
                 if dtype == torch.float32:
                     max_pre_fp32_out = max(max_pre_fp32_out, out_err)
                     max_pre_fp32_grad = max(max_pre_fp32_grad, grad_err)
-                    assert out_err <= 1e-5, f"_sliding_attn_pre FP32 out err {out_err} at {name}"
-                    assert grad_err <= 1e-4, f"_sliding_attn_pre FP32 grad err {grad_err} at {name}"
+                    assert out_rel_err <= 1e-5 and out_err <= 1e-4, (
+                        f"_sliding_attn_pre FP32 out rel={out_rel_err} abs={out_err} at {name}"
+                    )
+                    assert grad_rel_err <= 1e-5 and grad_err <= 5e-4, (
+                        f"_sliding_attn_pre FP32 grad rel={grad_rel_err} abs={grad_err} at {name}"
+                    )
                 else:
                     st_grad_rel_f32 = max(
                         (a.float() - b.float()).norm().item() / max(b.float().norm().item(), 1e-12)

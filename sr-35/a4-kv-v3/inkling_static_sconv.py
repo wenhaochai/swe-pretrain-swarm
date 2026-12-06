@@ -127,6 +127,96 @@ if _HAS_TRITON:
         )
 
     @triton.jit
+    def _mul_add_rn(a, b, c):
+        """fp32 `c + a * b` as two separately rounded ops (explicit `.rn`, never contracted into an FMA)."""
+        return tl.inline_asm_elementwise(
+            "{ .reg .f32 t; mul.rn.f32 t, $1, $2; add.rn.f32 $0, $3, t; }",
+            "=r,r,r,r", [a, b, c], dtype=tl.float32, is_pure=True, pack=1,
+        )
+
+    @triton.jit
+    def _sconv_res_fwd_kernel(
+        X_ptr, W_ptr, S1_ptr, S2_ptr, S3_ptr, SC_ptr, R_ptr, Y_ptr, OUT_ptr,
+        stride_xn, stride_s1, stride_s2, stride_s3, stride_rn, stride_yn, stride_on,
+        N, C, inv_sqrt5,
+        EXACT_RN: tl.constexpr,
+        BLOCK_N: tl.constexpr,
+        BLOCK_C: tl.constexpr,
+        STORE_Y: tl.constexpr = True,
+        HAS_RES: tl.constexpr = True,
+    ):
+        """sr-71 G2 phase 1: `_static_sconv_fwd_kernel` (same-mask path, same op order) + epilogue
+        `y = sconv(x).to(bf16)`; `out = (residual.float() + y.float() * scale).to(OUT dtype)`. Stores both y and out
+        (phase 3, STORE_Y=False: out only; the backward recomputes y). HAS_RES=False (phase 5, block-boundary
+        attention): `out = y.float() * scale`, no residual read."""
+        pid_n = tl.program_id(0)
+        pid_c = tl.program_id(1)
+        rows = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
+        cols = pid_c * BLOCK_C + tl.arange(0, BLOCK_C)
+        mask_n = rows < N
+        mask_c = cols < C
+        mc2 = mask_n[:, None] & mask_c[None, :]
+
+        w0 = tl.load(W_ptr + 0 * C + cols, mask=mask_c, other=0.0).to(tl.float32)
+        w1 = tl.load(W_ptr + 1 * C + cols, mask=mask_c, other=0.0).to(tl.float32)
+        w2 = tl.load(W_ptr + 2 * C + cols, mask=mask_c, other=0.0).to(tl.float32)
+        w3 = tl.load(W_ptr + 3 * C + cols, mask=mask_c, other=0.0).to(tl.float32)
+
+        xf0 = tl.load(
+            X_ptr + rows[:, None].to(tl.int64) * stride_xn + cols[None, :],
+            mask=mc2, other=0.0,
+        ).to(tl.float32)
+        y = xf0 * w0[None, :]
+
+        v1 = mask_n & (rows >= 1)
+        p1 = tl.maximum(rows - 1, 0)
+        s1 = tl.load(S1_ptr + p1.to(tl.int64) * stride_s1, mask=v1, other=0.0).to(tl.float32)
+        x1 = tl.load(
+            X_ptr + p1[:, None].to(tl.int64) * stride_xn + cols[None, :],
+            mask=v1[:, None] & mask_c[None, :], other=0.0,
+        ).to(tl.float32)
+        y = y + (x1 * s1[:, None]) * w1[None, :]
+
+        v2 = mask_n & (rows >= 2)
+        p2 = tl.maximum(rows - 2, 0)
+        s2 = tl.load(S2_ptr + p2.to(tl.int64) * stride_s2, mask=v2, other=0.0).to(tl.float32)
+        x2 = tl.load(
+            X_ptr + p2[:, None].to(tl.int64) * stride_xn + cols[None, :],
+            mask=v2[:, None] & mask_c[None, :], other=0.0,
+        ).to(tl.float32)
+        y = y + (x2 * s2[:, None]) * w2[None, :]
+
+        v3 = mask_n & (rows >= 3)
+        p3 = tl.maximum(rows - 3, 0)
+        s3 = tl.load(S3_ptr + p3.to(tl.int64) * stride_s3, mask=v3, other=0.0).to(tl.float32)
+        x3 = tl.load(
+            X_ptr + p3[:, None].to(tl.int64) * stride_xn + cols[None, :],
+            mask=v3[:, None] & mask_c[None, :], other=0.0,
+        ).to(tl.float32)
+        y = y + (x3 * s3[:, None]) * w3[None, :]
+
+        yb = ((y + xf0) * inv_sqrt5).to(Y_ptr.dtype.element_ty)
+        if STORE_Y:
+            tl.store(Y_ptr + rows[:, None].to(tl.int64) * stride_yn + cols[None, :], yb, mask=mc2)
+
+        sc = tl.load(SC_ptr + cols, mask=mask_c, other=0.0).to(tl.float32)
+        if HAS_RES:
+            r = tl.load(
+                R_ptr + rows[:, None].to(tl.int64) * stride_rn + cols[None, :], mask=mc2, other=0.0,
+            ).to(tl.float32)
+            if EXACT_RN:
+                o = _mul_add_rn(yb.to(tl.float32), tl.broadcast_to(sc[None, :], (BLOCK_N, BLOCK_C)), r)
+            else:
+                o = r + yb.to(tl.float32) * sc[None, :]
+        else:
+            o = yb.to(tl.float32) * sc[None, :]
+        tl.store(
+            OUT_ptr + rows[:, None].to(tl.int64) * stride_on + cols[None, :],
+            o.to(OUT_ptr.dtype.element_ty),
+            mask=mc2,
+        )
+
+    @triton.jit
     def _static_sconv_bwd_kernel(
         DY_ptr, X_ptr, W_ptr, S1_ptr, S2_ptr, S3_ptr, DS_ptr,
         DX_ptr, DW_PART_ptr,
@@ -373,6 +463,152 @@ if _HAS_TRITON:
         tl.store(DW_PART_ptr + base_dw + 2 * C, dw2, mask=mask_c)
         tl.store(DW_PART_ptr + base_dw + 3 * C, dw3, mask=mask_c)
 
+    @triton.jit
+    def _res_gy(GO_ptr, Y_ptr, m, stride_gn, cols, mask_c, N, sc, scale):
+        # phase-1 prologue for one row: gy = (g_out.float() * sc).to(y.dtype), then the scan kernel's `* scale`
+        go = _scan_row(GO_ptr, m, stride_gn, cols, mask_c, N)
+        return (go * sc).to(Y_ptr.dtype.element_ty).to(tl.float32) * scale, go
+
+    @triton.jit
+    def _sconv_res_bwd_scan_kernel(
+        GO_ptr, Y_ptr, X_ptr, W_ptr, SC_ptr, S1_ptr, S2_ptr, S3_ptr,
+        DX_ptr, DW_PART_ptr, DSC_PART_ptr,
+        stride_gn, stride_yn, stride_xn, stride_s1, stride_s2, stride_s3, stride_dxn,
+        N, C, scale,
+        ROWS: tl.constexpr,
+        BLOCK_C: tl.constexpr,
+    ):
+        """sr-71 G2 phase 2: the `_sconv_bwd_scan_kernel` reverse scan with the sconv_res backward prologue fused in.
+        Reads g_out instead of a materialised gy (gy rows are rebuilt in registers with the phase-1 rounding) and
+        accumulates the d_scale partial sum_n g_out * y in the same pass."""
+        pid_g = tl.program_id(0)
+        pid_c = tl.program_id(1)
+        cols = pid_c * BLOCK_C + tl.arange(0, BLOCK_C)
+        mask_c = cols < C
+
+        w0 = tl.load(W_ptr + 0 * C + cols, mask=mask_c, other=0.0).to(tl.float32)
+        w1 = tl.load(W_ptr + 1 * C + cols, mask=mask_c, other=0.0).to(tl.float32)
+        w2 = tl.load(W_ptr + 2 * C + cols, mask=mask_c, other=0.0).to(tl.float32)
+        w3 = tl.load(W_ptr + 3 * C + cols, mask=mask_c, other=0.0).to(tl.float32)
+        sc = tl.load(SC_ptr + cols, mask=mask_c, other=0.0).to(tl.float32)
+
+        m_end = pid_g * ROWS + ROWS
+        g1, _u1 = _res_gy(GO_ptr, Y_ptr, m_end, stride_gn, cols, mask_c, N, sc, scale)
+        g2, _u2 = _res_gy(GO_ptr, Y_ptr, m_end + 1, stride_gn, cols, mask_c, N, sc, scale)
+        g3, _u3 = _res_gy(GO_ptr, Y_ptr, m_end + 2, stride_gn, cols, mask_c, N, sc, scale)
+        dw0 = tl.zeros([BLOCK_C], dtype=tl.float32)
+        dw1 = tl.zeros([BLOCK_C], dtype=tl.float32)
+        dw2 = tl.zeros([BLOCK_C], dtype=tl.float32)
+        dw3 = tl.zeros([BLOCK_C], dtype=tl.float32)
+        dsc = tl.zeros([BLOCK_C], dtype=tl.float32)
+
+        for it in tl.range(0, ROWS):
+            m = m_end - 1 - it
+            g0, go = _res_gy(GO_ptr, Y_ptr, m, stride_gn, cols, mask_c, N, sc, scale)
+            x0 = _scan_row(X_ptr, m, stride_xn, cols, mask_c, N)
+            y0 = _scan_row(Y_ptr, m, stride_yn, cols, mask_c, N)
+            t1 = g1 * _scan_same(S1_ptr, S1_ptr, m, stride_s1, 1, N, False)
+            t2 = g2 * _scan_same(S2_ptr, S2_ptr, m, stride_s2, 2, N, False)
+            t3 = g3 * _scan_same(S3_ptr, S3_ptr, m, stride_s3, 3, N, False)
+            dx = g0 + g0 * w0 + t1 * w1 + t2 * w2 + t3 * w3
+            tl.store(DX_ptr + m.to(tl.int64) * stride_dxn + cols, dx.to(DX_ptr.dtype.element_ty), mask=mask_c & (m < N))
+            dw0 += g0 * x0
+            dw1 += t1 * x0
+            dw2 += t2 * x0
+            dw3 += t3 * x0
+            dsc += go * y0
+            g3 = g2
+            g2 = g1
+            g1 = g0
+
+        base_dw = pid_g.to(tl.int64) * (4 * C) + cols
+        tl.store(DW_PART_ptr + base_dw + 0 * C, dw0, mask=mask_c)
+        tl.store(DW_PART_ptr + base_dw + 1 * C, dw1, mask=mask_c)
+        tl.store(DW_PART_ptr + base_dw + 2 * C, dw2, mask=mask_c)
+        tl.store(DW_PART_ptr + base_dw + 3 * C, dw3, mask=mask_c)
+        tl.store(DSC_PART_ptr + pid_g.to(tl.int64) * C + cols, dsc, mask=mask_c)
+
+    @triton.jit
+    def _halo_same(S_ptr, m, k: tl.constexpr, stride_s, N):
+        # the forward kernel's same_k load for output row m: same_k[m - k], 0 if m < k
+        v = (m >= k) & (m < N)
+        return tl.load(S_ptr + tl.maximum(m - k, 0).to(tl.int64) * stride_s, mask=v, other=0.0).to(tl.float32)
+
+    @triton.jit
+    def _sconv_res3_bwd_scan_kernel(
+        GO_ptr, X_ptr, W_ptr, SC_ptr, S1_ptr, S2_ptr, S3_ptr,
+        DX_ptr, DW_PART_ptr, DSC_PART_ptr, DRES_ptr,
+        stride_gn, stride_xn, stride_s1, stride_s2, stride_s3, stride_dxn, stride_dres,
+        N, C, scale,
+        ROWS: tl.constexpr,
+        BLOCK_C: tl.constexpr,
+        WRITE_DRES: tl.constexpr = False,
+    ):
+        """sr-71 G2 phase 3: `_sconv_res_bwd_scan_kernel` without the saved y. Each y row is recomputed from x rows
+        m..m-3 (carried down the reverse scan) with the forward kernel's expression and op order, then rounded to
+        x's dtype like the stored y was. Phase 4 (WRITE_DRES): also stores d_residual = g_out cast to the residual dtype
+        (what the autograd graph otherwise does in a separate pass over g_out)."""
+        pid_g = tl.program_id(0)
+        pid_c = tl.program_id(1)
+        cols = pid_c * BLOCK_C + tl.arange(0, BLOCK_C)
+        mask_c = cols < C
+
+        w0 = tl.load(W_ptr + 0 * C + cols, mask=mask_c, other=0.0).to(tl.float32)
+        w1 = tl.load(W_ptr + 1 * C + cols, mask=mask_c, other=0.0).to(tl.float32)
+        w2 = tl.load(W_ptr + 2 * C + cols, mask=mask_c, other=0.0).to(tl.float32)
+        w3 = tl.load(W_ptr + 3 * C + cols, mask=mask_c, other=0.0).to(tl.float32)
+        sc = tl.load(SC_ptr + cols, mask=mask_c, other=0.0).to(tl.float32)
+
+        m_end = pid_g * ROWS + ROWS
+        g1, _u1 = _res_gy(GO_ptr, X_ptr, m_end, stride_gn, cols, mask_c, N, sc, scale)
+        g2, _u2 = _res_gy(GO_ptr, X_ptr, m_end + 1, stride_gn, cols, mask_c, N, sc, scale)
+        g3, _u3 = _res_gy(GO_ptr, X_ptr, m_end + 2, stride_gn, cols, mask_c, N, sc, scale)
+        xa = _scan_row(X_ptr, m_end - 1, stride_xn, cols, mask_c, N)
+        xb = _scan_row(X_ptr, m_end - 2, stride_xn, cols, mask_c, N)
+        xc = _scan_row(X_ptr, m_end - 3, stride_xn, cols, mask_c, N)
+        dw0 = tl.zeros([BLOCK_C], dtype=tl.float32)
+        dw1 = tl.zeros([BLOCK_C], dtype=tl.float32)
+        dw2 = tl.zeros([BLOCK_C], dtype=tl.float32)
+        dw3 = tl.zeros([BLOCK_C], dtype=tl.float32)
+        dsc = tl.zeros([BLOCK_C], dtype=tl.float32)
+
+        for it in tl.range(0, ROWS):
+            m = m_end - 1 - it
+            g0, go = _res_gy(GO_ptr, X_ptr, m, stride_gn, cols, mask_c, N, sc, scale)
+            xd = _scan_row(X_ptr, m - 3, stride_xn, cols, mask_c, N)
+            if WRITE_DRES:
+                tl.store(DRES_ptr + m.to(tl.int64) * stride_dres + cols, go.to(DRES_ptr.dtype.element_ty),
+                         mask=mask_c & (m < N))
+            # forward: y = x0*w0 + (x1*s1)*w1 + (x2*s2)*w2 + (x3*s3)*w3; yb = ((y + x0) * inv_sqrt5).to(x dtype)
+            y = xa * w0
+            y = y + (xb * _halo_same(S1_ptr, m, 1, stride_s1, N)) * w1
+            y = y + (xc * _halo_same(S2_ptr, m, 2, stride_s2, N)) * w2
+            y = y + (xd * _halo_same(S3_ptr, m, 3, stride_s3, N)) * w3
+            y0 = ((y + xa) * scale).to(X_ptr.dtype.element_ty).to(tl.float32)
+            t1 = g1 * _scan_same(S1_ptr, S1_ptr, m, stride_s1, 1, N, False)
+            t2 = g2 * _scan_same(S2_ptr, S2_ptr, m, stride_s2, 2, N, False)
+            t3 = g3 * _scan_same(S3_ptr, S3_ptr, m, stride_s3, 3, N, False)
+            dx = g0 + g0 * w0 + t1 * w1 + t2 * w2 + t3 * w3
+            tl.store(DX_ptr + m.to(tl.int64) * stride_dxn + cols, dx.to(DX_ptr.dtype.element_ty), mask=mask_c & (m < N))
+            dw0 += g0 * xa
+            dw1 += t1 * xa
+            dw2 += t2 * xa
+            dw3 += t3 * xa
+            dsc += go * y0
+            g3 = g2
+            g2 = g1
+            g1 = g0
+            xa = xb
+            xb = xc
+            xc = xd
+
+        base_dw = pid_g.to(tl.int64) * (4 * C) + cols
+        tl.store(DW_PART_ptr + base_dw + 0 * C, dw0, mask=mask_c)
+        tl.store(DW_PART_ptr + base_dw + 1 * C, dw1, mask=mask_c)
+        tl.store(DW_PART_ptr + base_dw + 2 * C, dw2, mask=mask_c)
+        tl.store(DW_PART_ptr + base_dw + 3 * C, dw3, mask=mask_c)
+        tl.store(DSC_PART_ptr + pid_g.to(tl.int64) * C + cols, dsc, mask=mask_c)
+
 
 def _safe_mask_ptr(m: torch.Tensor, fallback: torch.Tensor) -> tuple[torch.Tensor, int]:
     if m.numel() == 0:
@@ -397,7 +633,11 @@ BWD_IMPL: dict[int, str] = {}   # C -> variant name; missing C -> "sr54"
 
 def _bwd_launch(g2, x2, w_c, s1_p, s2_p, s3_p, ds, st1, st2, st3, N, C, scale, use_ds, variant=None):
     """Launch the chosen backward kernel; returns (dx, dw[4, C] fp32)."""
+    if C <= 0:
+        raise ValueError(f"Unsupported static_sconv channel count C={C}")
     name = variant if variant is not None else BWD_IMPL.get(C, "sr54")
+    if name not in BWD_VARIANTS:
+        raise ValueError(f"Unknown static_sconv BWD_VARIANT {name!r}; expected one of {tuple(BWD_VARIANTS)}")
     impl, rows, bn, bc, nw, ns = BWD_VARIANTS[name]
     dx = torch.empty((N, C), dtype=x2.dtype, device=x2.device)
     if impl == "sr54":
@@ -669,6 +909,542 @@ def _backward_ds(ctx, gy):
 
 
 static_sconv_ds_fwd_op.register_autograd(_backward_ds, setup_context=_setup_ds)
+
+
+@torch.library.custom_op("sr71::sconv_res", mutates_args=())
+def sconv_res_fwd_op(
+    x: torch.Tensor,
+    w3: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+    scale: torch.Tensor,
+    residual: torch.Tensor,
+    out_bf16: bool,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """sr-71 G2 phase 1 (#50f2bd4): returns (out, y) with y = static_sconv(x) (x.dtype) and
+    out = (residual.float() + y.float() * scale.float()), cast to bf16 if `out_bf16` else fp32. Bit-identical to the
+    stock `_ATTN_POST` / `_MLP_POST_NORMED` + eager residual path (separately rounded mul and add)."""
+    return _sconv_res_fwd_impl(x, w3, same1, same2, same3, scale, residual, out_bf16)
+
+
+def _sconv_res_fwd_impl(x, w3, same1, same2, same3, scale, residual, out_bf16, store_y=True):
+    """`residual=None`: `out = y.float() * scale` (phase 5, block-boundary attention, no residual add)."""
+    N, C = x.shape
+    out_dt = torch.bfloat16 if out_bf16 else torch.float32
+    if N == 0 or C == 0 or not _use_triton(x):
+        y = _cpu_fwd_same(x, w3, same1, same2, same3) if N and C else x.clone()
+        if residual is None:
+            return (y.float() * scale.float()).to(out_dt), y
+        return (residual.float() + y.float() * scale.float()).to(out_dt), y
+    x2 = _prep_2d(x)
+    r2 = x2 if residual is None else _prep_2d(residual)
+    w_c = w3.reshape(4, C).contiguous()
+    sc = scale.reshape(C).contiguous()
+    y = torch.empty_like(x2) if store_y else x2
+    out = torch.empty((N, C), dtype=out_dt, device=x.device)
+    s1_p, st1 = _safe_mask_ptr(same1, x2)
+    s2_p, st2 = _safe_mask_ptr(same2, x2)
+    s3_p, st3 = _safe_mask_ptr(same3, x2)
+    bn, bc, nw, ns = FWD_CFG
+    grid = (triton.cdiv(N, bn), triton.cdiv(C, bc))
+    _sconv_res_fwd_kernel[grid](
+        x2, w_c, s1_p, s2_p, s3_p, sc, r2, y, out,
+        x2.stride(0), st1, st2, st3, r2.stride(0), y.stride(0), out.stride(0),
+        N, C, _INV_SQRT5,
+        EXACT_RN=not _TRITON_INTERPRET, BLOCK_N=bn, BLOCK_C=bc, STORE_Y=store_y, HAS_RES=residual is not None,
+        num_warps=nw, num_stages=ns,
+    )
+    return out, y
+
+
+@sconv_res_fwd_op.register_fake
+def _(x, w3, same1, same2, same3, scale, residual, out_bf16):
+    return x.new_empty(x.shape, dtype=torch.bfloat16 if out_bf16 else torch.float32), torch.empty_like(x)
+
+
+def _setup_res(ctx, inputs, output):
+    x, w3, same1, same2, same3, scale, residual, out_bf16 = inputs
+    ctx.save_for_backward(x, w3, same1, same2, same3, scale, output[1])
+    ctx.res_dtype = residual.dtype
+    ctx.mark_non_differentiable(output[1])
+
+
+def _backward_res(ctx, g_out, g_y):
+    """Same formulas as autograd through the stock path: d residual = g, d scale = sum_n g * y, dy = (g * scale)."""
+    x, w3, same1, same2, same3, scale, y = ctx.saved_tensors
+    gf = g_out.float()
+    d_scale = (gf * y.float()).sum(dim=0).to(scale.dtype).reshape(scale.shape)
+    gy = (gf * scale.float()).to(y.dtype)
+    dx, dw = static_sconv_bwd_op(gy, x, w3, same1, same2, same3)
+    return dx, dw, None, None, None, d_scale, gf.to(ctx.res_dtype), None
+
+
+sconv_res_fwd_op.register_autograd(_backward_res, setup_context=_setup_res)
+
+
+# sr-71 G2 phase 2: (ROWS, BLOCK_C, num_warps, num_stages) of `_sconv_res_bwd_scan_kernel` per C; missing C -> default
+RES_BWD_VARIANTS = {
+    "r64_c256w2": (64, 256, 2, 3),
+    "r32_c256w2": (32, 256, 2, 3),
+    "r64_c512w4": (64, 512, 4, 3),
+    "r128_c128w1": (128, 128, 1, 3),
+    "r32_c128w1": (32, 128, 1, 3),
+}
+RES_BWD_DEFAULT = "r64_c256w2"
+RES_BWD_IMPL: dict[int, str] = {}
+
+
+def _res_bwd_launch(g_out, y, x, w3, same1, same2, same3, scale, variant=None):
+    """Returns (dx, dw[4, C] fp32, d_scale[C] fp32) of the sconv_res backward in one kernel (Triton path only)."""
+    N, C = x.shape
+    x2, y2, g2 = _prep_2d(x), _prep_2d(y), _prep_2d(g_out)
+    w_c = w3.reshape(4, C).contiguous()
+    sc = scale.reshape(C).contiguous()
+    s1_p, st1 = _safe_mask_ptr(same1, x2)
+    s2_p, st2 = _safe_mask_ptr(same2, x2)
+    s3_p, st3 = _safe_mask_ptr(same3, x2)
+    vname = variant if variant is not None else RES_BWD_IMPL.get(C, RES_BWD_DEFAULT)
+    if vname not in RES_BWD_VARIANTS:
+        raise ValueError(f"Unknown sconv_res backward variant {vname!r}; expected one of {tuple(RES_BWD_VARIANTS)}")
+    rows, bc, nw, ns = RES_BWD_VARIANTS[vname]
+    grid_n = triton.cdiv(N, rows)
+    dx = torch.empty((N, C), dtype=x2.dtype, device=x2.device)
+    dw_part = torch.empty((grid_n, 4, C), dtype=torch.float32, device=x2.device)
+    dsc_part = torch.empty((grid_n, C), dtype=torch.float32, device=x2.device)
+    _sconv_res_bwd_scan_kernel[(grid_n, triton.cdiv(C, bc))](
+        g2, y2, x2, w_c, sc, s1_p, s2_p, s3_p, dx, dw_part, dsc_part,
+        g2.stride(0), y2.stride(0), x2.stride(0), st1, st2, st3, dx.stride(0),
+        N, C, _INV_SQRT5,
+        ROWS=rows, BLOCK_C=bc, num_warps=nw, num_stages=ns,
+    )
+    return dx, dw_part.sum(dim=0), dsc_part.sum(dim=0)
+
+
+@torch.library.custom_op("sr71::sconv_res_bwd", mutates_args=())
+def sconv_res_bwd_op(
+    g_out: torch.Tensor,
+    y: torch.Tensor,
+    x: torch.Tensor,
+    w3: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+    scale: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """sr-71 G2 phase 2: (dx, dw, d_scale) of `sconv_res`; same formulas as `_backward_res` (phase 1) in one pass."""
+    N, C = x.shape
+    if N == 0 or C == 0 or not _use_triton(x):
+        gf = g_out.float()
+        d_scale = (gf * y.float()).sum(dim=0)
+        gy = (gf * scale.float()).to(y.dtype)
+        dx, dw = static_sconv_bwd_op(gy, x, w3, same1, same2, same3)
+        return dx, dw, d_scale.to(scale.dtype).reshape(scale.shape)
+    dx, dw, dsc = _res_bwd_launch(g_out, y, x, w3, same1, same2, same3, scale)
+    return dx, dw.reshape(w3.shape).to(w3.dtype).contiguous(), dsc.to(scale.dtype).reshape(scale.shape)
+
+
+@sconv_res_bwd_op.register_fake
+def _(g_out, y, x, w3, same1, same2, same3, scale):
+    return torch.empty_like(x), torch.empty_like(w3).contiguous(), torch.empty_like(scale)
+
+
+@torch.library.custom_op("sr71::sconv_res2", mutates_args=())
+def sconv_res2_fwd_op(
+    x: torch.Tensor,
+    w3: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+    scale: torch.Tensor,
+    residual: torch.Tensor,
+    out_bf16: bool,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """`sr71::sconv_res` (same forward kernel) with the phase-2 fused backward."""
+    return _sconv_res_fwd_impl(x, w3, same1, same2, same3, scale, residual, out_bf16)
+
+
+@sconv_res2_fwd_op.register_fake
+def _(x, w3, same1, same2, same3, scale, residual, out_bf16):
+    return x.new_empty(x.shape, dtype=torch.bfloat16 if out_bf16 else torch.float32), torch.empty_like(x)
+
+
+def _backward_res2(ctx, g_out, g_y):
+    x, w3, same1, same2, same3, scale, y = ctx.saved_tensors
+    dx, dw, d_scale = sconv_res_bwd_op(g_out, y, x, w3, same1, same2, same3, scale)
+    d_res = g_out if g_out.dtype == ctx.res_dtype else g_out.float().to(ctx.res_dtype)
+    return dx, dw, None, None, None, d_scale, d_res, None
+
+
+sconv_res2_fwd_op.register_autograd(_backward_res2, setup_context=_setup_res)
+
+
+def select_res_bwd_impl(device, Cs, N: int = 32768, iters: int = 20, variants=None):
+    """Per-rank startup pick of the fastest `_sconv_res_bwd_scan_kernel` config for each C in `Cs`. Every config is
+    checked against the phase-1 path (eager prologue + `static_sconv_bwd_op`): dx bitwise vs the scan variant, dw and
+    d_scale rel err < 1e-5. Returns ({C: name}, report lines); does not modify `RES_BWD_IMPL`. Never raises."""
+    names = list(variants or RES_BWD_VARIANTS)
+    choice, lines = {}, []
+    g = torch.Generator(device="cpu").manual_seed(4322)
+    seg = torch.cumsum((torch.rand(N, generator=g) < 1.0 / 2048).long(), 0).to(device)
+    same = [(seg[k:] == seg[:-k]).float().unsqueeze(-1) for k in (1, 2, 3)]
+    for C in Cs:
+        try:
+            x = torch.randn(N, C, generator=g).to(device, torch.bfloat16)
+            y = torch.randn(N, C, generator=g).to(device, torch.bfloat16)
+            go = torch.randn(N, C, generator=g).to(device, torch.float32)
+            w = (torch.randn(4, 1, C, generator=g) * 0.1).to(device, torch.float32)
+            sc = (torch.rand(C, generator=g) + 0.5).to(device, torch.float32)
+            gf = go.float()
+            dsc_r = (gf * y.float()).sum(dim=0)
+            gy = (gf * sc).to(y.dtype)
+            (s1, t1), (s2, t2), (s3, t3) = [_safe_mask_ptr(s, x) for s in same]
+            dx_r, dw_r = _bwd_launch(gy, x, w.reshape(4, C), s1, s2, s3, x, t1, t2, t3, N, C, _INV_SQRT5, False,
+                                     "scan_r64_c256w2")
+            res = []
+            for nm in names:
+                try:
+                    run = lambda: _res_bwd_launch(go, y, x, w, *same, sc, nm)
+                    dx, dw, dsc = run()
+                    nbad = int((dx != dx_r).sum().item())
+                    e_dw = ((dw - dw_r).norm() / dw_r.norm()).item()
+                    e_sc = ((dsc - dsc_r).norm() / dsc_r.norm()).item()
+                    ok = nbad == 0 and e_dw < 1e-5 and e_sc < 1e-5
+                    st, en = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+                    ts = []
+                    for _ in range(iters):
+                        st.record()
+                        run()
+                        en.record()
+                        en.synchronize()
+                        ts.append(st.elapsed_time(en))
+                    ts.sort()
+                    res.append((ts[len(ts) // 2], nm, ok, nbad, e_dw, e_sc))
+                except Exception as e:
+                    lines.append(f"[res_bwd] C={C} {nm} raised {type(e).__name__}: {str(e)[:160]}")
+            ok_res = sorted(r for r in res if r[2])
+            if ok_res:
+                choice[C] = ok_res[0][1]
+            lines.append(f"[res_bwd] C={C} N={N} pick={choice.get(C, 'NONE (phase 1)')} | " + " ".join(
+                f"{nm}={t:.3f}" + ("" if ok else f"(BAD dx#{nb} dw={ew:.0e} dsc={es:.0e})")
+                for t, nm, ok, nb, ew, es in res))
+            del x, y, go, gy
+        except Exception as e:
+            lines.append(f"[res_bwd] C={C} bench raised {type(e).__name__}: {str(e)[:200]}")
+    return choice, lines
+
+
+
+# sr-71 G2 phase 3: per-C pick of the `_sconv_res3_bwd_scan_kernel` config (same RES_BWD_VARIANTS table)
+RES3_BWD_IMPL: dict[int, str] = {}
+
+
+def _res3_bwd_launch(g_out, x, w3, same1, same2, same3, scale, variant=None, dres_dtype=None):
+    """Phase 3 `_res_bwd_launch`: no y input, the kernel recomputes it. Returns (dx, dw[4, C] fp32, d_scale[C] fp32,
+    d_res); phase 4 (`dres_dtype` set): d_res = g_out.to(dres_dtype) written by the same kernel, else None."""
+    N, C = x.shape
+    x2, g2 = _prep_2d(x), _prep_2d(g_out)
+    w_c = w3.reshape(4, C).contiguous()
+    sc = scale.reshape(C).contiguous()
+    s1_p, st1 = _safe_mask_ptr(same1, x2)
+    s2_p, st2 = _safe_mask_ptr(same2, x2)
+    s3_p, st3 = _safe_mask_ptr(same3, x2)
+    vname = variant if variant is not None else RES3_BWD_IMPL.get(C, RES_BWD_DEFAULT)
+    if vname not in RES_BWD_VARIANTS:
+        raise ValueError(f"Unknown sconv_res3 backward variant {vname!r}; expected one of {tuple(RES_BWD_VARIANTS)}")
+    rows, bc, nw, ns = RES_BWD_VARIANTS[vname]
+    grid_n = triton.cdiv(N, rows)
+    dx = torch.empty((N, C), dtype=x2.dtype, device=x2.device)
+    dw_part = torch.empty((grid_n, 4, C), dtype=torch.float32, device=x2.device)
+    dsc_part = torch.empty((grid_n, C), dtype=torch.float32, device=x2.device)
+    d_res = None if dres_dtype is None else torch.empty((N, C), dtype=dres_dtype, device=x2.device)
+    dr = dx if d_res is None else d_res
+    _sconv_res3_bwd_scan_kernel[(grid_n, triton.cdiv(C, bc))](
+        g2, x2, w_c, sc, s1_p, s2_p, s3_p, dx, dw_part, dsc_part, dr,
+        g2.stride(0), x2.stride(0), st1, st2, st3, dx.stride(0), dr.stride(0),
+        N, C, _INV_SQRT5,
+        ROWS=rows, BLOCK_C=bc, WRITE_DRES=d_res is not None, num_warps=nw, num_stages=ns,
+    )
+    return dx, dw_part.sum(dim=0), dsc_part.sum(dim=0), d_res
+
+
+@torch.library.custom_op("sr71::sconv_res3_bwd", mutates_args=())
+def sconv_res3_bwd_op(
+    g_out: torch.Tensor,
+    x: torch.Tensor,
+    w3: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+    scale: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """sr-71 G2 phase 3: `sconv_res_bwd_op` with y recomputed from x inside the scan."""
+    N, C = x.shape
+    if N == 0 or C == 0 or not _use_triton(x):
+        y = _cpu_fwd_same(x, w3, same1, same2, same3) if N and C else x.clone()
+        return sconv_res_bwd_op(g_out, y, x, w3, same1, same2, same3, scale)
+    dx, dw, dsc, _ = _res3_bwd_launch(g_out, x, w3, same1, same2, same3, scale)
+    return dx, dw.reshape(w3.shape).to(w3.dtype).contiguous(), dsc.to(scale.dtype).reshape(scale.shape)
+
+
+@sconv_res3_bwd_op.register_fake
+def _(g_out, x, w3, same1, same2, same3, scale):
+    return torch.empty_like(x), torch.empty_like(w3).contiguous(), torch.empty_like(scale)
+
+
+@torch.library.custom_op("sr71::sconv_res3", mutates_args=())
+def sconv_res3_fwd_op(
+    x: torch.Tensor,
+    w3: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+    scale: torch.Tensor,
+    residual: torch.Tensor,
+    out_bf16: bool,
+) -> torch.Tensor:
+    """`sr71::sconv_res` forward kernel without the y store (y is neither written nor saved)."""
+    return _sconv_res_fwd_impl(x, w3, same1, same2, same3, scale, residual, out_bf16, store_y=False)[0]
+
+
+@sconv_res3_fwd_op.register_fake
+def _(x, w3, same1, same2, same3, scale, residual, out_bf16):
+    return x.new_empty(x.shape, dtype=torch.bfloat16 if out_bf16 else torch.float32)
+
+
+def _setup_res3(ctx, inputs, output):
+    x, w3, same1, same2, same3, scale, residual, out_bf16 = inputs
+    ctx.save_for_backward(x, w3, same1, same2, same3, scale)
+    ctx.res_dtype = residual.dtype
+
+
+def _backward_res3(ctx, g_out):
+    x, w3, same1, same2, same3, scale = ctx.saved_tensors
+    dx, dw, d_scale = sconv_res3_bwd_op(g_out, x, w3, same1, same2, same3, scale)
+    d_res = g_out if g_out.dtype == ctx.res_dtype else g_out.float().to(ctx.res_dtype)
+    return dx, dw, None, None, None, d_scale, d_res, None
+
+
+sconv_res3_fwd_op.register_autograd(_backward_res3, setup_context=_setup_res3)
+
+
+@torch.library.custom_op("sr71::sconv_res4_bwd", mutates_args=())
+def sconv_res4_bwd_op(
+    g_out: torch.Tensor,
+    x: torch.Tensor,
+    w3: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+    scale: torch.Tensor,
+    res_dtype: torch.dtype,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """sr-71 G2 phase 4: `sconv_res3_bwd_op` that also returns d_res = g_out.float().to(res_dtype) from the same scan."""
+    N, C = x.shape
+    if N == 0 or C == 0 or not _use_triton(x):
+        dx, dw, d_scale = sconv_res3_bwd_op(g_out, x, w3, same1, same2, same3, scale)
+        return dx, dw, d_scale, g_out.float().to(res_dtype)
+    dx, dw, dsc, d_res = _res3_bwd_launch(g_out, x, w3, same1, same2, same3, scale, dres_dtype=res_dtype)
+    return (dx, dw.reshape(w3.shape).to(w3.dtype).contiguous(), dsc.to(scale.dtype).reshape(scale.shape),
+            d_res.view(g_out.shape))
+
+
+@sconv_res4_bwd_op.register_fake
+def _(g_out, x, w3, same1, same2, same3, scale, res_dtype):
+    return (torch.empty_like(x), torch.empty_like(w3).contiguous(), torch.empty_like(scale),
+            g_out.new_empty(g_out.shape, dtype=res_dtype))
+
+
+@torch.library.custom_op("sr71::sconv_res4", mutates_args=())
+def sconv_res4_fwd_op(
+    x: torch.Tensor,
+    w3: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+    scale: torch.Tensor,
+    residual: torch.Tensor,
+    out_bf16: bool,
+) -> torch.Tensor:
+    """`sr71::sconv_res3` forward with the phase-4 backward (d_res from the scan)."""
+    return _sconv_res_fwd_impl(x, w3, same1, same2, same3, scale, residual, out_bf16, store_y=False)[0]
+
+
+@sconv_res4_fwd_op.register_fake
+def _(x, w3, same1, same2, same3, scale, residual, out_bf16):
+    return x.new_empty(x.shape, dtype=torch.bfloat16 if out_bf16 else torch.float32)
+
+
+def _backward_res4(ctx, g_out):
+    x, w3, same1, same2, same3, scale = ctx.saved_tensors
+    if g_out.dtype == ctx.res_dtype:   # nothing to cast: d_res is g_out itself (as in phases 2 and 3)
+        dx, dw, d_scale = sconv_res3_bwd_op(g_out, x, w3, same1, same2, same3, scale)
+        return dx, dw, None, None, None, d_scale, g_out, None
+    dx, dw, d_scale, d_res = sconv_res4_bwd_op(g_out, x, w3, same1, same2, same3, scale, ctx.res_dtype)
+    return dx, dw, None, None, None, d_scale, d_res, None
+
+
+sconv_res4_fwd_op.register_autograd(_backward_res4, setup_context=_setup_res3)
+
+
+def select_res3_bwd_impl(device, Cs, N: int = 32768, iters: int = 20, variants=None):
+    """Per-rank startup pick for phase 3. y comes from the real forward kernel; each config must give dx, dw and
+    d_scale BITWISE equal to phase 2 (`_res_bwd_launch`, saved y) with the same config, i.e. the recomputed y equals
+    the stored y. Returns ({C: name}, report lines); does not modify `RES3_BWD_IMPL`. Never raises."""
+    names = list(variants or RES_BWD_VARIANTS)
+    choice, lines = {}, []
+    g = torch.Generator(device="cpu").manual_seed(4323)
+    seg = torch.cumsum((torch.rand(N, generator=g) < 1.0 / 2048).long(), 0).to(device)
+    same = [(seg[k:] == seg[:-k]).float().unsqueeze(-1) for k in (1, 2, 3)]
+    for C in Cs:
+        try:
+            x = torch.randn(N, C, generator=g).to(device, torch.bfloat16)
+            r = torch.randn(N, C, generator=g).to(device, torch.float32)
+            go = torch.randn(N, C, generator=g).to(device, torch.float32)
+            w = (torch.randn(4, 1, C, generator=g) * 0.5).to(device, torch.float32)
+            sc = (torch.rand(C, generator=g) + 0.5).to(device, torch.float32)
+            _o, y = _sconv_res_fwd_impl(x, w, *same, sc, r, False)
+            res = []
+            for nm in names:
+                try:
+                    dx_r, dw_r, dsc_r = _res_bwd_launch(go, y, x, w, *same, sc, nm)
+                    run = lambda: _res3_bwd_launch(go, x, w, *same, sc, nm)[:3]
+                    dx, dw, dsc = run()
+                    nb = (int((dx != dx_r).sum().item()), int((dw != dw_r).sum().item()),
+                          int((dsc != dsc_r).sum().item()))
+                    ok = nb == (0, 0, 0)
+                    st, en = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+                    ts = []
+                    for _ in range(iters):
+                        st.record()
+                        run()
+                        en.record()
+                        en.synchronize()
+                        ts.append(st.elapsed_time(en))
+                    ts.sort()
+                    res.append((ts[len(ts) // 2], nm, ok, nb))
+                except Exception as e:
+                    lines.append(f"[res3_bwd] C={C} {nm} raised {type(e).__name__}: {str(e)[:160]}")
+            ok_res = sorted(r_ for r_ in res if r_[2])
+            if ok_res:
+                choice[C] = ok_res[0][1]
+            lines.append(f"[res3_bwd] C={C} N={N} pick={choice.get(C, 'NONE (phase 2)')} | " + " ".join(
+                f"{nm}={t:.3f}" + ("" if ok else f"(BAD dx/dw/dsc#{nb})") for t, nm, ok, nb in res))
+            del x, r, go, y
+        except Exception as e:
+            lines.append(f"[res3_bwd] C={C} bench raised {type(e).__name__}: {str(e)[:200]}")
+    return choice, lines
+
+
+def check_res4_bwd(device, Cs, N: int = 32768):
+    """Phase 4 check with the picked `RES3_BWD_IMPL` config, both residual directions (fp32 g_out -> bf16 residual,
+    bf16 g_out -> fp32 residual): dx, dw, d_scale BITWISE equal to phase 3 and d_res BITWISE equal to
+    g_out.float().to(res_dtype). Returns ([C that passed], report lines). Never raises."""
+    ok_cs, lines = [], []
+    g = torch.Generator(device="cpu").manual_seed(4324)
+    seg = torch.cumsum((torch.rand(N, generator=g) < 1.0 / 2048).long(), 0).to(device)
+    same = [(seg[k:] == seg[:-k]).float().unsqueeze(-1) for k in (1, 2, 3)]
+    for C in Cs:
+        try:
+            x = torch.randn(N, C, generator=g).to(device, torch.bfloat16)
+            w = (torch.randn(4, 1, C, generator=g) * 0.5).to(device, torch.float32)
+            sc = (torch.rand(C, generator=g) + 0.5).to(device, torch.float32)
+            bad = []
+            for gdt, rdt in ((torch.float32, torch.bfloat16), (torch.bfloat16, torch.float32)):
+                go = (torch.randn(N, C, generator=g) * 1e-3).to(device, gdt)
+                r3 = _res3_bwd_launch(go, x, w, *same, sc)
+                r4 = _res3_bwd_launch(go, x, w, *same, sc, dres_dtype=rdt)
+                nb = [int((a != b).sum().item()) for a, b in zip(r3[:3], r4[:3])]
+                nb.append(int((r4[3] != go.float().to(rdt)).sum().item()) if r4[3].dtype == rdt else -1)
+                if any(nb):
+                    bad.append(f"{str(gdt)[6:]}->{str(rdt)[6:]} dx/dw/dsc/dres#{nb}")
+            if not bad:
+                ok_cs.append(C)
+            lines.append(f"[res4_bwd] C={C} N={N} cfg={RES3_BWD_IMPL.get(C)} " + ("bitwise OK" if not bad else "BAD " + " ".join(bad)))
+        except Exception as e:
+            lines.append(f"[res4_bwd] C={C} check raised {type(e).__name__}: {str(e)[:200]}")
+    return ok_cs, lines
+
+
+@torch.library.custom_op("sr71::sconv_scale3", mutates_args=())
+def sconv_scale3_fwd_op(
+    x: torch.Tensor,
+    w3: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+    scale: torch.Tensor,
+) -> torch.Tensor:
+    """sr-71 G2 phase 5: `static_sconv(x, ...).float() * scale.float()` (fp32) in one kernel, y not stored; the
+    backward is the phase-3 scan (gy, d_scale and y recomputed inside it), there is no residual."""
+    return _sconv_res_fwd_impl(x, w3, same1, same2, same3, scale, None, False, store_y=False)[0]
+
+
+@sconv_scale3_fwd_op.register_fake
+def _(x, w3, same1, same2, same3, scale):
+    return x.new_empty(x.shape, dtype=torch.float32)
+
+
+def _setup_scale3(ctx, inputs, output):
+    x, w3, same1, same2, same3, scale = inputs
+    ctx.save_for_backward(x, w3, same1, same2, same3, scale)
+
+
+def _backward_scale3(ctx, g_out):
+    x, w3, same1, same2, same3, scale = ctx.saved_tensors
+    dx, dw, d_scale = sconv_res3_bwd_op(g_out, x, w3, same1, same2, same3, scale)
+    return dx, dw, None, None, None, d_scale
+
+
+sconv_scale3_fwd_op.register_autograd(_backward_scale3, setup_context=_setup_scale3)
+
+
+def static_sconv_scale(x, w3, same1, same2, same3, scale) -> torch.Tensor:
+    """sr-71 G2 phase 5: `static_sconv(x, ...).float() * scale.float()` (the block-boundary attention post path)."""
+    return sconv_scale3_fwd_op(x, w3, same1, same2, same3, scale)
+
+
+def check_scale3(device, Cs, N: int = 32768):
+    """Phase 5 device check: forward bitwise vs `static_sconv(...).float() * scale`, and the backward bitwise vs the
+    phase-3 backward op with the same g_out. Returns ([C ok], report lines). Never raises."""
+    ok, lines = [], []
+    for C in Cs:
+        try:
+            g = torch.Generator(device="cpu").manual_seed(4242 + C)
+            x = torch.randn(N, C, generator=g).to(device, torch.bfloat16)
+            w = (torch.randn(4, 1, C, generator=g) * 0.3).to(device)
+            seg = torch.cumsum((torch.rand(N, generator=g) < 1.0 / 512).long(), 0).to(device)
+            same = [(seg[k:] == seg[:-k]).float().unsqueeze(-1) for k in (1, 2, 3)]
+            sc = (1 + 0.1 * torch.randn(C, generator=g)).to(device)
+            go = torch.randn(N, C, generator=g).to(device)
+            with torch.no_grad():
+                ref = static_sconv(x, w, *same).float() * sc
+                out = static_sconv_scale(x, w, *same, sc)
+            nf = int((out != ref).sum().item())
+            xg, wg, sg = x.clone().requires_grad_(True), w.clone().requires_grad_(True), sc.clone().requires_grad_(True)
+            static_sconv_scale(xg, wg, *same, sg).backward(go)
+            dx3, dw3, ds3 = sconv_res3_bwd_op(go, x, w, *same, sc)
+            nb = [int((a != b).sum().item()) for a, b in ((xg.grad, dx3), (wg.grad, dw3), (sg.grad, ds3))]
+            good = nf == 0 and not any(nb)
+            if good:
+                ok.append(C)
+            lines.append(f"[scale3] C={C} N={N} cfg={RES3_BWD_IMPL.get(C)} fwd {nf}/{out.numel()} differ from stock, "
+                         f"dx/dw/dsc#{nb} vs phase-3 bwd " + ("bitwise OK" if good else "BAD"))
+        except Exception as e:
+            lines.append(f"[scale3] C={C} raised {type(e).__name__}: {str(e)[:200]}")
+    return ok, lines
+
+
+def static_sconv_res(x, w3, same1, same2, same3, scale, residual, out_bf16: bool, bwd2: int = 0) -> torch.Tensor:
+    """sr-71 G2 phase 1: `(residual.float() + static_sconv(x, ...).float() * scale.float())[.to(bf16)]` in one kernel.
+    `bwd2` 1: phase 2, the backward prologue (gy, d_scale) fused into the sconv backward scan;
+    2: phase 3, also y not stored (the backward scan recomputes it); 3: phase 4, also d_residual written by the scan."""
+    if bwd2 >= 3:
+        return sconv_res4_fwd_op(x, w3, same1, same2, same3, scale, residual, out_bf16)
+    if bwd2 >= 2:
+        return sconv_res3_fwd_op(x, w3, same1, same2, same3, scale, residual, out_bf16)
+    op = sconv_res2_fwd_op if bwd2 else sconv_res_fwd_op
+    return op(x, w3, same1, same2, same3, scale, residual, out_bf16)[0]
 
 
 def static_sconv(

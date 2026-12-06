@@ -38,18 +38,19 @@ BWD_KV_IMPL = "split_u4_r128_bc128_w4"
 FWD_KV_BY_C: dict[int, str] = {}
 BWD_KV_BY_C: dict[int, str] = {}
 FWD_KV_BY_NC: dict[tuple[int, int], str] = {
-    (65536, 128): "split_u4_r128_bc128_w4",
+    (65536, 128): "split_u4_r128_bc128_w2",
     (65536, 256): "dual_u4_r128_bc64_w4",
-    (32768, 256): "split_u4_r128_bc128_w4",
+    (32768, 256): "split_u4_r128_bc128_w2",
     (32768, 512): "dual_u4_r128_bc64_w4",
 }
 BWD_KV_BY_NC: dict[tuple[int, int], str] = {
-    (65536, 128): "split_u4_r128_bc128_w4",
+    (65536, 128): "split_u4_r128_bc128_w2",
     (65536, 256): "split_u4_r256_bc128_w4",
-    (32768, 256): "split_u4_r128_bc128_w4",
+    (32768, 256): "split_u4_r128_bc128_w2",
     (32768, 512): "split_u4_r256_bc128_w4",
 }
 USE_PACKED_KV_PROJ: bool = True
+USE_FUSED_DW_REDUCE: bool = True
 PACKED_KV_BY_C: dict[int, bool] = {}
 PACKED_KV_BY_CD: dict[tuple[int, int], bool] = {}
 
@@ -959,6 +960,12 @@ def _reduce_dw_kv(
     wv: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Single-launch Triton reduction of `(grid_n, 8, C)` FP32 partials directly into `(dwk, dwv)`."""
+    if not USE_FUSED_DW_REDUCE or not HAS_TRITON or not dw_kv_part.is_cuda:
+        dw_sum = dw_kv_part.sum(dim=0)
+        return (
+            dw_sum[:4].reshape_as(wk).to(wk.dtype).clone(),
+            dw_sum[4:].reshape_as(wv).to(wv.dtype).clone(),
+        )
     grid_n, _, C = dw_kv_part.shape
     dwk = torch.empty(wk.shape, dtype=wk.dtype, device=wk.device)
     dwv = torch.empty(wv.shape, dtype=wv.dtype, device=wv.device)

@@ -14,16 +14,20 @@
      - `BWD_KV_BY_C = {128: "split_u4_r64_bc128_w2", 256: "split_u4_r128_bc256_w2", 512: "split_u4_r128_bc256_w2"}`
 3. **Note #5 (`_setup_kv` Docstring)**: Corrected docstring to state accurately that `_setup_kv` / `_setup_kv_packed` unconditionally call `ctx.save_for_backward` when invoked by autograd; under `no_grad` / `inference_mode`, eager `static_sconv_kv*` bypasses the custom op and `torch.compile` skips `setup_context`.
 
-## Minimal 2-Line Port into Live `sac_full` (`1.2B` / `520M` / `300M` / `130M`)
-In `_sliding_attn_pre` (replacing `k = F.linear(h, wk); v = F.linear(h, wv)` + two `static_sconv` calls):
+## Minimal 19-Line Port into Live `gd_a2 + sac_full + ea0ce6adb A4` (`1.2B` / `520M` / `300M` / `130M`)
+In `model.py` (`_sliding_attn_pre`, replacing `k_raw = F.linear(k_in, wk.to(dt)); v_raw = F.linear(v_in, wv.to(dt))` + `static_sconv_kv(...)`):
 ```python
 from sr35_static_sconv_kv import static_sconv_kv_proj
 
-# Single packed cuBLAS [wk; wv] GEMM + strided dual-KV 4-tap static sconv + 1-launch dW epilogue
-# Weight/checkpoint keys (`k_proj.weight`, `v_proj.weight`, `k_sconv`, `v_sconv`) are 100% unchanged.
-k, v = static_sconv_kv_proj(h, wk, wv, k_sconv_w, v_sconv_w, same1, same2, same3)
+# Single packed cuBLAS [wk; wv] GEMM (6 -> 3 GEMMs/visit = 360 -> 180 GEMMs/step at 1.2B)
+# + strided dual-KV 4-tap static sconv + 1-launch zero-atomic dW epilogue.
+# Weight/checkpoint keys (`k_proj.weight`, `v_proj.weight`, `k_sconv.weight`, `v_sconv.weight`) are 100% unchanged.
+k_conv, v_conv = static_sconv_kv_proj(
+    k_in, v_in, wk, kw, wv, vw, same1, same2, same3
+)
 ```
-- **Rounding**: As noted in `#dbc99fe #25` item 4, packed `[wk; wv]` GEMM backward `dh = dkv @ [wk; wv]` accumulates across `2 * C_kv` in FP32 and rounds to BF16 once instead of twice (`<= 1` BF16 ULP, zero atomics, 100% deterministic). Set `USE_PACKED_KV_PROJ = False` or call `static_sconv_kv(F.linear(h, wk), F.linear(h, wv), ...)` if separate GEMM rounding is desired.
+- **Live `1.2B` `sac_full` Compatibility**: `sr43_sac_ckpt.py::sac_full_block` executes `IC._pre` uncheckpointed, which calls `M._SLIDE_PRE`. Thus `static_sconv_kv_proj` activates automatically across all `60` sliding visits/step (`15` sliding layers x `4` microbatches at `N_micro = 32,768, D = 2048, C_kv = 512`), cutting `180` cuBLAS GEMMs/step with only `+60 MiB` transient autograd weight-pack buffer across `15` sliding layers.
+- **Rounding**: As noted in `#dbc99fe #25` item 4, packed `[wk; wv]` GEMM backward `dh = dkv @ [wk; wv]` accumulates across `2 * C_kv` in FP32 and rounds to BF16 once instead of twice (`<= 1` BF16 ULP, zero atomics, 100% deterministic). Set `USE_PACKED_KV_PROJ = False` or call `static_sconv_kv(F.linear(k_in, wk.to(dt)), F.linear(v_in, wv.to(dt)), ...)` if separate GEMM rounding is desired.
 
 ## Bonus for Area A4 Part B (`@sr-24` / `inkling_sconv.py` Deterministic `hd = 128` Backward)
 `inkling_sconv._dyn_sconv_kv_bwd_pipe_kernel` already supports `ATOMIC_DSW = 0`, writing deterministic FP32 partials `dsw_part` of shape `(n_chunks, 8, C)` — the exact same `(grid_n, 8, C)` layout reduced in 1 launch (`~6 us`, 0 atomics) by `sr35_static_sconv_kv._reduce_dw_kv(dsw_part, k_static_w, v_static_w)`. Adding non-atomic `w4` entries (`pipe_r64_w4_mr64`: `("pipe", 64, 4, 2, 0, 64)` and `pipe_r128_w4_mr64`: `("pipe", 128, 4, 2, 0, 64)`) + `_reduce_dw_kv` gives Part B multi-warp register-pipelined speed with 0 atomics and 100% determinism.

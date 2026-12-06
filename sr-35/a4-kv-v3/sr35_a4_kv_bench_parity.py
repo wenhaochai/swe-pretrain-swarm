@@ -440,8 +440,14 @@ def _sync_gl_choices(world: int) -> None:
     obj = [{k: fn.__name__ for k, fn in IAF._GL_STATE.items()} if rank == 0 else None]
     dist.broadcast_object_list(obj, src=0)
     mapping = obj[0] or {}
+    extra = getattr(IAF, "_A2_EXTRA_CANDS", {})
+    extra_by_name = {
+        getattr(cand_fn, "__name__", ""): cand_fn
+        for cands in extra.values()
+        for _, cand_fn in cands
+    }
     for k, fn_name in mapping.items():
-        fn = getattr(IAF, fn_name, None)
+        fn = getattr(IAF, fn_name, None) or extra_by_name.get(fn_name)
         if fn is not None:
             IAF._GL_STATE[k] = fn
 
@@ -451,11 +457,6 @@ def prepare_shape_kernels(
 ) -> dict:
     """Reset Dynamo per shape so Arm 0 (`kv_sconv=False`) and Arm 1 (`kv_sconv=True`) share identical compiled code."""
     torch._dynamo.reset()
-    torch._dynamo.config.cache_size_limit = max(256, int(torch._dynamo.config.cache_size_limit))
-    if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
-        torch._dynamo.config.accumulated_cache_size_limit = max(
-            512, int(torch._dynamo.config.accumulated_cache_size_limit)
-        )
     if hasattr(IAF, "_GL_STATE") and isinstance(IAF._GL_STATE, dict):
         IAF._GL_STATE.clear()
     if hasattr(IAF, "_BOUNDS_CACHE") and isinstance(IAF._BOUNDS_CACHE, dict):
