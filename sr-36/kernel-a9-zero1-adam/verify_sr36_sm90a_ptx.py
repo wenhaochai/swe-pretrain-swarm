@@ -31,8 +31,13 @@ import sr36_zero1_adam as SR36
 
 TARGET_SM90A = GPUTarget("cuda", 90, 64)
 PTXAS_BIN = get_ptxas(90).path
+NVIDIA_BIN_DIR = os.path.dirname(PTXAS_BIN)
+CUOBJDUMP_BIN = os.path.join(NVIDIA_BIN_DIR, "cuobjdump")
+NVDISASM_BIN = os.path.join(NVIDIA_BIN_DIR, "nvdisasm")
 
 ATOM_RE = re.compile(r"^\s*(?:@\S+\s+)?(atom|red)\.", re.MULTILINE)
+SASS_ATOM_RE = re.compile(r"\b(ATOM|ATOMG|ATOMS|RED|REDG)(?:\.[A-Z0-9_]+)*\b")
+SASS_SPILL_RE = re.compile(r"\b(STL|LDL)(?:\.[A-Z0-9_]+)*\b")
 SPILL_RE = re.compile(r"(\d+)\s+bytes\s+spill\s+stores,\s+(\d+)\s+bytes\s+spill\s+loads")
 REG_RE = re.compile(r"Used\s+(\d+)\s+registers")
 
@@ -74,7 +79,22 @@ def compile_and_audit(
             text=True,
             check=True,
         )
+        sass_proc = subprocess.run(
+            [CUOBJDUMP_BIN, "--dump-sass", cubin_path],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        disasm_proc = subprocess.run(
+            [NVDISASM_BIN, cubin_path],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
     ptxas_log = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    sass_text = (sass_proc.stdout or "") + "\n" + (disasm_proc.stdout or "")
+    sass_atoms = SASS_ATOM_RE.findall(sass_text)
+    sass_spills = SASS_SPILL_RE.findall(sass_text)
     spills = SPILL_RE.findall(ptxas_log)
     regs = REG_RE.findall(ptxas_log)
     spill_stores = sum(int(a) for a, _ in spills)
@@ -82,6 +102,8 @@ def compile_and_audit(
     reg_cnt = int(regs[0]) if regs else -1
 
     assert len(atom_hits) == 0, f"{label}: unexpected PTX atomics/reductions {atom_hits}"
+    assert len(sass_atoms) == 0, f"{label}: unexpected SASS atomics/reductions {sass_atoms}"
+    assert len(sass_spills) == 0, f"{label}: unexpected SASS local-mem spills {sass_spills}"
     assert spill_stores == 0 and spill_loads == 0, f"{label}: spills=({spill_stores}, {spill_loads})"
     return {
         "label": label,
@@ -89,6 +111,8 @@ def compile_and_audit(
         "spill_stores": spill_stores,
         "spill_loads": spill_loads,
         "atoms": len(atom_hits),
+        "sass_atoms": len(sass_atoms),
+        "sass_spills": len(sass_spills),
     }
 
 
@@ -146,9 +170,10 @@ def main() -> int:
 
     for r in results:
         print(
-            f"  [PASS] {r['label']:<46s} regs={r['regs']:3d}  spills={r['spill_stores']}/{r['spill_loads']}  atoms={r['atoms']}"
+            f"  [PASS] {r['label']:<46s} regs={r['regs']:3d}  spills={r['spill_stores']}/{r['spill_loads']}  "
+            f"ptx_atoms={r['atoms']}  sass_atoms={r['sass_atoms']}  sass_stl_ldl={r['sass_spills']}"
         )
-    print(f"SR36_SM90A_PTX_AUDIT_OK: {len(results)}/{len(results)} specializations (0 atoms, 0 spills)")
+    print(f"SR36_SM90A_PTX_SASS_AUDIT_OK: {len(results)}/{len(results)} specializations (0 PTX/SASS atoms, 0 spills)")
     return 0
 
 
