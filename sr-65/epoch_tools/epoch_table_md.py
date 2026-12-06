@@ -132,6 +132,7 @@ def main():
         if met["stage_a"].get("mean"):
             ta = met["stage_a"]["mean"]["dev_bpb_tool_args"]
             db = met["stage_a"]["mean"]["dev_bpb"]
+            tc = met["stage_a"]["mean"]["dev_bpb_tool_call"]
             rp = met["stage_a"]["mean"]["dev_bpb_reply"]
             lines.append(
                 f"| **mean** | `{ta['A1']:.6f}` | `{ta['A2']:.6f}` | `{ta['A3']:.6f}` | `{ta['A4']:.6f}` | "
@@ -139,18 +140,19 @@ def main():
                 f"**`{ta['recovered_r']}`** | `{ta['cost_continue_A3_minus_A2']:+.6f}` |"
             )
             lines.append(
-                f"- *Multi-slice (2-seed mean)*: `dev_bpb` (Model output) `r(0.1) = {db['recovered_r']}`, "
-                f"`A3 - A2 = {db['cost_continue_A3_minus_A2']:+.6f}`; `dev_bpb_reply` `r_reply(0.1) = {rp['recovered_r']}`, "
-                f"`A3 - A2 (reply) = {rp['cost_continue_A3_minus_A2']:+.6f}`"
+                f"- *Multi-slice (2-seed mean)*: `dev_bpb` `r = {db['recovered_r']}` (`A3 - A2 = {db['cost_continue_A3_minus_A2']:+.6f}`); "
+                f"`tool_call` `r = {tc['recovered_r']}` (`A3 - A2 = {tc['cost_continue_A3_minus_A2']:+.6f}`); "
+                f"`reply` `r = {rp['recovered_r']}` (`A3 - A2 = {rp['cost_continue_A3_minus_A2']:+.6f}`)"
             )
         else:
             for s_id, srow in met["stage_a"]["per_seed"].items():
                 db = srow["dev_bpb"]
+                tc = srow["dev_bpb_tool_call"]
                 rp = srow["dev_bpb_reply"]
                 lines.append(
-                    f"- *Multi-slice (`s{s_id}`)*: `dev_bpb` (Model output) `r(0.1) = {db['recovered_r']}`, "
-                    f"`A3 - A2 = {db['cost_continue_A3_minus_A2']:+.6f}`; `dev_bpb_reply` `r_reply(0.1) = {rp['recovered_r']}`, "
-                    f"`A3 - A2 (reply) = {rp['cost_continue_A3_minus_A2']:+.6f}`"
+                    f"- *Multi-slice (`s{s_id}`)*: `dev_bpb` `r = {db['recovered_r']}` (`A3 - A2 = {db['cost_continue_A3_minus_A2']:+.6f}`); "
+                    f"`tool_call` `r = {tc['recovered_r']}` (`A3 - A2 = {tc['cost_continue_A3_minus_A2']:+.6f}`); "
+                    f"`reply` `r = {rp['recovered_r']}` (`A3 - A2 = {rp['cost_continue_A3_minus_A2']:+.6f}`)"
                 )
         lines.append(
             "- *Schedule invariance (`A2` vs `A3`)*: total integrated `sum_lr`, `sum_lr^2`, prose/think `sum(lr*af)`, and MTP `sum(lr*lam)` match to `99.8%` (`2 int_0^1 f = int_0^2 f(u/2)`), so `A3 - A2` isolates pure Pass `0` vs Pass `1` temporal allocation (`85.1%/14.9%` vs `50%/50%` on `sum_lr^2`; `96.5%/3.5%` vs `50%/50%` on MTP)."
