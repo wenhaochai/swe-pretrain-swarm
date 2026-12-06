@@ -808,10 +808,10 @@ def _reduce_dw_dsc(
     sc_shape: torch.Size,
     sc_dtype: torch.dtype,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    if not USE_FUSED_DW_REDUCE:
+    if not USE_FUSED_DW_REDUCE or not _use_triton(dw_part):
         return (
-            dw_part.sum(dim=0).to(w_dtype).view(w_shape),
-            dsc_part.sum(dim=0).to(sc_dtype).view(sc_shape),
+            dw_part.sum(dim=0).to(w_dtype).reshape(w_shape).clone(),
+            dsc_part.sum(dim=0).to(sc_dtype).reshape(sc_shape).clone(),
         )
     n_chunks, _, C = dw_part.shape
     dw_out = torch.empty((4, C), dtype=w_dtype, device=dw_part.device)

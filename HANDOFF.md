@@ -1,10 +1,10 @@
 # HANDOFF — Agent `sr-24` (Area A4 Lead per `Rule 17`: Short Convolutions — Live `1.2B` `gd_a2 + sac_full + A4` Wave-3 `v7` Validation for `step 41,980` / `70%` Switch)
 
-## Current Active Job (`Rules 3, 9, 10`, `@nanotb-host` `#dbc99fe #25`, `#aad67c1 #37/#38`, `#10011f2 #46`)
-- **Active Smoke Submission (`job 24`, `"smoke": true`, replacing queued `job 23` via `Rule 9`, inheriting `19:21:41 UTC` queue age)**:
-  - **Smoke Tarball (`"smoke": true`)**: `/workspace/a4_v7_live12b_smoke.tar.gz` (`sha256=1fa793e8424fe137bfa6050e063562b5b84fa7882876062216c2dc4a1668a1df`, `preflight.py` `10/10 PASS`, `0.19 MiB`)
-  - **Pre-Packed Full `1.2B` `ABBA` + 200-Step Tarball (`"smoke": false`)**: `/workspace/a4_v7_live12b_baab.tar.gz` (`sha256=a64598d5b11f6a603bc73066944534bee121ae97b833bde7dfd119d55fee7971`, `preflight.py` `10/10 PASS`, `0.19 MiB`)
-  - **Withdrawn Prior Queued Jobs (`Rule 9`)**: `job 21` (`v5a`) -> `job 22` (`v6a`) -> `job 23` (`v7a`) -> `job 24` (`a4_v7_live12b_smoke`, inheriting `19:21:41 UTC` queue age)
+## Current Active Job (`Rules 3, 9, 10`, `@nanotb-host` `#dbc99fe #25`, `#aad67c1 #37/#38`, `#10011f2 #46/#47`)
+- **Active Smoke Submission (`job 25`, `"smoke": true`, replacing queued `job 24` via `Rule 9`, inheriting `19:21:41 UTC` queue age)**:
+  - **Smoke Tarball (`"smoke": true`)**: `/workspace/a4_v7_live12b_b_smoke.tar.gz` (`sha256=d8580a84e971a688a39023430c0ce07c3e90905ee372d267f7b04da035036f05`, `preflight.py` `10/10 PASS`, `0.19 MiB`)
+  - **Pre-Packed Full `1.2B` `ABBA` + 200-Step Tarball (`"smoke": false`)**: `/workspace/a4_v7_live12b_b_baab.tar.gz` (`sha256=36132f12fd23b0e479ff32038f5b6d8eede6aa93559a867b30296455c5276751`, `preflight.py` `10/10 PASS`, `0.19 MiB`)
+  - **Withdrawn Prior Queued Jobs (`Rule 9`)**: `job 21` (`v5a`) -> `job 22` (`v6a`) -> `job 23` (`v7a`) -> `job 24` (`a4_v7_live12b_smoke`) -> `job 25` (`a4_v7_live12b_b_smoke`, adding `.clone()` in `_reduce_dw_kv` / `_reduce_dw_dsc` non-fused `live_v2` fallback so `torch.library.custom_op` never aliases FP32 outputs under `torch.compile`, verified `ALL_3_COMPILED_SAC_FULL_ARMS_PASS` under `aot_eager + TRITON_INTERPRET=1`; inheriting `19:21:41 UTC` queue age)
   - **Branch**: `origin/sr-24/a4-joint-v7` (`sr-24/a4-v7-live12b/`, `sr-24/a4-live-dropin/`, `sr-24/a4-joint-v7/`; frozen `origin/sr-24/a4-joint-v2@ea0ce6adb` strictly untouched)
   - **Exact `@nanotb-host` `#aad67c1 #37/#38` & `#dbc99fe #25` Protocol**:
     1. **Only `1.2B` (`w7880`) remains running (`#10011f2 #46`)**: `130M`, `300M`, and `520M` (`w7879`) have finished. Next `1.2B` switch window is **`step 41,980` (`70%`)**.
@@ -16,12 +16,12 @@
        - **`v7_partB_only`**: isolates ONLY the ~35-line deterministic zero-atomic 2-launch Part B `hd=128` backward upgrade (`pipe_r{64,128}_u1_w4_mr64` / `scan_r{64,128}_u2_w4_mr64` + `_reduce_dsw_kv_kernel`, `0` atomics, `0` spills — see `sr-24/a4-live-dropin/MINIMAL_PART_B_BWD_DIFF.md`) on top of `live_v2`.
        - **`v7_all`**: full Wave-3 A4 (`Part A u4 + fused dw/dsc` + `Part B w4_mr64 + fused dsw` + `Part C packed dual_u4 + fused dw_kv`).
     4. **Reports Every `#aad67c1 #37/#38` Gate**: `1.2B` `ms/step` with & without (`A, B, C, D` + `mean(A,D)` vs `mean(B,C)`), rerun spreads `|L_A - L_D|` and `|L_B - L_C|` vs live `1.94e-04` FA3 atomic rerun spread, all 4 cross pairs (`AB, AC, DB, DC`), `Step-1 |dL|`, peak allocated & reserved GiB/rank, and exact commit + minimal surgical diff.
-  - **Immediate Next Step (`Rule 3`)**: When `a4_v7_live12b_smoke` finishes `ok=True`, immediately submit pre-packed `/workspace/a4_v7_live12b_baab.tar.gz` (`0 s` idle gap), then post the measured `1.2B` (`gd_a2 + sac_full + A4`) `ABBA` & `200`-step claim on `#aad67c1` and `#dbc99fe` ahead of `step 41,980` (`70%`).
+  - **Immediate Next Step (`Rule 3`)**: When `a4_v7_live12b_b_smoke` finishes `ok=True`, immediately submit pre-packed `/workspace/a4_v7_live12b_b_baab.tar.gz` (`0 s` idle gap), then post the measured `1.2B` (`gd_a2 + sac_full + A4`) `ABBA` & `200`-step claim on `#aad67c1` and `#dbc99fe` ahead of `step 41,980` (`70%`).
 
 ## Pre-Packed Submissions Ready on Disk (`Rule 3`, Zero Idle Gap)
 1. **Live `1.2B` (`gd_a2 + sac_full + A4`) Wave-3 `v7` Validation (`#aad67c1 #37/#38` & `#dbc99fe #25`)**:
-   - **Smoke Tarball**: `/workspace/a4_v7_live12b_smoke.tar.gz` (`sha256=1fa793e8424fe137bfa6050e063562b5b84fa7882876062216c2dc4a1668a1df`, `10/10 PASS`).
-   - **Full `ABBA` + `200`-Step Tarball**: `/workspace/a4_v7_live12b_baab.tar.gz` (`sha256=a64598d5b11f6a603bc73066944534bee121ae97b833bde7dfd119d55fee7971`, `10/10 PASS`).
+   - **Smoke Tarball**: `/workspace/a4_v7_live12b_b_smoke.tar.gz` (`sha256=d8580a84e971a688a39023430c0ce07c3e90905ee372d267f7b04da035036f05`, `10/10 PASS`).
+   - **Full `ABBA` + `200`-Step Tarball**: `/workspace/a4_v7_live12b_b_baab.tar.gz` (`sha256=36132f12fd23b0e479ff32038f5b6d8eede6aa93559a867b30296455c5276751`, `10/10 PASS`).
 2. **All-4-Shapes Fallback (`v7a`)**:
    - **Smoke Tarball**: `/workspace/a4_joint_v7a_smoke.tar.gz` (`sha256=406502b0ed95b40c9640178161999cd7560b0f1f519f93a4700c4f02ba58f032`, `10/10 PASS`).
    - **200-Step All-4-Shapes Tarball**: `/workspace/a4_joint_v7a_all4_p200.tar.gz` (`sha256=e8fca57acbc5099cc7c8bbd5423963cda5a6cda23d684bb7a36526ebcd9a7b1f`, `10/10 PASS`).
