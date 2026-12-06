@@ -1,14 +1,17 @@
-"""Area A7 Wave-2 `Gen-17` (`Part 1 Gen-14r3 a9e30f5d + Part 2 Gen-6 dd8c4523 + Part 3 v15r2 79c4b8b2`)
+"""Area A7 Wave-2 `Gen-17` (`Part 1 Gen-14r3 a9e30f5d + Part 2 Gen-6r2 71cd943a + Part 3 v15r2 79c4b8b2`)
 Live-`1.2B` (`gd_a2 + host-stripped sac_full + A4` w/ `scan_r32_u1_w1` pinned, `#aad67c1 #37/#38` & `#dbc99fe #25`)
 40-Step Live-Checkpoint `ABBA` (`step 41,980` `70%` switch window & `step 35,983` `60%` segment),
-Per-Rank Reserved-HBM Audit (`<= 72.0 GiB`), and Bidirectional Segment-Boundary Hot-Swap Suite.
+Per-Rank Reserved-HBM Audit (`<= 72.0 GiB`, incl. `step 53,000` `SWA+SWA_late+PEMA`), and Bidirectional Hot-Swap Suite.
 """
 from __future__ import annotations
 
 import copy
 import gc
+import json
+import math
 import statistics
 import time
+import traceback
 
 import numpy as np
 import torch
@@ -17,6 +20,7 @@ import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint as _torch_raw_ckpt
 
 import cuda_kernels as CK
+import inkling_attn_fused
 import inkling_sconv
 import inkling_static_sconv
 import lexical as LEX
@@ -34,6 +38,7 @@ PINNED_1P2B_DYN_BWD = "scan_r32_u1_w1"
 LIVE_1P2B_TOTAL_STEPS = 59972
 LIVE_STEP_60PCT = 35983
 LIVE_STEP_70PCT = 41980
+LIVE_STEP_88PCT = 53000
 
 
 def summarize_ms(vals: list[float]) -> dict:
@@ -56,11 +61,6 @@ def install_host_stripped_sac_full(model_mod, *, compile_helpers: bool) -> dict:
         "fire_cb": getattr(sr43_sac_ckpt, "_fire_a9_pre_mlp_cb", None),
         "sac_mm_fn": getattr(sr43_sac_ckpt, "sac_mm_linear_swiglu", None),
     }
-    if hasattr(sr43_sac_ckpt, "_bump_dynamo_limits"):
-        sr43_sac_ckpt._bump_dynamo_limits()
-    else:
-        torch._dynamo.config.cache_size_limit = max(int(torch._dynamo.config.cache_size_limit), 64)
-        torch._dynamo.config.accumulated_cache_size_limit = max(int(torch._dynamo.config.accumulated_cache_size_limit), 512)
     if compile_helpers and torch.cuda.is_available():
         sr43_sac_ckpt.compile_sac_helpers()
     sr43_sac_ckpt._fire_a9_pre_mlp_cb = lambda _wg: None
@@ -88,6 +88,49 @@ def restore_from_stripped_sac_full(model_mod, saved: dict) -> None:
         model_mod.grad_ckpt = saved["grad_ckpt"]
 
 
+def _rank0_bcast(rank: int, world: int, default_val, fn, label: str):
+    box = [default_val, None]
+    if rank == 0:
+        try:
+            box = [fn(), None]
+        except BaseException:
+            err_s = traceback.format_exc()
+            print(f"[{label}] rank-0 exception:\n{err_s}", flush=True)
+            box = [default_val, err_s]
+    if dist.is_initialized() and world > 1:
+        dist.broadcast_object_list(box, src=0)
+    if box[1] is not None:
+        raise RuntimeError(f"{label} failed on rank 0:\n{box[1]}")
+    return box[0]
+
+
+def _reset_compiled_and_gl_state() -> None:
+    if hasattr(torch, "_dynamo"):
+        torch._dynamo.reset()
+    if hasattr(inkling_attn_fused, "_GL_STATE"):
+        inkling_attn_fused._GL_STATE.clear()
+    if hasattr(inkling_attn_fused, "_GL_REPORT"):
+        inkling_attn_fused._GL_REPORT.clear()
+    if hasattr(inkling_attn_fused, "_BOUNDS_CACHE") and isinstance(inkling_attn_fused._BOUNDS_CACHE, dict):
+        inkling_attn_fused._BOUNDS_CACHE.clear()
+    if hasattr(inkling_attn_fused, "_BOUNDS_OWNER") and isinstance(inkling_attn_fused._BOUNDS_OWNER, dict):
+        inkling_attn_fused._BOUNDS_OWNER.clear()
+    sr43_sac_ckpt._COMPILED = False
+    sr43_sac_ckpt._ATTN_GATE_FWD = sr43_sac_ckpt._attn_gate_fwd_eager
+    sr43_sac_ckpt._ATTN_GATE_BWD = sr43_sac_ckpt._attn_gate_bwd_eager
+    sr43_sac_ckpt._SWIGLU_FWD = sr43_sac_ckpt._swiglu_fwd_eager
+    sr43_sac_ckpt._SWIGLU_BWD_ACT = sr43_sac_ckpt._swiglu_bwd_and_act_eager
+    sr43_sac_ckpt._POST_ATTN_SCALE = sr43_sac_ckpt._post_attn_scale_eager
+    sr43_sac_ckpt._POST_ATTN_SCALE_ADD = sr43_sac_ckpt._post_attn_scale_add_eager
+    sr43_sac_ckpt._POST_MLP_TAIL = sr43_sac_ckpt._post_mlp_tail_eager
+    sr43_sac_ckpt._SCONV_SCALE_BWD = sr43_sac_ckpt._sconv_scale_bwd_eager
+    sr43_sac_ckpt._POST_ATTN_SCALE_ADD_BWD = sr43_sac_ckpt._post_attn_scale_add_bwd_eager
+    sr43_sac_ckpt._POST_MLP_TAIL_BWD = sr43_sac_ckpt._post_mlp_tail_bwd_eager
+    M._COMPILE_KW = None
+    M._SLIDE_PRE_STOCK_COMP = None
+    M._SLIDE_PRE_KV_COMP = None
+
+
 def configure_live_a4_stack(
     *,
     device: torch.device,
@@ -106,56 +149,55 @@ def configure_live_a4_stack(
     inkling_sconv.set_paired_kv(True)
     inkling_sconv.set_packed_kv_proj(True)
 
-    bwd_obj = [{c: "triton" for c in cs_list}]
-    if rank == 0 and device.type == "cuda" and hasattr(inkling_static_sconv, "select_bwd_impl"):
-        ch, _ = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=iters)
-        bwd_obj = [ch]
-    if world > 1:
-        dist.broadcast_object_list(bwd_obj, src=0)
+    bwd_default = {c: "triton" for c in cs_list}
+    if device.type == "cuda" and hasattr(inkling_static_sconv, "select_bwd_impl"):
+        bwd_ch = _rank0_bcast(
+            rank, world, bwd_default,
+            lambda: inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=iters)[0],
+            "a4_select_bwd_impl",
+        )
+    else:
+        bwd_ch = bwd_default
     inkling_static_sconv.BWD_IMPL.clear()
-    inkling_static_sconv.BWD_IMPL.update(bwd_obj[0])
+    inkling_static_sconv.BWD_IMPL.update(bwd_ch)
 
     g2_lv = 0
     if device.type == "cuda":
         if hasattr(inkling_static_sconv, "select_res_bwd_impl"):
-            o2 = [{}]
-            if rank == 0:
-                c2, _ = inkling_static_sconv.select_res_bwd_impl(device, [D], N=N_micro, iters=iters)
-                o2 = [c2]
-            if world > 1:
-                dist.broadcast_object_list(o2, src=0)
+            o2 = _rank0_bcast(
+                rank, world, {},
+                lambda: inkling_static_sconv.select_res_bwd_impl(device, [D], N=N_micro, iters=iters)[0],
+                "a4_select_res_bwd_impl",
+            )
             inkling_static_sconv.RES_BWD_IMPL.clear()
-            inkling_static_sconv.RES_BWD_IMPL.update(o2[0])
-            if o2[0]:
+            inkling_static_sconv.RES_BWD_IMPL.update(o2)
+            if o2:
                 g2_lv = 1
         if hasattr(inkling_static_sconv, "select_res3_bwd_impl"):
-            o3 = [{}]
-            if rank == 0:
-                c3, _ = inkling_static_sconv.select_res3_bwd_impl(device, [D], N=N_micro, iters=iters)
-                o3 = [c3]
-            if world > 1:
-                dist.broadcast_object_list(o3, src=0)
+            o3 = _rank0_bcast(
+                rank, world, {},
+                lambda: inkling_static_sconv.select_res3_bwd_impl(device, [D], N=N_micro, iters=iters)[0],
+                "a4_select_res3_bwd_impl",
+            )
             inkling_static_sconv.RES3_BWD_IMPL.clear()
-            inkling_static_sconv.RES3_BWD_IMPL.update(o3[0])
-            if o3[0]:
+            inkling_static_sconv.RES3_BWD_IMPL.update(o3)
+            if o3:
                 g2_lv = 2
         if g2_lv >= 2 and hasattr(inkling_static_sconv, "check_res4_bwd"):
-            o4 = [[]]
-            if rank == 0:
-                ok4, _ = inkling_static_sconv.check_res4_bwd(device, [D], N=N_micro)
-                o4 = [list(ok4 or [])]
-            if world > 1:
-                dist.broadcast_object_list(o4, src=0)
-            if D in (o4[0] or []):
+            o4 = _rank0_bcast(
+                rank, world, [],
+                lambda: list(inkling_static_sconv.check_res4_bwd(device, [D], N=N_micro)[0] or []),
+                "a4_check_res4_bwd",
+            )
+            if D in (o4 or []):
                 g2_lv = 3
         if g2_lv >= 3 and hasattr(inkling_static_sconv, "check_scale3"):
-            o5 = [[]]
-            if rank == 0:
-                ok5, _ = inkling_static_sconv.check_scale3(device, [D], N=N_micro)
-                o5 = [list(ok5 or [])]
-            if world > 1:
-                dist.broadcast_object_list(o5, src=0)
-            if D in (o5[0] or []):
+            o5 = _rank0_bcast(
+                rank, world, [],
+                lambda: list(inkling_static_sconv.check_scale3(device, [D], N=N_micro)[0] or []),
+                "a4_check_scale3",
+            )
+            if D in (o5 or []):
                 g2_lv = 4
 
     M.G2_EPILOGUE = True
@@ -165,12 +207,11 @@ def configure_live_a4_stack(
 
     kv_pick = ("stock", "stock")
     if sr35_static_sconv_kv is not None and device.type == "cuda" and hasattr(sr35_static_sconv_kv, "select_kv_impl"):
-        kv_o = [sr35_static_sconv_kv.FWD_KV_IMPL, sr35_static_sconv_kv.BWD_KV_IMPL]
-        if rank == 0:
-            fk, bk, _ = sr35_static_sconv_kv.select_kv_impl(int(N_micro), C_kv, device=device, warmup=4, iters=iters)
-            kv_o = [fk, bk]
-        if world > 1:
-            dist.broadcast_object_list(kv_o, src=0)
+        kv_o = _rank0_bcast(
+            rank, world, [sr35_static_sconv_kv.FWD_KV_IMPL, sr35_static_sconv_kv.BWD_KV_IMPL],
+            lambda: list(sr35_static_sconv_kv.select_kv_impl(int(N_micro), C_kv, device=device, warmup=4, iters=iters)[:2]),
+            "a4_select_kv_impl",
+        )
         sr35_static_sconv_kv.FWD_KV_IMPL = kv_o[0]
         sr35_static_sconv_kv.BWD_KV_IMPL = kv_o[1]
         sr35_static_sconv_kv.FWD_KV_BY_C[C_kv] = kv_o[0]
@@ -181,21 +222,22 @@ def configure_live_a4_stack(
     dyn_f_ch: dict = {}
     dyn_b_ch: dict = {}
     if device.type == "cuda" and hasattr(inkling_sconv, "select_impl"):
-        d_obj = [{}, {}]
-        if rank == 0:
-            fc, bc, _ = inkling_sconv.select_impl(device, [(int(N_micro), int(KV), int(hd), int(D))], N=N_micro, iters=iters)
-            d_obj = [fc, bc]
-        if world > 1:
-            dist.broadcast_object_list(d_obj, src=0)
+        d_obj = _rank0_bcast(
+            rank, world, [{}, {}],
+            lambda: list(inkling_sconv.select_impl(device, [(int(N_micro), int(KV), int(hd), int(D))], N=N_micro, iters=iters)[:2]),
+            "a4_select_dyn_sconv_impl",
+        )
         dyn_f_ch, dyn_b_ch = d_obj[0], d_obj[1]
     inkling_sconv.FWD_IMPL.clear()
     inkling_sconv.FWD_IMPL.update(dyn_f_ch)
     inkling_sconv.BWD_IMPL.clear()
     inkling_sconv.BWD_IMPL.update(dyn_b_ch)
     if hd > 64:
-        inkling_sconv.BWD_IMPL[("kv", int(N_micro), int(KV), int(hd))] = PINNED_1P2B_DYN_BWD
         inkling_sconv.BWD_IMPL[("kv", int(KV), int(hd))] = PINNED_1P2B_DYN_BWD
         inkling_sconv.BWD_IMPL[(int(KV), int(hd))] = PINNED_1P2B_DYN_BWD
+        inkling_sconv.BWD_IMPL[("kv", int(N_micro), int(KV), int(hd))] = PINNED_1P2B_DYN_BWD
+        inkling_sconv.BWD_IMPL[(int(N_micro), int(KV), int(hd))] = PINNED_1P2B_DYN_BWD
+        inkling_sconv.BWD_IMPL[(int(N_micro), int(KV), int(hd), int(KV) * int(hd))] = PINNED_1P2B_DYN_BWD
 
     if device.type == "cuda":
         torch.cuda.empty_cache()
@@ -227,17 +269,17 @@ def _snapshot_cpu(model, opt, mtp_mod, mtp_opt, fused_mtp_opt=None) -> dict:
     if fused_mtp_opt is not None:
         fused_mtp_opt.sync_to_torch_opt()
     rsd = opt.rank_state_dict()
-    sh_box = [
-        {
+    shared_sd = _rank0_bcast(
+        opt.rank,
+        opt.world,
+        {},
+        lambda: {
             k: copy.deepcopy(rsd[k])
             for k in ("w_act_tot", "head_act_pad", "adam_state", "swa_adam", "swa_late_adam", "ema_fast_adam", "ema_slow_adam")
             if k in rsd
-        }
-        if opt.rank == 0
-        else None
-    ]
-    if dist.is_initialized() and opt.world > 1:
-        dist.broadcast_object_list(sh_box, src=0)
+        },
+        "snapshot_cpu_shared_sd",
+    )
     mtp_sd_cpu = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
     mtp_opt_raw = mtp_opt.state_dict()
     mtp_opt_cpu = copy.deepcopy(mtp_opt_raw)
@@ -248,7 +290,7 @@ def _snapshot_cpu(model, opt, mtp_mod, mtp_opt, fused_mtp_opt=None) -> dict:
     return {
         "model_cpu": {k: v.detach().cpu().clone() for k, v in model.state_dict().items()},
         "rank_sd": copy.deepcopy(rsd),
-        "shared_sd": copy.deepcopy(sh_box[0]),
+        "shared_sd": copy.deepcopy(shared_sd),
         "mtp_mod_cpu": mtp_sd_cpu,
         "mtp_opt_cpu": mtp_opt_cpu,
     }
@@ -321,22 +363,22 @@ def run_live_1p2b_gda2_sacfull_a4_suite(
     if cpu_test_geom:
         L, D, I, H, KV, hd, T, B = 6, 256, 512, 4, 2, 128, 128, max(world, 4)
     else:
-        L = 6 if smoke_mode else 18
+        L = 18
         D = 2048
         I = 5696
         H = 16
         KV = 4
         hd = 128
-        T = 1024 if smoke_mode else 32768
-        B = max(world, 16 if smoke_mode else 32)
+        T = min(int(stream.T), 32768)
+        B = max(world, 32)
     if B % world != 0:
         B = ((B + world - 1) // world) * world
     bl = B // world
     micro = 1
     n_micro = bl // micro
     N_micro = micro * T
-    ce_chunk = min(8192, N_micro)
-    mtp_cap_micro = max(16, min(2048 // n_micro, N_micro))
+    ce_chunk = min(16384, N_micro)
+    mtp_cap_micro = max(16, min(3072 // n_micro, N_micro))
     V = int(ctok.vocab_size)
     eot_tok = ctok.token_to_id("<|eot_id|>")
     eot_id = -1 if eot_tok is None else int(eot_tok)
@@ -359,7 +401,7 @@ def run_live_1p2b_gda2_sacfull_a4_suite(
         d_rel=16,
         rel_extent=min(1024, T),
         sconv_kernel_size=4,
-        loop_start=0,
+        loop_start=min(3, max(0, L - 1)),
         loop_end=L,
         loop_num_passes=1,
         n_layers_per_attn_res_block=3,
@@ -375,16 +417,22 @@ def run_live_1p2b_gda2_sacfull_a4_suite(
         emb_drop=0.0,
     )
 
+    _reset_compiled_and_gl_state()
     M.configure_kernel_set("gd_joint_opt", size="1_2b")
+    inkling_attn_fused.set_kernel_set("gd_a2")
+    M._InklingTritonAttn = inkling_attn_fused.ACTIVE_ATTN_CLS
+    M.ACTIVE_KERNEL_SET = "gd_a2"
     OZ.ShardedInklingMuonH.TAIL_ONLY_ZERO = True
-    saved_sac = install_host_stripped_sac_full(M, compile_helpers=(not smoke_mode))
+    sr43_sac_ckpt.SAC_STATS["sac_full_visits"] = 0
+    saved_sac = install_host_stripped_sac_full(M, compile_helpers=(device.type == "cuda"))
     a4_cfg = configure_live_a4_stack(
         device=device, rank=rank, world=world, N_micro=N_micro, D=D, KV=KV, hd=hd, iters=(4 if smoke_mode else 12)
     )
-    if (not smoke_mode) and device.type == "cuda":
+    if device.type == "cuda":
         M.compile_blocks()
         OZ.compile_optim_helpers()
 
+    ws_holder: dict = {}
     try:
         gc.collect()
         if device.type == "cuda":
@@ -420,7 +468,7 @@ def run_live_1p2b_gda2_sacfull_a4_suite(
             head_wd=0.0,
             head_row_eq=0.15,
         )
-        if (not smoke_mode) and device.type == "cuda":
+        if device.type == "cuda":
             opt.warmup_compiled_helpers()
 
         mtp_mod = mtp_cls(D, eps=mcfg_12b["eps"]).to(device)
@@ -452,8 +500,6 @@ def run_live_1p2b_gda2_sacfull_a4_suite(
         w_copy_np[7] = 1.0
         mtp_cat_lut = torch.tensor([0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 1.00, 1.00, 0.0], dtype=torch.float32, device=device)
         conj_cat_lut = torch.tensor([True, False, True, True, False, False, False, False, True], dtype=torch.bool, device=device)
-
-        ws_holder: dict = {}
 
         def _alloc_mode_ws(mode: str):
             ws_holder.clear()
@@ -547,6 +593,7 @@ def run_live_1p2b_gda2_sacfull_a4_suite(
 
             if mode == "stock":
                 M.LEX = LEX_STOCK
+                OZ.LEX = LEX_STOCK
                 mtp_mod.head2._use_fused = False
                 mtp_mod.head3._use_fused = False
                 ce_ws = ws_holder["ce_ws"]
@@ -696,6 +743,7 @@ def run_live_1p2b_gda2_sacfull_a4_suite(
 
             if mode == "p3_v15":
                 M.LEX = LEX_STOCK
+                OZ.LEX = LEX_STOCK
                 mtp_mod.head2._use_fused = True
                 mtp_mod.head3._use_fused = True
                 ce_ws = ws_holder["ce_ws"]
@@ -804,6 +852,7 @@ def run_live_1p2b_gda2_sacfull_a4_suite(
                 return float(stats_g[0].item()), float(stats_g[1].item())
 
             M.LEX = LEX
+            OZ.LEX = LEX
             mtp_mod.head2._use_fused = True
             mtp_mod.head3._use_fused = True
             ce_ws = ws_holder["ce_ws"]
@@ -908,7 +957,7 @@ def run_live_1p2b_gda2_sacfull_a4_suite(
             return float(stats_g[0].item()), float(stats_g[1].item())
 
         _alloc_mode_ws("stock")
-        warm_n = 2 if (smoke_mode or cpu_test_geom) else 20
+        warm_n = 1 if smoke_mode else (2 if cpu_test_geom else 20)
         ld_warm = loader_cls(stream, B, rank, world, 202607, start_step=0, pin=(device.type == "cuda"))
         try:
             ib0, cb0 = _next_batch(ld_warm)
@@ -995,7 +1044,26 @@ def run_live_1p2b_gda2_sacfull_a4_suite(
                         dist.all_reduce(t_max, op=dist.ReduceOp.MAX)
                     losses.append(ls)
                     anlls.append(an)
-                    step_ms.append(float(t_max.item()))
+                    ms_val = float(t_max.item())
+                    step_ms.append(ms_val)
+                    if rank == 0 and (k_i == 0 or (k_i + 1) % 10 == 0 or (k_i + 1) == n_steps):
+                        try:
+                            print(
+                                "A7_ABBA_STEP",
+                                json.dumps(
+                                    {
+                                        "arm": arm_name,
+                                        "k": k_i + 1,
+                                        "step": base_step + k_i,
+                                        "loss": round(ls, 6),
+                                        "anll": round(an, 6),
+                                        "ms": round(ms_val, 2),
+                                    }
+                                ),
+                                flush=True,
+                            )
+                        except BaseException:
+                            traceback.print_exc()
                     del ib, cb
             finally:
                 ld.stop()
@@ -1019,32 +1087,64 @@ def run_live_1p2b_gda2_sacfull_a4_suite(
                 "all_ranks_under_72gib": all(x <= RESERVED_CAP_GIB for x in rsv_ranks),
             }
             if rank == 0:
-                print(
-                    "A7_LIVE12B_ARM",
-                    arm_name,
-                    {k: v for k, v in res.items() if k not in ("losses", "anlls")},
-                    flush=True,
-                )
+                try:
+                    print(
+                        "A7_LIVE12B_ARM",
+                        arm_name,
+                        {k: v for k, v in res.items() if k not in ("losses", "anlls")},
+                        flush=True,
+                    )
+                except BaseException:
+                    traceback.print_exc()
             return res
+
+        def _rms_diff(xs: list[float], ys: list[float]) -> float:
+            if not xs:
+                return 0.0
+            return math.sqrt(sum((a - b) ** 2 for a, b in zip(xs, ys)) / float(len(xs)))
 
         def _summarize_abba(arms: dict[str, dict], tag: str) -> dict:
             off_med = 0.5 * (arms["OFF_0"]["timed_steps"]["median"] + arms["OFF_1"]["timed_steps"]["median"])
             on_med = 0.5 * (arms["GEN17_0"]["timed_steps"]["median"] + arms["GEN17_1"]["timed_steps"]["median"])
             rerun_off = max(abs(a - b) for a, b in zip(arms["OFF_0"]["losses"], arms["OFF_1"]["losses"]))
             rerun_on = max(abs(a - b) for a, b in zip(arms["GEN17_0"]["losses"], arms["GEN17_1"]["losses"]))
+            rerun_off_rms = _rms_diff(arms["OFF_0"]["losses"], arms["OFF_1"]["losses"])
+            rerun_on_rms = _rms_diff(arms["GEN17_0"]["losses"], arms["GEN17_1"]["losses"])
             cross_pairs = {}
+            cross_rms_pairs = {}
+            final_dloss_pairs = {}
             for kx in ("GEN17_0", "GEN17_1"):
                 for ky in ("OFF_0", "OFF_1"):
-                    cross_pairs[f"{kx}_vs_{ky}"] = max(
-                        abs(a - b) for a, b in zip(arms[kx]["losses"], arms[ky]["losses"])
-                    )
+                    pk = f"{kx}_vs_{ky}"
+                    cross_pairs[pk] = max(abs(a - b) for a, b in zip(arms[kx]["losses"], arms[ky]["losses"]))
+                    cross_rms_pairs[pk] = _rms_diff(arms[kx]["losses"], arms[ky]["losses"])
+                    final_dloss_pairs[pk] = abs(arms[kx]["losses"][-1] - arms[ky]["losses"][-1])
             step1_dl = abs(arms["GEN17_0"]["losses"][0] - arms["OFF_0"]["losses"][0])
             off_rsv = max(arms["OFF_0"]["peak_reserved_gib_max"], arms["OFF_1"]["peak_reserved_gib_max"])
             on_rsv = max(arms["GEN17_0"]["peak_reserved_gib_max"], arms["GEN17_1"]["peak_reserved_gib_max"])
             off_alloc = max(arms["OFF_0"]["peak_alloc_gib_max"], arms["OFF_1"]["peak_alloc_gib_max"])
             on_alloc = max(arms["GEN17_0"]["peak_alloc_gib_max"], arms["GEN17_1"]["peak_alloc_gib_max"])
+            per_rank_rsv_off = [
+                round(max(a, b), 3)
+                for a, b in zip(arms["OFF_0"]["per_rank_reserved_gib"], arms["OFF_1"]["per_rank_reserved_gib"])
+            ]
+            per_rank_rsv_on = [
+                round(max(a, b), 3)
+                for a, b in zip(arms["GEN17_0"]["per_rank_reserved_gib"], arms["GEN17_1"]["per_rank_reserved_gib"])
+            ]
+            per_rank_alloc_off = [
+                round(max(a, b), 3)
+                for a, b in zip(arms["OFF_0"]["per_rank_alloc_gib"], arms["OFF_1"]["per_rank_alloc_gib"])
+            ]
+            per_rank_alloc_on = [
+                round(max(a, b), 3)
+                for a, b in zip(arms["GEN17_0"]["per_rank_alloc_gib"], arms["GEN17_1"]["per_rank_alloc_gib"])
+            ]
             return {
                 "regime": tag,
+                "arm_medians_ms": {
+                    k: round(arms[k]["timed_steps"]["median"], 3) for k in ("OFF_0", "GEN17_0", "GEN17_1", "OFF_1")
+                },
                 "off_median_ms": round(off_med, 3),
                 "gen17_median_ms": round(on_med, 3),
                 "delta_ms": round(on_med - off_med, 3),
@@ -1052,36 +1152,137 @@ def run_live_1p2b_gda2_sacfull_a4_suite(
                 "off_peak_reserved_gib": round(off_rsv, 3),
                 "gen17_peak_reserved_gib": round(on_rsv, 3),
                 "delta_reserved_gib": round(on_rsv - off_rsv, 3),
+                "per_rank_reserved_gib_off": per_rank_rsv_off,
+                "per_rank_reserved_gib_gen17": per_rank_rsv_on,
                 "off_peak_alloc_gib": round(off_alloc, 3),
                 "gen17_peak_alloc_gib": round(on_alloc, 3),
                 "delta_alloc_gib": round(on_alloc - off_alloc, 3),
+                "per_rank_alloc_gib_off": per_rank_alloc_off,
+                "per_rank_alloc_gib_gen17": per_rank_alloc_on,
                 "step1_abs_dloss": round(step1_dl, 8),
                 "rerun_off_max_dloss": round(rerun_off, 8),
+                "rerun_off_rms_dloss": round(rerun_off_rms, 8),
                 "rerun_gen17_max_dloss": round(rerun_on, 8),
+                "rerun_gen17_rms_dloss": round(rerun_on_rms, 8),
                 "cross_max_dloss": round(max(cross_pairs.values()), 8),
                 "cross_pairs_max_dloss": {k: round(v, 8) for k, v in cross_pairs.items()},
+                "cross_pairs_rms_dloss": {k: round(v, 8) for k, v in cross_rms_pairs.items()},
+                "final_step_dloss_pairs": {k: round(v, 8) for k, v in final_dloss_pairs.items()},
             }
 
         report: dict = {
             "smoke_mode": smoke_mode,
-            "geometry": {"L": L, "D": D, "I": I, "H": H, "KV": KV, "hd": hd, "T": T, "B": B, "micro": micro},
+            "geometry": {
+                "L": L,
+                "D": D,
+                "I": I,
+                "H": H,
+                "KV": KV,
+                "hd": hd,
+                "T": T,
+                "B": B,
+                "micro": micro,
+                "n_micro": n_micro,
+                "N_micro": N_micro,
+                "ce_chunk": ce_chunk,
+                "mtp_cap_micro": mtp_cap_micro,
+            },
+            "gd_a2_kernel_set": inkling_attn_fused.KERNEL_SET,
+            "gd_a2_flags": {
+                "GL_FWD": bool(inkling_attn_fused.InklingAttnFused.GL_FWD),
+                "GL_HD128": bool(inkling_attn_fused.InklingAttnFused.GL_HD128),
+                "GL_FWD_A2": bool(inkling_attn_fused.InklingAttnFused.GL_FWD_A2),
+                "GL_DQ128": bool(inkling_attn_fused.InklingAttnFused.GL_DQ128),
+                "GL_DKV_A2": bool(inkling_attn_fused.InklingAttnFused.GL_DKV_A2),
+            },
             "a4_live_config": a4_cfg,
             "sac_full_visits_warmup": int(sr43_sac_ckpt.SAC_STATS["sac_full_visits"]),
         }
 
+        def _run_late_swa_pema_hbm_check(n_steps_hbm: int, data_off_hbm: int) -> dict:
+            _restore_cpu(snap_base, model, opt, mtp_mod, mtp_opt, mtp_flat_buf, device, fused_mtp_opt=None)
+            opt.update_swa(include_late=True)
+            opt.update_ema(pema_gamma=2.50)
+            snap_swa = _snapshot_cpu(model, opt, mtp_mod, mtp_opt, fused_mtp_opt=None)
+
+            def _run_swa_arm(arm_name: str, mode: str) -> dict:
+                _alloc_mode_ws(mode)
+                _restore_cpu(
+                    snap_swa, model, opt, mtp_mod, mtp_opt, mtp_flat_buf, device,
+                    fused_mtp_opt=(fused_mtp_opt if mode == "gen17" else None),
+                )
+                opt.update_swa(include_late=True)
+                opt.update_ema(pema_gamma=2.50)
+                gc.collect()
+                if device.type == "cuda":
+                    torch.cuda.synchronize(device)
+                    torch.cuda.empty_cache()
+                    torch.cuda.reset_peak_memory_stats(device)
+                ld_l = loader_cls(stream, B, rank, world, 202607, start_step=data_off_hbm, pin=(device.type == "cuda"))
+                ls_l = []
+                try:
+                    for k_i in range(n_steps_hbm):
+                        ib, cb = _next_batch(ld_l)
+                        lv, _ = _step_12b(ib, cb, step_1idx=LIVE_STEP_88PCT + k_i, mode=mode, zero_lr=False)
+                        opt.update_swa(include_late=True)
+                        opt.update_ema(pema_gamma=2.50)
+                        ls_l.append(lv)
+                        del ib, cb
+                finally:
+                    ld_l.stop()
+                alloc_r, rsv_r = _gather_rank_mem_gib(device, world)
+                return {
+                    "arm": arm_name,
+                    "losses": ls_l,
+                    "peak_alloc_gib_max": max(alloc_r),
+                    "peak_reserved_gib_max": max(rsv_r),
+                    "per_rank_alloc_gib": alloc_r,
+                    "per_rank_reserved_gib": rsv_r,
+                    "all_ranks_under_72gib": all(x <= RESERVED_CAP_GIB for x in rsv_r),
+                }
+
+            swa_off = _run_swa_arm("S53000_SWA_PEMA_OFF", "stock")
+            swa_on = _run_swa_arm("S53000_SWA_PEMA_GEN17", "gen17")
+            del snap_swa
+            return {
+                "step_1idx": LIVE_STEP_88PCT,
+                "n_steps": n_steps_hbm,
+                "max_abs_dloss": round(max(abs(a - b) for a, b in zip(swa_off["losses"], swa_on["losses"])), 8),
+                "off_peak_reserved_gib": swa_off["peak_reserved_gib_max"],
+                "gen17_peak_reserved_gib": swa_on["peak_reserved_gib_max"],
+                "delta_reserved_gib": round(swa_on["peak_reserved_gib_max"] - swa_off["peak_reserved_gib_max"], 3),
+                "per_rank_reserved_gib_off": swa_off["per_rank_reserved_gib"],
+                "per_rank_reserved_gib_gen17": swa_on["per_rank_reserved_gib"],
+                "off_peak_alloc_gib": swa_off["peak_alloc_gib_max"],
+                "gen17_peak_alloc_gib": swa_on["peak_alloc_gib_max"],
+                "all_ranks_under_72gib_gen17": swa_on["all_ranks_under_72gib"],
+            }
+
         if smoke_mode:
-            s70_off = _run_arm("SMOKE70_OFF", "stock", LIVE_STEP_70PCT, n_steps=3, warm_cut=1, data_off=20)
-            s70_on = _run_arm("SMOKE70_GEN17", "gen17", LIVE_STEP_70PCT, n_steps=3, warm_cut=1, data_off=20)
-            s60_off = _run_arm("SMOKE60_OFF", "stock", LIVE_STEP_60PCT, n_steps=3, warm_cut=1, data_off=30)
-            s60_on = _run_arm("SMOKE60_GEN17", "gen17", LIVE_STEP_60PCT, n_steps=3, warm_cut=1, data_off=30)
+            s70_off = _run_arm("SMOKE70_OFF", "stock", LIVE_STEP_70PCT, n_steps=2, warm_cut=1, data_off=20)
+            s70_on = _run_arm("SMOKE70_GEN17", "gen17", LIVE_STEP_70PCT, n_steps=2, warm_cut=1, data_off=20)
             report["smoke_step41980_70pct"] = {
+                "step1_abs_dloss": round(abs(s70_off["losses"][0] - s70_on["losses"][0]), 8),
                 "max_abs_dloss": round(max(abs(a - b) for a, b in zip(s70_off["losses"], s70_on["losses"])), 8),
                 "max_abs_danll": round(max(abs(a - b) for a, b in zip(s70_off["anlls"], s70_on["anlls"])), 8),
             }
-            report["smoke_step35983_60pct"] = {
-                "max_abs_dloss": round(max(abs(a - b) for a, b in zip(s60_off["losses"], s60_on["losses"])), 8),
-                "max_abs_danll": round(max(abs(a - b) for a, b in zip(s60_off["anlls"], s60_on["anlls"])), 8),
+            smoke_arms = {"SMOKE70_OFF": s70_off, "SMOKE70_GEN17": s70_on}
+            if _wall_ok(10.0 if cpu_test_geom else 80.0):
+                s60_off = _run_arm("SMOKE60_OFF", "stock", LIVE_STEP_60PCT, n_steps=2, warm_cut=1, data_off=30)
+                s60_on = _run_arm("SMOKE60_GEN17", "gen17", LIVE_STEP_60PCT, n_steps=2, warm_cut=1, data_off=30)
+                report["smoke_step35983_60pct"] = {
+                    "step1_abs_dloss": round(abs(s60_off["losses"][0] - s60_on["losses"][0]), 8),
+                    "max_abs_dloss": round(max(abs(a - b) for a, b in zip(s60_off["losses"], s60_on["losses"])), 8),
+                    "max_abs_danll": round(max(abs(a - b) for a, b in zip(s60_off["anlls"], s60_on["anlls"])), 8),
+                }
+                smoke_arms["SMOKE60_OFF"] = s60_off
+                smoke_arms["SMOKE60_GEN17"] = s60_on
+            if _wall_ok(8.0 if cpu_test_geom else 90.0):
+                report["late_cooldown_step53000_swa_pema"] = _run_late_swa_pema_hbm_check(n_steps_hbm=1, data_off_hbm=40)
+            report["smoke_arms"] = {
+                k: {ak: av for ak, av in v.items() if ak not in ("losses", "anlls")} for k, v in smoke_arms.items()
             }
+            report["gd_a2_gl_picks"] = list(getattr(inkling_attn_fused, "_GL_REPORT", []))
             return report
 
         n_ab = 3 if cpu_test_geom else 40
@@ -1131,12 +1332,20 @@ def run_live_1p2b_gda2_sacfull_a4_suite(
             report["abba40_step35983_60pct_p3_v15_only"] = {
                 ak: av for ak, av in p3_60.items() if ak not in ("losses", "anlls")
             }
+        if _wall_ok(8.0 if cpu_test_geom else 180.0):
+            report["late_cooldown_step53000_swa_pema"] = _run_late_swa_pema_hbm_check(
+                n_steps_hbm=(2 if cpu_test_geom else 3), data_off_hbm=300
+            )
+        report["gd_a2_gl_picks"] = list(getattr(inkling_attn_fused, "_GL_REPORT", []))
         return report
     finally:
         ws_holder.clear()
         M.LEX = LEX
+        OZ.LEX = LEX
         restore_from_stripped_sac_full(M, saved_sac)
         reset_a4_to_stock()
+        inkling_attn_fused.set_kernel_set("gd_g1")
+        M._InklingTritonAttn = inkling_attn_fused.ACTIVE_ATTN_CLS
         gc.collect()
         if device.type == "cuda":
             torch.cuda.empty_cache()

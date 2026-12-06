@@ -59,6 +59,7 @@ import gc
 import a7_live12b_a4_bench as A7B
 import cuda_kernels as CK
 import data_prep as DP
+import inkling_attn_fused
 import inkling_ckpt
 import inkling_sconv
 import inkling_static_sconv
@@ -409,6 +410,9 @@ def main():
 
         size_tag = "1_2b" if int(args.head_dim) == 128 else "130m"
         kernel_set = M.configure_kernel_set(args.kernel_set, size=size_tag)
+        if kernel_set == "gd_joint_opt":
+            inkling_attn_fused.set_kernel_set("gd_g1" if int(args.head_dim) == 64 else "gd_a2")
+            M._InklingTritonAttn = inkling_attn_fused.ACTIVE_ATTN_CLS
         OZ.ShardedInklingMuonH.TAIL_ONLY_ZERO = (kernel_set == "gd_joint_opt")
         inkling_sconv.patch(M)
         inkling_static_sconv.patch(M)
@@ -776,43 +780,54 @@ def main():
 
         pc = model.param_counts()
         tok_step = B * T
+        plan_err_box = [None]
         if rank == 0:
-            os.makedirs(args.out, exist_ok=True)
-            plan = {
-                "variant": "v1_130m",
-                "frac": float(args.frac),
-                "prep": {k: v for k, v in prep_info.items() if k != "tmp_dir"},
-                "compile_s": compile_s,
-                "params": {
-                    "total": pc["total_params"],
-                    "non_embedding": pc["non_embed_params"],
-                    "embedding": pc["embed_params"],
-                    "lm_head": pc["lm_head_params"],
-                },
-                "batch_windows": B,
-                "micro": micro,
-                "n_micro": n_micro,
-                "seq_len": T,
-                "tokens_per_step": tok_step,
-                "total_steps": total_steps,
-                "total_train_tokens": total_steps * tok_step,
-                "peak_lr": peak_lr,
-                "peak_adam_lr": peak_adam_lr,
-                "peak_mtp_lr": peak_mtp_lr,
-                "warmup_steps": warmup_steps,
-                "wsd_decay": 0.78,
-                "min_lr_frac": 0.015,
-                "seed": args.seed,
-                "lr_mult": args.lr_mult,
-                "kernel_set": kernel_set,
-                "sconv_bwd_choice": {str(k): v for k, v in sconv_bwd_choice.items()},
-                "budget_seconds": raw_budget_s,
-                "hard_wall_seconds": hard_wall_s,
-            }
-            with open(os.path.join(args.out, "plan.json"), "w", encoding="utf-8") as f:
-                json.dump(plan, f, indent=2)
-            print("PLAN", json.dumps(plan), flush=True)
-            logf = open(os.path.join(args.out, "train_log.jsonl"), "w", buffering=1, encoding="utf-8")
+            try:
+                os.makedirs(args.out, exist_ok=True)
+                plan = {
+                    "variant": "v1_130m",
+                    "frac": float(args.frac),
+                    "prep": {k: v for k, v in prep_info.items() if k != "tmp_dir"},
+                    "compile_s": compile_s,
+                    "params": {
+                        "total": pc["total_params"],
+                        "non_embedding": pc["non_embed_params"],
+                        "embedding": pc["embed_params"],
+                        "lm_head": pc["lm_head_params"],
+                    },
+                    "batch_windows": B,
+                    "micro": micro,
+                    "n_micro": n_micro,
+                    "seq_len": T,
+                    "tokens_per_step": tok_step,
+                    "total_steps": total_steps,
+                    "total_train_tokens": total_steps * tok_step,
+                    "peak_lr": peak_lr,
+                    "peak_adam_lr": peak_adam_lr,
+                    "peak_mtp_lr": peak_mtp_lr,
+                    "warmup_steps": warmup_steps,
+                    "wsd_decay": 0.78,
+                    "min_lr_frac": 0.015,
+                    "seed": args.seed,
+                    "lr_mult": args.lr_mult,
+                    "kernel_set": kernel_set,
+                    "attn_kernel_set": inkling_attn_fused.KERNEL_SET,
+                    "sconv_bwd_choice": {str(k): v for k, v in sconv_bwd_choice.items()},
+                    "budget_seconds": raw_budget_s,
+                    "hard_wall_seconds": hard_wall_s,
+                }
+                with open(os.path.join(args.out, "plan.json"), "w", encoding="utf-8") as f:
+                    json.dump(plan, f, indent=2)
+                print("PLAN", json.dumps(plan), flush=True)
+                logf = open(os.path.join(args.out, "train_log.jsonl"), "w", buffering=1, encoding="utf-8")
+            except BaseException:
+                err_s = traceback.format_exc()
+                print(f"[plan_init] rank-0 exception:\n{err_s}", flush=True)
+                plan_err_box = [err_s]
+        if use_ddp and world > 1:
+            dist.broadcast_object_list(plan_err_box, src=0)
+        if plan_err_box[0] is not None:
+            raise RuntimeError(f"plan_init failed on rank 0:\n{plan_err_box[0]}")
 
         loader = InklingLoader(stream, B, rank, world, 42 + args.seed, start_step=0, pin=(device.type == "cuda"))
         model.train()
@@ -825,10 +840,10 @@ def main():
         n_log = 0
         if device.type == "cpu":
             step_cap = min(total_steps, 2)
-        elif not is_smoke_lane:
-            step_cap = min(total_steps, 200)
+        elif is_smoke_lane:
+            step_cap = min(total_steps, 8)
         else:
-            step_cap = total_steps
+            step_cap = min(total_steps, 200)
 
         while step < step_cap:
             ids_bl, cats_bl = loader.next(device)
@@ -934,7 +949,7 @@ def main():
             torch.cuda.reset_peak_memory_stats(device)
 
         live12b_report = None
-        if device.type == "cuda":
+        if device.type == "cuda" or os.environ.get("A7_CPU_BENCH_TEST") == "1":
             live12b_report = A7B.run_live_1p2b_gda2_sacfull_a4_suite(
                 ctok=ctok,
                 stream=stream,
@@ -952,31 +967,38 @@ def main():
                 smoke_mode=bool(is_smoke_lane),
                 t_proc0=t_proc0,
                 hard_wall_s=hard_wall_s,
+                cpu_test_geom=(device.type == "cpu"),
             )
             if rank == 0 and live12b_report is not None:
-                with open(os.path.join(args.out, "a7_live12b_a4_report.json"), "w", encoding="utf-8") as rf:
-                    json.dump(live12b_report, rf, indent=2)
+                try:
+                    with open(os.path.join(args.out, "a7_live12b_a4_report.json"), "w", encoding="utf-8") as rf:
+                        json.dump(live12b_report, rf, indent=2)
+                except BaseException:
+                    traceback.print_exc()
 
         if rank == 0:
-            if p_vals:
-                p_summary = {
-                    "n": len(p_vals),
-                    "s1": p_vals[0],
-                    "s2": p_vals[1] if len(p_vals) >= 2 else None,
-                    "s3": p_vals[2] if len(p_vals) >= 3 else None,
-                    "s50": p_vals[49] if len(p_vals) >= 50 else None,
-                    "s100": p_vals[99] if len(p_vals) >= 100 else None,
-                    "s150": p_vals[149] if len(p_vals) >= 150 else None,
-                    "s200": p_vals[199] if len(p_vals) >= 200 else None,
-                    "med_step_ms_post20": med_step_ms_post20,
-                }
-                print("PARITY200_SUMMARY", json.dumps(p_summary), flush=True)
-                print("PARITY200_CURVE", json.dumps(p_vals), flush=True)
-            print("TRAIN_DONE", json.dumps(meta_end), flush=True)
-            if live12b_report is not None:
-                print("===== A7 Gen-17 LIVE-1.2B (gd_a2 + host_sac_full + A4) FINAL REPORT =====", flush=True)
-                print("A7_LIVE12B_REPORT", json.dumps(live12b_report), flush=True)
-                print("===== END A7 Gen-17 LIVE-1.2B FINAL REPORT =====", flush=True)
+            try:
+                if p_vals:
+                    p_summary = {
+                        "n": len(p_vals),
+                        "s1": p_vals[0],
+                        "s2": p_vals[1] if len(p_vals) >= 2 else None,
+                        "s3": p_vals[2] if len(p_vals) >= 3 else None,
+                        "s50": p_vals[49] if len(p_vals) >= 50 else None,
+                        "s100": p_vals[99] if len(p_vals) >= 100 else None,
+                        "s150": p_vals[149] if len(p_vals) >= 150 else None,
+                        "s200": p_vals[199] if len(p_vals) >= 200 else None,
+                        "med_step_ms_post20": med_step_ms_post20,
+                    }
+                    print("PARITY200_SUMMARY", json.dumps(p_summary), flush=True)
+                    print("PARITY200_CURVE", json.dumps(p_vals), flush=True)
+                print("TRAIN_DONE", json.dumps(meta_end), flush=True)
+                if live12b_report is not None:
+                    print("===== A7 Gen-17 LIVE-1.2B (gd_a2 + host_sac_full + A4) FINAL REPORT =====", flush=True)
+                    print("A7_LIVE12B_REPORT", json.dumps(live12b_report), flush=True)
+                    print("===== END A7 Gen-17 LIVE-1.2B FINAL REPORT =====", flush=True)
+            except BaseException:
+                traceback.print_exc()
         if loader is not None:
             loader.stop()
             loader = None
@@ -987,7 +1009,10 @@ def main():
         if use_ddp and dist.is_initialized():
             dist.barrier()
         if rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
-            shutil.rmtree(tmp_store_dir, ignore_errors=True)
+            try:
+                shutil.rmtree(tmp_store_dir, ignore_errors=True)
+            except BaseException:
+                traceback.print_exc()
             tmp_store_dir = None
         if use_ddp and dist.is_initialized():
             dist.barrier()
