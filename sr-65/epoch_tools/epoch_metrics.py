@@ -150,8 +150,8 @@ def compute_train_dev_gap(arms: dict, pass_ends: dict) -> dict:
         final_nll[(arm, s)] = nll
         train_bpb_eq = nll / NATS_TO_BPB_DIVISOR
         entry = {
-            "final_pass": int(last_rec["pass"]),
-            "step": int(last_rec["step"]),
+            "final_pass": int(last_rec.get("pass", len(recs) - 1)),
+            "step": int(last_rec.get("step", arms[(arm, s)].get("steps", 0))),
             "loss_last200": round(float(last_rec["loss_last200"]), 6),
             "args_nll_last200": round(nll, 6),
             "train_bpb_equiv_5.013B": round(train_bpb_eq, 6),
@@ -161,7 +161,7 @@ def compute_train_dev_gap(arms: dict, pass_ends: dict) -> dict:
         }
         if len(recs) >= 2:
             p0 = recs[0]
-            entry["pass0_step"] = int(p0["step"])
+            entry["pass0_step"] = int(p0.get("step", 0))
             entry["pass0_args_nll_last200"] = round(float(p0["args_nll_last200"]), 6)
             entry["pass1_minus_pass0_args_nll"] = round(nll - float(p0["args_nll_last200"]), 6)
         per_arm[f"{arm}_s{s}"] = entry
