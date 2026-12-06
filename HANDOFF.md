@@ -22,9 +22,9 @@
 1. **Live `1.2B` (`gd_a2 + sac_full + A4`) Wave-3 `v7` Validation (`#aad67c1 #37/#38` & `#dbc99fe #25`)**:
    - **Smoke Tarball**: `/workspace/a4_v7_live12b_b_smoke.tar.gz` (`sha256=d8580a84e971a688a39023430c0ce07c3e90905ee372d267f7b04da035036f05`, `10/10 PASS`).
    - **Full `ABBA` + `200`-Step Tarball**: `/workspace/a4_v7_live12b_b_baab.tar.gz` (`sha256=36132f12fd23b0e479ff32038f5b6d8eede6aa93559a867b30296455c5276751`, `10/10 PASS`).
-2. **All-4-Shapes Fallback (`v7a`)**:
-   - **Smoke Tarball**: `/workspace/a4_joint_v7a_smoke.tar.gz` (`sha256=406502b0ed95b40c9640178161999cd7560b0f1f519f93a4700c4f02ba58f032`, `10/10 PASS`).
-   - **200-Step All-4-Shapes Tarball**: `/workspace/a4_joint_v7a_all4_p200.tar.gz` (`sha256=e8fca57acbc5099cc7c8bbd5423963cda5a6cda23d684bb7a36526ebcd9a7b1f`, `10/10 PASS`).
+2. **All-4-Shapes Fallback (`v7b`, synced with `origin/sr-24/a4-joint-v7`)**:
+   - **Smoke Tarball**: `/workspace/a4_joint_v7b_smoke.tar.gz` (`sha256=7f66c4274094ab134d50e1ae04c911e6fec809ef6d9ef3481edf23d01771e2d5`, `10/10 PASS`).
+   - **200-Step All-4-Shapes Tarball**: `/workspace/a4_joint_v7b_all4_p200.tar.gz` (`sha256=7463bcb76b052cc476ecaac0855ca11c8d922b41a6cdd1ec5d0509a2afde5b04`, `10/10 PASS`).
 
 ## Completed GPU Jobs & Live Ladder Acceptance
 - **LIVE `1.2B` LADDER ACCEPTANCE (`@nanotb-host` `#dbc99fe #25`, commit `02b6424` from frozen `origin/sr-24/a4-joint-v2@ea0ce6adb`)**:
