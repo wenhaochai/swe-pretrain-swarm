@@ -206,14 +206,16 @@ def main():
 
     u1p = ext.get("u1_ladder_predictions") or {}
     if any(k in u1p for k in ("const_r_mean", "const_R_star_muennighoff", "loglinear_r", "powerlaw_R_star_saturation")):
+        rho_c = u1p.get("continue_over_scratch_gain_ratio_at_U0p10")
+        cont_pen = u1p.get("continue_penalty_at_U0p10")
+        rho_hdr = f" (`rho={rho_c:.3f}`)" if rho_c is not None else ""
         lines.extend([
             "",
             "**6. `U = 1.00` (`62.9B`) `130M` 2nd-Epoch Extrapolations (`L_1(1.0) = 0.131600`)**",
             "",
-            "| Extrapolation Law | Predicted `r(1.0)` | Predicted 2nd-Epoch Gain | Predicted `130M` `2ep scratch` | Predicted `130M` `2ep continue` |",
-            "|---|---:|---:|---:|---:|",
+            f"| Extrapolation Law | Predicted `r(1.0)` | Predicted 2nd-Epoch Gain | Predicted `130M` `2ep scratch` | `2ep continue` (prop{rho_hdr}) | `2ep continue` (add `+(A3-A2)`) |",
+            "|---|---:|---:|---:|---:|---:|",
         ])
-        cont_pen = u1p.get("continue_penalty_at_U0p10")
         for law_key, law_lbl, r_field in (
             ("const_r_mean", "Constant mean `r`", "assumed_r_at_U1"),
             ("const_R_star_muennighoff", "Constant `R*` (Muennighoff)", "pred_r_at_U1"),
@@ -223,10 +225,15 @@ def main():
             if law_key in u1p and "pred_L2_U1_scratch" in u1p[law_key]:
                 lw = u1p[law_key]
                 l2_scr = lw["pred_L2_U1_scratch"]
-                l2_cnt_s = f"`{l2_scr + cont_pen:.6f}`" if cont_pen is not None else "`n/a`"
+                c_prop = lw.get("pred_L2_U1_continue_proportional")
+                c_add = lw.get("pred_L2_U1_continue_additive")
+                if c_add is None and cont_pen is not None:
+                    c_add = l2_scr + cont_pen
+                l2_prop_s = f"**`{c_prop:.6f}`**" if c_prop is not None else "`n/a`"
+                l2_add_s = f"`{c_add:.6f}`" if c_add is not None else "`n/a`"
                 lines.append(
                     f"| {law_lbl} | `{lw.get(r_field):.4f}` | `-{lw['pred_gain_2nd_epoch_U1']:.6f}` | "
-                    f"**`{l2_scr:.6f}`** | {l2_cnt_s} |"
+                    f"**`{l2_scr:.6f}`** | {l2_prop_s} | {l2_add_s} |"
                 )
 
     sys.stdout.write("\n".join(lines) + "\n")

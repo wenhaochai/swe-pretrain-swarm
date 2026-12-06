@@ -151,6 +151,7 @@ def extrapolate_slice(
     sigma_single_seed: float = 0.0007,
     matched_triples_override: dict[float, dict] | None = None,
     matched_cont_cost_u01: float | None = None,
+    matched_cont_ratio_u01: float | None = None,
     require_matched_cont_seeds: bool = False,
 ) -> dict:
     """
@@ -322,12 +323,29 @@ def extrapolate_slice(
     cost_cont = matched_cont_cost_u01
     if cost_cont is None and not require_matched_cont_seeds and cont_u01 is not None and 0.10 in two_ep:
         cost_cont = cont_u01 - two_ep[0.10]
+    rho_cont = matched_cont_ratio_u01
+    if rho_cont is None and not require_matched_cont_seeds and cont_u01 is not None and 0.10 in two_ep and 0.10 in one_ep:
+        denom_scr = one_ep[0.10] - two_ep[0.10]
+        if abs(denom_scr) > 1e-12:
+            rho_cont = (one_ep[0.10] - cont_u01) / denom_scr
     if cost_cont is not None:
         preds_u1["continue_penalty_at_U0p10"] = round(cost_cont, 6)
-        if "loglinear_r" in preds_u1 and "pred_L2_U1_scratch" in preds_u1["loglinear_r"]:
-            preds_u1["pred_L2_U1_continue"] = round(
-                preds_u1["loglinear_r"]["pred_L2_U1_scratch"] + cost_cont, 6
-            )
+    if rho_cont is not None:
+        preds_u1["continue_over_scratch_gain_ratio_at_U0p10"] = round(rho_cont, 4)
+    for law_key in ("const_r_mean", "const_R_star_muennighoff", "powerlaw_R_star_saturation", "loglinear_r"):
+        lw = preds_u1.get(law_key)
+        if lw and "pred_L2_U1_scratch" in lw and "pred_gain_2nd_epoch_U1" in lw and l1_1p0 is not None:
+            if cost_cont is not None:
+                lw["pred_L2_U1_continue_additive"] = round(lw["pred_L2_U1_scratch"] + cost_cont, 6)
+            if rho_cont is not None:
+                lw["pred_L2_U1_continue_proportional"] = round(
+                    l1_1p0 - rho_cont * lw["pred_gain_2nd_epoch_U1"], 6
+                )
+    if "loglinear_r" in preds_u1 and "pred_L2_U1_scratch" in preds_u1["loglinear_r"]:
+        if cost_cont is not None:
+            preds_u1["pred_L2_U1_continue"] = preds_u1["loglinear_r"].get("pred_L2_U1_continue_additive")
+        if rho_cont is not None:
+            preds_u1["pred_L2_U1_continue_proportional"] = preds_u1["loglinear_r"].get("pred_L2_U1_continue_proportional")
 
     return {
         "fit_1ep_power_law": fit1,
@@ -400,12 +418,19 @@ def main():
                     "seeds": c_seeds,
                 }
 
-        s_a3, s_a2 = arm_by_seed("A3"), arm_by_seed("A2")
+        s_a1, s_a3, s_a2 = arm_by_seed("A1"), arm_by_seed("A3"), arm_by_seed("A2")
         c_cont_seeds = sorted(set(s_a3.keys()) & set(s_a2.keys()))
         matched_cont_cost = (
             sum(s_a3[s] - s_a2[s] for s in c_cont_seeds) / len(c_cont_seeds)
             if c_cont_seeds else None
         )
+        c_ratio_seeds = sorted(set(s_a1.keys()) & set(s_a2.keys()) & set(s_a3.keys()))
+        matched_cont_ratio = None
+        if c_ratio_seeds:
+            g_scr = sum(s_a1[s] - s_a2[s] for s in c_ratio_seeds) / len(c_ratio_seeds)
+            g_cnt = sum(s_a1[s] - s_a3[s] for s in c_ratio_seeds) / len(c_ratio_seeds)
+            if abs(g_scr) > 1e-12:
+                matched_cont_ratio = g_cnt / g_scr
 
         # Empirical pooled within-arm between-seed SD from (s0, s1) pairs:
         pair_vars = []
@@ -432,6 +457,7 @@ def main():
             sigma_single_seed=sigma_for_slice,
             matched_triples_override=matched_triples,
             matched_cont_cost_u01=matched_cont_cost,
+            matched_cont_ratio_u01=matched_cont_ratio,
             require_matched_cont_seeds=True,
         )
         res["matched_continue_vs_scratch_seeds"] = c_cont_seeds
