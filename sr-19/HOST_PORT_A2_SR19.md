@@ -82,8 +82,8 @@ Copy the 4 files `{sr19_attn_fwd128.py, sr19_a2_fwd.py, sr19_attn_dkv128.py, sr1
   - `1.2B` `torch.inference_mode()` (`need_lse=False`): `32K` `1.218 -> 0.874 ms` (`1.394x`), `65K` `2.456 -> 1.727 ms` (`1.422x`), `32K_1doc` `1.321 -> 0.936 ms` (`1.411x`).
   - Secondary `hd=128` (`N=16K`): `GQA=8` `fwd` `0.46 -> 0.38 ms` (`1.211x`), `dkv` `1.10 -> 0.94 ms` (`1.170x`); `GQA=2` `dkv` `0.93 -> 0.74 ms` (`1.257x`); `GQA=1` `dkv` `0.92 -> 0.74 ms` (`1.243x`).
 - **Live-`1.2B` (`gd_a2 + sac_full + A4`, `B=32, micro=1, act_ckpt=1, scan_r32_u1_w1`, `0`-byte `model.py`) Validation (`#aad67c1 #37/#38`)**:
-  - `a2_sr19_live12b_sac_a4_smoke_v12b.tar.gz` (`sha256: 3717d3e62feaca1c76ca5f30eae430e81ee3bea0b96bf8b9610f5b18090848fc`, `smoke=true`, `preflight PASS 7/0`) queued with preserved queue age (`Rule 9`).
-  - Pre-packed 4-arm 200-step/arm symmetric ABBA (`a2_sr19_live12b_sac_a4_abba_v12b.tar.gz`, `sha256: 6af1d7a4a9c8304084bc09f950d447335b69460ff1f260fde1ce50253afab586`, `smoke=false`, `preflight PASS 7/0`) ready for `0 s`-gap submission the moment `smoke_v12b` passes.
+  - `job 29` (`a2_sr19_live12b_sac_a4_smoke_v12b.tar.gz`, `sha256: 3717d3e62feaca1c76ca5f30eae430e81ee3bea0b96bf8b9610f5b18090848fc`, `smoke=true`, `preflight PASS 7/0`) queued with preserved queue age (`Rule 9`).
+  - Pre-packed 4-arm 200-step/arm symmetric ABBA (`a2_sr19_live12b_sac_a4_abba_v12b.tar.gz`, `sha256: 6af1d7a4a9c8304084bc09f950d447335b69460ff1f260fde1ce50253afab586`, `smoke=false`, `preflight PASS 7/0`) ready for `0 s`-gap submission the moment `job 29` passes.
 
 ---
 
