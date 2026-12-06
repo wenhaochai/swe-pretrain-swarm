@@ -24,7 +24,7 @@ Although `HomoConj-CE` (`beta_conj`) and `TF-MTP-{2,3}` (`lam2`, `lam3`) step of
 Replace `lexical.py` with `sr-48/a7_p2_gen6_prod/lexical.py` (`71cd943a...`). **`0` lines changed in any other file.** Accelerates `LEX.embed` fwd/bwd, `LEX.fold_surface_rows_` (`opt.head_act`), `LEX.scatter_surface_grad_` (`embed` & `lm_head`), and `LEX.compose_vocab` (`inference_mode` eval/export).
 
 ### Option B — Recommended `+2 / -0` Line Hook in `train.py` (`-256 MiB` Zero-Alloc Cross-Microbatch `embed.weight.grad` + `1x/step` CSR Scatter)
-Replace `lexical.py` (`71cd943a...`) and add **2 lines** around the microbatch loop in `train.py` (at `step >= 41,980` where `mtp_active == False`; if also used on `< 65%` steps or `130M/300M/520M`, optionally include the 2 `LEX.gather_mtp` lines below):
+Replace `lexical.py` (`71cd943a...`) and apply **`sr-48/HOST_PORT_A7_PART2_TRAIN_HOOK.patch`** (`git apply --check`-verified against `v1_130m/train.py`, adding **2 lines** around the microbatch loop at `step >= 41,980` where `mtp_active == False`; if also used on `< 65%` steps or `130M/300M/520M`, optionally include the 2 `LEX.gather_mtp` lines below):
 
 ```diff
 --- a/train.py
