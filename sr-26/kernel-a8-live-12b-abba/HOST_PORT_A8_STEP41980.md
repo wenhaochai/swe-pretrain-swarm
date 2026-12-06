@@ -124,7 +124,7 @@ SR26.install_into_optim_zero1(OZ)
 
 ## 3. Verification Artifacts on `origin/sr-26/kernel-a8-live-12b-abba`
 - **`HOST_PORT_A8_ABC_V4.patch`**: `git apply --check` / `git apply` verified `+23 / -0` patch against `/opt/start/mainline/v1_130m/optim_zero1.py`.
-- **`verify_a8_sm90a_ptx.py`**: Compiles all `36` Hopper `sm_90a` specializations of `sr26_optim_elem.py` + pinned `inkling_sconv` `"scan_r32_u1_w1"` (`ATOMIC_DSW=0`) via `triton.compile(ASTSource(...), target=GPUTarget("cuda", 90, 64))` and `ptxas --gpu-name=sm_90a -v`: **`0` `atom.`/`red.` instructions, `0/0` register spills, `max_regs = 128`**.
+- **`verify_a8_sm90a_ptx.py`**: Compiles all `52` Hopper `sm_90a` specializations (`sr26=34`, `sr52=16`, pinned `inkling_sconv` `"scan_r32_u1_w1"` `ATOMIC_DSW=0 = 2`) via `triton.compile(ASTSource(...), target=GPUTarget("cuda", 90, 64))` and `ptxas --gpu-name=sm_90a -v`: **`0` non-FP64 `atom.`/`red.` instructions anywhere, `0` atomics of any kind in `sr26 + sconv`, and `0/0` register spills across all `52/52` kernels**.
 - **Wave-2 `A9 v8.1 @ 57fb8769b` x `Frozen A8 B_v4 + C_v4`** (`4`-rank DDP + `TRITON_INTERPRET=1`): `a9_w2_losses == a9_w2_a8_bc_losses` (`0.0` diff across all steps), `loss_diff_a9_a8_vs_stock = 4.76837158203125e-07`, `loss_diff_hotswap_vs_stock = 0.0`, `folded_sd_max_diff_a9_a8 = 2.980232238769531e-07`.
 - **`format_a8_live12b_readout.py`**: Deterministic parser/formatter for `A8_LIVE12B_SUMMARY` JSON (`runtime_selectors_called == 0`, `ATOMIC_DSW == 0`, `swa_pema_preallocated_and_active == True`).
 
