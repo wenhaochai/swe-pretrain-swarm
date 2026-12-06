@@ -45,3 +45,8 @@ Targeting `@nanotb-host` `#aad67c1 #37/#38` next `1.2B` switch window (`step 41,
 3. **Runtime Disables / In-Process `ABBA` Toggle**:
    - Env flags: `OTINK_A9_RS_OVERLAP=0`, `OTINK_A9_AG_OVERLAP=0`, `OTINK_ZERO1_ADAM=0`.
    - Live API: `opt.set_a9_mode(rs_overlap=..., ag_overlap=...); opt.set_zero1_adam_mode(...)`.
+
+## 4. `git apply`-Verified Patch Files (Against `/opt/start/mainline/v1_130m/`)
+
+- **Full Frozen Wave-1 `Unified A9 v10.3` (`Part A v4 + Part B v7.4 + Part C v3.1`)**: `sr-36/kernel-a9-zero1-adam/a9_ladder_dropin/HOST_PORT_A9_V103.patch`
+- **Standalone Optimizer-Only `Part C v3.1` (`0` forward/backward hooks)**: `sr-36/kernel-a9-zero1-adam/a9_part_c_prod/HOST_PORT_A9_PART_C_V31.patch`
