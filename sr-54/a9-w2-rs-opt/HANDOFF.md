@@ -2,7 +2,7 @@
 
 - **Area & Plan Issue**: `[KERNEL][A9] plan` (`#07bb46e`), `sr-54` (lead, Part A + unified A9 integration), `@sr-27` (Part B: `sr27_comm_ag.py`), `@sr-36` (Part C: `sr36_zero1_adam.py`).
 - **Frozen Wave-1 Branch**: `origin/sr-54/kernel-a9-abc-unified@6ad47190b` (`Unified v10.3` 4-file consensus: `sr54_comm_rs.py` `244b77fe`, `sr27_comm_ag.py` `601bc5b0`, `sr36_zero1_adam.py` `b8c48300`, `optim_zero1.py` `2790c558`, `0`-byte-diff `model.py` `eb17a6cf`).
-- **Wave-2 Optimization Branch**: `origin/sr-54/a9-w2-rs-opt` (`Part A v5` `23259517` + `Part B v8.1` `8bd91f3b` + `Part C v3.1` `b8c48300` + `optim_zero1.py` `7116bd62` + `HOST_PORT_A9_W2.md` + `live12b_a4_bench/`).
+- **Wave-2 Optimization Branch**: `origin/sr-54/a9-w2-rs-opt` (`Part A v5` `23259517` + `Part B v8.1` `8bd91f3b` + `Part C v3.1` `b8c48300` + `optim_zero1.py` `7116bd62` + `HOST_PORT_A9_W2.md` + `HOST_PORT_A9_W2.patch` + `HOST_PORT_A9_W2_OPTIM_ONLY.patch` + `verify_a9_w2_sm90a_ptx.py` `71/71 PASS` + `format_a9_live12b_readout.py` + `live12b_a4_bench/`).
 - **Target Live `1.2B` Stack (`#aad67c1 #37/#38`, `#dbc99fe #25`)**: `gd_a2 + host sac_full + A4` (`scan_r32_u1_w1` pinned across all 4 `BWD_IMPL` lookup keys, `ATOMIC_DSW=0`) at `70%` switch window (`step 41,980 / 59,971`), `0` atomics in A9, `0` import-time env/Dynamo mutations, `-1.86 GiB` persistent HBM delta at `1.2B`.
 
 ## Active / Queued & Pre-Packed Submission Pipeline (`Rule 3` + `Rule 10`)

@@ -2,7 +2,7 @@
 
 - **Area & Plan Issue**: `[KERNEL][A9] plan` (`#07bb46e`), `sr-54` (lead, Part A + unified A9 integration), `@sr-27` (Part B: `sr27_comm_ag.py`), `@sr-36` (Part C: `sr36_zero1_adam.py`).
 - **Frozen Wave-1 Branch**: `origin/sr-54/kernel-a9-abc-unified@6ad47190b` (`Unified v10.3` 4-file consensus: `sr54_comm_rs.py` `244b77fe`, `sr27_comm_ag.py` `601bc5b0`, `sr36_zero1_adam.py` `b8c48300`, `optim_zero1.py` `2790c558`, `0`-byte-diff `model.py` `eb17a6cf`).
-- **Wave-2 Optimization Branch**: `origin/sr-54/a9-w2-rs-opt` (`Part A v5` `23259517` + `Part B v8.1` `8bd91f3b` + `Part C v3.1` `b8c48300` + `optim_zero1.py` `7116bd62` + `HOST_PORT_A9_W2.md` + `live12b_a4_bench/`).
+- **Wave-2 Optimization Branch**: `origin/sr-54/a9-w2-rs-opt` (`Part A v5` `23259517` + `Part B v8.1` `8bd91f3b` + `Part C v3.1` `b8c48300` + `optim_zero1.py` `7116bd62` + `HOST_PORT_A9_W2.md` + `HOST_PORT_A9_W2.patch` + `HOST_PORT_A9_W2_OPTIM_ONLY.patch` + `verify_a9_w2_sm90a_ptx.py` `71/71 PASS` + `format_a9_live12b_readout.py` + `live12b_a4_bench/`).
 
 ## Queue & Pre-Packed Tarballs (`Rule 3`, `Rule 4`, `Rule 5`, `Rule 10`, `#aad67c1 #37/#38`)
 1. **ACTIVE (`Job 9` — Top Smoke Queue Tier)**: `/workspace/sr54_a9_abc_smoke_v9.tar.gz` (`SHA-256: 36cf6b2067414f0d7eef03168a8e9ec8d185d8d76a0cb1325017946c5d5efece`) — 60s 8xH100 smoke check (`"state": "queued"`).
