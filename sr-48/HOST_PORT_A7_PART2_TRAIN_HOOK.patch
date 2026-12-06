@@ -1,0 +1,20 @@
+diff --git a/train.py b/train.py
+index 184395f..052e4a5 100644
+--- a/train.py
++++ b/train.py
+@@ -592,6 +592,7 @@ def main():
+             w_work = dist.all_reduce(w_stats, op=dist.ReduceOp.AVG, async_op=True) if world > 1 else None
+ 
+             opt.zero_grads()
++            LEX.begin_step_embed_grad(model.embed.weight, model.surface_rows, n_micro=n_micro)
+             mtp_flat_buf.zero_()
+             for fv, p in zip(mtp_flat_views, mtp_params):
+                 if p.grad is not fv:
+@@ -684,6 +685,7 @@ def main():
+                 mtp_work = dist.all_reduce(mtp_flat_buf, op=dist.ReduceOp.AVG, async_op=True)
+ 
+             gW_src_for_gloo = gW_acc if (n_micro > 1) else ce_ws.gW_fp32_pad
++            LEX.finish_step_embed_grad()
+             st = opt.step(
+                 lr_cur, adam_lr_cur, gW_src_for_gloo, head_works,
+                 mom_cd_frac=mom_cd_cur, batch_mult=batch_mult, fball_radius_scale=1.0,
