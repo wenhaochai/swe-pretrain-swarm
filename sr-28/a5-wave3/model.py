@@ -1258,8 +1258,12 @@ def set_a4_enabled(enabled: bool) -> None:
     G2_BOUNDARY = on and (static_sconv_scale is not None)
     USE_KV_SCONV = on and (_SR35_KV is not None)
     G2_EPILOGUE = bool(A5_EAGER_RMS or G2_KERNEL)
-    if inkling_sconv is not None and hasattr(inkling_sconv, "MODE"):
-        inkling_sconv.MODE = 1 if on else 0
+    if inkling_sconv is not None:
+        if hasattr(inkling_sconv, "MODE"):
+            inkling_sconv.MODE = 1 if on else 0
+        if on and hasattr(inkling_sconv, "BWD_IMPL") and isinstance(inkling_sconv.BWD_IMPL, dict):
+            inkling_sconv.BWD_IMPL.setdefault(("kv", 4, 128), "scan_r32_u1_w1")
+            inkling_sconv.BWD_IMPL.setdefault((4, 128), "scan_r32_u1_w1")
 
 
 def set_a5_enabled(enabled: bool, stock_iar2=None) -> None:
@@ -1275,7 +1279,9 @@ def set_a5_enabled(enabled: bool, stock_iar2=None) -> None:
     A5_EAGER_RMS = on
     G2_EPILOGUE = bool(on or globals().get("G2_KERNEL", False))
     G8_ACCUM = on
-    if _A5_IAR2_DEFAULT is not None and hasattr(_A5_IAR2_DEFAULT, "G9_BOUNDARY"):
+    if _A5_IAR2_DEFAULT is not None and hasattr(_A5_IAR2_DEFAULT, "set_enabled"):
+        _A5_IAR2_DEFAULT.set_enabled(on)
+    elif _A5_IAR2_DEFAULT is not None and hasattr(_A5_IAR2_DEFAULT, "G9_BOUNDARY"):
         _A5_IAR2_DEFAULT.G9_BOUNDARY = on
     if _IAR2 is not None and hasattr(_IAR2, "G9_BOUNDARY"):
         _IAR2.G9_BOUNDARY = on

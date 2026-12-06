@@ -839,36 +839,17 @@ def install_a10_g8_bridge() -> None:
     """Minimal fixed-mode `sac_full` + `split` G8/G9 wrapper (`0` A9/A11/CUDA-graph/auto-planner hooks)."""
     ic = sys.modules.get("inkling_ckpt")
     sac = sys.modules.get("sr43_sac_ckpt")
-    if ic is not None and hasattr(ic, "split_block") and not getattr(ic.split_block, "_a5_g8_wrapped", False):
-        orig_sb = ic.split_block
-        def _a5_g8_split_block(M_mod, blk, hidden_states, normed_blocks, messages, meta, _orig=orig_sb):
-            if _a5_split_ready(M_mod, hidden_states, messages):
-                return blk.forward_split_ckpt(
-                    hidden_states, normed_blocks, meta,
-                    use_g8=_a5_g8_ready(M_mod, blk, hidden_states, messages),
-                )
-            return _orig(M_mod, blk, hidden_states, normed_blocks, messages, meta)
-        _a5_g8_split_block._a5_g8_wrapped = True
-        ic.split_block = _a5_g8_split_block
     helper_mod = sac if (sac is not None and hasattr(sac, "_sac_attn_post_and_residual")) else (
         ic if (ic is not None and hasattr(ic, "_sac_attn_post_and_residual")) else None
     )
-    if helper_mod is None or not hasattr(helper_mod, "_sac_mlp_sac_mm_exec"):
-        return
-    attn_helper = getattr(ic, "_attn", None) if ic is not None else getattr(helper_mod, "_attn", None)
-    if attn_helper is None:
-        return
-    apar = helper_mod._sac_attn_post_and_residual
-    has_save_sc = hasattr(apar, "__code__") and ("save_sc" in apar.__code__.co_varnames)
-    has_sac_bparts = hasattr(helper_mod, "sac_mm_attn_post") and hasattr(helper_mod, "sac_sconv_scale")
-    for tgt_mod in (sac, ic):
-        if tgt_mod is None:
-            continue
-        orig_sf = getattr(tgt_mod, "sac_full_block", None)
-        if orig_sf is None or getattr(orig_sf, "_a5_g8_wrapped", False):
-            continue
+    attn_helper = getattr(ic, "_attn", None) if ic is not None else (getattr(helper_mod, "_attn", None) if helper_mod is not None else None)
+    apar = getattr(helper_mod, "_sac_attn_post_and_residual", None) if helper_mod is not None else None
+    has_save_sc = bool(apar is not None and hasattr(apar, "__code__") and ("save_sc" in apar.__code__.co_varnames))
+    has_sac_bparts = bool(helper_mod is not None and hasattr(helper_mod, "sac_mm_attn_post") and hasattr(helper_mod, "sac_sconv_scale"))
+
+    def _make_min_sac_g8(orig_sf):
         def _a5_g8_sac_full_block(M_mod, blk, hidden_states, normed_blocks, messages, meta, _orig=orig_sf, _sac=helper_mod, _attn=attn_helper, _hsc=has_save_sc, _hsb=has_sac_bparts):
-            if not _a5_g8_ready(M_mod, blk, hidden_states, messages):
+            if _sac is None or _attn is None or not _a5_g8_ready(M_mod, blk, hidden_states, messages):
                 return _orig(M_mod, blk, hidden_states, normed_blocks, messages, meta)
             sac_stats = getattr(_sac, "SAC_STATS", None)
             if isinstance(sac_stats, dict) and "sac_full_visits" in sac_stats:
@@ -929,9 +910,49 @@ def install_a10_g8_bridge() -> None:
             out = _sac._sac_mlp_sac_mm_exec(M_mod, blk, m_h, residual_g, same1, same2, same3, dtype, **sc_kw)
             return out, normed_br
         _a5_g8_sac_full_block._a5_g8_wrapped = True
-        tgt_mod.sac_full_block = _a5_g8_sac_full_block
+        return _a5_g8_sac_full_block
+
+    if ic is not None and hasattr(ic, "split_block") and not getattr(ic.split_block, "_a5_g8_wrapped", False):
+        orig_sb = ic.split_block
+        sac_orig = getattr(getattr(sac, "sac_full_block", None), "__wrapped__", getattr(sac, "sac_full_block", None)) if sac is not None else None
+        sb_name = getattr(orig_sb, "__name__", "")
+        sb_consts = getattr(getattr(orig_sb, "__code__", None), "co_consts", ())
+        sb_names = getattr(getattr(orig_sb, "__code__", None), "co_names", ())
+        sb_is_fixed_sac = bool(
+            helper_mod is not None
+            and hasattr(helper_mod, "_sac_mlp_sac_mm_exec")
+            and (
+                (sac_orig is not None and orig_sb is sac_orig)
+                or ("sac" in sb_name)
+                or ("_sac_attn_post_and_residual" in sb_names and "sac_full" not in sb_consts)
+            )
+        )
+        if sb_is_fixed_sac:
+            ic.split_block = _make_min_sac_g8(orig_sb)
+        else:
+            def _a5_g8_split_block(M_mod, blk, hidden_states, normed_blocks, messages, meta, _orig=orig_sb):
+                cm = str(getattr(ic, "CKPT_MODE", getattr(ic, "ckpt_mode", getattr(ic, "MODE", ""))))
+                if "sac" not in cm and _a5_split_ready(M_mod, hidden_states, messages):
+                    return blk.forward_split_ckpt(
+                        hidden_states, normed_blocks, meta,
+                        use_g8=_a5_g8_ready(M_mod, blk, hidden_states, messages),
+                    )
+                return _orig(M_mod, blk, hidden_states, normed_blocks, messages, meta)
+            _a5_g8_split_block._a5_g8_wrapped = True
+            ic.split_block = _a5_g8_split_block
+
+    if helper_mod is None or not hasattr(helper_mod, "_sac_mlp_sac_mm_exec") or attn_helper is None:
+        return
+    for tgt_mod in (sac, ic):
+        if tgt_mod is None:
+            continue
+        orig_sf = getattr(tgt_mod, "sac_full_block", None)
+        if orig_sf is None or getattr(orig_sf, "_a5_g8_wrapped", False):
+            continue
+        wrapped_sf = _make_min_sac_g8(orig_sf)
+        tgt_mod.sac_full_block = wrapped_sf
         if tgt_mod is ic and isinstance(getattr(ic, "LAYER_FNS", None), dict) and "sac_full" in ic.LAYER_FNS:
-            ic.LAYER_FNS["sac_full"] = _a5_g8_sac_full_block
+            ic.LAYER_FNS["sac_full"] = wrapped_sf
 
 def set_a4_enabled(enabled: bool) -> None:
     """Toggle optional Area A4 (`static_sconv_res`/`scale`, `dynamic_sconv_kv_proj`, `static_sconv_kv_proj`) when present."""
@@ -941,8 +962,12 @@ def set_a4_enabled(enabled: bool) -> None:
     G2_BOUNDARY = on and (static_sconv_scale is not None)
     USE_KV_SCONV = on and (_SR35_KV is not None)
     G2_EPILOGUE = bool(A5_EAGER_RMS or G2_KERNEL)
-    if inkling_sconv is not None and hasattr(inkling_sconv, "MODE"):
-        inkling_sconv.MODE = 1 if on else 0
+    if inkling_sconv is not None:
+        if hasattr(inkling_sconv, "MODE"):
+            inkling_sconv.MODE = 1 if on else 0
+        if on and hasattr(inkling_sconv, "BWD_IMPL") and isinstance(inkling_sconv.BWD_IMPL, dict):
+            inkling_sconv.BWD_IMPL.setdefault(("kv", 4, 128), "scan_r32_u1_w1")
+            inkling_sconv.BWD_IMPL.setdefault((4, 128), "scan_r32_u1_w1")
 
 
 def set_a5_enabled(enabled: bool, stock_iar2=None) -> None:
@@ -958,7 +983,9 @@ def set_a5_enabled(enabled: bool, stock_iar2=None) -> None:
     A5_EAGER_RMS = on
     G2_EPILOGUE = bool(on or globals().get("G2_KERNEL", False))
     G8_ACCUM = on
-    if _A5_IAR2_DEFAULT is not None and hasattr(_A5_IAR2_DEFAULT, "G9_BOUNDARY"):
+    if _A5_IAR2_DEFAULT is not None and hasattr(_A5_IAR2_DEFAULT, "set_enabled"):
+        _A5_IAR2_DEFAULT.set_enabled(on)
+    elif _A5_IAR2_DEFAULT is not None and hasattr(_A5_IAR2_DEFAULT, "G9_BOUNDARY"):
         _A5_IAR2_DEFAULT.G9_BOUNDARY = on
     if _IAR2 is not None and hasattr(_IAR2, "G9_BOUNDARY"):
         _IAR2.G9_BOUNDARY = on
@@ -1493,13 +1520,6 @@ _a5_orig_compile_blocks = compile_blocks
 
 def compile_blocks(*args, **kw):
     """Compile dense projection/norm/short-conv/gate stages plus A5 G2_EPILOGUE residual stages."""
-    try:
-        import torch._dynamo as _dyn
-        _dyn.config.cache_size_limit = max(256, int(_dyn.config.cache_size_limit))
-        if hasattr(_dyn.config, "accumulated_cache_size_limit"):
-            _dyn.config.accumulated_cache_size_limit = max(4096, int(_dyn.config.accumulated_cache_size_limit))
-    except Exception:
-        pass
     _a5_orig_compile_blocks(*args, **kw)
     tc_kw = {k: v for k, v in kw.items() if k not in ("also_stock", "all_a6_modes")}
     global _ATTN_POST_RES, _MLP_POST_RES, _ATTN_POST_RES_K, _ATTN_POST_SCALE_K, _MLP_POST_RES_K

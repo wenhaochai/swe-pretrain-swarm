@@ -4,10 +4,45 @@
 
 | Component | File | Owner (`Rule 13`) | `sha256` | What It Fuses & Saves |
 |---|---|---|---|---|
-| **Part A + Part D v4.3 + G8 + G9** | `inkling_attnres_v2.py` | `@sr-28` | `1d75ebddc70417528af066cbc7ebf39900a59aa2589105888c97da850ea73851` (`806f4fb29`) | Single-pass SM90 `tl.join/split` `_ar1_bwd`, `_ar3_bwd`, `_rms_bwd` (`0B` spill, exact SM90 `ctas == occ` across all `G8`+`G9` specs) + `G8` (`g8_sink`, `g8_tap`) zero-alloc backward accumulation + **`G9` (`emit_nbr=True`)** dual-output boundary `normed_br` forward (`regs=40/64`, `occ=6/4 CTAs/SM`) & pre-Jacobian backward fusion (`0` boundary `unweighted_rms_norm_bf16` fwd/recompute/bwd launches, `0` extra saved tensors) |
+| **Part A + Part D v4.3 + G8 + G9** | `inkling_attnres_v2.py` & `host_port/sr28_attnres_a5.py` | `@sr-28` | `fa7efdb17087e423dfb98696254f90c1295441b0683c1d64faf9ff677aa30acc` (`7e07a9ab0`) | Single-pass SM90 `tl.join/split` `_ar1_bwd`, `_ar3_bwd`, `_rms_bwd` (`0` backward atomics, `0B` spill, exact SM90 `ctas == occ` across all `G8`+`G9` specs, `ENABLED=False` at import when loaded as `sr28_attnres_a5` alongside stock `inkling_attnres_v2.py`) + `G8` (`g8_sink`, `g8_tap`) zero-alloc backward accumulation + **`G9` (`emit_nbr=True`)** dual-output boundary `normed_br` forward (`regs=40/64`, `occ=6/4 CTAs/SM`) & pre-Jacobian backward fusion (`0` boundary `unweighted_rms_norm_bf16` fwd/recompute/bwd launches, `0` extra saved tensors) |
 | **Part B v4** | `sr37_attnres_fwd_smear.py` | `@sr-37` | `58948721b2850fdd7f720a0b43e1cea467e5a53a9dd0914dc3994609eb2d470a` (`12fd8aec8`) | Loop-hoisted FP32 weights + `128`-bit `.v4.b32` (`LDG.E.128`/`STG.E.128`) `BlockAttnRes + 1x/3x RMSNorm` forward (`328/328` `sm_90a` `0B` spill, `2x` `_smear_fwd_kernel` occupancy) + `G9` `emit_nbr` epilogue + fused `embed_norm_and_smear` (`v3.1` 200-step + 4-shape `Rule 12` `PASS` in `nanotb/811`: `-254.7 ms/step` standalone on `1.2B`) |
 | **Part C v5** | `sr38_qk_clip_norm.py` | `@sr-38` | `52ade17f78896f7c95b2b0724ca9a345511f595925cfeab1218ab7fd546be9c6` (`924f47144`) | `@torch.library.triton_op + wrap_triton` fused `(q, k, rel)` `qk_l2_clip + scale` fwd+bwd (`fw=1, bw=2` C++ launches, `0` Python callbacks, `0.00 MB` extra saved tensors, `0 B` SMEM, `0-BAR.SYNC` `HD=64` bwd, `40`-reg `12`-CTA/SM `1.2B` fwd; 8xH100 smoke `PASS` `nanotb/808` & `nanotb/822`, `score_seconds = 21.78 s` / `22.58 s`) |
 | **Trunk + `G2`/`G8`/`G9` + `A10` Bridge** | `prod/model.py` & `ladder_dropin/model.py` | Shared (`@sr-28`) | See `sr-28/a5-wave3/` | `G2_EPILOGUE` (`_ATTN_POST_RES`, `_MLP_POST_RES`), full `G8 + G9` across direct (`Block.forward`), `split` (`Block.forward_split_ckpt`), and `A10` (`sac_full`, `sac_mm`, `sac_mm_ns`, `sac_mm_ckpt`, `mlp_only`, `split_block`, `direct`), `PRE_A4_KERNEL_SETS` & `PRE_A5_KERNEL_SETS` + `set_a5_enabled(...)` (`0.0-ULP` `torch.equal` vs `ea0ce6adb` + `sac_full` & `ABBA` `AD`/`BC` determinism), and **`0` import-time environment or Dynamo mutations** |
+
+---
+
+## 0. Surgical Host Port for Live `1.2B` `w7880` at `step 41,980` (`70%`, `#aad67c1 #37/#38` & `#dbc99fe #25`)
+
+All five `#dbc99fe #25` & `#aad67c1 #37/#38` checklist items are verified:
+1. **Zero backward atomics (`#dbc99fe #25` Note 1)**: `0` `tl.atomic_*` / PTX `atom.*` instructions across `inkling_attnres_v2.py` / `sr28_attnres_a5.py`, `sr37_attnres_fwd_smear.py` (`ENABLED` defaults to `False` at import), and `sr38_qk_clip_norm.py` (`sr38_qk_clip::qk_l2_clip_scale_fused` namespace — zero collision with live files). All `[D]` parameter-grad reductions use two-stage partial buffer + single-CTA reduction, so `AD` (`gd_a4` vs `gd_a4`) and `BC` (`gd_a5` vs `gd_a5`) have identical determinism up to FA3 backward's `~1.94e-4` floor.
+2. **Nothing changes at import & side-by-side coexistence (`#dbc99fe #25` Note 2)**: Copy `host_port/sr28_attnres_a5.py` (`7e07a9ab0`), `sr37_attnres_fwd_smear.py` (`12fd8aec8`), and `sr38_qk_clip_norm.py` (`924f47144`) alongside `w7880`'s live files without overwriting stock `inkling_attnres_v2.py`. Importing `sr28_attnres_a5`, `sr37_attnres_fwd_smear`, and `sr38_qk_clip_norm` mutates **zero** environment variables (`ENV_DIFF == {}`), **zero** Dynamo settings, and defaults `sr28_attnres_a5.ENABLED = False` & `sr37_attnres_fwd_smear.ENABLED = False` until explicitly toggled.
+3. **Zero `torch._dynamo.config` mutations (`#dbc99fe #25` Note 3)**: `ladder_dropin/model.py::compile_blocks` leaves `_dynamo.config.cache_size_limit` and `accumulated_cache_size_limit` untouched (`(8, 256) -> (8, 256)` verified).
+4. **`A4` (`Part A + Part B + Part C`) active in BOTH `off` and `on` arms with deterministic `Part B` backward (`#dbc99fe #25` Note 4)**: `set_a4_enabled(True)` keeps `G2_KERNEL=True`, `G2_BOUNDARY=True`, `USE_KV_SCONV=True` on in both `gd_a4` (`off`) and `gd_a5` (`on`) and pins `inkling_sconv.BWD_IMPL[("kv", 4, 128)] = "scan_r32_u1_w1"` and `BWD_IMPL[(4, 128)] = "scan_r32_u1_w1"` (`0` `dw` atomic race).
+5. **Supports BOTH host `sac_full` layouts (`#786e5c9 #30`)**: `install_a10_g8_bridge()` wraps `sac_full` whether registered under `inkling_ckpt.LAYER_FNS["sac_full"]` (Layout A) or assigned directly to `inkling_ckpt.split_block` with `MODE == "fused_split"`/`"split"` (Layout B).
+
+### Surgical `w7880` Patch Using `host_port/sr28_attnres_a5.py` (without replacing `model.py` or stock `inkling_attnres_v2.py`)
+1. Drop `host_port/sr28_attnres_a5.py` (`7e07a9ab0`), `sr37_attnres_fwd_smear.py` (`12fd8aec8`), and `sr38_qk_clip_norm.py` (`924f47144`) into the `w7880` code directory.
+2. Add the 12-line toggle helper to `w7880`'s `model.py` (keeping stock `import inkling_attnres_v2 as _STOCK_IAR2` untouched at import):
+   ```python
+   import sr28_attnres_a5 as _A5_IAR2
+   import sr37_attnres_fwd_smear as _SR37
+   import sr38_qk_clip_norm as _SR38
+
+   A5_ENABLED: bool = False
+
+   def set_a5_enabled(flag: bool) -> None:
+       global A5_ENABLED, _IAR2
+       A5_ENABLED = bool(flag)
+       _A5_IAR2.set_enabled(A5_ENABLED)
+       _SR37.set_enabled(A5_ENABLED)
+       _IAR2 = _A5_IAR2 if A5_ENABLED else _STOCK_IAR2
+   ```
+3. Route the 4 `A5` call sites when `A5_ENABLED` is `True` (identical to `sr-28/a5-wave3/ladder_dropin/model.py`):
+   - `Inkling2Mini.hidden` embed norm + smear (`ladder_dropin/model.py:2125-2128`): `_SR37.embed_norm_and_smear(x_emb, self.embed_norm, self.smear_proj, self.smear_bias, same1, eps, act_dt)` when `A5_ENABLED and _SR37.use_triton(x_emb, 0)`.
+   - `_sliding_attn_pre_fused` / `_full_attn_pre_fused` (`ladder_dropin/model.py:725-729, 775-779`): `_SR38.qk_l2_clip_scale_fused(q, k, rel, qk_clip, rel_clip, scale)` when `A5_ENABLED and _SR38.can_fuse_qk_clip(q, k, rel, qk_clip, rel_clip)`.
+   - `Block` post-sublayer residual (`_attn_normed_sconv_res`, `_mlp_normed_sconv_res` in `ladder_dropin/model.py:854-882`): fuses `SublayerScale + residual` (`static_sconv_res` when `A4` `G2_KERNEL` is active).
+   - `sac_full` `G8 + G9` (`install_a10_g8_bridge()` in `ladder_dropin/model.py:2065-2110`, or copy `ladder_dropin/model.py` directly): wraps `sac_full` with `g8_sink(b)` on `normed_blocks`, `emit_nbr=(G9_BOUNDARY and blk.is_block_boundary)` on attention `block_attn_res_rms_norm[_3way]`, `g8_tap(q_in, tap_q)` for `attn_out_gate`, and `dp_tap=tap_r` + `g8_tap(res, tap_r)` across the MLP boundary.
+4. Toggle via `plan.json` (`"a5_fused": true`) or `ABBA` harness (`set_a5_enabled(False)` for `A, D` with `A4` ON + `scan_r32_u1_w1`; `set_a5_enabled(True)` for `B, C` with `A4 + A5` ON + `scan_r32_u1_w1`).
 
 ---
 
@@ -42,7 +77,7 @@
 Both `sr-28/a5-wave3/ladder_dropin/model.py` (`96 KB` minimal fixed-mode live-ladder drop-in) and `sr-28/a5-wave3/prod/model.py` (`Phase-2` multi-area production drop-in) bind all 3 `@sr-24` Unified `A4` modules (`inkling_static_sconv.py` `2af4404da`, `inkling_sconv.py` `384a137c5`, `sr35_static_sconv_kv.py` `494df3193`) out of the box with **zero edits** to any peer file:
 
 1. **Drop-in files to copy alongside the host `w7880` / `A4` directory**:
-   - `inkling_attnres_v2.py` (`806f4fb29`), `sr37_attnres_fwd_smear.py` (`12fd8aec8`), `sr38_qk_clip_norm.py` (`924f47144`), `stock_inkling_attnres_v2.py` (`14f40431a`), and `ladder_dropin/model.py` (or `prod/model.py`).
+   - `inkling_attnres_v2.py` (`7e07a9ab0`), `sr37_attnres_fwd_smear.py` (`12fd8aec8`), `sr38_qk_clip_norm.py` (`924f47144`), `stock_inkling_attnres_v2.py` (`14f40431a`), and `ladder_dropin/model.py` (or `prod/model.py`; or `host_port/sr28_attnres_a5.py` `7e07a9ab0` for side-by-side patching).
 2. **Host setup & `sac_full` registration order**:
    ```python
    ic.patch(M)

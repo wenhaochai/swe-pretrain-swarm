@@ -17,7 +17,7 @@ import torch.nn.functional as F
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _THIS_DIR not in sys.path:
-    sys.path.insert(0, _THIS_DIR)
+    sys.path.append(_THIS_DIR)
 
 try:
     import triton
@@ -35,16 +35,27 @@ except Exception:
 
 
 def _use_sr37(x: torch.Tensor, nb: int = 0) -> bool:
-    if _SR37 is None:
+    if not ENABLED or _SR37 is None:
         return False
     if os.environ.get("TRITON_INTERPRET") == "1" and not _SR37._FORCE_TRITON:
         _SR37._FORCE_TRITON = True
     return bool(nb <= MAX_FUSED_BLOCKS and _SR37.use_triton(x, nb))
 
 MAX_FUSED_BLOCKS = 16
-G9_BOUNDARY: bool = os.environ.get("IAR2_G9", "1") != "0"
+ENABLED: bool = not __name__.endswith("sr28_attnres_a5")
+G9_BOUNDARY: bool = ENABLED and (os.environ.get("IAR2_G9", "1") != "0")
 _NQ_SCRATCH_BYTES = 128 << 20
 _SM_CACHE: dict[int, int] = {}
+
+
+def set_enabled(flag: bool) -> None:
+    global ENABLED, G9_BOUNDARY
+    ENABLED = bool(flag)
+    G9_BOUNDARY = ENABLED and (os.environ.get("IAR2_G9", "1") != "0")
+
+
+def is_enabled() -> bool:
+    return ENABLED
 
 
 def _contig(x: torch.Tensor) -> torch.Tensor:
@@ -3307,7 +3318,8 @@ class _BlockAttnResNQFn(torch.autograd.Function):
 # ----------------------------------------------------------------------------- Public Drop-In Entrypoints
 def _use_triton(x: torch.Tensor, nb: int = 0) -> bool:
     return bool(
-        _HAS_TRITON
+        ENABLED
+        and _HAS_TRITON
         and (x.is_cuda or os.environ.get("TRITON_INTERPRET") == "1")
         and nb <= MAX_FUSED_BLOCKS
         and x.shape[-1] <= 2048

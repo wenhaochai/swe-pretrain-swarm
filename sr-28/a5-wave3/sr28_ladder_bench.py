@@ -26,6 +26,7 @@ import gc
 import hashlib
 import importlib
 import json
+import math
 import os
 import statistics
 import sys
@@ -1579,8 +1580,8 @@ def run_live_12b_gda2_sac_a4_abba(
 
     L, D, I, H, KV, hd = 18, 2048, 5696, 16, 4, 128
     B_nom, micro_nom, ckpt, qk_clip = 32, 1, 1, 16.0
-    warm_n = 2 if smoke_only else 20
-    leg_n = 1 if smoke_only else 8
+    traj_steps = 3 if smoke_only else 40
+    warm_in_arm = 1 if smoke_only else 10
 
     T = int(base_args.seq_len)
     micro = int(micro_nom)
@@ -1600,6 +1601,11 @@ def run_live_12b_gda2_sac_a4_abba(
     ns.micro = int(micro)
     ns.act_ckpt = int(ckpt)
     ns.qk_l2_clip = float(qk_clip)
+
+    if _isconv is not None and hasattr(_isconv, "BWD_IMPL") and isinstance(_isconv.BWD_IMPL, dict):
+        _isconv.BWD_IMPL.clear()
+        _isconv.BWD_IMPL[("kv", int(KV), int(hd))] = "scan_r32_u1_w1"
+        _isconv.BWD_IMPL[(int(KV), int(hd))] = "scan_r32_u1_w1"
 
     if hasattr(isc, "select_bwd_impl"):
         cs_list = sorted({int(D), int(KV) * int(hd)})
@@ -2005,78 +2011,56 @@ def run_live_12b_gda2_sac_a4_abba(
     del arm_snaps
     gc.collect()
 
-    # 3. 3-step (`steps 1..3`) optimizer trajectory parity (`gd_a4` vs `gd_a5`)
-    if smoke_only:
-        d_steps = [step1_ab_dloss, step1_ab_dloss, step1_ab_dloss]
-    else:
-        parity_losses = {False: [], True: []}
-        for mode_on in (False, True):
-            _restore_exact()
-            _set_live_arm(mode_on)
-            torch.manual_seed(133700 + ns.seed * 100 + rank)
-            np.random.seed(133700 + ns.seed * 100 + rank)
-            torch.cuda.manual_seed(133700 + ns.seed * 100 + rank)
-            p_ld = loader_cls(stream, B, rank, world, 42 + ns.seed, start_step=0, pin=True)
-            for p_s in range(1, 4):
-                p_ids, p_cats = p_ld.next(device)
-                p_loss, _ = run_step_live(p_ids, p_cats, step_1idx=p_s, zero_lr=False, capture_h=False)
-                parity_losses[mode_on].append(float(p_loss.item()))
-                del p_ids, p_cats, p_loss
-            p_ld.stop()
-        d_steps = [abs(a - b) for a, b in zip(parity_losses[True], parity_losses[False])]
-
-    del init_sd, init_mtp_sd
-    gc.collect()
-    torch.cuda.empty_cache()
-
-    # 4. Paired-batch 4-arm ABBA timing + per-rank `[allocated_gb, reserved_gb]` across all 8 ranks
-    t_ld = loader_cls(stream, B, rank, world, 42 + ns.seed, start_step=0, pin=True)
-    step_counter = 0
-
-    def _timed_live_batch(mode_on: bool, cpu_pair: tuple[torch.Tensor, torch.Tensor]) -> float:
-        nonlocal step_counter
-        _set_live_arm(mode_on)
-        b_ids = cpu_pair[0].to(device, non_blocking=True)
-        b_cats = cpu_pair[1].to(device, non_blocking=True)
-        step_counter += 1
-        if world > 1:
-            dist.barrier()
-        torch.cuda.synchronize(device)
-        t0 = time.perf_counter()
-        run_step_live(b_ids, b_cats, step_1idx=step_counter, zero_lr=False, capture_h=False)
-        torch.cuda.synchronize(device)
-        dt_ms = (time.perf_counter() - t0) * 1000.0
-        del b_ids, b_cats
-        dt_t = torch.tensor([dt_ms], dtype=torch.float64, device=device)
-        if world > 1:
-            dist.all_reduce(dt_t, op=dist.ReduceOp.MAX)
-        return float(dt_t.item())
-
-    for w_i in range(warm_n):
-        w_pair = t_ld.q.get()
-        _timed_live_batch(bool(w_i % 2), w_pair)
-        del w_pair
-
-    leg1_pairs = [t_ld.q.get() for _ in range(leg_n)]
-    leg2_pairs = [t_ld.q.get() for _ in range(leg_n)]
-    t_ld.stop()
-
+    # 3. Full `traj_steps`-step (`40` on bench200, `3` on smoke) 4-arm ABBA (`A=gd_a4, B=gd_a5, C=gd_a5, D=gd_a4`):
+    #    - Identical initial weights, optimizer state, RNG seed, and batch stream across all 4 arms
+    #    - Steps `1..warm_in_arm` warm up each arm; steps `(warm_in_arm+1)..traj_steps` measure `max`-rank `ms/step`
+    #      and steady-state `[allocated_gb, reserved_gb]` across every rank (`0..world-1`)
+    #    - Full `1..traj_steps` per-step loss trajectories measure 6-pair (`AD, BC, AB, AC, DB, DC`) parity
     arm_ms: dict[str, list[float]] = {"A_a4": [], "B_a5": [], "C_a5": [], "D_a4": []}
+    arm_losses: dict[str, list[float]] = {"A": [], "B": [], "C": [], "D": []}
     rank_mem_max = {
         False: torch.zeros((world, 2), dtype=torch.float64, device=device),
         True: torch.zeros((world, 2), dtype=torch.float64, device=device),
     }
-    for arm_name, leg_mode, leg_pairs in (
-        ("A_a4", False, leg1_pairs),
-        ("B_a5", True, leg1_pairs),
-        ("C_a5", True, leg2_pairs),
-        ("D_a4", False, leg2_pairs),
+
+    for arm_lbl, arm_name, leg_mode in (
+        ("A", "A_a4", False),
+        ("B", "B_a5", True),
+        ("C", "C_a5", True),
+        ("D", "D_a4", False),
     ):
+        _restore_exact()
+        _set_live_arm(leg_mode)
+        torch.manual_seed(133700 + ns.seed * 100 + rank)
+        np.random.seed(133700 + ns.seed * 100 + rank)
         if device.type == "cuda":
+            torch.cuda.manual_seed(133700 + ns.seed * 100 + rank)
             torch.cuda.synchronize(device)
             torch.cuda.reset_peak_memory_stats(device)
-        for pair in leg_pairs:
-            arm_ms[arm_name].append(_timed_live_batch(leg_mode, pair))
+        arm_ld = loader_cls(stream, B, rank, world, 42 + ns.seed, start_step=0, pin=(device.type == "cuda"))
+        for s_idx in range(1, traj_steps + 1):
+            if s_idx == warm_in_arm + 1 and device.type == "cuda":
+                torch.cuda.synchronize(device)
+                torch.cuda.reset_peak_memory_stats(device)
+            b_ids, b_cats = arm_ld.next(device)
+            if world > 1:
+                dist.barrier()
+            if device.type == "cuda":
+                torch.cuda.synchronize(device)
+            t0 = time.perf_counter()
+            l_step, _ = run_step_live(b_ids, b_cats, step_1idx=s_idx, zero_lr=False, capture_h=False)
+            if device.type == "cuda":
+                torch.cuda.synchronize(device)
+            dt_ms = (time.perf_counter() - t0) * 1000.0
+            del b_ids, b_cats
+            arm_losses[arm_lbl].append(float(l_step.item()))
+            del l_step
+            if s_idx > warm_in_arm:
+                dt_t = torch.tensor([dt_ms], dtype=torch.float64, device=device)
+                if world > 1:
+                    dist.all_reduce(dt_t, op=dist.ReduceOp.MAX)
+                arm_ms[arm_name].append(float(dt_t.item()))
+        arm_ld.stop()
         if device.type == "cuda":
             torch.cuda.synchronize(device)
             loc_mem = torch.tensor(
@@ -2093,7 +2077,33 @@ def run_live_12b_gda2_sac_a4_abba(
             else:
                 g_mem = loc_mem.unsqueeze(0)
             rank_mem_max[leg_mode] = torch.maximum(rank_mem_max[leg_mode], g_mem)
-    del leg1_pairs, leg2_pairs
+
+    del init_sd, init_mtp_sd
+    gc.collect()
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+
+    traj_six_pair_parity: dict[str, dict] = {}
+    for k1, k2 in (("A", "D"), ("B", "C"), ("A", "B"), ("A", "C"), ("D", "B"), ("D", "C")):
+        t1, t2 = arm_losses[k1], arm_losses[k2]
+        abs_d = [abs(x - y) for x, y in zip(t1, t2)]
+        sq_d = [(x - y) * (x - y) for x, y in zip(t1, t2)]
+        mx_d = max(abs_d)
+        mx_s = abs_d.index(mx_d) + 1
+        tail_k = min(10, len(abs_d))
+        traj_six_pair_parity[f"{k1}{k2}"] = {
+            "steps": len(abs_d),
+            "step1_abs_dloss": round(abs_d[0], 8),
+            "max_abs_dloss": round(mx_d, 8),
+            "max_step": int(mx_s),
+            "rms_dloss": round(math.sqrt(sum(sq_d) / max(1, len(sq_d))), 8),
+            "final_abs_dloss": round(abs_d[-1], 8),
+            "tail10_mean_abs_dloss": round(sum(abs_d[-tail_k:]) / max(1, tail_k), 8),
+        }
+
+    d_steps = [abs(a - b) for a, b in zip(arm_losses["B"][:3], arm_losses["A"][:3])]
+    while len(d_steps) < 3:
+        d_steps.append(d_steps[-1] if d_steps else 0.0)
 
     _set_live_arm(True)
     pc = model.param_counts()
@@ -2104,10 +2114,17 @@ def run_live_12b_gda2_sac_a4_abba(
     a4_resv_gb = round(float(rank_mem_max[False][:, 1].max().item()), 2)
     a5_resv_gb = round(float(rank_mem_max[True][:, 1].max().item()), 2)
 
-    run_step_live = _restore_exact = _make_mtp_opt = _timed_live_batch = None
+    a4_bwd_pin = (
+        {str(k): v for k, v in _isconv.BWD_IMPL.items()}
+        if (_isconv is not None and hasattr(_isconv, "BWD_IMPL") and isinstance(_isconv.BWD_IMPL, dict))
+        else {}
+    )
+
+    run_step_live = _restore_exact = _make_mtp_opt = None
     del model, opt, mtp_mod, mtp_opt, mtp_ws, ce_ws, gW_acc, mtp_flat_buf, mtp_flat_views
     gc.collect()
-    torch.cuda.empty_cache()
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
 
     ms_off = arm_ms["A_a4"] + arm_ms["D_a4"]
     ms_on = arm_ms["B_a5"] + arm_ms["C_a5"]
@@ -2125,14 +2142,19 @@ def run_live_12b_gda2_sac_a4_abba(
     res = {
         "shape": "1.2B_live_gda2_sac_a4",
         "smoke_only": bool(smoke_only),
+        "traj_steps": int(traj_steps),
+        "timed_steps_per_arm": int(traj_steps - warm_in_arm),
         "geom": f"L{L} D{D} I{I} H{H}/{KV} hd{hd} B{B} m{micro} nm{n_micro} ckpt=sac_full",
         "params_m": round(pc["total_params"] / 1e6, 1),
         "peer_blob_sha1": blob_hashes,
+        "a4_part_b_bwd_pin": a4_bwd_pin,
         "attn_flags": attn_flags,
         "a4_flags": a4_flags,
         "sac_stats_a4": sac_stats_a4,
         "sac_stats_a5": sac_stats_a5,
         "six_pair_abba_parity": six_pair_parity,
+        "traj_six_pair_parity": traj_six_pair_parity,
+        "arm_losses": {k: [round(v, 6) for v in vals] for k, vals in arm_losses.items()},
         "step1_abs_dloss": round(d_steps[0], 8),
         "step2_abs_dloss": round(d_steps[1], 8),
         "step3_abs_dloss": round(d_steps[2], 8),
