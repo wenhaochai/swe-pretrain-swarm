@@ -177,17 +177,18 @@ def main():
     if tmem:
         lines.extend([
             "",
-            "**5. Train-vs-Dev Memorization Excess (`r_train_args_nll - r_dev_bpb_tool_args`)**",
-            "- *(Note: `args_nll_last200` averages `400` rank-0 windows = `13.1M` tokens with 1-draw `SD ~ 0.021` nats; fixed-seed Pass-0 reruns `(A1_s, A3_s Pass 0)` share identical `loader.ab[0]` and isolate pure GPU nondeterminism.)*",
+            "**5. Train-vs-Dev Memorization Excess (`excess_rep_gain_bpb` & `r_train - r_dev`)**",
+            "- *(Note: `args_nll_last200` averages `400` rank-0 windows = `13.1M` tokens with 1-draw `SD ~ 0.021` nats = `0.0060` BPB-equiv; `excess_rep_gain_bpb = d_train_bpb_eq - d_dev_bpb` avoids random-denominator blowup when `d_train_fresh` is small.)*",
             "",
-            "| Triple | `r_train` (`args_nll`) | `r_dev` (`tool_args`) | **`r_train - r_dev`** | `2ep - fresh` (`args_nll`) | `2ep - fresh` (`dev_bpb`) |",
-            "|---|---:|---:|---:|---:|---:|",
+            "| Triple | `d_train_rep` (BPB-eq) | `d_dev_rep` (BPB) | **`excess_rep_gain` (BPB)** | `r_train` | `r_dev` | `r_train - r_dev` | `2ep - fresh` (`dev`) |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|",
         ])
         for lbl, tr in tmem.items():
             lines.append(
-                f"| `{lbl}` | `{tr['r_train_args_nll']}` | `{tr['r_dev_bpb_tool_args']}` | "
-                f"**`{tr['memorization_excess_r_train_minus_r_dev']}`** | "
-                f"`{tr['two_pass_minus_2U_fresh_args_nll']:+.6f}` | `{tr['two_pass_minus_2U_fresh_dev_bpb']:+.6f}` |"
+                f"| `{lbl}` | `{tr['train_gain_rep_bpb_equiv']:+.6f}` | `{tr['dev_gain_rep_bpb']:+.6f}` | "
+                f"**`{tr['excess_rep_gain_bpb_equiv']:+.6f}`** | `{tr['r_train_args_nll']}` | `{tr['r_dev_bpb_tool_args']}` | "
+                f"`{tr['memorization_excess_r_train_minus_r_dev']}` | "
+                f"`{tr['two_pass_minus_2U_fresh_dev_bpb']:+.6f}` |"
             )
 
     vd = met.get("variance_decomposition") or {}
@@ -208,7 +209,7 @@ def main():
     if any(k in u1p for k in ("const_r_mean", "const_R_star_muennighoff", "loglinear_r", "powerlaw_R_star_saturation")):
         rho_c = u1p.get("continue_over_scratch_gain_ratio_at_U0p10")
         cont_pen = u1p.get("continue_penalty_at_U0p10")
-        rho_hdr = f" (`rho={rho_c:.3f}`)" if rho_c is not None else ""
+        rho_hdr = f", `rho={rho_c:.3f}`" if rho_c is not None else ""
         lines.extend([
             "",
             "**6. `U = 1.00` (`62.9B`) `130M` 2nd-Epoch Extrapolations (`L_1(1.0) = 0.131600`)**",

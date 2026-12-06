@@ -185,9 +185,13 @@ def compute_train_dev_gap(arms: dict, pass_ends: dict) -> dict:
             dd_fr = arms[k1]["dev_bpb_tool_args"] - arms[kf]["dev_bpb_tool_args"]
             r_tr = (dt_rep / dt_fr) if abs(dt_fr) > 1e-12 else None
             r_dv = (dd_rep / dd_fr) if abs(dd_fr) > 1e-12 else None
+            tr_rep_bpb = dt_rep / NATS_TO_BPB_DIVISOR
             triples_memorization[label] = {
                 "train_gain_rep_nats": round(dt_rep, 6),
                 "train_gain_fresh_nats": round(dt_fr, 6),
+                "train_gain_rep_bpb_equiv": round(tr_rep_bpb, 6),
+                "dev_gain_rep_bpb": round(dd_rep, 6),
+                "excess_rep_gain_bpb_equiv": round(tr_rep_bpb - dd_rep, 6),
                 "r_train_args_nll": None if r_tr is None else round(r_tr, 4),
                 "r_dev_bpb_tool_args": None if r_dv is None else round(r_dv, 4),
                 "memorization_excess_r_train_minus_r_dev": (
