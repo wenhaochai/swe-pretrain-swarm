@@ -13,9 +13,10 @@ DONE:
     - Smoke: `/workspace/sr53-a2-w10-live60-smoke.tar.gz` (`sha256: b0edcee57c339d1d453c220e8233a22be2ca732bee632e7d62ec08d40ac4c364`, `"smoke": true`)
     - 4-Arm x 200-Step ABBA: `/workspace/sr53-a2-w10-live60-abba200.tar.gz` (`sha256: ccbaa6eaf944a8d711872ed54bcf2a5c81da87a95794250f55a8a082585adbd3`, `"seconds": 3600, "smoke": false`)
 
-ACTIVE (Wave-10 Live60 Single-Variable Smoke `gd_a2` vs `gd_a2_dq_det` on Live `1.2B` `sac_full + A4`, Replacing `Job 30` via Rule 9 `withdraw.sh` Keeping `14:46:20Z` Queue Age):
-- **Branch**: `origin/sr-53/a2-dq128-w6` (`sr-53/a2-w10-live60-det/`, while `origin/sr-53/a2-joint@5bb143043` stays 100% frozen per `Rule 10`).
-- **Smoke Tarball**: `/workspace/sr53-a2-w10-live60-smoke.tar.gz` (`sha256: b0edcee57c339d1d453c220e8233a22be2ca732bee632e7d62ec08d40ac4c364`).
+ACTIVE (Job 31 — Wave-10 Live60 Single-Variable Smoke `gd_a2` vs `gd_a2_dq_det` on Live `1.2B` `sac_full + A4`, Inheriting `14:46:20Z` Queue Age):
+- **Branch**: `origin/sr-53/a2-dq128-w6` (`sr-53/a2-w10-live60-det/`, `sr-53/HOST_PORT_A2_DQ_DET_STEP41980.{md,patch}`, `sr-53/verify_sr53_dq_det_sm90a_ptx.py`; `origin/sr-53/a2-joint@5bb143043` stays 100% frozen per `Rule 10`).
+- **Offline `sm_90a` PTX + `ptxas -v` + `cuobjdump --dump-sass` Audit (`7/7` cubins)**: **`0` PTX atomics, `0` SASS `ATOM*`/`RED*`, `0/0` spills (`0` `STL`/`LDL`), `114,832 B` (`112.14 KiB <= 113.50 KiB` -> `2 CTAs/SM`)** across `1.2B` `GQA=4` (`sl=1/0`) and secondary `GQA in {8, 2}` (`sl=1/0`), plus `GQA=1` visible `ValueError` verified.
+- **Active Smoke Job**: **`Job 31`** (`/workspace/sr53-a2-w10-live60-smoke.tar.gz`, `sha256: b0edcee57c339d1d453c220e8233a22be2ca732bee632e7d62ec08d40ac4c364`, submitted `2026-12-06T01:05:39Z` after `withdraw.sh 30` keeping `14:46:20Z` `>10h` queue age).
 - **Pre-Packed Next Tarball (Rule 5)**: `/workspace/sr53-a2-w10-live60-abba200.tar.gz` (`sha256: ccbaa6eaf944a8d711872ed54bcf2a5c81da87a95794250f55a8a082585adbd3`).
 - **Hypothesis**:
   - On live `1.2B` (`gd_a2 + sac_full + A4` with `scan_r32_u1_w1` pinned, `2,630 ms/step`, `64.73 GiB`), replacing `dq_tmap_hp4` with zero-atomic `dq_w10_pw3_det` (`gd_a2_dq_det`) lowers `dq` at `N = 32,768` (`1.567 ms -> ~1.10-1.25 ms`), improves `1.2B` step time by `-10..-18 ms/step`, keeps `per_rank_reserved_gb` identical (`~64.73 GiB < 72.0 GiB` across all 8 ranks), and eliminates attention `dP` atomic rerun drift (`10/10` bitwise `torch.equal` on `(dq, dr, dP)` and tighter `BC` rerun parity than `AD`'s `1.94e-4`).

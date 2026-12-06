@@ -1,0 +1,194 @@
+--- a/inkling_attn_fused.py
++++ b/inkling_attn_fused.py
+@@ -705,6 +705,12 @@
+     return _dq_w8_tmap_run(*args, hp=4)
+ 
+ 
++def _dq_w10_pw3_det(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
++    return _GLDQ128_DET.launch_dq_sr53_w10_pw3_det(
++        do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext, _block_bounds
++    )
++
++
+ def _dkv_w8(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
+     N, H, HD = q.shape
+     KV, DR = k.shape[1], r.shape[-1]
+@@ -758,6 +764,11 @@
+ except Exception as _e:  # noqa: BLE001
+     _GLDQ128 = None
+     _GL_IMPORT_ERR = (_GL_IMPORT_ERR or "") + " gldq128: " + repr(_e)[:200]
++try:        # Area A2 Part A (sr-53): zero-atomic, zero-spill, bit-exact deterministic 2-CTA/SM dq for head_dim 128
++    import sr53_attn_dq128_det as _GLDQ128_DET
++except Exception as _e:  # noqa: BLE001
++    _GLDQ128_DET = None
++    _GL_IMPORT_ERR = (_GL_IMPORT_ERR or "") + " gldq128_det: " + repr(_e)[:200]
+ _GL_STATE = {}
+ _GL_REPORT = []
+ _A2_EXTRA_CANDS = {"fwd": [], "dq": [], "dkv": []}
+@@ -775,11 +786,25 @@
+     """Switch HD=128 band-attention candidate set dynamically without recompiling model blocks."""
+     A = InklingAttnFused
+     A.A2_FORCE_DQ = None
++    A.GL_DQ_DET = False
++    A.A2_UNLOCK_DQ = False
+     if mode == "gd_joint_opt":
+         A.GL_FWD = False
+         A.GL_DQ = False
+         A.GL_DKV = False
+         A.GL_HD128 = False
++        A.GL_DQ128 = False
++        A.GL_DKV_A2 = False
++        A.GL_FWD_A2 = False
++    elif mode == "gd_g1":
++        A.GL_FWD = True
++        A.GL_DQ = True
++        A.GL_DKV = True
++        A.GL_HD128 = False
++        A.GL2 = True
++        A.GL_DQ128 = False
++        A.GL_DKV_A2 = False
++        A.GL_FWD_A2 = False
+     elif mode == "gd_g1h128":
+         A.GL_FWD = True
+         A.GL_DQ = True
+@@ -792,7 +817,7 @@
+         A.GL_DQ128 = False
+         A.GL_DKV_A2 = False
+         A.GL_FWD_A2 = False
+-    elif mode == "a2":
++    elif mode in ("gd_a2", "gd_a2_dq_det", "a2"):
+         A.GL_FWD = True
+         A.GL_DQ = True
+         A.GL_DKV = True
+@@ -804,12 +829,15 @@
+         A.GL_DQ128 = True
+         A.GL_DKV_A2 = True
+         A.GL_FWD_A2 = True
++        A.GL_DQ_DET = (mode == "gd_a2_dq_det")
++        A.A2_UNLOCK_DQ = (mode == "a2")
+     elif mode in (
+         "dq_2cta_hp1", "dq_2cta_hp2", "dq_2cta_hp4",
+         "dq_pipe_hp1", "dq_pipe_hp2", "dq_pipe_hp4",
+         "dq_tma_hp1", "dq_tma_hp2", "dq_tma_hp4",
+         "dq_tmap_hp2", "dq_tmap_hp4",
+         "dq_w8_tmap_hp2", "dq_w8_tmap_hp4",
++        "dq_w10_pw3_det",
+     ):
+         A.GL_FWD = True
+         A.GL_DQ = True
+@@ -869,7 +897,8 @@
+                     _dq_pipe_hp1, _dq_pipe_hp2, _dq_pipe_hp4,
+                     _dq_tma_hp1, _dq_tma_hp2, _dq_tma_hp4,
+                     _dq_tmap_hp2, _dq_tmap_hp4,
+-                    _dq_w8_tmap_hp2, _dq_w8_tmap_hp4),
++                    _dq_w8_tmap_hp2, _dq_w8_tmap_hp4,
++                    _dq_w10_pw3_det),
+              "dkv": (_dkv_v3, _dkv_gl, _dkv_gl2, None, _dkv_gl2h, _dkv_gl2s, _dkv_w8)}
+ 
+ 
+@@ -937,9 +966,15 @@
+                         ("dq_tmap_hp4", impls[16], _GLDQ128, force_dq == "dq_tmap_hp4" and A.GL_DQ128 and DR == 16 and gqa % 4 == 0),
+                         ("dq_w8_tmap_hp2", impls[17], _GLDQ128, force_dq == "dq_w8_tmap_hp2" and A.GL_DQ128 and DR == 16 and gqa % 2 == 0),
+                         ("dq_w8_tmap_hp4", impls[18], _GLDQ128, force_dq == "dq_w8_tmap_hp4" and A.GL_DQ128 and DR == 16 and gqa % 4 == 0),
++                        ("dq_w10_pw3_det", impls[19], _GLDQ128_DET, force_dq == "dq_w10_pw3_det" and A.GL_DQ128 and DR == 16 and gqa % 2 == 0),
+                     ]
+                 else:
+-                    _lk = getattr(A, "A2_LOCKED_DQ_BY_GQA", {}).get(gqa)
++                    if getattr(A, "A2_UNLOCK_DQ", False):
++                        _lk = None
++                    elif getattr(A, "GL_DQ_DET", False):
++                        _lk = getattr(A, "A2_DET_LOCKED_DQ_BY_GQA", {}).get(gqa)
++                    else:
++                        _lk = getattr(A, "A2_LOCKED_DQ_BY_GQA", {}).get(gqa)
+                     def _dq_on(nm: str, ok_gqa: bool) -> bool:
+                         return bool(is128 and A.GL_DQ128 and DR == 16 and ok_gqa and (_lk is None or nm == _lk))
+                     cand_specs += [
+@@ -957,6 +992,7 @@
+                         ("dq_tmap_hp4", impls[16], _GLDQ128, _dq_on("dq_tmap_hp4", gqa % 4 == 0)),
+                         ("dq_w8_tmap_hp2", impls[17], _GLDQ128, _dq_on("dq_w8_tmap_hp2", gqa % 2 == 0)),
+                         ("dq_w8_tmap_hp4", impls[18], _GLDQ128, _dq_on("dq_w8_tmap_hp4", gqa % 4 == 0)),
++                        ("dq_w10_pw3_det", impls[19], _GLDQ128_DET, _dq_on("dq_w10_pw3_det", gqa % 2 == 0)),
+                     ]
+                     if is128 and A.GL_DQ128:
+                         for _en, _ef in _A2_EXTRA_CANDS["dq"]:
+@@ -993,11 +1029,22 @@
+             msg = f"[gl] {op} sl={int(is_sliding)} w={window} N={N} bias_x{sc:.0f} ms v3={best_ms:.2f}"
+             for name, f in cands:
+                 try:
+-                    errs = [_cmp(g, rr) for g, rr in zip(f(*ca), ref)]
++                    got = f(*ca)
++                    errs = [_cmp(g, rr) for g, rr in zip(got, ref)]
+                     ok = all(rms < A.GL_TOL[0] and mx < A.GL_TOL[1] for rms, mx in errs)
++                    st = ""
++                    if ok and op == "dq" and name == "dq_w10_pw3_det":
++                        bad = 0
++                        for _ in range(8):
++                            ag = f(*ca)
++                            if (not torch.equal(got[0], ag[0])) or (not torch.equal(got[1], ag[1])) or (not torch.equal(got[2], ag[2])):
++                                bad += 1
++                                break
++                        st = f" det3={8 - bad}/8"
++                        ok = ok and (bad == 0)
+                     t = _ms(lambda: f(*args), A.GL_REPS)
+                     es = " ".join(f"{n}={rms:.1e}/{mx:.1e}" for n, (rms, mx) in zip(names, errs))
+-                    msg += f" | {name} {'OK' if ok else 'MISMATCH'} {es} ms={t:.2f}"
++                    msg += f" | {name} {'OK' if ok else 'MISMATCH'} {es}{st} ms={t:.2f}"
+                     if ok and t < best_ms:
+                         best, best_ms = f, t
+                 except Exception as e:  # noqa: BLE001
+@@ -1206,7 +1253,10 @@
+     GL_DKV_A2 = False  # Area A2 Part B (sr-70): plug-in HD=128 dkv candidates (enabled on 'gd_a2')
+     GL_FWD_A2 = False  # Area A2 Part C (sr-19): plug-in HD=128 fwd candidates (enabled on 'gd_a2')
+     A2_FORCE_DQ = None
++    GL_DQ_DET = False
++    A2_UNLOCK_DQ = False
+     A2_LOCKED_DQ_BY_GQA = {8: 'dq_tmap_hp4', 4: 'dq_tmap_hp4', 2: 'dq_tmap_hp2', 1: 'dq_tma_hp1'}
++    A2_DET_LOCKED_DQ_BY_GQA = {8: 'dq_w10_pw3_det', 4: 'dq_w10_pw3_det', 2: 'dq_w10_pw3_det', 1: 'dq_tma_hp1'}
+     GL_REPS = 5     # timed calls per candidate in _gl_check
+ 
+     @staticmethod
+@@ -1583,16 +1633,18 @@
+ 
+ 
+ def set_kernel_set(kernel_set: str) -> str:
+-    """Switch between `'v2_base'`, `'gd_joint_opt'`, `'gd_g1'`, `'gd_g1h128'`, and `'gd_a2'`."""
++    """Switch between `'v2_base'`, `'gd_joint_opt'`, `'gd_g1'`, `'gd_g1h128'`, `'gd_a2'`, and `'gd_a2_dq_det'`."""
+     global KERNEL_SET, ACTIVE_ATTN_CLS
+-    if kernel_set in ("gd_joint_opt", "gd_g1", "gd_g1h128", "gd_a2"):
+-        want_gl = kernel_set in ("gd_g1", "gd_g1h128", "gd_a2")
+-        want_128 = kernel_set in ("gd_g1h128", "gd_a2")
+-        want_a2 = (kernel_set == "gd_a2")
++    if kernel_set in ("gd_joint_opt", "gd_g1", "gd_g1h128", "gd_a2", "gd_a2_dq_det"):
++        want_gl = kernel_set in ("gd_g1", "gd_g1h128", "gd_a2", "gd_a2_dq_det")
++        want_128 = kernel_set in ("gd_g1h128", "gd_a2", "gd_a2_dq_det")
++        want_a2 = kernel_set in ("gd_a2", "gd_a2_dq_det")
++        want_det = (kernel_set == "gd_a2_dq_det")
+         prev_cfg = (
+             bool(InklingAttnFused.GL_FWD),
+             bool(InklingAttnFused.GL_HD128),
+             bool(InklingAttnFused.GL_DQ128 or InklingAttnFused.GL_DKV_A2 or InklingAttnFused.GL_FWD_A2),
++            bool(InklingAttnFused.GL_DQ_DET),
+         )
+         InklingAttnFused.SPLIT_FAR = True
+         InklingAttnFused.BIAS_MODE = "tile"
+@@ -1604,8 +1656,10 @@
+         InklingAttnFused.GL_DQ128 = want_a2
+         InklingAttnFused.GL_DKV_A2 = want_a2
+         InklingAttnFused.GL_FWD_A2 = want_a2
++        InklingAttnFused.GL_DQ_DET = want_det
++        InklingAttnFused.A2_UNLOCK_DQ = False
+         InklingAttnFused.A2_FORCE_DQ = None
+-        if (want_gl, want_128, want_a2) != prev_cfg:
++        if (want_gl, want_128, want_a2, want_det) != prev_cfg:
+             _GL_STATE.clear()
+         KERNEL_SET = kernel_set
+         ACTIVE_ATTN_CLS = InklingAttnFused
+@@ -1616,7 +1670,7 @@
+         ACTIVE_ATTN_CLS = InklingAttnFusedV2Base
+     else:
+         raise ValueError(
+-            f"Unknown kernel_set {kernel_set!r}; expected 'v2_base', 'gd_joint_opt', 'gd_g1', 'gd_g1h128', or 'gd_a2'"
++            f"Unknown kernel_set {kernel_set!r}; expected 'v2_base', 'gd_joint_opt', 'gd_g1', 'gd_g1h128', 'gd_a2', or 'gd_a2_dq_det'"
+         )
+     return KERNEL_SET
+ 
