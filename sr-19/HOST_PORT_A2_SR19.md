@@ -47,13 +47,16 @@ _band_fwd_a2._supports_skip_lse = True
 
 
 def _dkv_a2(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
-    fn = (_sr19_dkv128.launch_dkv_sr19_ov_pipe2_pk
-          if (is_sliding and window <= rel_ext)
-          else _sr19_dkv128.launch_dkv_sr19_ws12_rm64_pk)
+    if not (is_sliding and window <= rel_ext):
+        fn = _sr19_dkv128.launch_dkv_sr19_ws12_rm64_pk
+    elif q.shape[0] <= 32768:
+        fn = _sr19_dkv128.launch_dkv_sr19_ov
+    else:
+        fn = _sr19_dkv128.launch_dkv_sr19_ov_pipe2_pk
     return fn(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext, _block_bounds)
 ```
 
-*(Note: at `N = 32,768`, `launch_dkv_sr19_ov` is `1.66 ms` vs `ov_pipe2_pk` `1.74 ms`; at `1.2B` ladder `N = 65,536` / `131,072`, `launch_dkv_sr19_ov_pipe2_pk` is fastest at `3.06 ms` vs `ov` `3.19 ms` and `s70_n4m32` `3.71 ms`.)*
+*(Note: on live `w7880` `1.2B` `batch=32, micro=1` -> `N_micro = 32,768`, `launch_dkv_sr19_ov` is fastest at `1.66 ms` vs `s70_n4m32` `1.95 ms` with `0 B` extra memory; at `N >= 65,536`, `launch_dkv_sr19_ov_pipe2_pk` is fastest at `3.06 ms` vs `3.71 ms`. See also `sr-19/HOST_PORT_A2_SR19.patch` for the 6-line surgical `need_lse` diff against live `gd_a2` `inkling_attn_fused.py`, with `0`-byte diff on `model.py`.)*
 
 ---
 
@@ -78,4 +81,6 @@ Copy the 4 files `{sr19_attn_fwd128.py, sr19_a2_fwd.py, sr19_attn_dkv128.py, sr1
   - `N=4096` non-`SPLIT_FAR` (`sl=0, w=4096`) `dkv`: `s70_n4m32` `0.88 ms` -> **`sr19_dkv_ws12_rm64_pk` `0.58 ms` (`1.517x`, `rms=1.2e-3`)**
   - `1.2B` `torch.inference_mode()` (`need_lse=False`): `32K` `1.218 -> 0.874 ms` (`1.394x`), `65K` `2.456 -> 1.727 ms` (`1.422x`), `32K_1doc` `1.321 -> 0.936 ms` (`1.411x`).
   - Secondary `hd=128` (`N=16K`): `GQA=8` `fwd` `0.46 -> 0.38 ms` (`1.211x`), `dkv` `1.10 -> 0.94 ms` (`1.170x`); `GQA=2` `dkv` `0.93 -> 0.74 ms` (`1.257x`); `GQA=1` `dkv` `0.92 -> 0.74 ms` (`1.243x`).
-- **200-Step `1.2B` ABBA Validation**: `job 27` (`a2_sr19_fwd_dkv_parity200_v11.tar.gz`, `sha256: 2b8a6d6d1fddb151a8c8e0f78198d65067a8bc82d17d472a14ad2b07c5530186`) queued & running now; Wave-12 live-`1.2B` (`gd_a2 + sac_full + A4`) ABBA tarball being pre-packed next.
+- **Live-`1.2B` (`gd_a2 + sac_full + A4`, `B=32, micro=1, act_ckpt=1, scan_r32_u1_w1`, `0`-byte `model.py`) Validation (`#aad67c1 #37/#38`)**:
+  - `job 28` (`a2_sr19_live12b_sac_a4_smoke_v12.tar.gz`, `sha256: fd73794eaf8ce37ec479d480060d99631ff6bb2a45f439bb74056e760717f187`, `smoke=true`) queued with `job 27`'s preserved queue age (`Rule 9`).
+  - Pre-packed 4-arm 200-step/arm symmetric ABBA (`a2_sr19_live12b_sac_a4_abba_v12.tar.gz`, `sha256: 9e7e70d81e5f3f4364e1166a3e7c6209b59e820fef888dd26e8eb3ec7d08c60c`, `smoke=false`, `preflight PASS 7/0`) ready for `0 s`-gap submission the moment `job 28` passes.
