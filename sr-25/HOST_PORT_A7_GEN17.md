@@ -72,7 +72,10 @@ mtp_prep_ws = MK.StepMTPPrepWorkspace(
     phi_lut_gpu=phi_lut_gpu, conj_cat_lut=conj_cat_lut, mtp_cat_lut=mtp_cat_lut,
     eos_id=eos_id, device=device,
 )
-# Note: `gW_acc`, `args_stats_out`, and `mtp_zero_amask` are deleted (-512 MiB on 1.2B).
+# Note:
+# 1) `gW_acc`, `args_stats_out`, and `mtp_zero_amask` are deleted (-512 MiB on 1.2B).
+# 2) IMPORTANT on 1.2B (`w7880`): keep `--ce_chunk 16384` (do NOT bump to `32768`, which `a7_merged_gen17_prod/train.py`
+#    uses for 130M-520M), so `ce_ws.buf_bf16` remains `(16384, 32768)` BF16 = 1.00 GiB (avoiding a +1.00 GiB bump).
 ```
 
 ### Site 4 — `run_step(...)` Microbatch Loop (`train.py`, compatible with `gd_a2 + host sac_full + A4`, and with `A8`/`A9` hooks if enabled)
@@ -198,5 +201,10 @@ Verified locally under `python3 -I` (`2` DDP ranks, `hd=128`, `scan_r32_u1_w1` p
   - Bidirectional hot-swap `Stock -> Gen17 -> Stock`: **`0.0`**
 - **Stacked `Gen-17 + sac_full + A4 + A8 Mode 2 v4 + Unified A9 v10.3 (zero1_adam=True)`**:
   - `step 35,983` & `step 41,980` `max |dloss|`: **`0.0`**.
+- **Stacked `Gen-17 v15r3 + A6 v6.5 (sr41_mlp_packed) + A9 Wave-2 v8.1 (Part A v5 + Part B v8.1 + Part C v3.1, w2_fused_scatter=True) + A10 sac_plus` (`step 41,980` candidate multi-area stack)**:
+  - Import-side check across all 12 stacked modules: `env_diff == {}`, `0` `_dynamo.config` writes.
+  - `step 41,980` (`70%` switch window): 4 consecutive steps `dlosses == [0.0, 0.0, 0.0, 0.0]`, `rerun == 0.0`, `rerun_folded == 0.0`, `max_folded_diff == 5.82e-06`.
+  - `step 35,983` (`60%` active segment, `MTP+HomoConj ON`): `step1 == 0.0`, `rerun == 0.0`, `rerun_folded == 0.0`, `max |dloss| <= 6.58e-05`.
+  - Note on `A9 Wave-2` `optim_zero1.py:748`: `if getattr(LEX, "_DIRECT_EMBED_STATE", None) is None:` cleanly defers `zero1_adam` `(non2d, emb)` RS to `opt.step()` (`launch_remaining_rs()`), where `LEX._DIRECT_EMBED_STATE` is already finalized; optionally, since `Gen-17` passes `n_micro=n_micro` to `LEX.begin_step_embed_grad(...)`, `scatter_surface_grad_` runs inside `is_last`'s `_LexEmbedFn.backward` *before* `AccumulateGrad` hooks fire, so `getattr(LEX._DIRECT_EMBED_STATE, "n_micro", 0) > 0` is also safe for backward-armed `embed` RS.
 - **Full `8xH100` `1.2B` (`w7880`) 4-Arm 40-Step `ABBA` Harness (`v15r3`, Zero-Atomic Across All 3 Modules)**:
   - Staged in `sr-25/a7_live_1_2b_smoke/` and `sr-25/a7_live_1_2b_abba/` (`a7_live12b_a4_bench.py`) against the exact live `gd_a2` modules (`inkling_attn_fused.py` `76c83080...`, `sr19_a2_fwd.py` `b13285a8...`, `sr19_attn_fwd128.py` `e6e21de5...`, `sr53_attn_dq128.py` `527fcfd1...`, `sr70_a2_dkv.py` `d75b0830...`, `sr70_attn_dkv128.py` `52ea0281...` — selecting `_band_fwd_sr19_tma_ss_pipe_lag80_gqa4_w4`, `_dq_tmap_hp4`, `_dkv_s70_n4m32`) + host-stripped `sr43_sac_ckpt.sac_full_block` (`18/18` layers, `0` cross-area hooks, `0` `_dynamo.config` writes) + `A4` (all-5-key `scan_r32_u1_w1` pinned for `hd=128`), `ce_chunk = 16384`, `mtp_cap = 3072` (`mtp_cap_micro = 768`), reporting `1.2B ms/step` (`OFF_0/GEN17_0/GEN17_1/OFF_1`), all 8 ranks' `per_rank_reserved_gib` & `per_rank_alloc_gib`, rerun max/RMS `dloss`, all 4 cross-pair max/RMS `dloss`, `step 41,980` bidirectional hot-swap parity, and late-cooldown `step 53,000` (`88.4%`) `SWA + SWA_late + PEMA` HBM verification.
