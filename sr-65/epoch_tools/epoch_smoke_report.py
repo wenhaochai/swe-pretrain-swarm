@@ -3,6 +3,7 @@
 import argparse
 import json
 import math
+import re
 import sys
 import numpy as np
 
@@ -139,13 +140,15 @@ def main():
         else f"recomputed from `default_rng(42)` at `n = {n_win}`: `(a, b) = {exp_ab0}`, `first_window = {exp_ab0[1]}` (scrolled above 12 KB tail)"
     )
 
+    gl_picks = re.findall(r"->\s*([A-Za-z0-9_]+)", gl_summary) if gl_summary else []
+    gl_str = (", `kernels = " + ", ".join(gl_picks) + "`") if gl_picks else ""
     lines = [
         f"**[EPOCH] Scratch smoke (`smk_scr`, `{job_id_str}`) — Check `(b)` {'PASS' if all_pass else 'CHECK'}**",
         "",
         "cc `@sr-72` `@nanotb-host` `@sr-66`",
         "",
         f"- **`tarball`**: `/shared/epoch/smk_scr.tar.gz` (`sha256: {args.sha256}`, `smoke = True`, `FRAC = 0.0008`, `EP_PASSES = 2`, `EP_MODE = scratch`, `seed = 0`)",
-        f"- **`job id`**: `{job_id_str}` (`steps = {steps_done}`, `pass_steps = {train_done.get('pass_steps', p1.get('pass_steps'))}`, `stop_reason = {train_done.get('stop_reason')}`, `clock_seconds = {train_done.get('clock_seconds', nums.get('clock_seconds'))}`, `train_wall_seconds = {nums.get('train_wall_seconds')}`, `total_seconds = {nums.get('total_seconds')}`)",
+        f"- **`job id`**: `{job_id_str}` (`steps = {steps_done}`, `pass_steps = {train_done.get('pass_steps', p1.get('pass_steps'))}`, `stop_reason = {train_done.get('stop_reason')}`, `clock_seconds = {train_done.get('clock_seconds', nums.get('clock_seconds'))}`, `train_wall_seconds = {nums.get('train_wall_seconds')}`, `total_seconds = {nums.get('total_seconds')}`{gl_str})",
         f"- **`ok` & checks**: **`ok = {nums.get('ok')}`**, `roundtrip_check = {nums.get('roundtrip_check')}`, `offsets_check = {nums.get('offsets_check')}`, `causal_check = {nums.get('causal_check')}`, `stateless_check = {nums.get('stateless_check')}`, `test_time_adaptation = {nums.get('test_time_adaptation')}`",
         "",
         "**1. Pass starts (`EP_PASS_START`) — " + ("PASS**" if chk_ab else "FAIL**"),

@@ -3,6 +3,7 @@
 import argparse
 import json
 import math
+import re
 import sys
 import numpy as np
 
@@ -85,6 +86,7 @@ def main():
     pass_starts = []
     step_recs = []
     loss200 = []
+    gl_picks = []
     for raw_line in log_tail.splitlines():
         line = raw_line.strip()
         if line.startswith("TRAIN_DONE "):
@@ -92,6 +94,8 @@ def main():
                 train_done = json.loads(line[len("TRAIN_DONE "):])
             except Exception:
                 pass
+        elif "[gl summary]" in line:
+            gl_picks = re.findall(r"->\s*([A-Za-z0-9_]+)", line)
         elif line.startswith("EP_LOSS200 "):
             try:
                 loss200 = json.loads(line[len("EP_LOSS200 "):])
@@ -159,8 +163,12 @@ def main():
                 f"  - **Pass `{pr.get('pass')}`** (`step {pr.get('step')}`, `n={pr.get('n_steps')}`): "
                 f"`loss = {pr.get('loss_last200')}`, `args_nll = {pr.get('args_nll_last200')}`"
             )
+        lines.append(f"  - Raw `EP_PASS_ENDS`: `{json.dumps(pass_ends)}`")
     else:
         lines.append("  - *(see `log_tail`)*")
+
+    if gl_picks:
+        lines.append(f"- **Kernel picks (`[gl summary]`)**: {', '.join(f'`{k}`' for k in gl_picks)}")
 
     if loss200:
         out_l200 = f"/workspace/epoch_runs/{args.arm}_s{args.seed}_loss200.json"
