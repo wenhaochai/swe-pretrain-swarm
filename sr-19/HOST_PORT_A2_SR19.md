@@ -19,16 +19,52 @@ All three `#8ed854e #32` & `#aad67c1 #37` code-review invariants are satisfied:
 
 ## 2. Minimal Direct-Launcher Diff for Host `gd_a2` (`inkling_attn_fused.py`)
 
-Per `#aad67c1 #37` item 3 & `#8ed854e #32` item 5, if porting only the direct `_band_fwd_a2` and `_dkv_a2` launchers into live `gd_a2` (without plug-in sweeping):
+Per `#aad67c1 #37` item 3 & `#8ed854e #32` item 5, copy `sr19_attn_fwd128.py` and `sr19_attn_dkv128.py` alongside `inkling_attn_fused.py` (`GL_* = False` defaults, `GL_HD128` gate, and `_gl_pick` `KV` cache key stay untouched), apply the 6-line `need_lse` skip-LSE hook in `sr-19/HOST_PORT_A2_SR19.patch`, and wire either **Option 2A** (`_gl_cands` list, zero internal `GQA`/`N` routing so `_gl_pick` benchmarks each launcher and falls back visibly on `ValueError`) or **Option 2B** (single `_band_fwd_a2` / `_dkv_a2` slot):
 
-1. Copy `sr19_attn_fwd128.py` (update existing file) and `sr19_attn_dkv128.py` (new file, replaces `sr70_attn_dkv128.py` or sits alongside it).
-2. Replace `_band_fwd_a2` and `_dkv_a2` in `inkling_attn_fused.py` (~18 lines total, leaving `GL_* = False` defaults, `GL_HD128` gate, and `_gl_pick` `KV` cache key untouched):
+### Option 2A — `_gl_cands(op, 128)` Candidate List (Matches `#8ed854e #32` Item 5)
 
 ```python
 import sr19_attn_fwd128 as _sr19_fwd128
 import sr19_attn_dkv128 as _sr19_dkv128
 
 
+def _band_fwd_sr19_2pass_gqa4(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, need_lse: bool = True):
+    fn = (_sr19_fwd128.launch_fwd_sr19_qshfl_2pass_ov_gqa4_w4
+          if need_lse else _sr19_fwd128.launch_fwd_sr19_qshfl_2pass_gqa4_w4)
+    return fn(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, _block_bounds, need_lse=need_lse)
+
+
+def _band_fwd_sr19_qshfl_msplit(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, need_lse: bool = True):
+    return _sr19_fwd128.launch_fwd_sr19_tma_ss_qshfl_msplit_gqa_w4(
+        q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, _block_bounds, need_lse=need_lse)
+
+
+def _dkv_sr19_ov(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
+    if not (is_sliding and window <= rel_ext):
+        raise ValueError("_dkv_sr19_ov requires is_sliding and window <= rel_ext")
+    return _sr19_dkv128.launch_dkv_sr19_ov(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext, _block_bounds)
+
+
+def _dkv_sr19_ov_pipe2_pk(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
+    if not (is_sliding and window <= rel_ext):
+        raise ValueError("_dkv_sr19_ov_pipe2_pk requires is_sliding and window <= rel_ext")
+    return _sr19_dkv128.launch_dkv_sr19_ov_pipe2_pk(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext, _block_bounds)
+
+
+def _dkv_sr19_ws12_rm64_pk(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
+    return _sr19_dkv128.launch_dkv_sr19_ws12_rm64_pk(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext, _block_bounds)
+
+
+_band_fwd_sr19_2pass_gqa4._supports_skip_lse = True
+_band_fwd_sr19_qshfl_msplit._supports_skip_lse = True
+# In _gl_cands(op, 128) under GL_A2:
+#   fwd: [_band_fwd_sr19_2pass_gqa4, _band_fwd_sr19_qshfl_msplit, _band_fwd_sr19_lag80, _band_fwd_sr19_thalf, _band_fwd_gl2h_tf, _band_fwd_v3]
+#   dkv: [_dkv_sr19_ov, _dkv_sr19_ov_pipe2_pk, _dkv_sr19_ws12_rm64_pk, _dkv_s70_n4m32, _dkv_gl128_w8, _dkv_v3]
+```
+
+### Option 2B — Single-Slot `_band_fwd_a2` / `_dkv_a2` Replacement
+
+```python
 def _band_fwd_a2(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, need_lse: bool = True):
     gqa = q.shape[1] // k.shape[1] if (k.shape[1] > 0 and q.shape[1] % k.shape[1] == 0) else -1
     if gqa == 4:
@@ -38,8 +74,10 @@ def _band_fwd_a2(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window,
         fn = _sr19_fwd128.launch_fwd_sr19_tma_ss_qshfl_msplit_gqa_w4
     elif gqa == 2:
         fn = _sr19_fwd128.launch_fwd_sr19_tma_ss_pipe_lag80_gqa4_w4
-    else:
+    elif gqa == 1:
         fn = _sr19_fwd128.launch_fwd_sr19_tma_ss_pipe_thalf_w4
+    else:
+        raise ValueError(f"_band_fwd_a2 requires GQA in (1, 2, 4, 8), got H={q.shape[1]}, KV={k.shape[1]}")
     return fn(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, _block_bounds, need_lse=need_lse)
 
 
@@ -56,7 +94,7 @@ def _dkv_a2(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, windo
     return fn(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext, _block_bounds)
 ```
 
-*(Note: on live `w7880` `1.2B` `batch=32, micro=1` -> `N_micro = 32,768`, `launch_dkv_sr19_ov` is fastest at `1.66 ms` vs `s70_n4m32` `1.95 ms` with `0 B` extra memory; at `N >= 65,536`, `launch_dkv_sr19_ov_pipe2_pk` is fastest at `3.06 ms` vs `3.71 ms`. See also `sr-19/HOST_PORT_A2_SR19.patch` for the 6-line surgical `need_lse` diff against live `gd_a2` `inkling_attn_fused.py`, with `0`-byte diff on `model.py`.)*
+*(Note: on live `w7880` `1.2B` `batch=32, micro=1` -> `N_micro = 32,768`, `launch_dkv_sr19_ov` is fastest at `1.66 ms` vs `s70_n4m32` `1.95 ms` with `0 B` extra memory; at `N >= 65,536`, `launch_dkv_sr19_ov_pipe2_pk` is fastest at `3.06 ms` vs `3.71 ms`. In `sr-19/HOST_PORT_A2_SR19.patch`, `0`-byte diff is preserved on `model.py`.)*
 
 ---
 
