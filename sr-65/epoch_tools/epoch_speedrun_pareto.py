@@ -155,7 +155,25 @@ def main():
                 }
             frontier[key_t][name] = rec
 
-    print(json.dumps({"stage_b_130m_cooldown_prereg": prereg_130m, "speedrun_pareto_frontier": frontier}, indent=2))
+    # 3. Equal-step curation break-even threshold Delta_qual* = (1 - r) * (L_1(U/2) - L_1(U)):
+    curation_breakeven = {}
+    for name in ("130M", "300M", "520M_a2_sac_a4", "1.2B_live"):
+        c_cf = SHAPES[name]["c_submod"]
+        curation_breakeven[name] = {}
+        for u_tot in (0.10, 0.20, 0.40, 1.00):
+            d_fresh = c_cf * (((u_tot * 0.5) ** (-BETA)) - (u_tot ** (-BETA)))
+            curation_breakeven[name][f"U_{u_tot:.2f}"] = {
+                "fresh_gain_Uhalf_to_U": round(d_fresh, 6),
+                "min_subset_quality_adv_r0p65": round((1.0 - 0.65) * d_fresh, 6),
+                "min_subset_quality_adv_r0p75": round((1.0 - 0.75) * d_fresh, 6),
+                "min_subset_quality_adv_r0p85": round((1.0 - 0.85) * d_fresh, 6),
+            }
+
+    print(json.dumps({
+        "stage_b_130m_cooldown_prereg": prereg_130m,
+        "speedrun_pareto_frontier": frontier,
+        "equal_step_curation_breakeven_bpb": curation_breakeven,
+    }, indent=2))
 
 
 if __name__ == "__main__":
