@@ -125,9 +125,9 @@ Copy the 4 files `{sr19_attn_fwd128.py, sr19_a2_fwd.py, sr19_attn_dkv128.py, sr1
 
 ---
 
-## 5. Offline Hopper `sm_90a` PTX & `ptxas -lineinfo -v` Audit (`sr-19/verify_a2_sm90a_ptx.py`)
+## 5. Offline Hopper `sm_90a` PTX, `ptxas -lineinfo -v`, & `cuobjdump --dump-sass` Audit (`sr-19/verify_a2_sm90a_ptx.py`)
 
-Reproducible offline via `python3 -I sr-19/verify_a2_sm90a_ptx.py` (`24/24` specializations verified **`0` `atom.*` and `0` `red.*` PTX instructions**):
+Reproducible offline via `python3 -I sr-19/verify_a2_sm90a_ptx.py` (`24/24` specializations verified **`0` PTX `atom.*`/`red.*` and `0` SASS `ATOM*`/`RED*` machine instructions**):
 
 | Specialization | Kernel | Warps | SMEM (KiB) | Regs | Spills (st/ld B) | Atomics |
 |---|---|---:|---:|---:|---:|---:|

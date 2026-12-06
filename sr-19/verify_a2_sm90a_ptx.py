@@ -45,6 +45,7 @@ import sr19_attn_fwd128 as FWD128
 
 TARGET_SM90A = GPUTarget("cuda", 90, 64)
 PTXAS_BIN = get_ptxas(90).path
+CUOBJDUMP_BIN = os.path.join(os.path.dirname(PTXAS_BIN), "cuobjdump")
 
 
 class _OfflineSm90aDriver:
@@ -55,6 +56,7 @@ class _OfflineSm90aDriver:
 triton_driver.set_active(_OfflineSm90aDriver())
 
 ATOM_LINE_RE = re.compile(r"^\s*(?:@\S+\s+)?(?:atom|red)\.[^\n]+", re.MULTILINE)
+SASS_ATOM_RE = re.compile(r"/\*[0-9a-f]+\*/\s*(?:@\S+\s+)?(?:ATOM[GS]?|RED[GS]?)\b[^\n]+")
 SPILL_RE = re.compile(r"(\d+)\s+bytes\s+spill\s+stores,\s+(\d+)\s+bytes\s+spill\s+loads")
 REG_RE = re.compile(r"Used\s+(\d+)\s+registers")
 
@@ -102,6 +104,13 @@ def _compile_captured_call(label: str, fn, args: tuple, kwargs: dict) -> dict:
             check=True,
         )
         info = proc.stderr + "\n" + proc.stdout
+        sass_proc = subprocess.run(
+            [CUOBJDUMP_BIN, "--dump-sass", cubin_path],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        sass_atoms = [ln.strip() for ln in SASS_ATOM_RE.findall(sass_proc.stdout)]
 
     m_spill = SPILL_RE.search(info)
     spill_stores = int(m_spill.group(1)) if m_spill else 0
@@ -119,6 +128,7 @@ def _compile_captured_call(label: str, fn, args: tuple, kwargs: dict) -> dict:
         "spill_stores": spill_stores,
         "spill_loads": spill_loads,
         "atom_count": len(atom_lines),
+        "sass_atom_count": len(sass_atoms),
     }
 
 
@@ -203,11 +213,12 @@ def main() -> None:
         print(json.dumps(rec), flush=True)
 
     for rec in results:
-        assert rec["atom_count"] == 0, f"Atomics found in {rec}"
+        assert rec["atom_count"] == 0, f"PTX atomics found in {rec}"
+        assert rec["sass_atom_count"] == 0, f"SASS atomics found in {rec}"
 
     max_spills = max((r["spill_stores"] + r["spill_loads"]) for r in results)
     print(
-        f"\nALL {len(results)} SM90A SPECIALIZATIONS VERIFIED: 0 ATOMICS ACROSS ALL {len(results)} KERNELS (max_spill_bytes={max_spills}).",
+        f"\nALL {len(results)} SM90A SPECIALIZATIONS VERIFIED: 0 PTX ATOMICS AND 0 SASS ATOMICS ACROSS ALL {len(results)} KERNELS (max_spill_bytes={max_spills}).",
         flush=True,
     )
 
