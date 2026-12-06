@@ -54,19 +54,14 @@ sr41_mlp_packed.patch(M)
 
 ### Hunk B — Before `M.compile_blocks()` (either fixed `1.2B` pin OR rank-0 selector):
 
-**Option 1 — Fixed deterministic `1.2B` `(N=32768, D=2048, I=5696)` launch config (`0 s` startup autotune, `0` atomics)**:
+**Option 1 — Fixed deterministic `1.2B` `(N=32768, D=2048, I=5696)` launch config (`0 s` startup autotune, `0` atomics; `patch(M)` already registers `sr39_mlp_fwd_gl` + `sr40_mlp_bwd_gl` with `_WGRAD_BACKEND = None`)**:
 ```python
 for _save_gu in (False, True):
     sr39_mlp_fwd_gl.FWD_IMPL[(32768, 2048, 5696, _save_gu, True)] = "cublas_packed_act"
 for _packed_in in (False, True):
     sr40_mlp_bwd_gl.BWD_IMPL[("recompute_act", 2048, 5696, _packed_in)] = "tma_async_128x128_s3"
     sr40_mlp_bwd_gl.BWD_IMPL[(2048, 5696, _packed_in)] = "tma_async_128x128_s3"
-sr41_mlp_packed.register_external_kernels(
-    fwd_fn=sr39_mlp_fwd_gl.mlp_fwd_gl,
-    bwd_fn=sr40_mlp_bwd_gl.mlp_bwd_gl,
-    bwd_and_act_fn=sr40_mlp_bwd_gl.mlp_bwd_and_act_gl,
-    wgrad_fn=None,  # _WGRAD_BACKEND = None (-7.94 ms/step on 1.2B, deterministic cuBLAS mm_bf16_cast)
-)
+sr41_mlp_packed.register_wgrad_backend(None)  # _WGRAD_BACKEND = None (-7.94 ms/step on 1.2B, deterministic cuBLAS mm_bf16_cast)
 ```
 
 **Option 2 — Rank-0 selector + broadcast (all 4 ladder shapes)**:
