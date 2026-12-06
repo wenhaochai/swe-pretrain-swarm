@@ -1,0 +1,2370 @@
+{
+  "summary": {
+    "target": "sm_90a (GPUTarget('cuda', 90, 32))",
+    "triton_version": "3.6.0",
+    "nvdisasm_verified": true,
+    "ast_zero_atomics": {
+      "files": [
+        "sr46_a3_inplace_fusions.py",
+        "sr20_full_attn_bwd.py"
+      ],
+      "atomic_ast_hits": [],
+      "ok": true
+    },
+    "num_cubins_compiled": 78,
+    "all_cubins_ok": true,
+    "max_regs_across_all_cubins": 179,
+    "total_spills_bytes_and_sass_ldl_stl": 0,
+    "total_ptx_and_sass_atomics": 0,
+    "wave4_composability": {
+      "patch_exists": true,
+      "apply_with_a10_w4": true,
+      "runtime_check_a10_w4": true,
+      "apply_inkling_attn_fused_with_a4_v7": true,
+      "a4_v7_model_callsite_anchors_intact": true,
+      "ok": true
+    },
+    "per_kernel_summary": {
+      "_far_desc_cu_kernel": {
+        "specializations": 2,
+        "min_regs": 26,
+        "max_regs": 32,
+        "max_shared_bytes": 0,
+        "spills": 0,
+        "atomics": 0
+      },
+      "_far_merge_inplace_bh_kernel": {
+        "specializations": 32,
+        "min_regs": 150,
+        "max_regs": 168,
+        "max_shared_bytes": 0,
+        "spills": 0,
+        "atomics": 0
+      },
+      "_far_merge_inplace_kernel": {
+        "specializations": 6,
+        "min_regs": 109,
+        "max_regs": 179,
+        "max_shared_bytes": 0,
+        "spills": 0,
+        "atomics": 0
+      },
+      "_bwd_prep_bh_kernel": {
+        "specializations": 16,
+        "min_regs": 122,
+        "max_regs": 128,
+        "max_shared_bytes": 16384,
+        "spills": 0,
+        "atomics": 0
+      },
+      "_bwd_prep_kernel": {
+        "specializations": 6,
+        "min_regs": 64,
+        "max_regs": 94,
+        "max_shared_bytes": 8192,
+        "spills": 0,
+        "atomics": 0
+      },
+      "_far_grad_add3_1d_kernel": {
+        "specializations": 2,
+        "min_regs": 68,
+        "max_regs": 76,
+        "max_shared_bytes": 0,
+        "spills": 0,
+        "atomics": 0
+      },
+      "_far_grad_add3_bh_kernel": {
+        "specializations": 8,
+        "min_regs": 128,
+        "max_regs": 168,
+        "max_shared_bytes": 0,
+        "spills": 0,
+        "atomics": 0
+      },
+      "_far_grad_add3_kernel": {
+        "specializations": 6,
+        "min_regs": 80,
+        "max_regs": 95,
+        "max_shared_bytes": 0,
+        "spills": 0,
+        "atomics": 0
+      }
+    }
+  },
+  "cubins": [
+    {
+      "kernel": "_far_desc_cu_kernel",
+      "constexprs": {
+        "REL": 1024,
+        "BLOCK": 256
+      },
+      "dtypes": {
+        "CU": "*i32",
+        "CU_Q": "*i32",
+        "CU_K": "*i32",
+        "USED": "*i32"
+      },
+      "num_warps": 4,
+      "n_regs": 26,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 72,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_desc_cu_kernel",
+      "constexprs": {
+        "REL": 1024,
+        "BLOCK": 1024
+      },
+      "dtypes": {
+        "CU": "*i32",
+        "CU_Q": "*i32",
+        "CU_K": "*i32",
+        "USED": "*i32"
+      },
+      "num_warps": 4,
+      "n_regs": 32,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 216,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_merge_inplace_bh_kernel",
+      "constexprs": {
+        "H": 8,
+        "REL": 1024,
+        "BM": 8,
+        "BH": 8,
+        "HD": 64,
+        "SAVE_LSE_T": true,
+        "SINGLE_SLICE": false
+      },
+      "dtypes": {
+        "OUT": "*bf16",
+        "LSE": "*fp32",
+        "O_F": "*bf16",
+        "LSE_F": "*fp32",
+        "DOC_START": "*i32",
+        "LSE_HN": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 157,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 3088,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_merge_inplace_bh_kernel",
+      "constexprs": {
+        "H": 8,
+        "REL": 0,
+        "BM": 8,
+        "BH": 8,
+        "HD": 64,
+        "SAVE_LSE_T": true,
+        "SINGLE_SLICE": true
+      },
+      "dtypes": {
+        "OUT": "*bf16",
+        "LSE": "*fp32",
+        "O_F": "*bf16",
+        "LSE_F": "*fp32",
+        "DOC_START": "*bf16",
+        "LSE_HN": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 150,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 2968,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_merge_inplace_bh_kernel",
+      "constexprs": {
+        "H": 8,
+        "REL": 1024,
+        "BM": 8,
+        "BH": 8,
+        "HD": 64,
+        "SAVE_LSE_T": false,
+        "SINGLE_SLICE": false
+      },
+      "dtypes": {
+        "OUT": "*bf16",
+        "LSE": "*fp32",
+        "O_F": "*bf16",
+        "LSE_F": "*fp32",
+        "DOC_START": "*i32",
+        "LSE_HN": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 151,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 3048,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_merge_inplace_bh_kernel",
+      "constexprs": {
+        "H": 8,
+        "REL": 0,
+        "BM": 8,
+        "BH": 8,
+        "HD": 64,
+        "SAVE_LSE_T": false,
+        "SINGLE_SLICE": true
+      },
+      "dtypes": {
+        "OUT": "*bf16",
+        "LSE": "*fp32",
+        "O_F": "*bf16",
+        "LSE_F": "*fp32",
+        "DOC_START": "*bf16",
+        "LSE_HN": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 159,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 2968,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_merge_inplace_bh_kernel",
+      "constexprs": {
+        "H": 8,
+        "REL": 1024,
+        "BM": 8,
+        "BH": 8,
+        "HD": 64,
+        "SAVE_LSE_T": true,
+        "SINGLE_SLICE": false
+      },
+      "dtypes": {
+        "OUT": "*fp32",
+        "LSE": "*fp32",
+        "O_F": "*fp32",
+        "LSE_F": "*fp32",
+        "DOC_START": "*i32",
+        "LSE_HN": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 151,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 2992,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_merge_inplace_bh_kernel",
+      "constexprs": {
+        "H": 8,
+        "REL": 0,
+        "BM": 8,
+        "BH": 8,
+        "HD": 64,
+        "SAVE_LSE_T": true,
+        "SINGLE_SLICE": true
+      },
+      "dtypes": {
+        "OUT": "*fp32",
+        "LSE": "*fp32",
+        "O_F": "*fp32",
+        "LSE_F": "*fp32",
+        "DOC_START": "*fp32",
+        "LSE_HN": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 152,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 2872,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_merge_inplace_bh_kernel",
+      "constexprs": {
+        "H": 8,
+        "REL": 1024,
+        "BM": 8,
+        "BH": 8,
+        "HD": 64,
+        "SAVE_LSE_T": false,
+        "SINGLE_SLICE": false
+      },
+      "dtypes": {
+        "OUT": "*fp32",
+        "LSE": "*fp32",
+        "O_F": "*fp32",
+        "LSE_F": "*fp32",
+        "DOC_START": "*i32",
+        "LSE_HN": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 153,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 2944,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_merge_inplace_bh_kernel",
+      "constexprs": {
+        "H": 8,
+        "REL": 0,
+        "BM": 8,
+        "BH": 8,
+        "HD": 64,
+        "SAVE_LSE_T": false,
+        "SINGLE_SLICE": true
+      },
+      "dtypes": {
+        "OUT": "*fp32",
+        "LSE": "*fp32",
+        "O_F": "*fp32",
+        "LSE_F": "*fp32",
+        "DOC_START": "*fp32",
+        "LSE_HN": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 159,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 2864,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_merge_inplace_bh_kernel",
+      "constexprs": {
+        "H": 12,
+        "REL": 1024,
+        "BM": 16,
+        "BH": 4,
+        "HD": 64,
+        "SAVE_LSE_T": true,
+        "SINGLE_SLICE": false
+      },
+      "dtypes": {
+        "OUT": "*bf16",
+        "LSE": "*fp32",
+        "O_F": "*bf16",
+        "LSE_F": "*fp32",
+        "DOC_START": "*i32",
+        "LSE_HN": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 167,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 3248,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_merge_inplace_bh_kernel",
+      "constexprs": {
+        "H": 12,
+        "REL": 0,
+        "BM": 16,
+        "BH": 4,
+        "HD": 64,
+        "SAVE_LSE_T": true,
+        "SINGLE_SLICE": true
+      },
+      "dtypes": {
+        "OUT": "*bf16",
+        "LSE": "*fp32",
+        "O_F": "*bf16",
+        "LSE_F": "*fp32",
+        "DOC_START": "*bf16",
+        "LSE_HN": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 167,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 3096,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_merge_inplace_bh_kernel",
+      "constexprs": {
+        "H": 12,
+        "REL": 1024,
+        "BM": 16,
+        "BH": 4,
+        "HD": 64,
+        "SAVE_LSE_T": false,
+        "SINGLE_SLICE": false
+      },
+      "dtypes": {
+        "OUT": "*bf16",
+        "LSE": "*fp32",
+        "O_F": "*bf16",
+        "LSE_F": "*fp32",
+        "DOC_START": "*i32",
+        "LSE_HN": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 154,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 3240,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_merge_inplace_bh_kernel",
+      "constexprs": {
+        "H": 12,
+        "REL": 0,
+        "BM": 16,
+        "BH": 4,
+        "HD": 64,
+        "SAVE_LSE_T": false,
+        "SINGLE_SLICE": true
+      },
+      "dtypes": {
+        "OUT": "*bf16",
+        "LSE": "*fp32",
+        "O_F": "*bf16",
+        "LSE_F": "*fp32",
+        "DOC_START": "*bf16",
+        "LSE_HN": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 163,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 3080,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_merge_inplace_bh_kernel",
+      "constexprs": {
+        "H": 12,
+        "REL": 1024,
+        "BM": 16,
+        "BH": 4,
+        "HD": 64,
+        "SAVE_LSE_T": true,
+        "SINGLE_SLICE": false
+      },
+      "dtypes": {
+        "OUT": "*fp32",
+        "LSE": "*fp32",
+        "O_F": "*fp32",
+        "LSE_F": "*fp32",
+        "DOC_START": "*i32",
+        "LSE_HN": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 168,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 3144,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_merge_inplace_bh_kernel",
+      "constexprs": {
+        "H": 12,
+        "REL": 0,
+        "BM": 16,
+        "BH": 4,
+        "HD": 64,
+        "SAVE_LSE_T": true,
+        "SINGLE_SLICE": true
+      },
+      "dtypes": {
+        "OUT": "*fp32",
+        "LSE": "*fp32",
+        "O_F": "*fp32",
+        "LSE_F": "*fp32",
+        "DOC_START": "*fp32",
+        "LSE_HN": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 165,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 3008,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_merge_inplace_bh_kernel",
+      "constexprs": {
+        "H": 12,
+        "REL": 1024,
+        "BM": 16,
+        "BH": 4,
+        "HD": 64,
+        "SAVE_LSE_T": false,
+        "SINGLE_SLICE": false
+      },
+      "dtypes": {
+        "OUT": "*fp32",
+        "LSE": "*fp32",
+        "O_F": "*fp32",
+        "LSE_F": "*fp32",
+        "DOC_START": "*i32",
+        "LSE_HN": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 164,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 3144,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_merge_inplace_bh_kernel",
+      "constexprs": {
+        "H": 12,
+        "REL": 0,
+        "BM": 16,
+        "BH": 4,
+        "HD": 64,
+        "SAVE_LSE_T": false,
+        "SINGLE_SLICE": true
+      },
+      "dtypes": {
+        "OUT": "*fp32",
+        "LSE": "*fp32",
+        "O_F": "*fp32",
+        "LSE_F": "*fp32",
+        "DOC_START": "*fp32",
+        "LSE_HN": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 167,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 2984,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_merge_inplace_bh_kernel",
+      "constexprs": {
+        "H": 16,
+        "REL": 1024,
+        "BM": 8,
+        "BH": 8,
+        "HD": 64,
+        "SAVE_LSE_T": true,
+        "SINGLE_SLICE": false
+      },
+      "dtypes": {
+        "OUT": "*bf16",
+        "LSE": "*fp32",
+        "O_F": "*bf16",
+        "LSE_F": "*fp32",
+        "DOC_START": "*i32",
+        "LSE_HN": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 157,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 3088,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_merge_inplace_bh_kernel",
+      "constexprs": {
+        "H": 16,
+        "REL": 0,
+        "BM": 8,
+        "BH": 8,
+        "HD": 64,
+        "SAVE_LSE_T": true,
+        "SINGLE_SLICE": true
+      },
+      "dtypes": {
+        "OUT": "*bf16",
+        "LSE": "*fp32",
+        "O_F": "*bf16",
+        "LSE_F": "*fp32",
+        "DOC_START": "*bf16",
+        "LSE_HN": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 150,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 2968,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_merge_inplace_bh_kernel",
+      "constexprs": {
+        "H": 16,
+        "REL": 1024,
+        "BM": 8,
+        "BH": 8,
+        "HD": 64,
+        "SAVE_LSE_T": false,
+        "SINGLE_SLICE": false
+      },
+      "dtypes": {
+        "OUT": "*bf16",
+        "LSE": "*fp32",
+        "O_F": "*bf16",
+        "LSE_F": "*fp32",
+        "DOC_START": "*i32",
+        "LSE_HN": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 152,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 3048,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_merge_inplace_bh_kernel",
+      "constexprs": {
+        "H": 16,
+        "REL": 0,
+        "BM": 8,
+        "BH": 8,
+        "HD": 64,
+        "SAVE_LSE_T": false,
+        "SINGLE_SLICE": true
+      },
+      "dtypes": {
+        "OUT": "*bf16",
+        "LSE": "*fp32",
+        "O_F": "*bf16",
+        "LSE_F": "*fp32",
+        "DOC_START": "*bf16",
+        "LSE_HN": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 163,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 2968,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_merge_inplace_bh_kernel",
+      "constexprs": {
+        "H": 16,
+        "REL": 1024,
+        "BM": 8,
+        "BH": 8,
+        "HD": 64,
+        "SAVE_LSE_T": true,
+        "SINGLE_SLICE": false
+      },
+      "dtypes": {
+        "OUT": "*fp32",
+        "LSE": "*fp32",
+        "O_F": "*fp32",
+        "LSE_F": "*fp32",
+        "DOC_START": "*i32",
+        "LSE_HN": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 151,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 2992,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_merge_inplace_bh_kernel",
+      "constexprs": {
+        "H": 16,
+        "REL": 0,
+        "BM": 8,
+        "BH": 8,
+        "HD": 64,
+        "SAVE_LSE_T": true,
+        "SINGLE_SLICE": true
+      },
+      "dtypes": {
+        "OUT": "*fp32",
+        "LSE": "*fp32",
+        "O_F": "*fp32",
+        "LSE_F": "*fp32",
+        "DOC_START": "*fp32",
+        "LSE_HN": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 152,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 2872,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_merge_inplace_bh_kernel",
+      "constexprs": {
+        "H": 16,
+        "REL": 1024,
+        "BM": 8,
+        "BH": 8,
+        "HD": 64,
+        "SAVE_LSE_T": false,
+        "SINGLE_SLICE": false
+      },
+      "dtypes": {
+        "OUT": "*fp32",
+        "LSE": "*fp32",
+        "O_F": "*fp32",
+        "LSE_F": "*fp32",
+        "DOC_START": "*i32",
+        "LSE_HN": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 154,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 2944,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_merge_inplace_bh_kernel",
+      "constexprs": {
+        "H": 16,
+        "REL": 0,
+        "BM": 8,
+        "BH": 8,
+        "HD": 64,
+        "SAVE_LSE_T": false,
+        "SINGLE_SLICE": true
+      },
+      "dtypes": {
+        "OUT": "*fp32",
+        "LSE": "*fp32",
+        "O_F": "*fp32",
+        "LSE_F": "*fp32",
+        "DOC_START": "*fp32",
+        "LSE_HN": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 163,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 2864,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_merge_inplace_bh_kernel",
+      "constexprs": {
+        "H": 16,
+        "REL": 1024,
+        "BM": 4,
+        "BH": 8,
+        "HD": 128,
+        "SAVE_LSE_T": true,
+        "SINGLE_SLICE": false
+      },
+      "dtypes": {
+        "OUT": "*bf16",
+        "LSE": "*fp32",
+        "O_F": "*bf16",
+        "LSE_F": "*fp32",
+        "DOC_START": "*i32",
+        "LSE_HN": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 150,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 3040,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_merge_inplace_bh_kernel",
+      "constexprs": {
+        "H": 16,
+        "REL": 0,
+        "BM": 4,
+        "BH": 8,
+        "HD": 128,
+        "SAVE_LSE_T": true,
+        "SINGLE_SLICE": true
+      },
+      "dtypes": {
+        "OUT": "*bf16",
+        "LSE": "*fp32",
+        "O_F": "*bf16",
+        "LSE_F": "*fp32",
+        "DOC_START": "*bf16",
+        "LSE_HN": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 152,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 2936,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_merge_inplace_bh_kernel",
+      "constexprs": {
+        "H": 16,
+        "REL": 1024,
+        "BM": 4,
+        "BH": 8,
+        "HD": 128,
+        "SAVE_LSE_T": false,
+        "SINGLE_SLICE": false
+      },
+      "dtypes": {
+        "OUT": "*bf16",
+        "LSE": "*fp32",
+        "O_F": "*bf16",
+        "LSE_F": "*fp32",
+        "DOC_START": "*i32",
+        "LSE_HN": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 151,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 3000,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_merge_inplace_bh_kernel",
+      "constexprs": {
+        "H": 16,
+        "REL": 0,
+        "BM": 4,
+        "BH": 8,
+        "HD": 128,
+        "SAVE_LSE_T": false,
+        "SINGLE_SLICE": true
+      },
+      "dtypes": {
+        "OUT": "*bf16",
+        "LSE": "*fp32",
+        "O_F": "*bf16",
+        "LSE_F": "*fp32",
+        "DOC_START": "*bf16",
+        "LSE_HN": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 159,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 2936,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_merge_inplace_bh_kernel",
+      "constexprs": {
+        "H": 16,
+        "REL": 1024,
+        "BM": 4,
+        "BH": 8,
+        "HD": 128,
+        "SAVE_LSE_T": true,
+        "SINGLE_SLICE": false
+      },
+      "dtypes": {
+        "OUT": "*fp32",
+        "LSE": "*fp32",
+        "O_F": "*fp32",
+        "LSE_F": "*fp32",
+        "DOC_START": "*i32",
+        "LSE_HN": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 160,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 2944,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_merge_inplace_bh_kernel",
+      "constexprs": {
+        "H": 16,
+        "REL": 0,
+        "BM": 4,
+        "BH": 8,
+        "HD": 128,
+        "SAVE_LSE_T": true,
+        "SINGLE_SLICE": true
+      },
+      "dtypes": {
+        "OUT": "*fp32",
+        "LSE": "*fp32",
+        "O_F": "*fp32",
+        "LSE_F": "*fp32",
+        "DOC_START": "*fp32",
+        "LSE_HN": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 152,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 2840,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_merge_inplace_bh_kernel",
+      "constexprs": {
+        "H": 16,
+        "REL": 1024,
+        "BM": 4,
+        "BH": 8,
+        "HD": 128,
+        "SAVE_LSE_T": false,
+        "SINGLE_SLICE": false
+      },
+      "dtypes": {
+        "OUT": "*fp32",
+        "LSE": "*fp32",
+        "O_F": "*fp32",
+        "LSE_F": "*fp32",
+        "DOC_START": "*i32",
+        "LSE_HN": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 155,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 2904,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_merge_inplace_bh_kernel",
+      "constexprs": {
+        "H": 16,
+        "REL": 0,
+        "BM": 4,
+        "BH": 8,
+        "HD": 128,
+        "SAVE_LSE_T": false,
+        "SINGLE_SLICE": true
+      },
+      "dtypes": {
+        "OUT": "*fp32",
+        "LSE": "*fp32",
+        "O_F": "*fp32",
+        "LSE_F": "*fp32",
+        "DOC_START": "*fp32",
+        "LSE_HN": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 154,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 2824,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_merge_inplace_kernel",
+      "constexprs": {
+        "REL": 1024,
+        "BM": 32,
+        "HD": 64,
+        "SAVE_LSE_T": true,
+        "SINGLE_SLICE": false
+      },
+      "dtypes": {
+        "OUT": "*bf16",
+        "LSE": "*fp32",
+        "O_F": "*bf16",
+        "LSE_F": "*fp32",
+        "DOC_START": "*i32",
+        "LSE_HN": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 121,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 1864,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_merge_inplace_kernel",
+      "constexprs": {
+        "REL": 0,
+        "BM": 32,
+        "HD": 64,
+        "SAVE_LSE_T": true,
+        "SINGLE_SLICE": true
+      },
+      "dtypes": {
+        "OUT": "*bf16",
+        "LSE": "*fp32",
+        "O_F": "*bf16",
+        "LSE_F": "*fp32",
+        "DOC_START": "*bf16",
+        "LSE_HN": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 109,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 1672,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_merge_inplace_kernel",
+      "constexprs": {
+        "REL": 1024,
+        "BM": 16,
+        "HD": 128,
+        "SAVE_LSE_T": true,
+        "SINGLE_SLICE": false
+      },
+      "dtypes": {
+        "OUT": "*bf16",
+        "LSE": "*fp32",
+        "O_F": "*bf16",
+        "LSE_F": "*fp32",
+        "DOC_START": "*i32",
+        "LSE_HN": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 111,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 1872,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_merge_inplace_kernel",
+      "constexprs": {
+        "REL": 0,
+        "BM": 16,
+        "HD": 128,
+        "SAVE_LSE_T": true,
+        "SINGLE_SLICE": true
+      },
+      "dtypes": {
+        "OUT": "*bf16",
+        "LSE": "*fp32",
+        "O_F": "*bf16",
+        "LSE_F": "*fp32",
+        "DOC_START": "*bf16",
+        "LSE_HN": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 113,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 1656,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_merge_inplace_kernel",
+      "constexprs": {
+        "REL": 1024,
+        "BM": 16,
+        "HD": 256,
+        "SAVE_LSE_T": true,
+        "SINGLE_SLICE": false
+      },
+      "dtypes": {
+        "OUT": "*bf16",
+        "LSE": "*fp32",
+        "O_F": "*bf16",
+        "LSE_F": "*fp32",
+        "DOC_START": "*i32",
+        "LSE_HN": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 179,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 2120,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_merge_inplace_kernel",
+      "constexprs": {
+        "REL": 0,
+        "BM": 16,
+        "HD": 256,
+        "SAVE_LSE_T": true,
+        "SINGLE_SLICE": true
+      },
+      "dtypes": {
+        "OUT": "*bf16",
+        "LSE": "*fp32",
+        "O_F": "*bf16",
+        "LSE_F": "*fp32",
+        "DOC_START": "*bf16",
+        "LSE_HN": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 126,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 1912,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_bwd_prep_bh_kernel",
+      "constexprs": {
+        "H": 8,
+        "BM": 8,
+        "BH": 8,
+        "HD": 64,
+        "WRITE_DO": false
+      },
+      "dtypes": {
+        "DOUT": "*bf16",
+        "OUT": "*bf16",
+        "SINKS_F": "*fp32",
+        "LSE": "*fp32",
+        "DO_OUT": "*bf16",
+        "DELTA": "*fp32",
+        "DSINKS": "*bf16"
+      },
+      "num_warps": 4,
+      "n_regs": 122,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 8192,
+      "sass_insts": 1528,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_bwd_prep_bh_kernel",
+      "constexprs": {
+        "H": 8,
+        "BM": 8,
+        "BH": 8,
+        "HD": 64,
+        "WRITE_DO": true
+      },
+      "dtypes": {
+        "DOUT": "*bf16",
+        "OUT": "*bf16",
+        "SINKS_F": "*fp32",
+        "LSE": "*fp32",
+        "DO_OUT": "*bf16",
+        "DELTA": "*fp32",
+        "DSINKS": "*bf16"
+      },
+      "num_warps": 4,
+      "n_regs": 122,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 8192,
+      "sass_insts": 1592,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_bwd_prep_bh_kernel",
+      "constexprs": {
+        "H": 8,
+        "BM": 8,
+        "BH": 8,
+        "HD": 64,
+        "WRITE_DO": false
+      },
+      "dtypes": {
+        "DOUT": "*fp32",
+        "OUT": "*fp32",
+        "SINKS_F": "*fp32",
+        "LSE": "*fp32",
+        "DO_OUT": "*fp32",
+        "DELTA": "*fp32",
+        "DSINKS": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 124,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 16384,
+      "sass_insts": 1472,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_bwd_prep_bh_kernel",
+      "constexprs": {
+        "H": 8,
+        "BM": 8,
+        "BH": 8,
+        "HD": 64,
+        "WRITE_DO": true
+      },
+      "dtypes": {
+        "DOUT": "*fp32",
+        "OUT": "*fp32",
+        "SINKS_F": "*fp32",
+        "LSE": "*fp32",
+        "DO_OUT": "*fp32",
+        "DELTA": "*fp32",
+        "DSINKS": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 124,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 16384,
+      "sass_insts": 1520,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_bwd_prep_bh_kernel",
+      "constexprs": {
+        "H": 12,
+        "BM": 16,
+        "BH": 4,
+        "HD": 64,
+        "WRITE_DO": false
+      },
+      "dtypes": {
+        "DOUT": "*bf16",
+        "OUT": "*bf16",
+        "SINKS_F": "*fp32",
+        "LSE": "*fp32",
+        "DO_OUT": "*bf16",
+        "DELTA": "*fp32",
+        "DSINKS": "*bf16"
+      },
+      "num_warps": 4,
+      "n_regs": 128,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 8192,
+      "sass_insts": 1592,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_bwd_prep_bh_kernel",
+      "constexprs": {
+        "H": 12,
+        "BM": 16,
+        "BH": 4,
+        "HD": 64,
+        "WRITE_DO": true
+      },
+      "dtypes": {
+        "DOUT": "*bf16",
+        "OUT": "*bf16",
+        "SINKS_F": "*fp32",
+        "LSE": "*fp32",
+        "DO_OUT": "*bf16",
+        "DELTA": "*fp32",
+        "DSINKS": "*bf16"
+      },
+      "num_warps": 4,
+      "n_regs": 128,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 8192,
+      "sass_insts": 1672,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_bwd_prep_bh_kernel",
+      "constexprs": {
+        "H": 12,
+        "BM": 16,
+        "BH": 4,
+        "HD": 64,
+        "WRITE_DO": false
+      },
+      "dtypes": {
+        "DOUT": "*fp32",
+        "OUT": "*fp32",
+        "SINKS_F": "*fp32",
+        "LSE": "*fp32",
+        "DO_OUT": "*fp32",
+        "DELTA": "*fp32",
+        "DSINKS": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 126,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 16384,
+      "sass_insts": 1520,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_bwd_prep_bh_kernel",
+      "constexprs": {
+        "H": 12,
+        "BM": 16,
+        "BH": 4,
+        "HD": 64,
+        "WRITE_DO": true
+      },
+      "dtypes": {
+        "DOUT": "*fp32",
+        "OUT": "*fp32",
+        "SINKS_F": "*fp32",
+        "LSE": "*fp32",
+        "DO_OUT": "*fp32",
+        "DELTA": "*fp32",
+        "DSINKS": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 128,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 16384,
+      "sass_insts": 1592,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_bwd_prep_bh_kernel",
+      "constexprs": {
+        "H": 16,
+        "BM": 8,
+        "BH": 8,
+        "HD": 64,
+        "WRITE_DO": false
+      },
+      "dtypes": {
+        "DOUT": "*bf16",
+        "OUT": "*bf16",
+        "SINKS_F": "*fp32",
+        "LSE": "*fp32",
+        "DO_OUT": "*bf16",
+        "DELTA": "*fp32",
+        "DSINKS": "*bf16"
+      },
+      "num_warps": 4,
+      "n_regs": 122,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 8192,
+      "sass_insts": 1528,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_bwd_prep_bh_kernel",
+      "constexprs": {
+        "H": 16,
+        "BM": 8,
+        "BH": 8,
+        "HD": 64,
+        "WRITE_DO": true
+      },
+      "dtypes": {
+        "DOUT": "*bf16",
+        "OUT": "*bf16",
+        "SINKS_F": "*fp32",
+        "LSE": "*fp32",
+        "DO_OUT": "*bf16",
+        "DELTA": "*fp32",
+        "DSINKS": "*bf16"
+      },
+      "num_warps": 4,
+      "n_regs": 122,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 8192,
+      "sass_insts": 1592,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_bwd_prep_bh_kernel",
+      "constexprs": {
+        "H": 16,
+        "BM": 8,
+        "BH": 8,
+        "HD": 64,
+        "WRITE_DO": false
+      },
+      "dtypes": {
+        "DOUT": "*fp32",
+        "OUT": "*fp32",
+        "SINKS_F": "*fp32",
+        "LSE": "*fp32",
+        "DO_OUT": "*fp32",
+        "DELTA": "*fp32",
+        "DSINKS": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 124,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 16384,
+      "sass_insts": 1480,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_bwd_prep_bh_kernel",
+      "constexprs": {
+        "H": 16,
+        "BM": 8,
+        "BH": 8,
+        "HD": 64,
+        "WRITE_DO": true
+      },
+      "dtypes": {
+        "DOUT": "*fp32",
+        "OUT": "*fp32",
+        "SINKS_F": "*fp32",
+        "LSE": "*fp32",
+        "DO_OUT": "*fp32",
+        "DELTA": "*fp32",
+        "DSINKS": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 124,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 16384,
+      "sass_insts": 1528,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_bwd_prep_bh_kernel",
+      "constexprs": {
+        "H": 16,
+        "BM": 4,
+        "BH": 8,
+        "HD": 128,
+        "WRITE_DO": false
+      },
+      "dtypes": {
+        "DOUT": "*bf16",
+        "OUT": "*bf16",
+        "SINKS_F": "*fp32",
+        "LSE": "*fp32",
+        "DO_OUT": "*bf16",
+        "DELTA": "*fp32",
+        "DSINKS": "*bf16"
+      },
+      "num_warps": 4,
+      "n_regs": 124,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 8192,
+      "sass_insts": 1488,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_bwd_prep_bh_kernel",
+      "constexprs": {
+        "H": 16,
+        "BM": 4,
+        "BH": 8,
+        "HD": 128,
+        "WRITE_DO": true
+      },
+      "dtypes": {
+        "DOUT": "*bf16",
+        "OUT": "*bf16",
+        "SINKS_F": "*fp32",
+        "LSE": "*fp32",
+        "DO_OUT": "*bf16",
+        "DELTA": "*fp32",
+        "DSINKS": "*bf16"
+      },
+      "num_warps": 4,
+      "n_regs": 124,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 8192,
+      "sass_insts": 1544,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_bwd_prep_bh_kernel",
+      "constexprs": {
+        "H": 16,
+        "BM": 4,
+        "BH": 8,
+        "HD": 128,
+        "WRITE_DO": false
+      },
+      "dtypes": {
+        "DOUT": "*fp32",
+        "OUT": "*fp32",
+        "SINKS_F": "*fp32",
+        "LSE": "*fp32",
+        "DO_OUT": "*fp32",
+        "DELTA": "*fp32",
+        "DSINKS": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 126,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 16384,
+      "sass_insts": 1368,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_bwd_prep_bh_kernel",
+      "constexprs": {
+        "H": 16,
+        "BM": 4,
+        "BH": 8,
+        "HD": 128,
+        "WRITE_DO": true
+      },
+      "dtypes": {
+        "DOUT": "*fp32",
+        "OUT": "*fp32",
+        "SINKS_F": "*fp32",
+        "LSE": "*fp32",
+        "DO_OUT": "*fp32",
+        "DELTA": "*fp32",
+        "DSINKS": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 126,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 16384,
+      "sass_insts": 1424,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_bwd_prep_kernel",
+      "constexprs": {
+        "BM": 32,
+        "HD": 64,
+        "WRITE_DO": false
+      },
+      "dtypes": {
+        "DOUT": "*bf16",
+        "OUT": "*bf16",
+        "SINKS_F": "*fp32",
+        "LSE": "*fp32",
+        "DO_OUT": "*bf16",
+        "DELTA": "*fp32",
+        "DSINKS": "*bf16"
+      },
+      "num_warps": 4,
+      "n_regs": 80,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 4096,
+      "sass_insts": 1032,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_bwd_prep_kernel",
+      "constexprs": {
+        "BM": 32,
+        "HD": 64,
+        "WRITE_DO": true
+      },
+      "dtypes": {
+        "DOUT": "*bf16",
+        "OUT": "*bf16",
+        "SINKS_F": "*fp32",
+        "LSE": "*fp32",
+        "DO_OUT": "*bf16",
+        "DELTA": "*fp32",
+        "DSINKS": "*bf16"
+      },
+      "num_warps": 4,
+      "n_regs": 80,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 4096,
+      "sass_insts": 1136,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_bwd_prep_kernel",
+      "constexprs": {
+        "BM": 16,
+        "HD": 128,
+        "WRITE_DO": false
+      },
+      "dtypes": {
+        "DOUT": "*bf16",
+        "OUT": "*bf16",
+        "SINKS_F": "*fp32",
+        "LSE": "*fp32",
+        "DO_OUT": "*bf16",
+        "DELTA": "*fp32",
+        "DSINKS": "*bf16"
+      },
+      "num_warps": 4,
+      "n_regs": 64,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 4096,
+      "sass_insts": 1136,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_bwd_prep_kernel",
+      "constexprs": {
+        "BM": 16,
+        "HD": 128,
+        "WRITE_DO": true
+      },
+      "dtypes": {
+        "DOUT": "*bf16",
+        "OUT": "*bf16",
+        "SINKS_F": "*fp32",
+        "LSE": "*fp32",
+        "DO_OUT": "*bf16",
+        "DELTA": "*fp32",
+        "DSINKS": "*bf16"
+      },
+      "num_warps": 4,
+      "n_regs": 94,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 4096,
+      "sass_insts": 1048,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_bwd_prep_kernel",
+      "constexprs": {
+        "BM": 16,
+        "HD": 256,
+        "WRITE_DO": false
+      },
+      "dtypes": {
+        "DOUT": "*bf16",
+        "OUT": "*bf16",
+        "SINKS_F": "*fp32",
+        "LSE": "*fp32",
+        "DO_OUT": "*bf16",
+        "DELTA": "*fp32",
+        "DSINKS": "*bf16"
+      },
+      "num_warps": 4,
+      "n_regs": 72,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 8192,
+      "sass_insts": 1120,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_bwd_prep_kernel",
+      "constexprs": {
+        "BM": 16,
+        "HD": 256,
+        "WRITE_DO": true
+      },
+      "dtypes": {
+        "DOUT": "*bf16",
+        "OUT": "*bf16",
+        "SINKS_F": "*fp32",
+        "LSE": "*fp32",
+        "DO_OUT": "*bf16",
+        "DELTA": "*fp32",
+        "DSINKS": "*bf16"
+      },
+      "num_warps": 4,
+      "n_regs": 80,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 8192,
+      "sass_insts": 1256,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_grad_add3_1d_kernel",
+      "constexprs": {
+        "BLOCK": 2048
+      },
+      "dtypes": {
+        "DQ": "*bf16",
+        "DK": "*bf16",
+        "DV": "*bf16",
+        "DQ_F": "*bf16",
+        "DK_F": "*bf16",
+        "DV_F": "*bf16"
+      },
+      "num_warps": 4,
+      "n_regs": 68,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 840,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_grad_add3_1d_kernel",
+      "constexprs": {
+        "BLOCK": 2048
+      },
+      "dtypes": {
+        "DQ": "*fp32",
+        "DK": "*fp32",
+        "DV": "*fp32",
+        "DQ_F": "*fp32",
+        "DK_F": "*fp32",
+        "DV_F": "*fp32"
+      },
+      "num_warps": 4,
+      "n_regs": 76,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 792,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_grad_add3_bh_kernel",
+      "constexprs": {
+        "H_GRP": 4,
+        "KV_GRP": 1,
+        "REL": 1024,
+        "BM": 32,
+        "BHD": 128
+      },
+      "dtypes": {
+        "DQ": "*bf16",
+        "DK": "*bf16",
+        "DV": "*bf16",
+        "DQ_F": "*bf16",
+        "DK_F": "*bf16",
+        "DV_F": "*bf16",
+        "DOC_START": "*i32",
+        "DOC_END": "*i32"
+      },
+      "num_warps": 4,
+      "n_regs": 151,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 2560,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_grad_add3_bh_kernel",
+      "constexprs": {
+        "H_GRP": 4,
+        "KV_GRP": 1,
+        "REL": 1024,
+        "BM": 32,
+        "BHD": 128
+      },
+      "dtypes": {
+        "DQ": "*fp32",
+        "DK": "*fp32",
+        "DV": "*fp32",
+        "DQ_F": "*fp32",
+        "DK_F": "*fp32",
+        "DV_F": "*fp32",
+        "DOC_START": "*i32",
+        "DOC_END": "*i32"
+      },
+      "num_warps": 4,
+      "n_regs": 168,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 2464,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_grad_add3_bh_kernel",
+      "constexprs": {
+        "H_GRP": 3,
+        "KV_GRP": 1,
+        "REL": 1024,
+        "BM": 16,
+        "BHD": 256
+      },
+      "dtypes": {
+        "DQ": "*bf16",
+        "DK": "*bf16",
+        "DV": "*bf16",
+        "DQ_F": "*bf16",
+        "DK_F": "*bf16",
+        "DV_F": "*bf16",
+        "DOC_START": "*i32",
+        "DOC_END": "*i32"
+      },
+      "num_warps": 4,
+      "n_regs": 160,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 1832,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_grad_add3_bh_kernel",
+      "constexprs": {
+        "H_GRP": 3,
+        "KV_GRP": 1,
+        "REL": 1024,
+        "BM": 16,
+        "BHD": 256
+      },
+      "dtypes": {
+        "DQ": "*fp32",
+        "DK": "*fp32",
+        "DV": "*fp32",
+        "DQ_F": "*fp32",
+        "DK_F": "*fp32",
+        "DV_F": "*fp32",
+        "DOC_START": "*i32",
+        "DOC_END": "*i32"
+      },
+      "num_warps": 4,
+      "n_regs": 148,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 1688,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_grad_add3_bh_kernel",
+      "constexprs": {
+        "H_GRP": 4,
+        "KV_GRP": 1,
+        "REL": 1024,
+        "BM": 16,
+        "BHD": 256
+      },
+      "dtypes": {
+        "DQ": "*bf16",
+        "DK": "*bf16",
+        "DV": "*bf16",
+        "DQ_F": "*bf16",
+        "DK_F": "*bf16",
+        "DV_F": "*bf16",
+        "DOC_START": "*i32",
+        "DOC_END": "*i32"
+      },
+      "num_warps": 4,
+      "n_regs": 160,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 1832,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_grad_add3_bh_kernel",
+      "constexprs": {
+        "H_GRP": 4,
+        "KV_GRP": 1,
+        "REL": 1024,
+        "BM": 16,
+        "BHD": 256
+      },
+      "dtypes": {
+        "DQ": "*fp32",
+        "DK": "*fp32",
+        "DV": "*fp32",
+        "DQ_F": "*fp32",
+        "DK_F": "*fp32",
+        "DV_F": "*fp32",
+        "DOC_START": "*i32",
+        "DOC_END": "*i32"
+      },
+      "num_warps": 4,
+      "n_regs": 148,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 1688,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_grad_add3_bh_kernel",
+      "constexprs": {
+        "H_GRP": 4,
+        "KV_GRP": 1,
+        "REL": 1024,
+        "BM": 8,
+        "BHD": 512
+      },
+      "dtypes": {
+        "DQ": "*bf16",
+        "DK": "*bf16",
+        "DV": "*bf16",
+        "DQ_F": "*bf16",
+        "DK_F": "*bf16",
+        "DV_F": "*bf16",
+        "DOC_START": "*i32",
+        "DOC_END": "*i32"
+      },
+      "num_warps": 4,
+      "n_regs": 128,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 1464,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_grad_add3_bh_kernel",
+      "constexprs": {
+        "H_GRP": 4,
+        "KV_GRP": 1,
+        "REL": 1024,
+        "BM": 8,
+        "BHD": 512
+      },
+      "dtypes": {
+        "DQ": "*fp32",
+        "DK": "*fp32",
+        "DV": "*fp32",
+        "DQ_F": "*fp32",
+        "DK_F": "*fp32",
+        "DV_F": "*fp32",
+        "DOC_START": "*i32",
+        "DOC_END": "*i32"
+      },
+      "num_warps": 4,
+      "n_regs": 128,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 1336,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_grad_add3_kernel",
+      "constexprs": {
+        "H": 16,
+        "KV": 4,
+        "REL": 1024,
+        "BM": 32,
+        "HD": 64,
+        "SINGLE_SLICE": false
+      },
+      "dtypes": {
+        "DQ": "*bf16",
+        "DK": "*bf16",
+        "DV": "*bf16",
+        "DQ_F": "*bf16",
+        "DK_F": "*bf16",
+        "DV_F": "*bf16",
+        "DOC_START": "*i32",
+        "DOC_END": "*i32"
+      },
+      "num_warps": 4,
+      "n_regs": 80,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 1384,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_grad_add3_kernel",
+      "constexprs": {
+        "H": 16,
+        "KV": 4,
+        "REL": 0,
+        "BM": 32,
+        "HD": 64,
+        "SINGLE_SLICE": true
+      },
+      "dtypes": {
+        "DQ": "*bf16",
+        "DK": "*bf16",
+        "DV": "*bf16",
+        "DQ_F": "*bf16",
+        "DK_F": "*bf16",
+        "DV_F": "*bf16",
+        "DOC_START": "*bf16",
+        "DOC_END": "*bf16"
+      },
+      "num_warps": 4,
+      "n_regs": 95,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 1024,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_grad_add3_kernel",
+      "constexprs": {
+        "H": 16,
+        "KV": 4,
+        "REL": 1024,
+        "BM": 16,
+        "HD": 128,
+        "SINGLE_SLICE": false
+      },
+      "dtypes": {
+        "DQ": "*bf16",
+        "DK": "*bf16",
+        "DV": "*bf16",
+        "DQ_F": "*bf16",
+        "DK_F": "*bf16",
+        "DV_F": "*bf16",
+        "DOC_START": "*i32",
+        "DOC_END": "*i32"
+      },
+      "num_warps": 4,
+      "n_regs": 80,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 1320,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_grad_add3_kernel",
+      "constexprs": {
+        "H": 16,
+        "KV": 4,
+        "REL": 0,
+        "BM": 16,
+        "HD": 128,
+        "SINGLE_SLICE": true
+      },
+      "dtypes": {
+        "DQ": "*bf16",
+        "DK": "*bf16",
+        "DV": "*bf16",
+        "DQ_F": "*bf16",
+        "DK_F": "*bf16",
+        "DV_F": "*bf16",
+        "DOC_START": "*bf16",
+        "DOC_END": "*bf16"
+      },
+      "num_warps": 4,
+      "n_regs": 80,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 944,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_grad_add3_kernel",
+      "constexprs": {
+        "H": 16,
+        "KV": 4,
+        "REL": 1024,
+        "BM": 16,
+        "HD": 256,
+        "SINGLE_SLICE": false
+      },
+      "dtypes": {
+        "DQ": "*bf16",
+        "DK": "*bf16",
+        "DV": "*bf16",
+        "DQ_F": "*bf16",
+        "DK_F": "*bf16",
+        "DV_F": "*bf16",
+        "DOC_START": "*i32",
+        "DOC_END": "*i32"
+      },
+      "num_warps": 4,
+      "n_regs": 94,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 1632,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    },
+    {
+      "kernel": "_far_grad_add3_kernel",
+      "constexprs": {
+        "H": 16,
+        "KV": 4,
+        "REL": 0,
+        "BM": 16,
+        "HD": 256,
+        "SINGLE_SLICE": true
+      },
+      "dtypes": {
+        "DQ": "*bf16",
+        "DK": "*bf16",
+        "DV": "*bf16",
+        "DQ_F": "*bf16",
+        "DK_F": "*bf16",
+        "DV_F": "*bf16",
+        "DOC_START": "*bf16",
+        "DOC_END": "*bf16"
+      },
+      "num_warps": 4,
+      "n_regs": 80,
+      "n_spills": 0,
+      "spill_size": 0,
+      "shared_bytes": 0,
+      "sass_insts": 1232,
+      "ptx_atomics": 0,
+      "sass_atomics": 0,
+      "sass_ldl_stl": 0,
+      "ok": true
+    }
+  ]
+}

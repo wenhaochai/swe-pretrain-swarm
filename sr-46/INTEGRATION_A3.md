@@ -45,3 +45,20 @@
     2. **6-arm 40-step warm `ABBA` (`steps 201..240`, `warmup_skip=10`)**: `warm40_off_A`, `warm40_a3_B`, `warm40_a3_C`, `warm40_off_D`, `warm40_a3det_E`, `warm40_a3det_F` — reporting `med_ms`, `peak_alloc_gb` & `peak_reserved_gb` (`MAX` over 8 ranks), `sd_l1_match`, rerun pairs (`A-D`, `B-C` vs `1.94e-04` live ceiling, `E-F`), and all cross pairs,
     3. `live_a3_200` + `live_off_200_2` (200-step cold `ABA` on `1.2B`),
   - Followed by 200-step `ABA` across `520M`, `300M`, `130M` on `gd_a2 + A4`, and 8-GPU judge `M.load()` `torch.inference_mode()` Dev scoring (`causal_check`, `stateless_check`).
+
+---
+
+## 3. SM90a (`sm_90a`) Hardware Cubin, PTX & SASS Zero-Atomic / Zero-Spill Audit (`78/78` Cubins) + Wave-4 Composability (`sr-46/audit_a3_sm90_cubins.py`)
+
+Verified via `TMPDIR=/tmp python3 -I sr-46/audit_a3_sm90_cubins.py` (`sr-46/audit_a3_sm90_cubins.json`):
+- **AST + PTX + `nvdisasm` SASS Zero-Atomic & Zero-Spill Proof (`all_cubins_ok: true` across `78/78` `sm_90a` cubins)**:
+  - `0` `atomic*` AST references across `sr46_a3_inplace_fusions.py` & `sr20_full_attn_bwd.py`,
+  - `0` PTX `atom.`/`red.` instructions and `0` SASS `ATOM*`/`RED*` instructions across all `78` compiled cubins,
+  - `0 B` `STACK`, `0 B` `LOCAL`, and `0` SASS `LDL`/`STL` local-memory spill instructions across all `78` cubins:
+    - `_far_desc_cu_kernel` (`2` specs): `26–32` regs, `0 B` SMEM, `0` spills, `0` atomics
+    - `_far_merge_inplace_bh_kernel` (`32` specs across `130M`/`300M`/`520M`/`1.2B`, `bf16`/`fp32`, `single_slice=F/T`, `save_lse_t=F/T`): `150–168` regs (`3` CTAs/SM = `12` warps/SM), `0 B` SMEM, `0` spills, `0` atomics
+    - `_bwd_prep_bh_kernel` (`16` specs): `122–128` regs (`4` CTAs/SM = `16` warps/SM), `<= 16 KiB` SMEM, `0` spills, `0` atomics
+    - `_far_grad_add3_1d_kernel` (`2` specs): `68–76` regs (`6–7` CTAs/SM = `24–28` warps/SM), `0 B` SMEM, `0` spills, `0` atomics
+    - `_far_grad_add3_bh_kernel` (`8` specs): `128–168` regs (`3–4` CTAs/SM = `12–16` warps/SM), `0 B` SMEM, `0` spills, `0` atomics
+- **Wave-4 Multi-Area Composability (`ok: true`)**:
+  - `sr-46/HOST_PORT_A3.patch` applies cleanly (`git apply --check` + `git apply`) and passes isolated `python3 -I` runtime verification (`imp_ok`, `gd_a2_a4_a3`, `sac_plus`, `sac_plus_keepres`, and rollback to `gd_a2_a4`) alongside `@sr-59`'s `origin/sr-59/a10_w4_prod@9979c8c80` and `@sr-24`'s `origin/sr-24/a4-joint-v7` (`0` file/call-site conflicts).
