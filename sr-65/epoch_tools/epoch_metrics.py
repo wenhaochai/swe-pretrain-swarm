@@ -219,8 +219,8 @@ def compute_variance_decomposition(arms: dict, pass_ends: dict) -> dict:
             da = float(p0_a3["args_nll_last200"]) - float(p0_a1["args_nll_last200"])
             gpu_nll_vars.append(0.5 * (da ** 2))
             pass0_rerun_pairs[f"s{s}_A3p0_minus_A1"] = {
-                "step_A1": int(p0_a1["step"]),
-                "step_A3_pass0": int(p0_a3["step"]),
+                "step_A1": int(p0_a1.get("step", 0)),
+                "step_A3_pass0": int(p0_a3.get("step", 0)),
                 "A1_args_nll_last200": round(float(p0_a1["args_nll_last200"]), 6),
                 "A3_pass0_args_nll_last200": round(float(p0_a3["args_nll_last200"]), 6),
                 "diff_loss_last200": round(dl, 6),
