@@ -56,6 +56,39 @@ def main():
                 }
             if by_p:
                 recs = [by_p[k] for k in sorted(by_p.keys())]
+        if not recs:
+            # Fallback: parse Markdown table with columns containing `pass`, `loss`, `args_nll`
+            lines = blk.splitlines()
+            for idx, ln in enumerate(lines):
+                if "|" in ln and "pass" in ln.lower() and "args_nll" in ln.lower() and "loss" in ln.lower():
+                    cols = [c.strip(" `*").lower() for c in ln.strip().strip("|").split("|")]
+                    try:
+                        ip = next(i for i, c in enumerate(cols) if c == "pass")
+                        il = next(i for i, c in enumerate(cols) if "loss" in c)
+                        ia = next(i for i, c in enumerate(cols) if "args_nll" in c)
+                        ist = next((i for i, c in enumerate(cols) if c == "step"), None)
+                    except StopIteration:
+                        continue
+                    by_p = {}
+                    for rln in lines[idx + 2:]:
+                        if not rln.strip().startswith("|"):
+                            break
+                        vals = [v.strip(" `*") for v in rln.strip().strip("|").split("|")]
+                        if max(ip, il, ia) >= len(vals):
+                            continue
+                        if vals[ip] in ("0", "1"):
+                            p_idx = int(vals[ip])
+                            st_val = int(vals[ist]) if (ist is not None and ist < len(vals) and vals[ist].isdigit()) else 0
+                            by_p[p_idx] = {
+                                "pass": p_idx,
+                                "step": st_val,
+                                "n_steps": 200,
+                                "loss_last200": float(vals[il]),
+                                "args_nll_last200": float(vals[ia]),
+                            }
+                    if by_p:
+                        recs = [by_p[k] for k in sorted(by_p.keys())]
+                        break
         if recs and key not in cur:
             cur[key] = recs
             added.append(key)
