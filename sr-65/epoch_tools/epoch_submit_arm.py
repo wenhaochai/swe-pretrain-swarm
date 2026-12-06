@@ -22,10 +22,10 @@ ARM_META = {
         "next_step": "Post `[EPOCH] A1 s1` on `#2153d44`.",
     },
     ("A2", 0): {
-        "desc": "Stage A Arm A2 seed 0 (`FRAC=0.1`, `EP_PASSES=2`, `EP_MODE=scratch`, `seed=0`, ~24,068 steps, 3h slot)",
+        "desc": "Stage A Arm A2 seed 0 (`FRAC=0.1`, `EP_PASSES=2`, `EP_MODE=scratch`, `seed=0`, ~24,068 steps, 3h slot — host-confirmed `#33` item 1)",
         "hypothesis": "Planned 2-pass (`EP_MODE=scratch`) over `U=0.1` (`12.6B` tokens) vs `A1` (`1ep U`), `A3` (`continue`), and `A4` (`1ep 2U`).",
         "expected": "~24,068 steps (~80 min train wall), Dev AgenticBPB measuring `r(0.1) = (A1 - A2) / (A1 - A4)`.",
-        "next_step": "Post `[EPOCH] A2 s0` on `#2153d44`.",
+        "next_step": "Post `[EPOCH] A2 s0` on `#2153d44`, then immediately (`0 s` gap) submit `B3 s0` (`c9b2d367a276a31f767a39f93fc6056c2d681320b987db1a127f94d3fc7e7d1c`, `6.5 h` slot via `/shared/long_run/sr-65`) unchanged per `#33` item 1.",
     },
     ("A2", 1): {
         "desc": "Stage A Arm A2 seed 1 (`FRAC=0.1`, `EP_PASSES=2`, `EP_MODE=scratch`, `seed=1`, ~23,974 steps, 3h slot)",
@@ -183,7 +183,8 @@ def main():
             "- **`smk_scr` (`sr-65 job 9`, `d9d2a08d...`, `EP_MODE = scratch` smoke)**: `178` steps (`2 x 89`), check `(b)` PASS posted on `#2153d44`."
         )
     try:
-        arms_live = json.load(open("/workspace/epoch_runs/arms_live.json", "r", encoding="utf-8")).get("arms", {})
+        raw_arms = json.load(open("/workspace/epoch_runs/arms_live.json", "r", encoding="utf-8"))
+        arms_live = raw_arms["arms"] if isinstance(raw_arms.get("arms"), dict) else raw_arms
         pe_live = json.load(open("/workspace/epoch_runs/pass_ends_live.json", "r", encoding="utf-8"))
     except Exception:
         arms_live, pe_live = {}, {}
