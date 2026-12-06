@@ -1,0 +1,47 @@
+--- a/inkling_attn_fused.py
++++ b/inkling_attn_fused.py
+@@ -359,9 +359,12 @@
+     return out, lse
+ 
+ 
+-def _band_fwd(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext):
++def _band_fwd(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, need_lse: bool = True):
+     args = (q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext)
+-    return _gl_pick("fwd", args)(*args)
++    fn = _gl_pick("fwd", args)
++    if not need_lse and getattr(fn, "_supports_skip_lse", False):
++        return fn(*args, need_lse=False)
++    return fn(*args)
+ 
+ 
+ def _dq_v3(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
+@@ -1136,7 +1139,8 @@
+     return dq, dk, dv
+ 
+ 
+-def _attn_fwd(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext):
++def _attn_fwd(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext,
++              need_lse: bool = True):
+     """Forward of the band (+ far field). Returns out, lse, the tensors backward needs, and the band config."""
+     q, k, v = q.contiguous(), k.contiguous(), v.contiguous()
+     r = rel_states.to(q.dtype).contiguous()
+@@ -1150,7 +1154,8 @@
+         b_sliding, b_window = True, rel_ext                 # band = lags < rel_ext (exact: bias is 0 beyond)
+     if A.BIAS_MODE not in ("tile", "hyb"):
+         raise ValueError(f"BIAS_MODE {A.BIAS_MODE!r}: this module has 'tile' and 'hyb' only")
+-    out, lse = _band_fwd(q, k, v, r, P, sinks_f, doc_start, doc_end, b_sliding, b_window, rel_ext)
++    out, lse = _band_fwd(q, k, v, r, P, sinks_f, doc_start, doc_end, b_sliding, b_window, rel_ext,
++                         need_lse=(need_lse or far is not None))
+     saved_far, far_cfg = (), None
+     if far is not None:
+         idx_q, idx_k, cu_f, mx = far
+@@ -1630,7 +1635,8 @@
+         )
+     if torch.is_inference_mode_enabled() or not torch.is_grad_enabled():
+         # scoring / eval: no autograd node, nothing saved for backward (safe under torch.inference_mode)
+-        return _attn_fwd(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext)[0]
++        return _attn_fwd(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext,
++                         need_lse=False)[0]
+     return InklingAttnFused.apply(
+         q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext
+     )
