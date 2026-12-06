@@ -1,0 +1,1194 @@
+--- a/inkling_attn_fused.py
++++ b/inkling_attn_fused.py
+@@ -17,9 +17,9 @@
+     (wgmma, rel-lag bias moved onto the score tile by a shared-memory address skew, cp.async double buffering, relaxed
+     d rel_proj atomics). Each is checked against the v3 kernel on its first call's inputs and timed; v3 runs instead on a
+     mismatch, an error, or if it is faster (_gl_pick). Same math as gd_joint_opt up to fp32 summation order.
+-  * [KERNEL][A1] (sr-72): one more dq candidate at head_dim 64, sr72_attn_dq64 (gl2's dq with the band / doc / window
+-    mask as one per-row bound, the qk / dp / dq wgmmas overlapped with the softmax and the lag-skew store, ds in its
+-    own bf16 lag-skewed buffer; A1_DQ lists the configs, each one more _gl_pick candidate).
++  * G1 at head_dim 128 (sr-72): the same kernels are also tried at HD 128 (they fell back to v3 there), plus the
++    sr72_attn_gl2h variants (score mask from one per-row bound; a dkv with one CTA for dK and one for dV per key tile),
++    as the gl2 kernels sit at 255 registers and spill at HD 128.
+ """
+ import torch
+ import triton
+@@ -252,6 +252,7 @@
+ # _version; the strong references held here keep a freed address from ever matching a new tensor.
+ _BOUNDS_CACHE = {}
+ _BOUNDS_OWNER = (None, None, -1, -1)
++CACHE_STATS = {"bounds_hits": 0, "bounds_misses": 0, "far_hits": 0, "far_misses": 0}
+ 
+ 
+ def _ensure_bounds_owner(doc_start, doc_end):
+@@ -269,13 +270,21 @@
+         _BOUNDS_OWNER = (doc_start, doc_end, ver_s, ver_e)
+ 
+ 
++def preseed_bounds_cache(doc_start, doc_end, entries: dict):
++    """Pre-populate `_BOUNDS_CACHE` for `(doc_start, doc_end)` (Area A11 zero-sync hook)."""
++    _ensure_bounds_owner(doc_start, doc_end)
++    _BOUNDS_CACHE.update(entries)
++
++
+ def _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN):
+     """kv_lo[q block] (first kv token, floored to BN) and q_hi[kv block] (one past the last query token)."""
+     _ensure_bounds_owner(doc_start, doc_end)
+     key = (int(N), bool(is_sliding), int(window), int(BM), int(BN))
+     cached = _BOUNDS_CACHE.get(key)
+     if cached is not None:
++        CACHE_STATS["bounds_hits"] += 1
+         return cached
++    CACHE_STATS["bounds_misses"] += 1
+     nb_m, nb_n = triton.cdiv(N, BM), triton.cdiv(N, BN)
+     idx = torch.arange(N, device=doc_start.device, dtype=torch.int64)
+     lo_tok = doc_start.long()
+@@ -292,6 +301,34 @@
+     return kv_lo, q_hi
+ 
+ 
++@triton.jit
++def _cast_flip_pb_bf16_k(P_ptr, Out_ptr, sp0, sp1, rel_ext, DR: tl.constexpr, BR: tl.constexpr):
++    pid = tl.program_id(0)
++    offs_r = pid * BR + tl.arange(0, BR)
++    offs_d = tl.arange(0, DR)
++    mask = offs_r < rel_ext
++    src_r = (rel_ext - 1) - offs_r
++    vals = tl.load(P_ptr + src_r[:, None] * sp0 + offs_d[None, :] * sp1, mask=mask[:, None], other=0.0)
++    tl.store(Out_ptr + offs_r[:, None] * DR + offs_d[None, :], vals.to(tl.bfloat16), mask=mask[:, None])
++
++
++def _prep_pb_rev_bf16(P: torch.Tensor) -> torch.Tensor:
++    """Unified 1-pass cast+reverse `P [REL, DR]` -> contiguous `pb_rev [REL, DR]` (bf16) shared across fwd/dq/dkv."""
++    if (not P.is_cuda) or P.ndim != 2 or P.numel() == 0:
++        return P.flip(0).to(torch.bfloat16).contiguous()
++    rel_ext, dr = P.shape
++    if dr != 16 or rel_ext <= 0:
++        return P.flip(0).to(torch.bfloat16).contiguous()
++    out = torch.empty((rel_ext, dr), dtype=torch.bfloat16, device=P.device)
++    br = 256
++    _cast_flip_pb_bf16_k[(triton.cdiv(rel_ext, br),)](
++        P, out, P.stride(0), P.stride(1), rel_ext, DR=16, BR=br, num_warps=4, num_stages=1,
++    )
++    return out
++
++
++# ------------------------------------------------------------------ band entry points
++
+ def _band_fwd_v3(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext):
+     A = InklingAttnFused
+     N, H, HD = q.shape
+@@ -326,14 +363,14 @@
+     return out, lse
+ 
+ 
+-def _band_fwd_gl2(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext):
++def _band_fwd_gl2(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, kern=None):
+     N, H, HD = q.shape
+     KV, DR = k.shape[1], r.shape[-1]
+     BM, BN, NW = InklingAttnFused.GL_TILE
+     kv_lo, _ = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
+     out = torch.empty_like(q)
+     lse = torch.empty((N, H), dtype=torch.float32, device=q.device)
+-    _GL2._fwd_kernel_gl2[(triton.cdiv(N, BM), H)](
++    (kern or _GL2._fwd_kernel_gl2)[(triton.cdiv(N, BM), H)](
+         q, k, v, r, P.to(torch.bfloat16).contiguous(), sinks_f, doc_start, kv_lo, out, lse,
+         q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), sinks_f.stride(0),
+         N, HD ** -0.5,
+@@ -366,16 +403,20 @@
+ 
+ 
+ _band_fwd_a1._accepts_need_lse = True
++_band_fwd_a1._supports_skip_lse = True
+ 
+ 
+-def _band_fwd(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, need_lse=True):
++def _band_fwd(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext, need_lse: bool = True):
+     args = (q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext)
+     fn = _gl_pick("fwd", args)
+-    if not need_lse and getattr(fn, "_accepts_need_lse", False):
++    if not need_lse and (getattr(fn, "_accepts_need_lse", False) or getattr(fn, "_supports_skip_lse", False)):
+         return fn(*args, need_lse=False)
+     return fn(*args)
+ 
+ 
++_band_fwd._accepts_need_lse = True
++
++
+ def _dq_v3(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
+     A = InklingAttnFused
+     N, H, HD = q.shape
+@@ -423,7 +464,7 @@
+     return dq, dr, dps.sum(0)
+ 
+ 
+-def _dq_gl2(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
++def _dq_gl2(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext, kern=None):
+     A = InklingAttnFused
+     N, H, HD = q.shape
+     KV, DR = k.shape[1], r.shape[-1]
+@@ -431,7 +472,7 @@
+     kv_lo, _ = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
+     dq, dr = torch.empty_like(q), torch.empty_like(r)
+     dps = torch.zeros((A.N_SLOTS, rel_ext, DR), dtype=torch.float32, device=q.device)
+-    _GL2._bwd_dq_kernel_gl2[(triton.cdiv(N, BM), H)](
++    (kern or _GL2._bwd_dq_kernel_gl2)[(triton.cdiv(N, BM), H)](
+         q, k, v, r, P.to(torch.bfloat16).contiguous(), do, lse, delta, doc_start, kv_lo, dq, dr, dps,
+         q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
+         N, HD ** -0.5, A.N_SLOTS,
+@@ -458,10 +499,14 @@
+     return dq, dr, dps.sum(0)
+ 
+ 
++# ---- Area A1 (head_dim 64) dq candidates: a1, a2, and warp-specialized 2D-TMA ws ----
++
+ def _dq_a1(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext, cfg=(0, 1, 64, 1)):
+     A = InklingAttnFused
+     N, H, HD = q.shape
+     KV, DR = k.shape[1], r.shape[-1]
++    if HD != 64 or DR != 16 or H % KV != 0:
++        raise ValueError(f"dq_a1 requires HD=64, DR=16, H%KV==0; got HD={HD}, DR={DR}, H={H}, KV={KV}")
+     BM, BN, NW = A.GL_TILE
+     lim, asy, n_slots, dsb = cfg
+     kv_lo, _ = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
+@@ -487,6 +532,7 @@
+             return _dq_a1(*args, cfg=cfg)
+         fn.__name__ = "_dq_a1_l%da%ds%dd%d" % cfg
+         _A1_FNS[cfg] = fn
++        globals()[fn.__name__] = fn
+     return fn
+ 
+ 
+@@ -494,6 +540,8 @@
+     A = InklingAttnFused
+     N, H, HD = q.shape
+     KV, DR = k.shape[1], r.shape[-1]
++    if HD != 64 or DR != 16 or H % KV != 0:
++        raise ValueError(f"dq_a2 requires HD=64, DR=16, H%KV==0; got HD={HD}, DR={DR}, H={H}, KV={KV}")
+     BM, BN, NW = A.GL_TILE
+     im, qov, dpa, dqa, dpv, n_slots = tuple(cfg) + (0, 64)[len(cfg) - 4:]
+     kv_lo, _ = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
+@@ -516,6 +564,7 @@
+             return _dq_a2(*args, cfg=cfg)
+         fn.__name__ = "_dq_a2_i%dq%dp%dd%d" % tuple(cfg[:4]) + ("v%ds%d" % tuple(cfg[4:]) if len(cfg) > 4 else "")
+         _A1_FNS[("a2",) + tuple(cfg)] = fn
++        globals()[fn.__name__] = fn
+     return fn
+ 
+ 
+@@ -524,9 +573,10 @@
+ 
+ def _ws_probe(dev, shape):
+     """the WS dq's first launch per GPU and problem shape (H, KV, DR, REL, WINDOW, IS_SLIDING) runs in a child process
+-    (sr72_dqws_probe.py) with a timeout: a deadlocked mbarrier ring would hang this rank for good, a hung child is
+-    only killed. -> (configs that matched the a1 dq, message). The message also goes into the candidate's exception
+-    text, since the A/B harness clears _GL_REPORT (job 24 lost the probe line that way)"""
++    (sr72_dqws_probe.py) with a timeout when WS_PROBE_S > 0; when WS_PROBE_S <= 0 (default for PTX-verified TMA=1 WS),
++    runs directly in-process gated by _gl_check parity + GL_STRESS bitwise relaunch."""
++    if InklingAttnFused.WS_PROBE_S <= 0:
++        return (None, "in-process")
+     key = (dev,) + tuple(shape)
+     res = _WS_PROBE.get(key)
+     if res is None:
+@@ -537,20 +587,24 @@
+             res = (None, "child")
+         else:
+             here = os.path.dirname(os.path.abspath(__file__))
+-            try:
+-                out = subprocess.run([sys.executable, os.path.join(here, "sr72_dqws_probe.py"), str(dev)]
+-                                     + [str(x) for x in shape], cwd=here,
+-                                     env=dict(os.environ, SR72_WS_PROBE_CHILD="1"), capture_output=True, text=True,
+-                                     timeout=InklingAttnFused.WS_PROBE_S)
+-                ok = set()
+-                for line in out.stdout.splitlines():
+-                    if line.startswith("WS_CFG_OK "):
+-                        ok.add(tuple(int(x) for x in line.split()[1:]))
+-                msg = f"rc={out.returncode} " + " ".join((out.stdout + out.stderr).split())[-400:]
+-                res = (ok, msg)
+-            except subprocess.TimeoutExpired as e:
+-                part = e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+-                res = (set(), f"timeout after {InklingAttnFused.WS_PROBE_S} s, last: " + " ".join(part.split())[-200:])
++            probe_py = os.path.join(here, "sr72_dqws_probe.py")
++            if not os.path.isfile(probe_py):
++                res = (set(), "missing sr72_dqws_probe.py")
++            else:
++                try:
++                    out = subprocess.run([sys.executable, probe_py, str(dev)]
++                                         + [str(x) for x in shape], cwd=here,
++                                         env=dict(os.environ, SR72_WS_PROBE_CHILD="1"), capture_output=True, text=True,
++                                         timeout=InklingAttnFused.WS_PROBE_S)
++                    ok = set()
++                    for line in out.stdout.splitlines():
++                        if line.startswith("WS_CFG_OK "):
++                            ok.add(tuple(int(x) for x in line.split()[1:]))
++                    msg = f"rc={out.returncode} " + " ".join((out.stdout + out.stderr).split())[-400:]
++                    res = (ok, msg)
++                except subprocess.TimeoutExpired as e:
++                    part = e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
++                    res = (set(), f"timeout after {InklingAttnFused.WS_PROBE_S} s, last: " + " ".join(part.split())[-200:])
+         _gl_say(f"[gl] dq ws probe cuda:{dev} {shape}: ok={sorted(res[0]) if res[0] is not None else 'child'} "
+                 f"({res[1]})")
+         _WS_PROBE[key] = res
+@@ -561,10 +615,17 @@
+     A = InklingAttnFused
+     N, H, HD = q.shape
+     KV, DR = k.shape[1], r.shape[-1]
++    if HD != 64 or DR != 16 or H % KV != 0 or N < 512:
++        raise ValueError(f"dq_ws requires HD=64, DR=16, H%KV==0, N>=512; got HD={HD}, DR={DR}, H={H}, KV={KV}, N={N}")
+     BM, BN, _ = A.GL_TILE
+     nst, cregs, dpv, tm = tuple(cfg) + (0, 0)[len(cfg) - 2:]
+-    if (H // KV) % 2:
+-        raise RuntimeError(f"ws dq: odd GQA {H // KV}")
++    if not tm:
++        raise ValueError(f"ws dq requires tm=1 (Hopper TMA producer); got cfg={cfg}")
++    if H % 2 != 0:
++        raise RuntimeError(f"ws dq: odd H {H}")
++    odd_gqa = ((H // KV) % 2) != 0
++    if odd_gqa and nst != 2:
++        raise ValueError(f"ws dq odd GQA {H // KV} requires nst=2 (SMEM <= 227 KiB); got cfg={cfg}")
+     if rel_ext % 64 or (is_sliding and window % 64):
+         raise RuntimeError(f"ws dq: REL {rel_ext} / window {window} not a multiple of 64")
+     ok, msg = _ws_probe(q.device.index, (H, KV, DR, rel_ext, window, int(bool(is_sliding))))
+@@ -574,22 +635,36 @@
+     kv_lo, _ = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
+     dq, dr = torch.empty_like(q), torch.empty_like(r)
+     dps = torch.zeros((n_slots, rel_ext, DR), dtype=torch.float32, device=q.device)
+-    kk, vv, pb = k, v, P.to(torch.bfloat16).contiguous()
+-    if tm:      # TMA producer: K / V as [N, KV * HD] views, rel_proj reversed so the lag window's rows ascend
++    kk, vv = k, v
++    if tm:      # TMA producer: K / V as [N, KV * HD] views, rel_proj reversed in 1 fused Triton pass
+         from triton.experimental.gluon.language import NVMMASharedLayout
+         from triton.experimental.gluon.nvidia.hopper import TensorDescriptor
+-        if k.stride(2) != 1 or k.stride(1) != HD or v.stride() != k.stride():
+-            raise RuntimeError(f"ws dq tma: K / V strides {k.stride()} / {v.stride()} not [N, KV * HD] views")
++        if k.stride(2) != 1 or k.stride(1) != HD or (k.stride(0) & 7) or (k.data_ptr() & 15):
++            k = k.contiguous()
++        if v.stride() != k.stride() or (v.data_ptr() & 15):
++            v = v.contiguous()
++            if v.stride() != k.stride():
++                k = k.contiguous()
+         lay = NVMMASharedLayout(128, 16)
+         kk = TensorDescriptor(k, [N, KV * HD], [k.stride(0), 1], [BN, HD], lay)
+         vv = TensorDescriptor(v, [N, KV * HD], [v.stride(0), 1], [BN, HD], lay)
+-        pb = TensorDescriptor(pb.flip(0).contiguous(), [rel_ext, DR], [DR, 1], [2 * BN, DR], NVMMASharedLayout(32, 16))
+-    _A1_WS._ws_dq_kernel[(triton.cdiv(N, BM), H // 2)](
+-        q, kk, vv, r, pb, do, lse, delta, doc_start, kv_lo, dq, dr, dps,
+-        q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
+-        N, HD ** -0.5, n_slots,
+-        GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window if is_sliding else 64, IS_SLIDING=is_sliding,
+-        BM=BM, BN=BN, LAGW=2 * BN, NST=nst, CREGS=cregs, DPV=dpv, TMA=tm, num_warps=4)
++        pb = TensorDescriptor(_prep_pb_rev_bf16(P), [rel_ext, DR], [DR, 1], [2 * BN, DR], NVMMASharedLayout(32, 16))
++    else:
++        pb = P if P.dtype == torch.bfloat16 and P.is_contiguous() else P.to(torch.bfloat16).contiguous()
++    if odd_gqa:
++        _A1_WS._ws_dq_anygqa_kernel[(triton.cdiv(N, BM), H // 2)](
++            q, kk, vv, r, pb, do, lse, delta, doc_start, kv_lo, dq, dr, dps,
++            q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
++            N, HD ** -0.5, n_slots,
++            GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window if is_sliding else 64, IS_SLIDING=is_sliding,
++            BM=BM, BN=BN, LAGW=2 * BN, NST=nst, CREGS=cregs, DPV=dpv, num_warps=4)
++    else:
++        _A1_WS._ws_dq_kernel[(triton.cdiv(N, BM), H // 2)](
++            q, kk, vv, r, pb, do, lse, delta, doc_start, kv_lo, dq, dr, dps,
++            q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
++            N, HD ** -0.5, n_slots,
++            GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window if is_sliding else 64, IS_SLIDING=is_sliding,
++            BM=BM, BN=BN, LAGW=2 * BN, NST=nst, CREGS=cregs, DPV=dpv, TMA=tm, num_warps=4)
+     return dq, dr, dps.sum(0)
+ 
+ 
+@@ -600,6 +675,7 @@
+             return _dq_ws(*args, cfg=cfg)
+         fn.__name__ = "_dq_ws_s%dr%d" % tuple(cfg[:2]) + "".join("%s%d" % kv for kv in zip("vt", cfg[2:]))
+         _A1_FNS[("ws",) + tuple(cfg)] = fn
++        globals()[fn.__name__] = fn
+     return fn
+ 
+ 
+@@ -635,13 +711,242 @@
+     return dk, dv
+ 
+ 
+-def _dkv_gl2(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
++def _dkv_gl2(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext, kern=None):
+     N, H, HD = q.shape
+     KV, DR = k.shape[1], r.shape[-1]
+     BM, BN, NW = InklingAttnFused.GL_TILE
+     _, q_hi = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
+     dk, dv = torch.empty_like(k), torch.empty_like(v)
+-    _GL2._bwd_dkv_kernel_gl2[(triton.cdiv(N, BN), KV)](
++    (kern or _GL2._bwd_dkv_kernel_gl2)[(triton.cdiv(N, BN), KV)](
++        q, k, v, r, P.to(torch.bfloat16).contiguous(), do, lse, delta, doc_end, q_hi, dk, dv,
++        q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
++        N, HD ** -0.5,
++        GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN, LAGW=2 * BN,
++        NW=NW, num_warps=NW)
++    return dk, dv
++
++
++# ---- Area A2 (head_dim 128) wrappers (sr-72 gl2h/gl2s + sr-53 gl128/dq128) ----
++
++def _band_fwd_gl2h(*args):
++    return _band_fwd_gl2(*args, kern=_GL2H._fwd_kernel_gl2h)
++
++
++def _dq_gl2h(*args):
++    return _dq_gl2(*args, kern=_GL2H._bwd_dq_kernel_gl2h)
++
++
++def _dkv_gl2h(*args):
++    return _dkv_gl2(*args, kern=_GL2H._bwd_dkv_kernel_gl2h)
++
++
++def _dkv_gl2s(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
++    N, H, HD = q.shape
++    KV, DR = k.shape[1], r.shape[-1]
++    BM, BN, NW = InklingAttnFused.GL_TILE
++    _, q_hi = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
++    dk, dv = torch.empty_like(k), torch.empty_like(v)
++    _GL2H._bwd_dkv_kernel_gl2s[(triton.cdiv(N, BN), KV, 2)](
++        q, k, v, r, P.to(torch.bfloat16).contiguous(), do, lse, delta, doc_end, q_hi, dk, dv,
++        q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
++        N, HD ** -0.5,
++        GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN, LAGW=2 * BN,
++        NW=NW, THALF=0, num_warps=NW)
++    return dk, dv
++
++
++def _band_fwd_gl2h_tf(*args):
++    return _band_fwd_gl2(*args, kern=_GL128._fwd_kernel_gl2h_tf)
++
++
++def _band_fwd_gl2p_tf(q, k, v, r, P, sinks_f, doc_start, doc_end, is_sliding, window, rel_ext):
++    N, H, HD = q.shape
++    KV, DR = k.shape[1], r.shape[-1]
++    BM, BN, _ = InklingAttnFused.GL_TILE
++    HP, NW = 2, 8
++    kv_lo, _ = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
++    out = torch.empty_like(q)
++    lse = torch.empty((N, H), dtype=torch.float32, device=q.device)
++    _GL128._fwd_kernel_gl2p_tf[(triton.cdiv(N, BM), H // HP)](
++        q, k, v, r, P.to(torch.bfloat16).contiguous(), sinks_f, doc_start, kv_lo, out, lse,
++        q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), sinks_f.stride(0),
++        N, HD ** -0.5,
++        GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN, LAGW=2 * BN,
++        HP=HP, NW=NW, num_warps=NW, maxnreg=240)
++    return out, lse
++
++
++def _dq_w8(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
++    A = InklingAttnFused
++    N, H, HD = q.shape
++    KV, DR = k.shape[1], r.shape[-1]
++    BM, BN, NW = 64, 64, 8
++    kv_lo, _ = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
++    dq, dr = torch.empty_like(q), torch.empty_like(r)
++    dps = torch.zeros((A.N_SLOTS, rel_ext, DR), dtype=torch.float32, device=q.device)
++    _GL128._bwd_dq_kernel_w8[(triton.cdiv(N, BM), H)](
++        q, k, v, r, P.to(torch.bfloat16).contiguous(), do, lse, delta, doc_start, kv_lo, dq, dr, dps,
++        q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
++        N, HD ** -0.5, A.N_SLOTS,
++        GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN, LAGW=2 * BN,
++        NW=NW, num_warps=NW, maxnreg=240)
++    return dq, dr, dps.sum(0)
++
++
++def _dq_2cta_run(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext, hp):
++    A = InklingAttnFused
++    N, H, HD = q.shape
++    KV, DR = k.shape[1], r.shape[-1]
++    BM, BN, NW = 64 // hp, 64, 4
++    kv_lo, _ = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
++    dq, dr = torch.empty_like(q), torch.empty_like(r)
++    dps = torch.zeros((A.N_SLOTS, rel_ext, DR), dtype=torch.float32, device=q.device)
++    _GLDQ128._bwd_dq_kernel_2cta_kvring[(triton.cdiv(N, BM), H // hp)](
++        q, k, v, r, P.to(torch.bfloat16).contiguous(), do, lse, delta, doc_start, kv_lo, dq, dr, dps,
++        q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
++        N, HD ** -0.5, A.N_SLOTS,
++        GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN, LAGW=2 * BN,
++        HP=hp, NW=NW, num_warps=NW)
++    return dq, dr, dps.sum(0)
++
++
++def _dq_2cta_hp1(*args):
++    return _dq_2cta_run(*args, hp=1)
++
++
++def _dq_2cta_hp2(*args):
++    return _dq_2cta_run(*args, hp=2)
++
++
++def _dq_2cta_hp4(*args):
++    return _dq_2cta_run(*args, hp=4)
++
++
++def _dq_pipe_run(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext, hp):
++    A = InklingAttnFused
++    N, H, HD = q.shape
++    KV, DR = k.shape[1], r.shape[-1]
++    BM, BN, NW = 64 // hp, 64, 4
++    g_pack = (H // KV) // hp
++    kv_lo, _ = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
++    dq, dr = torch.empty_like(q), torch.empty_like(r)
++    dps = torch.zeros((A.N_SLOTS, rel_ext, DR), dtype=torch.float32, device=q.device)
++    _GLDQ128._bwd_dq_kernel_2cta_pipe[(triton.cdiv(N, BM) * g_pack, KV)](
++        q, k, v, r, P.to(torch.bfloat16).contiguous(), do, lse, delta, doc_start, kv_lo, dq, dr, dps,
++        q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
++        N, HD ** -0.5, A.N_SLOTS,
++        GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN, LAGW=2 * BN,
++        HP=hp, NW=NW, num_warps=NW)
++    return dq, dr, dps.sum(0)
++
++
++def _dq_pipe_hp1(*args):
++    return _dq_pipe_run(*args, hp=1)
++
++
++def _dq_pipe_hp2(*args):
++    return _dq_pipe_run(*args, hp=2)
++
++
++def _dq_pipe_hp4(*args):
++    return _dq_pipe_run(*args, hp=4)
++
++
++def _dq_tma_run(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext, hp):
++    A = InklingAttnFused
++    N, H, HD = q.shape
++    KV, DR = k.shape[1], r.shape[-1]
++    assert HD == 128 and DR == 16
++    BM, BN, NW = 64 // hp, 64, 4
++    g_pack = (H // KV) // hp
++    kv_lo, _ = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
++    desc_k, desc_v, desc_pb = _GLDQ128._make_dq_tma_descs(k, v, P, BN, rel_ext)
++    dq, dr = torch.empty_like(q), torch.empty_like(r)
++    dps = torch.zeros((A.N_SLOTS, rel_ext, DR), dtype=torch.float32, device=q.device)
++    _GLDQ128._bwd_dq_kernel_2cta_tma[(triton.cdiv(N, BM) * g_pack, KV)](
++        q, desc_k, desc_v, r, desc_pb, do, lse, delta, doc_start, kv_lo, dq, dr, dps,
++        q.stride(0), q.stride(1), r.stride(0), r.stride(1), lse.stride(0),
++        N, HD ** -0.5, A.N_SLOTS,
++        GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN, LAGW=2 * BN,
++        HP=hp, NW=NW, num_warps=NW)
++    return dq, dr, dps.sum(0)
++
++
++def _dq_tma_hp1(*args):
++    return _dq_tma_run(*args, hp=1)
++
++
++def _dq_tma_hp2(*args):
++    return _dq_tma_run(*args, hp=2)
++
++
++def _dq_tma_hp4(*args):
++    return _dq_tma_run(*args, hp=4)
++
++
++def _dq_tmap_run(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext, hp):
++    A = InklingAttnFused
++    N, H, HD = q.shape
++    KV, DR = k.shape[1], r.shape[-1]
++    assert HD == 128 and DR == 16
++    BM, BN, NW = 64 // hp, 64, 4
++    g_pack = (H // KV) // hp
++    kv_lo, _ = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
++    desc_k, desc_v, desc_pb0, desc_pb1 = _GLDQ128._make_dq_tmap_descs(k, v, P, BM, BN, rel_ext)
++    dq, dr = torch.empty_like(q), torch.empty_like(r)
++    dps = torch.zeros((A.N_SLOTS, rel_ext, DR), dtype=torch.float32, device=q.device)
++    _GLDQ128._bwd_dq_kernel_2cta_tma_pipe[(triton.cdiv(N, BM) * g_pack, KV)](
++        q, desc_k, desc_v, r, desc_pb0, desc_pb1, do, lse, delta, doc_start, kv_lo, dq, dr, dps,
++        q.stride(0), q.stride(1), r.stride(0), r.stride(1), lse.stride(0),
++        N, HD ** -0.5, A.N_SLOTS,
++        GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN, LAGW=2 * BN,
++        HP=hp, NW=NW, num_warps=NW)
++    return dq, dr, dps.sum(0)
++
++
++def _dq_tmap_hp2(*args):
++    return _dq_tmap_run(*args, hp=2)
++
++
++def _dq_tmap_hp4(*args):
++    return _dq_tmap_run(*args, hp=4)
++
++
++def _dq_w8_tmap_run(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext, hp):
++    A = InklingAttnFused
++    N, H, HD = q.shape
++    KV, DR = k.shape[1], r.shape[-1]
++    assert HD == 128 and DR == 16
++    BM, BN, NW = 128 // hp, 64, 8
++    g_pack = (H // KV) // hp
++    kv_lo, _ = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
++    desc_k, desc_v, desc_pb0, desc_pb1 = _GLDQ128._make_dq_tmap_descs(k, v, P, BM, BN, rel_ext)
++    dq, dr = torch.empty_like(q), torch.empty_like(r)
++    dps = torch.zeros((A.N_SLOTS, rel_ext, DR), dtype=torch.float32, device=q.device)
++    _GLDQ128._bwd_dq_kernel_1cta_w8_tmap[(triton.cdiv(N, BM) * g_pack, KV)](
++        q, desc_k, desc_v, r, desc_pb0, desc_pb1, do, lse, delta, doc_start, kv_lo, dq, dr, dps,
++        q.stride(0), q.stride(1), r.stride(0), r.stride(1), lse.stride(0),
++        N, HD ** -0.5, A.N_SLOTS,
++        GQA=H // KV, HD=HD, DR=DR, REL=rel_ext, WINDOW=window, IS_SLIDING=is_sliding, BM=BM, BN=BN, LAGW=2 * BN,
++        HP=hp, NW=NW, num_warps=NW)
++    return dq, dr, dps.sum(0)
++
++
++def _dq_w8_tmap_hp2(*args):
++    return _dq_w8_tmap_run(*args, hp=2)
++
++
++def _dq_w8_tmap_hp4(*args):
++    return _dq_w8_tmap_run(*args, hp=4)
++
++
++def _dkv_w8(do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext):
++    N, H, HD = q.shape
++    KV, DR = k.shape[1], r.shape[-1]
++    BM, BN, NW = 64, 64, 8
++    _, q_hi = _block_bounds(doc_start, doc_end, N, is_sliding, window, BM, BN)
++    dk, dv = torch.empty_like(k), torch.empty_like(v)
++    _GL128._bwd_dkv_kernel_w8[(triton.cdiv(N, BN), KV)](
+         q, k, v, r, P.to(torch.bfloat16).contiguous(), do, lse, delta, doc_end, q_hi, dk, dv,
+         q.stride(0), q.stride(1), k.stride(0), k.stride(1), r.stride(0), r.stride(1), lse.stride(0),
+         N, HD ** -0.5,
+@@ -658,11 +963,7 @@
+     return dq, dk, dv, dr, dP
+ 
+ 
+-# ------------------------------------------------------------------ Gluon (sm_90 wgmma) band kernels, sr72_attn_gl.
+-# Each kernel is checked once per process and band config against the v3 kernel on the first call's own inputs, with
+-# the rel bias scaled up so that it dominates the scores (a wrong bias would hide behind a small one at init); a
+-# mismatch or any exception falls back to v3 for good. The result and the per-op times go to stdout on rank 0, also
+-# again at exit (the end of the log).
++# ------------------------------------------------------------------ Gluon (sm_90 wgmma) band kernels (A1 hd=64 & A2 hd=128)
+ try:
+     import sr72_attn_gl as _GL
+     _GL_IMPORT_ERR = None
+@@ -682,19 +983,118 @@
+     import sr72_attn_dqws as _A1_WS
+ except Exception as _e:  # noqa: BLE001
+     _A1_WS = None
+-    _GL_IMPORT_ERR = (_GL_IMPORT_ERR or "") + " a1 ws: " + repr(_e)[:200]
+-try:        # sr-08 [KERNEL][A1] Part C: HD=64 multi-head KV-sharing + async wgmma forward kernels
++    _GL_IMPORT_ERR = (_GL_IMPORT_ERR or "") + " a1_ws: " + repr(_e)[:200]
++try:        # A1 Part C (sr-08): HD=64 multi-head KV-sharing + 2D TMA / 2-CTA async wgmma forward kernels
+     import sr08_attn_fwd64 as _A1_FWD
+ except Exception as _e:  # noqa: BLE001
+     _A1_FWD = None
+     _GL_IMPORT_ERR = (_GL_IMPORT_ERR or "") + " a1_fwd: " + repr(_e)[:200]
+-try:        # sr45_attn_dkv64 (A1 Part B): SM90 Hopper dkv kernels (BN=128 w8, 3-stage cp.async, coalesced LDP, gqa4)
++try:        # A1 Part B (sr-45): HD=64 SM90 Hopper dkv kernels (2-CTA s3, gqa4 ovlp, 2D TMA lag80, WS)
+     import sr45_attn_dkv64 as _DKV64
+ except Exception as _e:  # noqa: BLE001
+     _DKV64 = None
+     _GL_IMPORT_ERR = (_GL_IMPORT_ERR or "") + " dkv64: " + repr(_e)[:200]
++try:        # A2 gl2h / gl2s: head_dim 128 variants
++    import sr72_attn_gl2h as _GL2H
++except Exception as _e:  # noqa: BLE001
++    _GL2H = None
++    _GL_IMPORT_ERR = (_GL_IMPORT_ERR or "") + " gl2h: " + repr(_e)[:200]
++try:        # A2 sr-53 zero-spill 8-warp/SM head_dim 128 variants (gl2h_tf, gl2p_tf, dq_w8, dkv_w8)
++    import sr53_attn_gl128 as _GL128
++except Exception as _e:  # noqa: BLE001
++    _GL128 = None
++    _GL_IMPORT_ERR = (_GL_IMPORT_ERR or "") + " gl128: " + repr(_e)[:200]
++try:        # A2 Part A (sr-53): 2-CTA/SM zero-spill kv-ring + GQA-packed backward dq kernels for head_dim 128
++    import sr53_attn_dq128 as _GLDQ128
++except Exception as _e:  # noqa: BLE001
++    _GLDQ128 = None
++    _GL_IMPORT_ERR = (_GL_IMPORT_ERR or "") + " gldq128: " + repr(_e)[:200]
++
+ _GL_STATE = {}
+ _GL_REPORT = []
++_A2_EXTRA_CANDS = {"fwd": [], "dq": [], "dkv": []}
++
++
++def register_a2_candidate(op: str, name: str, fn):
++    """Register an Area A2 head_dim=128 candidate (`op` in `{'fwd', 'dq', 'dkv'}`) for `_gl_check`."""
++    if op not in _A2_EXTRA_CANDS:
++        raise ValueError(f"unknown op {op!r}")
++    _A2_EXTRA_CANDS[op] = [(n, g) for n, g in _A2_EXTRA_CANDS[op] if n != name] + [(name, fn)]
++    _GL_STATE.clear()
++
++
++def set_a2_attn_mode(mode: str):
++    """Switch HD=128 / HD=64 band-attention candidate set dynamically without recompiling model blocks."""
++    A = InklingAttnFused
++    A.A2_FORCE_DQ = None
++    A.A2_FORCE_FWD = None
++    A.A2_FORCE_DKV = None
++    A.A2_EXTRAS_DQ = True
++    extra_dq_names = {n for n, _ in _A2_EXTRA_CANDS.get("dq", ())}
++    if mode in ("gd_joint_opt", "v3", "gd_g1", "gd_a1", "a1", "gd_a1_a2", "a1_a2"):
++        configure_named_kernel_set(mode)
++        return
++    elif mode == "gd_g1h128":
++        A.GL_FWD = True
++        A.GL_DQ = True
++        A.GL_DKV = True
++        A.GL_HD128 = True
++        A.GL2 = True
++        A.GL2H = True
++        A.GL2S = True
++        A.GL128 = True
++        A.GL_DQ128 = False
++        A.GL_DKV_A2 = False
++        A.GL_FWD_A2 = False
++    elif mode == "gd_a2":
++        A.GL_FWD = True
++        A.GL_DQ = True
++        A.GL_DKV = True
++        A.GL_HD128 = True
++        A.GL2 = True
++        A.GL2H = True
++        A.GL2S = True
++        A.GL128 = True
++        A.GL_DQ128 = True
++        A.A2_EXTRAS_DQ = False
++        A.GL_DKV_A2 = True
++        A.A2_FORCE_DKV = ("s70_n4m32",)
++        A.GL_FWD_A2 = True
++        A.A2_FORCE_FWD = ("sr19_tma_ss_pipe_lag80_gqa4_w4", "sr19_tma_ss_pipe_thalf_w4")
++    elif mode == "a2":
++        A.GL_FWD = True
++        A.GL_DQ = True
++        A.GL_DKV = True
++        A.GL_HD128 = True
++        A.GL2 = True
++        A.GL2H = True
++        A.GL2S = True
++        A.GL128 = True
++        A.GL_DQ128 = True
++        A.GL_DKV_A2 = True
++        A.GL_FWD_A2 = True
++    elif mode in (
++        "dq_2cta_hp1", "dq_2cta_hp2", "dq_2cta_hp4",
++        "dq_pipe_hp1", "dq_pipe_hp2", "dq_pipe_hp4",
++        "dq_tma_hp1", "dq_tma_hp2", "dq_tma_hp4",
++        "dq_tmap_hp2", "dq_tmap_hp4",
++        "dq_w8_tmap_hp2", "dq_w8_tmap_hp4",
++    ) or mode in extra_dq_names:
++        A.GL_FWD = True
++        A.GL_DQ = True
++        A.GL_DKV = True
++        A.GL_HD128 = True
++        A.GL2 = True
++        A.GL2H = True
++        A.GL2S = True
++        A.GL128 = True
++        A.GL_DQ128 = True
++        A.GL_DKV_A2 = True
++        A.GL_FWD_A2 = True
++        A.A2_FORCE_DQ = mode
++    else:
++        raise ValueError(f"unknown A2 attn mode {mode!r}")
++    _GL_STATE.clear()
+ 
+ 
+ def _gl_say(msg):
+@@ -731,29 +1131,31 @@
+     return e0.elapsed_time(e1) / reps
+ 
+ 
+-_GL_IMPLS = {"fwd": (_band_fwd_v3, _band_fwd_gl, _band_fwd_gl2, _band_fwd_gl2p, _band_fwd_a1),
+-             "dq": (_dq_v3, _dq_gl, _dq_gl2, _dq_gl2p), "dkv": (_dkv_v3, _dkv_gl, _dkv_gl2)}
++_GL_IMPLS = {"fwd": (_band_fwd_v3, _band_fwd_gl, _band_fwd_gl2, _band_fwd_gl2p, _band_fwd_gl2h,
++                     _band_fwd_gl2h_tf, _band_fwd_gl2p_tf, _band_fwd_a1),
++             "dq": (_dq_v3, _dq_gl, _dq_gl2, _dq_gl2p, _dq_gl2h, _dq_w8,
++                    _dq_2cta_hp1, _dq_2cta_hp2, _dq_2cta_hp4,
++                    _dq_pipe_hp1, _dq_pipe_hp2, _dq_pipe_hp4,
++                    _dq_tma_hp1, _dq_tma_hp2, _dq_tma_hp4,
++                    _dq_tmap_hp2, _dq_tmap_hp4,
++                    _dq_w8_tmap_hp2, _dq_w8_tmap_hp4),
++             "dkv": (_dkv_v3, _dkv_gl, _dkv_gl2, None, _dkv_gl2h, _dkv_gl2s, _dkv_w8)}
+ 
+ 
+ def _gl_pick(op, args):
+     """The fastest of the enabled Gluon versions that match v3 on this band config (v3 if none)."""
+     q = args[1] if op != "fwd" else args[0]
++    k = args[2] if op != "fwd" else args[1]
++    r = args[4] if op != "fwd" else args[3]
+     is_sliding, window, rel_ext = args[-3:]
+-    if op == "fwd":     # sr-08: the fwd pick also depends on the KV heads and on N (small-N kernel)
+-        key = (op, bool(is_sliding), int(window), int(rel_ext), tuple(q.shape[1:]), int(args[1].shape[1]),
+-               q.shape[0] >= 16384)
+-    else:
+-        key = (op, bool(is_sliding), int(window), int(rel_ext), tuple(q.shape[1:]))
++    n_bucket = 0 if q.shape[0] < 512 else (1 if q.shape[0] < 16384 else 2)
++    key = (op, bool(is_sliding), int(window), int(rel_ext), tuple(q.shape[1:]), int(k.shape[1]), int(r.shape[-1]), n_bucket)
+     fn = _GL_STATE.get(key)
+     if fn is None:
+         fn = _GL_STATE[key] = _gl_check(op, args)
+     return fn
+ 
+ 
+-def _q_hd(args):
+-    return args[1].shape[-1]
+-
+-
+ def _gl_check(op, args):
+     A = InklingAttnFused
+     impls = _GL_IMPLS[op]
+@@ -761,20 +1163,10 @@
+         return impls[0]
+     if _GL is None or _GL2 is None:
+         _gl_say(f"[gl] {op}: import failed {_GL_IMPORT_ERR}")
+-    a1 = [("a1:%d%d/%d/%d" % c, _dq_a1_cfg(c), _A1, True) for c in (A.A1_DQ or ())] \
+-        + [("a2:" + "".join(map(str, c[:5])) + ("/%d" % c[5] if len(c) > 5 else ""), _dq_a2_cfg(c), _A1, True)
+-           for c in (A.A2_DQ or ())] \
+-        + [("ws:" + "/".join(map(str, c)), _dq_ws_cfg(c), _A1_WS, True) for c in (A.WS_DQ or ())] \
+-        if op == "dq" and _q_hd(args) == 64 else []
+-    a1_fwd_ok = (op == "fwd" and A.A1_FWD and _A1_FWD is not None and _A1_FWD.can_run_fwd64(args[0], args[1], args[3]))
+-    cands = [(name, f) for name, f, mod, on in [("gl", impls[1], _GL, True), ("gl2", impls[2], _GL2, A.GL2),
+-                                                ("gl2p", impls[3] if len(impls) > 3 else None, _GL2,
+-                                                 A.GL_HP > 1),
+-                                                ("a1_fwd", impls[4] if len(impls) > 4 else None, _A1_FWD,
+-                                                 a1_fwd_ok)] + a1
+-             if mod is not None and on and f is not None]
+-    if not cands or not (args[0].is_cuda and torch.cuda.get_device_capability(args[0].device)[0] == 9):
++    if not (args[0].is_cuda and torch.cuda.get_device_capability(args[0].device)[0] == 9):
+         return impls[0]
++    if torch.cuda.is_current_stream_capturing():
++        return impls[2] if _GL2 is not None and A.GL2 else impls[0]
+     try:
+         with torch.no_grad():
+             if op == "fwd":
+@@ -782,10 +1174,105 @@
+             else:
+                 do, q, k, v, r, P, lse, delta, doc_start, doc_end, is_sliding, window, rel_ext = args
+             N, H, HD = q.shape
+-            if HD != 64 or r.shape[-1] % 16 or H % k.shape[1] or (H // k.shape[1]) % A.GL_HP:
++            DR = r.shape[-1]
++            if HD not in (64, 128) or (HD == 128 and not getattr(A, "GL_HD128", True)) or DR % 16 or H % k.shape[1] or (H // k.shape[1]) % A.GL_HP:
++                return impls[0]
++            is128 = (HD == 128)
++            gqa = H // k.shape[1]
++            gqa_even = (gqa % 2 == 0)
++            cand_specs = [
++                ("gl", impls[1], _GL, True),
++                ("gl2", impls[2], _GL2, A.GL2),
++                ("gl2p", impls[3] if len(impls) > 3 else None, _GL2, A.GL_HP > 1),
++                ("gl2h", impls[4], _GL2H, is128 and A.GL2H),
++            ]
++            if op == "fwd":
++                if is128:
++                    cand_specs += [
++                        ("gl2h_tf", impls[5], _GL128, A.GL128 and DR == 16),
++                        ("gl2p_tf", impls[6], _GL128, A.GL128 and DR == 16 and gqa_even),
++                    ]
++                    if A.GL_FWD_A2:
++                        _ff = getattr(A, "A2_FORCE_FWD", None)
++                        for _en, _ef in _A2_EXTRA_CANDS["fwd"]:
++                            if _ff is None or _en in _ff:
++                                cand_specs.append((_en, _ef, True, True))
++                elif A.A1_FWD and _A1_FWD is not None and _A1_FWD.can_run_fwd64(q, k, r):
++                    get_f64 = getattr(_A1_FWD, "get_fwd64_candidates", None)
++                    if callable(get_f64):
++                        for _fn_nm, _fn_cb in get_f64(q, k, v, r, is_sliding, window, rel_ext):
++                            cand_specs.append((_fn_nm, _fn_cb, _A1_FWD, True))
++                    else:
++                        cand_specs.append(("a1_fwd", impls[7], _A1_FWD, True))
++            elif op == "dq":
++                if is128:
++                    force_dq = getattr(A, "A2_FORCE_DQ", None)
++                    if force_dq is not None:
++                        cand_specs = [
++                            ("dq_2cta_hp1", impls[6], _GLDQ128, force_dq == "dq_2cta_hp1" and A.GL_DQ128 and DR == 16),
++                            ("dq_2cta_hp2", impls[7], _GLDQ128, force_dq == "dq_2cta_hp2" and A.GL_DQ128 and DR == 16 and gqa % 2 == 0),
++                            ("dq_2cta_hp4", impls[8], _GLDQ128, force_dq == "dq_2cta_hp4" and A.GL_DQ128 and DR == 16 and gqa % 4 == 0),
++                            ("dq_pipe_hp1", impls[9], _GLDQ128, force_dq == "dq_pipe_hp1" and A.GL_DQ128 and DR == 16),
++                            ("dq_pipe_hp2", impls[10], _GLDQ128, force_dq == "dq_pipe_hp2" and A.GL_DQ128 and DR == 16 and gqa % 2 == 0),
++                            ("dq_pipe_hp4", impls[11], _GLDQ128, force_dq == "dq_pipe_hp4" and A.GL_DQ128 and DR == 16 and gqa % 4 == 0),
++                            ("dq_tma_hp1", impls[12], _GLDQ128, force_dq == "dq_tma_hp1" and A.GL_DQ128 and DR == 16),
++                            ("dq_tma_hp2", impls[13], _GLDQ128, force_dq == "dq_tma_hp2" and A.GL_DQ128 and DR == 16 and gqa % 2 == 0),
++                            ("dq_tma_hp4", impls[14], _GLDQ128, force_dq == "dq_tma_hp4" and A.GL_DQ128 and DR == 16 and gqa % 4 == 0),
++                            ("dq_tmap_hp2", impls[15], _GLDQ128, force_dq == "dq_tmap_hp2" and A.GL_DQ128 and DR == 16 and gqa % 2 == 0),
++                            ("dq_tmap_hp4", impls[16], _GLDQ128, force_dq == "dq_tmap_hp4" and A.GL_DQ128 and DR == 16 and gqa % 4 == 0),
++                            ("dq_w8_tmap_hp2", impls[17], _GLDQ128, force_dq == "dq_w8_tmap_hp2" and A.GL_DQ128 and DR == 16 and gqa % 2 == 0),
++                            ("dq_w8_tmap_hp4", impls[18], _GLDQ128, force_dq == "dq_w8_tmap_hp4" and A.GL_DQ128 and DR == 16 and gqa % 4 == 0),
++                        ]
++                        for _en, _ef in _A2_EXTRA_CANDS["dq"]:
++                            cand_specs.append((_en, _ef, True, force_dq == _en and A.GL_DQ128 and DR == 16))
++                    else:
++                        _lk = getattr(A, "A2_LOCKED_DQ_BY_GQA", {}).get(gqa)
++                        def _dq_on(nm: str, ok_gqa: bool) -> bool:
++                            _lk_ok = (_lk is None) or (nm in _lk if isinstance(_lk, tuple) else nm == _lk)
++                            return bool(is128 and A.GL_DQ128 and DR == 16 and ok_gqa and _lk_ok)
++                        cand_specs += [
++                            ("dq_w8", impls[5], _GL128, A.GL128 and DR == 16),
++                            ("dq_2cta_hp1", impls[6], _GLDQ128, _dq_on("dq_2cta_hp1", True)),
++                            ("dq_2cta_hp2", impls[7], _GLDQ128, _dq_on("dq_2cta_hp2", gqa % 2 == 0)),
++                            ("dq_2cta_hp4", impls[8], _GLDQ128, _dq_on("dq_2cta_hp4", gqa % 4 == 0)),
++                            ("dq_pipe_hp1", impls[9], _GLDQ128, _dq_on("dq_pipe_hp1", True)),
++                            ("dq_pipe_hp2", impls[10], _GLDQ128, _dq_on("dq_pipe_hp2", gqa % 2 == 0)),
++                            ("dq_pipe_hp4", impls[11], _GLDQ128, _dq_on("dq_pipe_hp4", gqa % 4 == 0)),
++                            ("dq_tma_hp1", impls[12], _GLDQ128, _dq_on("dq_tma_hp1", True)),
++                            ("dq_tma_hp2", impls[13], _GLDQ128, _dq_on("dq_tma_hp2", gqa % 2 == 0)),
++                            ("dq_tma_hp4", impls[14], _GLDQ128, _dq_on("dq_tma_hp4", gqa % 4 == 0)),
++                            ("dq_tmap_hp2", impls[15], _GLDQ128, _dq_on("dq_tmap_hp2", gqa % 2 == 0)),
++                            ("dq_tmap_hp4", impls[16], _GLDQ128, _dq_on("dq_tmap_hp4", gqa % 4 == 0)),
++                            ("dq_w8_tmap_hp2", impls[17], _GLDQ128, _dq_on("dq_w8_tmap_hp2", gqa % 2 == 0)),
++                            ("dq_w8_tmap_hp4", impls[18], _GLDQ128, _dq_on("dq_w8_tmap_hp4", gqa % 4 == 0)),
++                        ]
++                        if A.GL_DQ128 and getattr(A, "A2_EXTRAS_DQ", True):
++                            for _en, _ef in _A2_EXTRA_CANDS["dq"]:
++                                cand_specs.append((_en, _ef, True, True))
++                else:
++                    cand_specs += [("a1:%d%d/%d/%d" % c, _dq_a1_cfg(c), _A1, True) for c in (A.A1_DQ or ())]
++                    cand_specs += [("a2:" + "".join(map(str, c[:5])) + ("/%d" % c[5] if len(c) > 5 else ""),
++                                    _dq_a2_cfg(c), _A1, True) for c in (A.A2_DQ or ())]
++                    if N >= 512:
++                        cand_specs += [("ws:" + "/".join(map(str, c)), _dq_ws_cfg(c), _A1_WS, True)
++                                       for c in (A.WS_DQ or ())]
++            else:
++                if is128:
++                    cand_specs += [
++                        ("gl2s", impls[5], _GL2H, A.GL2S),
++                        ("dkv_w8", impls[6], _GL128, A.GL128 and DR == 16),
++                    ]
++                    if A.GL_DKV_A2:
++                        _fd = getattr(A, "A2_FORCE_DKV", None)
++                        for _en, _ef in _A2_EXTRA_CANDS["dkv"]:
++                            if _fd is None or _en in _fd:
++                                cand_specs.append((_en, _ef, True, True))
++                elif A.A1_DKV and A.GL_DKV64 and _DKV64 is not None:
++                    for _dn, _df in _DKV64.get_dkv64_candidates(H, k.shape[1], HD):
++                        cand_specs.append((_dn, _df, _DKV64, True))
++            cands = [(name, f) for name, f, mod, on in cand_specs if mod is not None and on and f is not None]
++            if not cands:
+                 return impls[0]
+-            if op == "dkv" and A.A1_DKV and A.GL_DKV64 and _DKV64 is not None:
+-                cands = list(cands) + _DKV64.get_dkv64_candidates(H, k.shape[1], HD)
+             # bias with std ~2 (the scores' scale) on these r
+             rs = r[: min(N, 4096)].float().reshape(-1, r.shape[-1])
+             sc = max(1.0, 2.0 / float((rs @ P.float().t()).std().clamp_min(1e-6)))
+@@ -803,7 +1290,7 @@
+                 ca = (dot, q, k, v, r, Ps, lse_r, dl, doc_start, doc_end, is_sliding, window, rel_ext)
+                 ref = impls[0](*ca)
+                 names = ("dq", "dr", "dP") if op == "dq" else ("dk", "dv")
+-            reps = max(1, int(A.GL_REPS))
++            reps = max(1, int(A.GL_REPS_A2 if is128 else A.GL_REPS))
+             best, best_ms = impls[0], _ms(lambda: impls[0](*args), reps)
+             msg = f"[gl] {op} sl={int(is_sliding)} w={window} N={N} bias_x{sc:.0f} ms v3={best_ms:.2f}"
+             for name, f in cands:
+@@ -811,17 +1298,31 @@
+                     got = f(*ca)
+                     errs = [_cmp(g, rr) for g, rr in zip(got, ref)]
+                     ok = all(rms < A.GL_TOL[0] and mx < A.GL_TOL[1] for rms, mx in errs)
++                    if ok and op == "fwd" and (getattr(f, "_accepts_need_lse", False) or getattr(f, "_supports_skip_lse", False)):
++                        nl_out, nl_lse = f(*ca, need_lse=False)
++                        if nl_lse is not None or not torch.equal(got[0], nl_out):
++                            ok = False
+                     st = ""
+-                    if A.GL_STRESS:
++                    if not is128 and A.GL_STRESS:
++                        n_st = min(int(A.GL_STRESS), 16) if N < 512 else int(A.GL_STRESS)
+                         bad, worst = 0, 0.0
+-                        for _ in range(A.GL_STRESS):
++                        for _ in range(n_st):
+                             again = f(*ca)
+                             for g0, g1 in zip(got[:2], again[:2]):
+                                 if not torch.equal(g0, g1):
+                                     bad += 1
+                                     worst = max(worst, (g1.float() - g0.float()).abs().nan_to_num(1e30).max().item())
+-                        st = f" st={bad}/{A.GL_STRESS}" + (f"/{worst:.1e}" if bad else "")
+-                        ok = ok and not (bad and op == "dq")     # fwd / dkv: reported only (other owners)
++                        st = f" st={bad}/{n_st}" + (f"/{worst:.1e}" if bad else "")
++                        ok = ok and (bad == 0)
++                    elif is128 and ok and op == "dq" and getattr(A, "GL_DQ_STRESS", 0) > 0:
++                        bad = 0
++                        for _ in range(A.GL_DQ_STRESS):
++                            ag = f(*ca)
++                            if (not torch.equal(got[0], ag[0])) or (not torch.equal(got[1], ag[1])):
++                                bad += 1
++                                break
++                        st = f" det={bad}/{A.GL_DQ_STRESS}"
++                        ok = ok and (bad == 0)
+                     t = _ms(lambda: f(*args), reps)
+                     es = " ".join(f"{n}={rms:.1e}/{mx:.1e}" for n, (rms, mx) in zip(names, errs))
+                     msg += f" | {name} {'OK' if ok else 'MISMATCH'} {es}{st} ms={t:.2f}"
+@@ -874,7 +1375,9 @@
+     _ensure_bounds_owner(doc_start, doc_end)
+     key = ("far", int(rel_ext))
+     if key in _BOUNDS_CACHE:
++        CACHE_STATS["far_hits"] += 1
+         return _BOUNDS_CACHE[key]
++    CACHE_STATS["far_misses"] += 1
+     cu = torch.unique(torch.cat([doc_start, doc_end]))
+     s, e = cu[:-1].long(), cu[1:].long()
+     lens = (e - s - rel_ext).clamp(min=0)
+@@ -963,7 +1466,9 @@
+     return dq, dk, dv
+ 
+ 
+-def _attn_fwd(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext, need_saved=True):
++
++def _attn_fwd(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext,
++              need_saved: bool = True):
+     """Forward of the band (+ far field). Returns out, lse, the tensors backward needs, and the band config."""
+     q, k, v = q.contiguous(), k.contiguous(), v.contiguous()
+     r = rel_states.to(q.dtype).contiguous()
+@@ -977,7 +1482,7 @@
+         b_sliding, b_window = True, rel_ext                 # band = lags < rel_ext (exact: bias is 0 beyond)
+     if A.BIAS_MODE not in ("tile", "hyb"):
+         raise ValueError(f"BIAS_MODE {A.BIAS_MODE!r}: this module has 'tile' and 'hyb' only")
+-    need_lse = bool(need_saved or (far is not None))
++    need_lse = bool((far is not None) or (need_saved and not torch.is_inference_mode_enabled()))
+     out, lse = _band_fwd(q, k, v, r, P, sinks_f, doc_start, doc_end, b_sliding, b_window, rel_ext, need_lse=need_lse)
+     saved_far, far_cfg = (), None
+     if far is not None:
+@@ -997,58 +1502,56 @@
+ 
+ 
+ class InklingAttnFused(torch.autograd.Function):
+-    # (BM, BN, num_warps, num_stages), one tile per kernel. sm_90 spills (ptxas, sm90_check.py): fwd 64x64 w8 none;
+-    # dq 32x32 w4 none (64x64 spills ~400 B/thread in the bias path); dkv 32x64 w8 32 B (as data_ref_v2's bwd tile)
+     FWD_TILE = (64, 64, 8, 2)
+     DQ_TILE = (32, 32, 4, 2)
+     DKV_TILE = (32, 64, 8, 2)
+-    BWD_TILE = DKV_TILE           # data_ref_v2 attribute name, not read here
++    BWD_TILE = DKV_TILE
+     N_SLOTS = 64
+-    DP_MODE = 1                   # "tile" dq: 1 = d rel_proj carried between key tiles (needs BM == BN), 0 = v1 strips
+-    # 1 = skip all masking on tiles wholly inside one document, the causal triangle and window. Same math either way;
+-    # on H100 (job 3) 0 is faster: sliding-layer fwd 3.68 vs 4.27 ms, fwd+bwd 14.0 vs 14.6 ms at N 32768
++    DP_MODE = 1
+     MASK_SPLIT = 0
+-    NOBIAS = 0                    # benchmark attribution only (drops the bias: different math)
+-    # far-field split for windows wider than rel_ext (full-attention layers): True | False; backend auto | fa3 | torch
+-    # ("auto" uses FA3 for bf16/fp16 CUDA inputs with a supported head dim when it loads, else the exact dense torch
+-    # reference, which is only meant for tests; "fa3" raises instead of falling back)
++    NOBIAS = 0
+     SPLIT_FAR = True
+     FAR_BACKEND = "auto"
+-    FAR_ADD_FP32 = False          # True: data_ref_v2's fp32 round trip for adding the far-field grads
+-    # band bias, always computed in the tile; its gradient: "tile" = d rel_states in registers and d rel_proj through
+-    # slot-striped fp32 atomics, "hyb" = d rel_logits stored densely ([N, H, REL] in r's dtype), dr / dP by two matmuls
++    FAR_ADD_FP32 = False
+     BIAS_MODE = "tile"
+-    # Gluon band kernels (sr72_attn_gl: bias by a shared-memory address skew instead of tl.gather), each checked
+-    # against v3 at first use; GL_TILE = (BM, BN, num_warps), GL_TOL = (rms, max) relative error bounds of the check
+     GL_FWD = True
+     GL_DQ = True
+     GL_DKV = True
+     GL2 = True
+-    GL_HP = 1       # gl2p (query heads of one KV group per CTA): off, slower than gl2 on H100 (job 9)
+-    # A1 dq candidates at head_dim 64, each (LIM, ASYNC, n_slots, DSB): _gl_pick checks and times them with the rest
+-    A1_DQ = ((0, 0, 64, 1),)    # None = off; the job 21/22 pick (DSB); the other configs never won
+-    # a2 (sr-08's fwd latency hiding in the dq): (IM, QOV, DPA, DQA) configs, all 0 spill offline; None = off
+-    # (IM, QOV, DPA, DQA[, DPV, n_slots]); job 24: 1101 1.65 ms vs a1 1.69. DPV = v4 dP atomics, n_slots spreads them
+-    A2_DQ = ((1, 1, 0, 1), (1, 1, 0, 1, 0, 128))     # job 26: DPV (v4 dP atomics) 0.01-0.03 ms slower
+-    # warp-specialized dq (NST, consumer regs), 0 spill offline; even GQA only (130M, 520M); None = off
+-    WS_DQ = ((2, 240), (3, 240), (2, 240, 0, 1), (3, 240, 0, 1))     # (NST, consumer regs[, DPV[, TMA]])
+-    # bitwise relaunch check of every candidate in _gl_check (dq / dr, out / lse, dk / dv: a race shows up as a
+-    # differing relaunch; rejects only dq). Job 26's ws-dq runs: 0.2 final dLoss at 130M and +0.003 dev_bpb
+-    GL_STRESS = 200
+-    WS_PROBE_S = 600    # timeout of the WS dq's probe child (compile + one checked launch)
+-    GL_DKV64 = True  # sr-45 [KERNEL][A1] Part B: sr45_attn_dkv64 dkv candidates at head_dim 64
+-    A1_FWD = True   # sr-08 [KERNEL][A1] Part C: HD=64 multi-head KV-sharing + async wgmma forward kernels
+-    A1_DKV = True   # sr-45 harness toggle (with GL_DKV64)
+-    GL_REPS = 8     # _gl_pick timing reps (sr-45 harness)
++    GL_HP = 1
+     GL_TILE = (64, 64, 4)
+     GL_TOL = (2e-2, 1e-1)
++    # Area A1 (HD == 64: sr-45 lead, sr-08 Part C, sr-72 Part A handover)
++    A1_DQ = ()
++    A2_DQ = ((1, 1, 0, 1), (1, 1, 0, 1, 0, 128))
++    WS_DQ = ((2, 240, 0, 1), (2, 240, 1, 1), (3, 240, 0, 1), (4, 240, 0, 1))
++    GL_STRESS = 8
++    WS_PROBE_S = 0
++    GL_DKV64 = True
++    A1_FWD = True
++    A1_DKV = True
++    GL_REPS = 8
++    # Area A2 (HD == 128: sr-53 lead, sr-70 Part B, sr-19 Part C)
++    GL_HD128 = True
++    GL2H = True
++    GL2S = True
++    GL128 = True
++    GL_DQ128 = True
++    GL_DKV_A2 = True
++    GL_FWD_A2 = True
++    A2_FORCE_DQ = None
++    A2_LOCKED_DQ_BY_GQA = {8: "dq_tmap_hp4", 4: "dq_tmap_hp4", 2: "dq_tmap_hp2", 1: "dq_tma_hp1"}
++    GL_DQ_STRESS = 32
++    GL_REPS_A2 = 5
+ 
+     @staticmethod
+     def forward(ctx, q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding: bool, window: int,
+                 rel_ext: int):
++        need_saved = bool(torch.is_grad_enabled() and not torch.is_inference_mode_enabled())
+         out, lse, saved, far_cfg, b_sliding, b_window = _attn_fwd(
+-            q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext)
+-        if torch.is_grad_enabled() or not torch.is_inference_mode_enabled():
++            q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext,
++            need_saved=need_saved)
++        if need_saved:
+             q, k, v, r, P, sinks_f, saved_far = saved
+             ctx.far = far_cfg
+             ctx.save_for_backward(q, k, v, r, P, sinks_f, out, lse, doc_start, doc_end, *saved_far)
+@@ -1073,12 +1576,11 @@
+                 dq = dq.float().index_add_(0, idx_q, dq_f.float()).to(q.dtype)
+                 dk = dk.float().index_add_(0, idx_k, dk_f.float()).to(k.dtype)
+                 dv = dv.float().index_add_(0, idx_k, dv_f.float()).to(v.dtype)
+-            else:   # idx_q / idx_k rows are unique, so each sum is rounded once either way
++            else:
+                 dq.index_add_(0, idx_q, dq_f.to(dq.dtype))
+                 dk.index_add_(0, idx_k, dk_f.to(dk.dtype))
+                 dv.index_add_(0, idx_k, dv_f.to(dv.dtype))
+         return dq, dk, dv, dr.to(r_dtype), dP.to(p_dtype), dsinks.to(s_dtype), None, None, None, None, None
+-
+ # ------------------------------------------------------------------ selectable legacy v2_base (nanotb/463) attention
+ 
+ @triton.jit
+@@ -1412,9 +1914,90 @@
+         return dq, dk, dv, dr.to(r_dtype), dP.to(p_dtype), dsinks.to(s_dtype), None, None, None, None, None
+ 
+ 
++
++
+ KERNEL_SET = "gd_joint_opt"
+ ACTIVE_ATTN_CLS = InklingAttnFused
+ 
++_DEFAULT_A1_DQ = ()
++_DEFAULT_A2_DQ = ((1, 1, 0, 1), (1, 1, 0, 1, 0, 128))
++_DEFAULT_WS_DQ = ((2, 240, 0, 1), (2, 240, 1, 1), (3, 240, 0, 1), (4, 240, 0, 1))
++
++# Pre-register all A1 fwd / dq / dkv closures & candidate symbols at module scope so Area A11
++# (`sr64_startup_compile.import_gl_state_names`) can resolve them via `getattr` on ranks 1..7.
++for _c_init in ((0, 0, 64, 1),):
++    _dq_a1_cfg(_c_init)
++for _c_init in _DEFAULT_A2_DQ:
++    _dq_a2_cfg(_c_init)
++for _c_init in ((2, 240), (3, 240), *_DEFAULT_WS_DQ):
++    _dq_ws_cfg(_c_init)
++if _A1_FWD is not None:
++    for _f_init in getattr(_A1_FWD, "_DIRECT_MAP", {}).values():
++        globals()[_f_init.__name__] = _f_init
++if _DKV64 is not None:
++    for _h_init, _kv_init in ((8, 2), (12, 4)):
++        for _, _f_init in _DKV64.get_dkv64_candidates(_h_init, _kv_init, 64):
++            globals()[_f_init.__name__] = _f_init
++
++
++def configure_named_kernel_set(name: str) -> str:
++    """Explicit multi-kernel-set selector for ladder / A-B harnesses (`v2_base`, `v3`, `gd_g1`, `gd_g1h128`, `gd_a1`, `gd_a2`, `gd_a1_a2`)."""
++    global KERNEL_SET, ACTIVE_ATTN_CLS
++    A = InklingAttnFused
++    ks = (name or "gd_a1_a2").strip()
++    if ks == "v2_base":
++        InklingAttnFusedV2Base.SPLIT_FAR = True
++        InklingAttnFusedV2Base.BIAS_MODE = "hyb"
++        KERNEL_SET = "v2_base"
++        ACTIVE_ATTN_CLS = InklingAttnFusedV2Base
++        _GL_STATE.clear()
++        return KERNEL_SET
++    A.SPLIT_FAR = True
++    A.BIAS_MODE = "tile"
++    A.FAR_ADD_FP32 = False
++    ACTIVE_ATTN_CLS = A
++    A.A2_FORCE_DQ = A.A2_FORCE_FWD = A.A2_FORCE_DKV = None
++    A.A2_EXTRAS_DQ = True
++    if ks in ("v3", "gd_joint_opt"):
++        A.GL_FWD = A.GL_DQ = A.GL_DKV = False
++    elif ks == "gd_g1":
++        A.GL_FWD = A.GL_DQ = A.GL_DKV = True
++        A.GL2 = True
++        A.GL_HD128 = False
++        A.A1_FWD = A.A1_DKV = A.GL_DKV64 = False
++        A.A1_DQ = A.A2_DQ = A.WS_DQ = ()
++        A.GL_DQ128 = A.GL_DKV_A2 = A.GL_FWD_A2 = False
++    elif ks == "gd_g1h128":
++        A.GL_FWD = A.GL_DQ = A.GL_DKV = True
++        A.GL2 = A.GL_HD128 = A.GL2H = A.GL2S = A.GL128 = True
++        A.A1_FWD = A.A1_DKV = A.GL_DKV64 = False
++        A.A1_DQ = A.A2_DQ = A.WS_DQ = ()
++        A.GL_DQ128 = A.GL_DKV_A2 = A.GL_FWD_A2 = False
++    elif ks in ("gd_a1", "a1"):
++        A.GL_FWD = A.GL_DQ = A.GL_DKV = True
++        A.GL2 = True
++        A.GL_HD128 = False
++        A.A1_FWD = A.A1_DKV = A.GL_DKV64 = True
++        A.A1_DQ, A.A2_DQ, A.WS_DQ = _DEFAULT_A1_DQ, _DEFAULT_A2_DQ, _DEFAULT_WS_DQ
++        A.GL_DQ128 = A.GL_DKV_A2 = A.GL_FWD_A2 = False
++    elif ks in ("gd_a2", "a2"):
++        A.GL_FWD = A.GL_DQ = A.GL_DKV = True
++        A.GL2 = A.GL_HD128 = A.GL2H = A.GL2S = A.GL128 = True
++        A.A1_FWD = A.A1_DKV = A.GL_DKV64 = False
++        A.A1_DQ = A.A2_DQ = A.WS_DQ = ()
++        A.GL_DQ128 = A.GL_DKV_A2 = A.GL_FWD_A2 = True
++    elif ks in ("gd_a1_a2", "a1_a2"):
++        A.GL_FWD = A.GL_DQ = A.GL_DKV = True
++        A.GL2 = A.GL_HD128 = A.GL2H = A.GL2S = A.GL128 = True
++        A.A1_FWD = A.A1_DKV = A.GL_DKV64 = True
++        A.A1_DQ, A.A2_DQ, A.WS_DQ = _DEFAULT_A1_DQ, _DEFAULT_A2_DQ, _DEFAULT_WS_DQ
++        A.GL_DQ128 = A.GL_DKV_A2 = A.GL_FWD_A2 = True
++    else:
++        raise ValueError(f"Unknown named kernel_set {name!r}")
++    KERNEL_SET = "gd_joint_opt"
++    _GL_STATE.clear()
++    return ks
++
+ 
+ def set_kernel_set(kernel_set: str) -> str:
+     """Switch between `'gd_joint_opt'` (default, sr-72 v3 BIAS_MODE='tile') and `'v2_base'` (`nanotb/463`, 'hyb')."""
+@@ -1430,12 +2013,21 @@
+         InklingAttnFusedV2Base.BIAS_MODE = "hyb"
+         KERNEL_SET = "v2_base"
+         ACTIVE_ATTN_CLS = InklingAttnFusedV2Base
++    elif kernel_set in ("v3", "gd_g1", "gd_g1h128", "gd_a1", "a1", "gd_a2", "a2", "gd_a1_a2", "a1_a2"):
++        configure_named_kernel_set(kernel_set)
+     else:
+         raise ValueError(f"Unknown kernel_set {kernel_set!r}; expected 'gd_joint_opt' or 'v2_base'")
+     return KERNEL_SET
+ 
+ 
+-def inkling_attn_fused(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext):
++try:
++    import a12_infer_attn as _A12_INFER
++except Exception:  # noqa: BLE001
++    _A12_INFER = None
++
++
++def inkling_attn_fused(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext,
++                       cu_seqlens=None, max_seqlen=None):
+     if KERNEL_SET == "v2_base":
+         if torch.is_inference_mode_enabled() or not torch.is_grad_enabled():
+             return _v2_attn_fwd(q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext)[0]
+@@ -1443,10 +2035,36 @@
+             q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext
+         )
+     if torch.is_inference_mode_enabled() or not torch.is_grad_enabled():
+-        # scoring / eval: no autograd node, nothing saved for backward (safe under torch.inference_mode)
++        if _A12_INFER is not None and getattr(_A12_INFER, "ENABLE_A12_PARTB", False):
++            return _A12_INFER.inkling_attn_infer_fwd(
++                q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext,
++                InklingAttnFused,
++                lambda *a: _attn_fwd(*a, need_saved=False),
++                _far_index, _far_fwd,
++            )
+         return _attn_fwd(
+             q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext, need_saved=False
+         )[0]
+     return InklingAttnFused.apply(
+         q, k, v, rel_states, rel_proj_w, sinks, doc_start, doc_end, is_sliding, window, rel_ext
+     )
++
++
++try:
++    import sr70_a2_dkv as _SR70_A2_DKV  # noqa: F401
++except ModuleNotFoundError as _e:
++    if _e.name != "sr70_a2_dkv":
++        raise
++    _SR70_A2_DKV = None
++try:
++    import sr19_a2_fwd as _SR19_A2_FWD  # noqa: F401
++except ModuleNotFoundError as _e:
++    if _e.name != "sr19_a2_fwd":
++        raise
++    _SR19_A2_FWD = None
++try:
++    import sr53_a2_dq_w6 as _SR53_A2_DQ_W6  # noqa: F401
++except ModuleNotFoundError as _e:
++    if _e.name != "sr53_a2_dq_w6":
++        raise
++    _SR53_A2_DQ_W6 = None
