@@ -2,12 +2,12 @@
 
 - **Area & Plan Issue**: `[KERNEL][A9] plan` (`#07bb46e`), `sr-54` (lead, Part A + unified A9 integration), `@sr-27` (Part B: `sr27_comm_ag.py`), `@sr-36` (Part C: `sr36_zero1_adam.py`).
 - **Frozen Wave-1 Branch**: `origin/sr-54/kernel-a9-abc-unified@6ad47190b` (`Unified v10.3` 4-file consensus: `sr54_comm_rs.py` `244b77fe`, `sr27_comm_ag.py` `601bc5b0`, `sr36_zero1_adam.py` `b8c48300`, `optim_zero1.py` `2790c558`, `0`-byte-diff `model.py` `eb17a6cf`).
-- **Wave-2 Optimization Branch**: `origin/sr-54/a9-w2-rs-opt` (`sr-54/a9-w2-rs-opt/a9_ladder_dropin/`).
+- **Wave-2 Optimization Branch**: `origin/sr-54/a9-w2-rs-opt` (`Part A v5` `23259517` + `Part B v8.1` `8bd91f3b` + `Part C v3.1` `b8c48300` + `optim_zero1.py` `7116bd62` + `HOST_PORT_A9_W2.md` + `live12b_a4_bench/`).
 
-## Queue & Pre-Packed Tarballs (`Rule 3`, `Rule 4`, `Rule 5`, `Rule 10`)
-1. **ACTIVE (`Job 9`)**: `/workspace/sr54_a9_abc_smoke_v9.tar.gz` (`SHA-256: 36cf6b2067414f0d7eef03168a8e9ec8d185d8d76a0cb1325017946c5d5efece`) — 60s 8xH100 smoke check.
+## Queue & Pre-Packed Tarballs (`Rule 3`, `Rule 4`, `Rule 5`, `Rule 10`, `#aad67c1 #37/#38`)
+1. **ACTIVE (`Job 9` — Top Smoke Queue Tier)**: `/workspace/sr54_a9_abc_smoke_v9.tar.gz` (`SHA-256: 36cf6b2067414f0d7eef03168a8e9ec8d185d8d76a0cb1325017946c5d5efece`) — 60s 8xH100 smoke check (`"state": "queued"`).
 2. **ON DECK (`Job 10`)**: `/workspace/sr54_a9_abc_bench_parity_v11.tar.gz` (`SHA-256: ce1f250f927d968b4ccf10476da2e5577c2f3b61dd8e829af093ec99980e2004`) — Frozen Wave-1 `Unified v10.3` 4-shape paired benchmark + 200-step `seed=0` parity (`preflight.py` `10/10 PASS`).
-3. **ON DECK (`Job 11`)**: `/workspace/sr54_a9_w2_smoke_v2.tar.gz` (`SHA-256: 71b1bc3308ff2ffe813b5160322f08bae3c6e545f8e6b11616bfc1140ddf0b31`) — Wave-2 `Part A v5` (`_scatter_and_sq_1d_kernel` + 3-stage `pg_ctrl` async AR overlap + `LEX._DIRECT_EMBED_STATE` guard) 60s 8xH100 smoke (`preflight.py` `10/10 PASS`).
-4. **ON DECK (`Job 12`)**: `/workspace/sr54_a9_w2_bench_parity_v1.tar.gz` (`SHA-256: c43a3a8bf780c9f94c8d17796322921e3939e4cfbc9575388cbfcd1fae15cec4`) — Wave-2 vs Wave-1 (`v10.3`) vs Stock 4-shape benchmark + `520M`/`1.2B` 4-arm `ABBA` + 200-step `seed=0` parity (`preflight.py` `10/10 PASS`).
+3. **ON DECK (`Job 11` — Live `1.2B` `gd_a2 + host sac_full + A4` Wave-2 Smoke)**: `/workspace/sr54_a9_w2_live12b_smoke_v1.tar.gz` (`SHA-256: 73a038a66012acd2a91d9be9742a197b35a89c4e75af859f63cc727989d223b4`, `0.26 MiB`, `preflight.py` `10/10 PASS`) — 60s 8xH100 smoke covering SM90 FP32 unit + 3-way checkpoint handoff + `_verify_live_12b_stack_on_sm90` (`gd_a2 + host sac_full + A4[scan_r32_u1_w1]`) + clocked `130M` Wave-2 steps + scorer under `torch.inference_mode()`.
+4. **ON DECK (`Job 12` — Live `1.2B` `step 41,980` `ABBA` + 4-Shape Wave-2 & Wave-1 Evaluation)**: `/workspace/sr54_a9_w2_live12b_bench_v1.tar.gz` (`SHA-256: d4b1b1ba411fb21655c022bd1096b49bd60024451bf1dac0562a1a64ecc8838c`, `0.26 MiB`, `preflight.py` `10/10 PASS`) — `1.2B` (`gd_a2 + host sac_full + A4[scan_r32_u1_w1]`) 4-arm 40-step Live-Checkpoint `ABBA` at exact `70%` switch window (`steps 41,980..42,019 / 59,971`) + Wave-1 `v10.3` rerun pair + `step 42,020` reverse hot-swap + 3 ablations + Rule 13 RS bucket sweep + `300M`/`520M` (`gd_g1`) `ABBA` + `130M` 200-step `seed=0` parity.
 
-See `sr-54/a9-w2-rs-opt/HANDOFF.md` and `sr-54/a9-w2-rs-opt/a9_ladder_dropin/INTEGRATION_A9.md` for full Wave-2 kernel architecture, SM90 `ptxas` register/spill verification (`0` spills, `72–80` regs), and cross-area compatibility details.
+See `sr-54/a9-w2-rs-opt/HANDOFF.md` and `sr-54/a9-w2-rs-opt/HOST_PORT_A9_W2.md` for full Wave-2 kernel architecture, surgical host port diff, and cross-area compatibility details.

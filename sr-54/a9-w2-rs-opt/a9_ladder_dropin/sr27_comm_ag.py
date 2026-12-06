@@ -1,7 +1,7 @@
-"""Area A9 Part B v7.4 (`sr-27`): Earliest-Deadline-First `lm_head` Overlap + Shape-Adaptive
-`Largest-First` / `Attention-First` Muon `AllGather` + Pre-`_MLP_POST` Wait & Split `b0_L0`/`b0_rest`
-SM90 `v4.b32` Multi-Tile Coarsened Unpack (`+0.00 GiB` HBM, `0.0 ULP` Exact Math, `TensorImpl::_version`-Safe,
-Stripped-`sac_full` Live Ladder Ready).
+"""Area A9 Part B v8.1 (`sr-27`): Earliest-Deadline-First `lm_head` Overlap + Shape-Adaptive
+`Largest-First` / `Attention-First` Muon `AllGather` + Split `b0_L0`/`b0_rest` `AllGather` & Unpack +
+Pre-`_MLP_POST` Wait & SM90 `v4.b32` Multi-Tile Coarsened Unpack (`+0.00 GiB` HBM, `0.0 ULP` Exact Math,
+`TensorImpl::_version`-Safe, Stripped-`sac_full` & `A10 Wave-5 sac_v2_host` Live Ladder Ready).
 
 Eliminates exposed `all_gather_into_tensor`, `LEX.fold_surface_rows_`, and the `136..362` serial
 mixed-dtype/transposed `torch._foreach_copy_` launches in `ShardedInklingMuonH.step()` across both
@@ -13,15 +13,16 @@ unsharded Adam and `Part C` (`ZeRO-1 Adam`):
        traffic off Layer-0's critical path across all 4 ladder shapes (`130M`, `300M`, `520M`, `1.2B`).
     2. Per-step `clock.stop()` barrier (`step_has_sync_barrier=True` or `OTINK_A9_HEAD_FIRST=1`): `prelaunch_head_ag_and_fold`
        launches `head_act_pad` `AllGather` + fold **FIRST** (`Head-First`) to overlap with `sq_muon` `all_reduce` + `b0` PE.
-  - **Shape-Adaptive Muon Schedule (`DEFAULT_ATTN_FIRST_MIN_MB = 384.0`) + Coalesced `b2` Slab Everywhere**:
+  - **Shape-Adaptive Muon Schedule (`DEFAULT_ATTN_FIRST_MIN_MB = 384.0`) + Split `b0_L0`/`b0_rest` `AllGather` (`v8.0`)**:
     1. `< 384 MiB` (`130M = 49.8 MiB`, `300M = 223.3 MiB`) or `step_has_sync_barrier=True`: **`Largest-First`
        (`b0 -> b1 -> b2`)** hides `b0` (`73%`) and `b1` (`20%`) inside `opt.step()` under `b1 + b2` `PolarExpress`
        + `AdamW` + `mtp_opt` + `topk` (`1` coalesced `b2` `AllGather` + `64x64`/`16x64` unpack, zero MLP/blk1 hooks).
     2. `>= 384 MiB` (`520M = 676.5 MiB`, `1.2B = 1,640.1 MiB`, overrideable via `OTINK_A9_ATTN_FIRST_MIN_MB`):
-       **`Attention-First` (`b2 -> b1 -> b0_L0/b0_rest -> head`)** hides `b2 + b1` under `b0` `PolarExpress`, defers
-       Layer-0 `b0_L0` (`3` matrices = `61..210 MB`) wait past `_attn_call` + `_ATTN_POST` + `block_attn_res_rms_norm`
-       right to `_MLP_POST_NORMED` / `_MLP_POST` (`compile_blocks()`-safe, zero `_attn_call` wrapper overhead), and hides
-       `b0_rest` (`51..69` matrices = `1.41..3.57 GB`, `94.4–95.8%` of `b0` unpack) behind Layer-0 MLP (`waited at blk1`)!
+       **`Attention-First` (`b2 -> b1 -> b0_L0_ag/unpack -> b0_rest_ag/unpack -> head`)** hides `b2 + b1` under `b0`
+       `PolarExpress`, splits `b0` `AllGather` in-place inside `opt.w_act_tot[key0]` (`+0.00 B` extra memory, `7x` smaller
+       `178.0 MiB` vs `1,246.0 MiB` `b0_L0` `AllGather` at `1.2B` under `Part A v4` bucket-balanced `k_split = 1`),
+       defers Layer-0 `b0_L0` (`3` matrices) wait right to `_MLP_POST_NORMED` / `_MLP_POST` / stripped `sac_full`, and
+       hides both `b0_rest` `AllGather` (`1,068 MiB`) and `51`-matrix unpack behind Layer-0 Attention + MLP (`waited at blk1`)!
 
 Preserves **0.0 ULP exact math**, **`+0.00 GiB` HBM**, **zero `torch.inference_mode()` overhead**, and **100% unchanged
 `P_sh` ownership and `rank_state_dict()` / `load_rank_state_dict()` checkpoint cross-compatibility**.
@@ -732,6 +733,17 @@ def _try_hook_sr63_cuda_graphs() -> bool:
     return True
 
 
+def _resolve_pre_mlp_cb(t, state: list):
+    if t is None:
+        return None
+    cb = getattr(t, "_sr27_pre_mlp_cb", None)
+    if cb is not None:
+        return cb
+    if len(state) > 1 and state[1] and isinstance(t, torch.Tensor):
+        return state[1].get((int(t.data_ptr()), t.device))
+    return None
+
+
 def _wrap_sac_mm_on_mod(mod, state: list) -> bool:
     fn = getattr(mod, "sac_mm_linear_swiglu", None)
     if not callable(fn):
@@ -742,7 +754,7 @@ def _wrap_sac_mm_on_mod(mod, state: list) -> bool:
     def _wrapped_sac_mm(*args, **kwargs):
         if state[0]:
             wg = args[1] if len(args) > 1 else kwargs.get("wg")
-            cb = getattr(wg, "_sr27_pre_mlp_cb", None) if wg is not None else None
+            cb = _resolve_pre_mlp_cb(wg, state)
             if cb is not None:
                 cb()
         return fn(*args, **kwargs)
@@ -770,29 +782,32 @@ def _try_hook_sr43_sac(state: list | None) -> bool:
     return any_hooked
 
 
-def _ensure_a6_mlp_hooked(g: dict) -> None:
-    """Idempotently wrap `_A6_MLP.refresh_model_mlp_cache` (`Area A6` `sr41_mlp_packed`) so microbatch-0
-    `hidden()` entry never packs stale `b0` weights before `_unpack_stream` finishes, while keeping full
-    `Attention-First` split `b0_L0` / `b0_rest` overlap!
+def _ensure_a6_mlp_hooked(g: dict, wrap_mlp_fn=None) -> None:
+    """Idempotently wrap `_A6_MLP.refresh_model_mlp_cache` and `mlp_core{,_sac_mm}` (`Area A6` `sr41_mlp_packed`)
+    so microbatch-0 `hidden()` entry never packs stale `b0` weights before `_unpack_stream` finishes, while keeping
+    full `Attention-First` split `b0_L0` / `b0_rest` overlap!
     """
     a6_mod = g.get("_A6_MLP")
     if a6_mod is None:
         return
     orig_refresh = getattr(a6_mod, "refresh_model_mlp_cache", None)
-    if not callable(orig_refresh) or getattr(orig_refresh, "_sr27_a6_wrapped", False):
-        return
+    if callable(orig_refresh) and not getattr(orig_refresh, "_sr27_a6_wrapped", False):
+        def _wrapped_a6_refresh(mdl):
+            ref = getattr(mdl, "_sr27_eng_ref", None)
+            eng = ref() if ref is not None else None
+            if eng is not None and (eng._pending_b0 or eng._pending_b0_l0 or eng._pending_b0_rest):
+                eng._defer_a6_mlp_refresh(mdl, orig_refresh, a6_mod)
+                return
+            return orig_refresh(mdl)
 
-    def _wrapped_a6_refresh(mdl):
-        ref = getattr(mdl, "_sr27_eng_ref", None)
-        eng = ref() if ref is not None else None
-        if eng is not None and (eng._pending_b0 or eng._pending_b0_l0 or eng._pending_b0_rest):
-            eng._defer_a6_mlp_refresh(mdl, orig_refresh, a6_mod)
-            return
-        return orig_refresh(mdl)
-
-    _wrapped_a6_refresh._sr27_a6_wrapped = True
-    _wrapped_a6_refresh._sr27_inner_fn = orig_refresh
-    a6_mod.refresh_model_mlp_cache = _wrapped_a6_refresh
+        _wrapped_a6_refresh._sr27_a6_wrapped = True
+        _wrapped_a6_refresh._sr27_inner_fn = orig_refresh
+        a6_mod.refresh_model_mlp_cache = _wrapped_a6_refresh
+    if callable(wrap_mlp_fn):
+        for _fn_name in ("mlp_core", "mlp_core_sac_mm"):
+            _fn = getattr(a6_mod, _fn_name, None)
+            if callable(_fn) and not getattr(_fn, "_sr27_is_mlp_wrapper", False):
+                setattr(a6_mod, _fn_name, wrap_mlp_fn(_fn, 1))
 
 
 def _ensure_inkling_ckpt_hooked(mlp_hook_state: list | None = None):
@@ -855,13 +870,15 @@ def _install_mlp_hooks_into_globals(blk0) -> list | None:
     _ensure_a6_mlp_hooked(g)
     reapply_fn = g.get("_sr27_reapply_mlp_wrappers")
     state = g.get("_sr27_mlp_hook_state")
-    if isinstance(state, list) and len(state) == 1:
+    if isinstance(state, list) and len(state) >= 1:
+        if len(state) == 1:
+            state.append({})
         if callable(reapply_fn):
             reapply_fn()
         _try_hook_sr43_sac(state)
         return state
 
-    state = [0]  # active armed count across live SR27AsyncAllGatherEngine instances
+    state = [0, {}]  # [armed_count, {(data_ptr, device): cb}] — handles detached q_leaf/wg in sac_v2_host
 
     def _wrap_mlp_fn(fn, wg_arg_idx: int):
         if getattr(fn, "_sr27_is_mlp_wrapper", False):
@@ -870,7 +887,7 @@ def _install_mlp_hooks_into_globals(blk0) -> list | None:
         def _wrapped(*args, **kwargs):
             if state[0]:
                 wg = args[wg_arg_idx] if len(args) > wg_arg_idx else kwargs.get("wg")
-                cb = getattr(wg, "_sr27_pre_mlp_cb", None) if wg is not None else None
+                cb = _resolve_pre_mlp_cb(wg, state)
                 if cb is not None:
                     cb()
             return fn(*args, **kwargs)
@@ -887,7 +904,7 @@ def _install_mlp_hooks_into_globals(blk0) -> list | None:
             res = fn(*args, **kwargs)
             if state[0]:
                 q = args[2] if len(args) > 2 else kwargs.get("query")
-                cb = getattr(q, "_sr27_pre_mlp_cb", None) if q is not None else None
+                cb = _resolve_pre_mlp_cb(q, state)
                 if cb is not None:
                     cb()
             return res
@@ -897,7 +914,7 @@ def _install_mlp_hooks_into_globals(blk0) -> list | None:
         return _wrapped_ar
 
     def _reapply_mlp_wrappers():
-        _ensure_a6_mlp_hooked(g)
+        _ensure_a6_mlp_hooked(g, _wrap_mlp_fn)
         for fn_name, wg_idx in (
             ("_MLP_POST", 2),
             ("_MLP_POST_NORMED", 1),
@@ -925,29 +942,22 @@ def _install_mlp_hooks_into_globals(blk0) -> list | None:
                 return _wrapped_gckpt
 
             g["grad_ckpt"] = _make_gckpt(_gckpt)
+        for _setter_name in ("set_a6_mode", "set_a6_mlp_enabled", "compile_blocks"):
+            _orig_s = g.get(_setter_name)
+            if callable(_orig_s) and not getattr(_orig_s, "_sr27_setter_wrapped", False):
+                def _make_swrap(_sfn):
+                    def _wrapped_setter(*args, **kwargs):
+                        res = _sfn(*args, **kwargs)
+                        _reapply_mlp_wrappers()
+                        return res
+
+                    _wrapped_setter._sr27_setter_wrapped = True
+                    return _wrapped_setter
+
+                g[_setter_name] = _make_swrap(_orig_s)
 
     g["_sr27_reapply_mlp_wrappers"] = _reapply_mlp_wrappers
     _reapply_mlp_wrappers()
-
-    orig_set_a6 = g.get("set_a6_mode")
-    if callable(orig_set_a6) and not getattr(orig_set_a6, "_sr27_set_a6_wrapped", False):
-        def _wrapped_set_a6_mode(*args, **kwargs):
-            res = orig_set_a6(*args, **kwargs)
-            _reapply_mlp_wrappers()
-            return res
-
-        _wrapped_set_a6_mode._sr27_set_a6_wrapped = True
-        g["set_a6_mode"] = _wrapped_set_a6_mode
-
-    orig_compile = g.get("compile_blocks")
-    if callable(orig_compile) and not getattr(orig_compile, "_sr27_compile_wrapped", False):
-        def _wrapped_compile_blocks(*args, **kwargs):
-            res = orig_compile(*args, **kwargs)
-            _reapply_mlp_wrappers()
-            return res
-
-        _wrapped_compile_blocks._sr27_compile_wrapped = True
-        g["compile_blocks"] = _wrapped_compile_blocks
 
     g["_sr27_mlp_hook_state"] = state
     _try_hook_sr43_sac(state)
@@ -1010,6 +1020,18 @@ class SR27AsyncAllGatherEngine:
         self.bucket0_l0 = None
         self.bucket0_rest = None
         self._has_split_b0 = False
+        self._req_split_b0_ag = os.environ.get("OTINK_A9_SPLIT_B0_AG", "1").strip().lower() not in (
+            "0",
+            "false",
+            "no",
+            "off",
+        )
+        self._use_split_b0_ag = False
+        self._b0_k_split = 0
+        self._b0_split_l0_dst = None
+        self._b0_split_rest_dst = None
+        self._b0_split_layout_active = False
+        self._b0_split_w_act_ver = -1
         self.bucket1 = None
         self.bucket2 = None
 
@@ -1123,14 +1145,44 @@ class SR27AsyncAllGatherEngine:
             self.b2_sh_slab = None
             self.w_act_b2_slab = None
 
+        self._use_split_b0_ag = False
+        self._b0_k_split = 0
+        self._b0_split_l0_dst = None
+        self._b0_split_rest_dst = None
+        self._b0_split_layout_active = False
+        self._b0_split_w_act_ver = -1
         self.bucket0 = _UnpackBucketPlan(opt, self.b0_ois)
         if L >= 2 and self.b0_ois:
             later_param_ids = {id(p) for blk in model.layers[1:] for p in blk.parameters()}
             b0_l0_ois = [oi for oi in self.b0_ois if id(opt.muon_params[oi]) not in later_param_ids]
             b0_rest_ois = [oi for oi in self.b0_ois if id(opt.muon_params[oi]) in later_param_ids]
             if b0_l0_ois and b0_rest_ois:
-                self.bucket0_l0 = _UnpackBucketPlan(opt, b0_l0_ois)
-                self.bucket0_rest = _UnpackBucketPlan(opt, b0_rest_ois)
+                b0_split_src_override: dict[int, torch.Tensor] | None = None
+                if self._req_split_b0_ag and dist.is_initialized() and opt.world > 1 and len(self.b0_keys) == 1:
+                    key0 = self.b0_keys[0]
+                    per_k0 = int(opt.P_sh[key0].shape[0])
+                    k_sp = max((opt.param_to_slot[oi][1] % per_k0) for oi in b0_l0_ois) + 1
+                    if 0 < k_sp < per_k0:
+                        world = int(opt.world)
+                        k_rest = per_k0 - k_sp
+                        n_l0_tot = world * k_sp
+                        w0_tot = opt.w_act_tot[key0]
+                        self._use_split_b0_ag = True
+                        self._b0_k_split = k_sp
+                        self._b0_split_l0_dst = w0_tot[:n_l0_tot]
+                        self._b0_split_rest_dst = w0_tot[n_l0_tot:]
+                        b0_split_src_override = {}
+                        for oi in self.b0_ois:
+                            _, pos = opt.param_to_slot[oi]
+                            owner_r = pos // per_k0
+                            local_k = pos % per_k0
+                            if local_k < k_sp:
+                                split_pos = owner_r * k_sp + local_k
+                            else:
+                                split_pos = n_l0_tot + owner_r * k_rest + (local_k - k_sp)
+                            b0_split_src_override[oi] = w0_tot[split_pos]
+                self.bucket0_l0 = _UnpackBucketPlan(opt, b0_l0_ois, src_override=b0_split_src_override)
+                self.bucket0_rest = _UnpackBucketPlan(opt, b0_rest_ois, src_override=b0_split_src_override)
                 self._has_split_b0 = True
             else:
                 self.bucket0_l0 = None
@@ -1218,14 +1270,49 @@ class SR27AsyncAllGatherEngine:
     def _use_head_first_schedule(self) -> bool:
         return bool(self.step_has_sync_barrier or self._force_head_first)
 
+    def _canonicalize_b0_w_act_tot(self):
+        """Restore canonical `(world, per_k, d_out, d_in)` ordering in `opt.w_act_tot[key0]` if `Attention-First`
+        `split_b0_ag` wrote `[l0_split | rest_split]` in-place (`+0.00 B` persistent HBM) and no subsequent
+        canonical write (`load_rank_state_dict`, `reset_from_model`, `Largest-First`) bumped `_version`.
+        """
+        if not self._b0_split_layout_active:
+            return
+        opt = self._opt_ref()
+        if opt is None or (not self._use_split_b0_ag) or (not self.b0_keys):
+            self._b0_split_layout_active = False
+            return
+        key0 = self.b0_keys[0]
+        w_tot = opt.w_act_tot.get(key0)
+        if w_tot is None or int(w_tot._version) != self._b0_split_w_act_ver:
+            self._b0_split_layout_active = False
+            return
+        self.finish_all()
+        world = int(opt.world)
+        k_sp = int(self._b0_k_split)
+        per_k = int(opt.P_sh[key0].shape[0])
+        k_rest = per_k - k_sp
+        d_out, d_in = key0
+        l0_part = w_tot[: world * k_sp].view(world, k_sp, d_out, d_in)
+        rest_part = w_tot[world * k_sp :].view(world, k_rest, d_out, d_in)
+        canon = torch.cat([l0_part, rest_part], dim=1).reshape_as(w_tot)
+        w_tot.copy_(canon)
+        self._b0_split_layout_active = False
+
     def sync_w_act_tot_to_b2_slab(self):
         """Populate `w_act_b2_slab` from `opt.w_act_tot` (`__init__`, `reset_from_model`, `load_rank_state_dict`)."""
+        if self._b0_split_layout_active:
+            opt = self._opt_ref()
+            if opt is not None and self.b0_keys:
+                w_tot = opt.w_act_tot.get(self.b0_keys[0])
+                if w_tot is None or int(w_tot._version) != self._b0_split_w_act_ver:
+                    self._b0_split_layout_active = False
         if self._use_b2_slab and self._b2_tot_views:
             torch._foreach_copy_(self._b2_slab_views, self._b2_tot_views)
             self._b2_slab_authoritative = False
 
     def sync_b2_slab_to_w_act_tot(self):
-        """Materialize `opt.w_act_tot` for Stage-2 keys when `rank_state_dict()` or sync mode reads `w_act_tot`."""
+        """Materialize canonical `opt.w_act_tot` for `rank_state_dict()` or synchronous mode."""
+        self._canonicalize_b0_w_act_tot()
         if self._use_b2_slab and self._b2_slab_authoritative:
             self.finish_all()
             if self._b2_tot_views:
@@ -1398,6 +1485,7 @@ class SR27AsyncAllGatherEngine:
             _bump_param_versions(opt.muon_params)
             self._mark_model_weights_dirty()
             return
+        self._canonicalize_b0_w_act_tot()
         self.sync_w_act_tot_to_b2_slab()
         use_triton = self._use_triton_kernels()
         self.bucket0.launch(use_triton)
@@ -1406,7 +1494,7 @@ class SR27AsyncAllGatherEngine:
         self._mark_model_weights_dirty()
 
     def warmup(self):
-        """Pre-compiles Triton unpack & `DualSurface` fold kernels during untimed setup."""
+        """Pre-compiles Triton unpack & `DualSurface` fold kernels during untimed setup with 0.0 ULP side effects."""
         if not self._use_triton_kernels():
             return
         if self.enable_async_overlap and not self._async_resources_ready:
@@ -1414,21 +1502,36 @@ class SR27AsyncAllGatherEngine:
         if not self._async_resources_ready:
             return
         self.finish_all()
+        self._canonicalize_b0_w_act_tot()
         self.sync_w_act_tot_to_b2_slab()
-        self.bucket0.launch(True, _bump_version=False)
+        opt = self.opt
+        saved_muon = [p.detach().clone() for p in opt.muon_params]
+        saved_head_act = opt.head_act.detach().clone()
+        saved_head = opt.head.detach().clone()
         if self._has_split_b0 and self._shape_prefers_attn_first:
             self.bucket0_l0.launch(True, _bump_version=False)
             self.bucket0_rest.launch(True, _bump_version=False)
+        self.bucket0.launch(True, _bump_version=False)
         self.bucket1.launch(True, _bump_version=False)
         self.bucket2.launch(True, _bump_version=False)
         self.fold_head_surface_inplace(_bump_version=False)
+        if saved_muon:
+            torch._foreach_copy_([p.data for p in opt.muon_params], saved_muon)
+        opt.head_act.data.copy_(saved_head_act)
+        opt.head.data.copy_(saved_head)
 
     def _arm_pre_mlp_hook(self):
         if self._pre_mlp_armed or self._mlp_hook_state is None or self._blk0_gate_w is None:
             return
-        self._blk0_gate_w._sr27_pre_mlp_cb = self._on_layer0_pre_mlp
+        cb = self._on_layer0_pre_mlp
+        self._blk0_gate_w._sr27_pre_mlp_cb = cb
         if self._blk0_mlp_res_q is not None:
-            self._blk0_mlp_res_q._sr27_pre_mlp_cb = self._on_layer0_pre_mlp
+            self._blk0_mlp_res_q._sr27_pre_mlp_cb = cb
+        if len(self._mlp_hook_state) > 1 and isinstance(self._mlp_hook_state[1], dict):
+            ptr_cbs = self._mlp_hook_state[1]
+            ptr_cbs[(int(self._blk0_gate_w.data_ptr()), self._blk0_gate_w.device)] = cb
+            if self._blk0_mlp_res_q is not None:
+                ptr_cbs[(int(self._blk0_mlp_res_q.data_ptr()), self._blk0_mlp_res_q.device)] = cb
         self._mlp_hook_state[0] += 1
         self._pre_mlp_armed = True
 
@@ -1436,6 +1539,12 @@ class SR27AsyncAllGatherEngine:
         if not self._pre_mlp_armed:
             return
         self._pre_mlp_armed = False
+        if self._mlp_hook_state is not None and len(self._mlp_hook_state) > 1 and isinstance(self._mlp_hook_state[1], dict):
+            ptr_cbs = self._mlp_hook_state[1]
+            if self._blk0_gate_w is not None:
+                ptr_cbs.pop((int(self._blk0_gate_w.data_ptr()), self._blk0_gate_w.device), None)
+            if self._blk0_mlp_res_q is not None:
+                ptr_cbs.pop((int(self._blk0_mlp_res_q.data_ptr()), self._blk0_mlp_res_q.device), None)
         if self._blk0_gate_w is not None:
             self._blk0_gate_w._sr27_pre_mlp_cb = None
         if self._blk0_mlp_res_q is not None:
@@ -1590,6 +1699,12 @@ class SR27AsyncAllGatherEngine:
         self.bucket1 = None
         self.bucket2 = None
         self._has_split_b0 = False
+        self._use_split_b0_ag = False
+        self._b0_k_split = 0
+        self._b0_split_l0_dst = None
+        self._b0_split_rest_dst = None
+        self._b0_split_layout_active = False
+        self._b0_split_w_act_ver = -1
         self._use_b2_slab = False
         self._b2_slab_authoritative = False
         self._async_resources_ready = False
@@ -1662,7 +1777,8 @@ class SR27AsyncAllGatherEngine:
         if getattr(model, "_sr27_hooks_installed", False):
             return
 
-        orig_hidden = model.hidden
+        _inst_hidden = model.__dict__.get("hidden") if hasattr(model, "__dict__") else model.hidden
+        _mdl_cls = type(model)
 
         def _wrapped_hidden(*args, **kwargs):
             eng = _get_eng()
@@ -1670,7 +1786,17 @@ class SR27AsyncAllGatherEngine:
                 if eng.has_trunk_pending() and isinstance(eng._model_globals, dict):
                     _g = eng._model_globals
                     _gc = _g.get("grad_ckpt")
-                    if callable(_gc) and not getattr(_gc, "_sr27_gckpt_wrapped", False):
+                    _mp = _g.get("_MLP_POST")
+                    _a6 = _g.get("_A6_MLP")
+                    if (
+                        (callable(_gc) and not getattr(_gc, "_sr27_gckpt_wrapped", False))
+                        or (callable(_mp) and not getattr(_mp, "_sr27_is_mlp_wrapper", False))
+                        or (
+                            _a6 is not None
+                            and callable(getattr(_a6, "refresh_model_mlp_cache", None))
+                            and not getattr(_a6.refresh_model_mlp_cache, "_sr27_a6_wrapped", False)
+                        )
+                    ):
                         _re = _g.get("_sr27_reapply_mlp_wrappers")
                         if callable(_re):
                             _re()
@@ -1679,7 +1805,7 @@ class SR27AsyncAllGatherEngine:
                     args[3] if len(args) > 3 else kwargs.get("num_passes"),
                 ):
                     eng._on_cudagraph_trunk_entry()
-            out = orig_hidden(*args, **kwargs)
+            out = _inst_hidden(*args, **kwargs) if _inst_hidden is not None else _mdl_cls.hidden(model, *args, **kwargs)
             eng = _get_eng()
             if eng is not None and eng.has_pending() and not (eng.use_cuda and torch.cuda.is_current_stream_capturing()):
                 eng.finish_all()
@@ -1914,33 +2040,65 @@ class SR27AsyncAllGatherEngine:
                         opt, key0, muon_fn_col, muon_fn_row,
                         clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, fball_scale_t,
                     )
-                    b0_ag_work = None
-                    if use_dist:
+                    if split_l0 and self._has_split_b0 and self._use_split_b0_ag and use_dist:
+                        k_sp = self._b0_k_split
+                        sh_l0 = newP0_sh[:k_sp]
+                        sh_rest = newP0_sh[k_sp:]
                         ag_srcs.append(newP0_sh)
-                        b0_ag_work = dist.all_gather_into_tensor(opt.w_act_tot[key0], newP0_sh, group=pg, async_op=True)
-                        ag_works.append(b0_ag_work)
-                    else:
-                        opt.w_act_tot[key0].copy_(newP0_sh)
-
-                    with torch.cuda.stream(self._unpack_stream):
-                        if b0_ag_work is not None:
-                            b0_ag_work.wait()
-                        else:
-                            self._unpack_stream.wait_stream(main_stream)
-                        if split_l0 and self._has_split_b0:
+                        ag_srcs.append(sh_l0)
+                        ag_srcs.append(sh_rest)
+                        b0_l0_ag_work = dist.all_gather_into_tensor(
+                            self._b0_split_l0_dst, sh_l0, group=pg, async_op=True
+                        )
+                        ag_works.append(b0_l0_ag_work)
+                        with torch.cuda.stream(self._unpack_stream):
+                            b0_l0_ag_work.wait()
                             self.bucket0_l0.launch(True)
                             self._ev_b0_l0_ready.record(self._unpack_stream)
                             self._pending_b0_l0 = True
+                        b0_rest_ag_work = dist.all_gather_into_tensor(
+                            self._b0_split_rest_dst, sh_rest, group=pg, async_op=True
+                        )
+                        ag_works.append(b0_rest_ag_work)
+                        with torch.cuda.stream(self._unpack_stream):
+                            b0_rest_ag_work.wait()
                             self.bucket0_rest.launch(True)
                             self._ev_b0_rest_ready.record(self._unpack_stream)
                             self._pending_b0_rest = True
                             self._pending_b0 = False
+                        self._b0_split_layout_active = True
+                        self._b0_split_w_act_ver = int(opt.w_act_tot[key0]._version)
+                    else:
+                        self._b0_split_layout_active = False
+                        b0_ag_work = None
+                        if use_dist:
+                            ag_srcs.append(newP0_sh)
+                            b0_ag_work = dist.all_gather_into_tensor(
+                                opt.w_act_tot[key0], newP0_sh, group=pg, async_op=True
+                            )
+                            ag_works.append(b0_ag_work)
                         else:
-                            self.bucket0.launch(True)
-                            self._ev_b0_ready.record(self._unpack_stream)
-                            self._pending_b0 = True
-                            self._pending_b0_l0 = False
-                            self._pending_b0_rest = False
+                            opt.w_act_tot[key0].copy_(newP0_sh)
+
+                        with torch.cuda.stream(self._unpack_stream):
+                            if b0_ag_work is not None:
+                                b0_ag_work.wait()
+                            else:
+                                self._unpack_stream.wait_stream(main_stream)
+                            if split_l0 and self._has_split_b0 and (not self._use_split_b0_ag):
+                                self.bucket0_l0.launch(True)
+                                self._ev_b0_l0_ready.record(self._unpack_stream)
+                                self._pending_b0_l0 = True
+                                self.bucket0_rest.launch(True)
+                                self._ev_b0_rest_ready.record(self._unpack_stream)
+                                self._pending_b0_rest = True
+                                self._pending_b0 = False
+                            else:
+                                self.bucket0.launch(True)
+                                self._ev_b0_ready.record(self._unpack_stream)
+                                self._pending_b0 = True
+                                self._pending_b0_l0 = False
+                                self._pending_b0_rest = False
                 else:
                     self._pending_b0 = False
                     self._pending_b0_l0 = False
@@ -2178,8 +2336,33 @@ class SR27AsyncAllGatherEngine:
             if use_attn_first:
                 _sync_exec_b2()
                 _sync_exec_single_keys(self.b1_keys)
-                _sync_exec_single_keys(self.b0_keys)
+                if self._has_split_b0 and self._use_split_b0_ag and use_dist:
+                    key0 = self.b0_keys[0]
+                    newP0_bf16_sh = self._run_muon_group_step(
+                        opt, key0, muon_fn_col, muon_fn_row,
+                        clip_muon, mom_t, lr_t, v_alpha_muon, bc2_muon, fball_scale_t,
+                    )
+                    k_sp = self._b0_k_split
+                    sh_l0 = newP0_bf16_sh[:k_sp].contiguous()
+                    sh_rest = newP0_bf16_sh[k_sp:].contiguous()
+                    if is_gloo:
+                        dist.all_gather(list(self._b0_split_l0_dst.chunk(opt.world, dim=0)), sh_l0, group=pg)
+                        dist.all_gather(list(self._b0_split_rest_dst.chunk(opt.world, dim=0)), sh_rest, group=pg)
+                    else:
+                        ag_srcs.extend((newP0_bf16_sh, sh_l0, sh_rest))
+                        muon_ag_works.append(
+                            dist.all_gather_into_tensor(self._b0_split_l0_dst, sh_l0, group=pg, async_op=True)
+                        )
+                        muon_ag_works.append(
+                            dist.all_gather_into_tensor(self._b0_split_rest_dst, sh_rest, group=pg, async_op=True)
+                        )
+                    self._b0_split_layout_active = True
+                    self._b0_split_w_act_ver = int(opt.w_act_tot[key0]._version)
+                else:
+                    self._b0_split_layout_active = False
+                    _sync_exec_single_keys(self.b0_keys)
             else:
+                self._b0_split_layout_active = False
                 _sync_exec_single_keys(self.b0_keys + self.b1_keys)
                 _sync_exec_b2()
 
@@ -2225,6 +2408,8 @@ class SR27AsyncAllGatherEngine:
         for wk in muon_ag_works:
             wk.wait()
         del ag_srcs
+        if self._b0_split_layout_active and self.b0_keys:
+            self._b0_split_w_act_ver = int(opt.w_act_tot[self.b0_keys[0]]._version)
 
         if self.enable_async_overlap:
             use_triton = self._use_triton_kernels()
@@ -2233,7 +2418,8 @@ class SR27AsyncAllGatherEngine:
             if use_attn_first:
                 self.bucket2.launch(use_triton)
                 self.bucket1.launch(use_triton)
-                if self._has_split_b0:
+                did_split_b0 = self._has_split_b0 and (self._b0_split_layout_active or (not self._use_split_b0_ag))
+                if did_split_b0:
                     self.bucket0_l0.launch(use_triton)
                     self.bucket0_rest.launch(use_triton)
                 else:
@@ -2244,7 +2430,7 @@ class SR27AsyncAllGatherEngine:
                     self._active_attn_first = True
                     self._pending_b2 = (self.bucket2.n_mats > 0)
                     self._pending_b1 = (self.bucket1.n_mats > 0)
-                    if self._has_split_b0:
+                    if did_split_b0:
                         self._pending_b0_l0 = True
                         self._pending_b0_rest = True
                         self._pending_b0 = False
