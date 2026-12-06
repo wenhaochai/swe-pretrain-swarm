@@ -431,11 +431,18 @@ def main():
         eos_id = int(ctok.eos_id)
         phi_arr, _, canon_lut, _ = M.build_transducer_conjugate_tables(ctok, ctok.vocab_size)
 
-        kernel_set = M.configure_kernel_set(args.kernel_set, size="130m")
-        OZ.ShardedInklingMuonH.TAIL_ONLY_ZERO = (kernel_set == "gd_joint_opt")
+        phase1_ks = "gd_joint_opt" if args.kernel_set in ("gd_a5", "a5") else args.kernel_set
+        kernel_set = M.configure_kernel_set(phase1_ks, size="130m")
+        if args.kernel_set in ("gd_a5", "a5") and hasattr(M, "sr38_qk_clip_norm"):
+            M.sr38_qk_clip_norm.set_enabled(True)
+        OZ.ShardedInklingMuonH.TAIL_ONLY_ZERO = (kernel_set != "v2_base")
         inkling_sconv.patch(M)
+        if hasattr(inkling_sconv, "set_mode"):
+            inkling_sconv.set_mode(0)
         inkling_static_sconv.patch(M)
         inkling_ckpt.patch(M)
+        if hasattr(inkling_ckpt, "set_mode"):
+            inkling_ckpt.set_mode("legacy_split")
         sconv_bwd_choice = {}
         if device.type == "cuda":
             if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
@@ -1129,6 +1136,24 @@ def main():
                 step_wsd_fn=step_wsd_schedule,
                 aux_sched_fn=compute_aux_schedules,
             )
+            live_1p2b_abba = SR38B.run_live_1p2b_host_abba_40(
+                base_args=args,
+                ctok=ctok,
+                stream=stream,
+                surf_rows_all=surf_rows_all,
+                phi_lut_gpu=phi_lut_gpu,
+                has_conj_vocab=has_conj_vocab,
+                eos_id=eos_id,
+                device=device,
+                rank=rank,
+                world=world,
+                build_model_config_fn=build_model_config,
+                loader_cls=InklingLoader,
+                mtp_cls=ToolCallMTPAdapter,
+                step_wsd_fn=step_wsd_schedule,
+                aux_sched_fn=compute_aux_schedules,
+                steps_per_arm=40,
+            )
             if rank == 0:
                 try:
                     final_report = {
@@ -1138,6 +1163,7 @@ def main():
                         "parity_130m_200step": parity_200,
                         "timing_130m_200step": timing_200,
                         "ladder_abba_8gpu": ladder_results,
+                        "live_1p2b_host_abba_40": live_1p2b_abba,
                     }
                     with open(os.path.join(args.out, "sr38_bench_report.json"), "w", encoding="utf-8") as rf:
                         json.dump(final_report, rf, indent=2)
@@ -1159,6 +1185,12 @@ def main():
                     print("SR38_TIMING_200", json.dumps(final_report["timing_130m_200step"]), flush=True)
                     for lr_item in final_report["ladder_abba_8gpu"]:
                         print("SR38_LADDER", json.dumps(lr_item), flush=True)
+                    live_compact = {
+                        k: v for k, v in final_report["live_1p2b_host_abba_40"].items()
+                        if k not in ("per_step_loss", "per_step_ms")
+                    }
+                    print("SR38_LIVE_1P2B_ABBA_40", json.dumps(live_compact), flush=True)
+                    print("SR38_LIVE_1P2B_LOSS_STEPS", json.dumps(final_report["live_1p2b_host_abba_40"]["per_step_loss"]), flush=True)
                     print("===== END sr-38 A5-Part-C FINAL REPORT =====", flush=True)
             except Exception as exc:
                 traceback.print_exc()
