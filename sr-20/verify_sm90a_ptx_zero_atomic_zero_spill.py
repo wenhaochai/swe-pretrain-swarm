@@ -1,12 +1,16 @@
-"""Compile all 22 Hopper sm_90a PTX specs of Area A3 v3.1 and assert 0 PTX atom./red. instructions and 0/0 ptxas register spills."""
+"""Compile all Hopper sm_90a PTX + cubin SASS specs of Area A3 v3.1 and assert 0 AST/PTX/SASS atomics and 0/0 ptxas/SASS register spills."""
 from __future__ import annotations
 
+import ast
+import os
 import re
 import subprocess
 import sys
 import tempfile
 
-sys.path.insert(0, "/workspace/a3_v3_prod")
+HERE = os.path.dirname(os.path.abspath(__file__))
+A3_PROD = os.path.join(HERE, "a3_v3_prod")
+sys.path.insert(0, A3_PROD)
 import triton  # noqa: E402
 import triton.backends.nvidia.compiler as nc  # noqa: E402
 from triton.backends.compiler import GPUTarget  # noqa: E402
@@ -15,9 +19,30 @@ import sr46_a3_inplace_fusions as S46  # noqa: E402
 
 
 def main() -> None:
+    # 1. AST zero-atomic audit across all 3 Area A3 modules
+    for p in (
+        os.path.join(A3_PROD, "sr46_a3_inplace_fusions.py"),
+        os.path.join(A3_PROD, "sr20_full_attn_bwd.py"),
+        os.path.join(HERE, "sr20_full_attn_bwd_host_minimal.py"),
+    ):
+        tree = ast.parse(open(p, encoding="utf-8").read(), filename=p)
+        hits = [
+            f"{os.path.basename(p)}:{getattr(n, 'lineno', 0)}"
+            for n in ast.walk(tree)
+            if (isinstance(n, ast.Attribute) and "atomic" in n.attr.lower())
+            or (isinstance(n, ast.Name) and "atomic" in n.id.lower())
+        ]
+        assert not hits, f"AST atomic hit in {p}: {hits}"
+
     ptxas_bin = nc.get_ptxas(90).path
-    target = GPUTarget("cuda", 90, 64)
-    pat_atom = re.compile(r"\b(atom|red)\.")
+    bin_dir = os.path.join(os.path.dirname(triton.__file__), "backends", "nvidia", "bin")
+    nvdisasm_bin = os.path.join(bin_dir, "nvdisasm")
+    cuobjdump_bin = os.path.join(bin_dir, "cuobjdump")
+    target = GPUTarget("cuda", 90, 32)
+    pat_ptx_atom = re.compile(r"^\s*(?:@\S+\s+)?(?:atom|red)\.", re.MULTILINE)
+    pat_sass_atom = re.compile(r"\b(?:ATOM|ATOMS|ATOMG|RED|REDG)\b")
+    pat_sass_spill = re.compile(r"\b(?:STL|LDL)\b")
+    pat_res = re.compile(r"REG:(\d+)\s+STACK:(\d+)\s+SHARED:(\d+)\s+LOCAL:(\d+)")
 
     specs = [
         (
@@ -62,38 +87,42 @@ def main() -> None:
             f"far_grad_add3_bh_{label}_bm{bm_ga}",
             S46._far_grad_add3_bh_kernel,
             {"DQ": "*bf16", "DK": "*bf16", "DV": "*bf16", "DQ_F": "*bf16", "DK_F": "*bf16", "DV_F": "*bf16", "DOC_START": "*i32", "DOC_END": "*i32",
-             "sqn": "i32", "skn": "i32", "sqfn": "i32", "skfn": "i32", "sds": "i32", "sde": "i32"},
+             "sqn": "i32", "skn": "i32", "sqfn": "i32", "skfn": "i32", "sds": "i32", "sde": "i32", "N": "i32"},
             {"H_GRP": h_grp, "KV_GRP": 1, "REL": 1024, "BM": bm_ga, "BHD": bhd},
         ))
-
-    # Note: far_grad_add3_bh_kernel takes N: i32
-    for i, (name, fn, sig, constexprs) in enumerate(specs):
-        if name.startswith("far_grad_add3_bh_"):
-            sig = dict(sig, N="i32")
-            specs[i] = (name, fn, sig, constexprs)
 
     for name, fn, sig, constexprs in specs:
         src = ASTSource(fn=fn, signature=sig, constexprs=constexprs)
         cc = triton.compile(src, target=target, options={"num_warps": 4})
+        assert getattr(cc, "n_spills", 0) == 0, name
         ptx = cc.asm["ptx"]
-        atoms = [ln.strip() for ln in ptx.splitlines() if pat_atom.search(ln)]
+        cubin = cc.asm["cubin"]
+        atoms = pat_ptx_atom.findall(ptx)
         assert not atoms, f"Found atomic in PTX of {name}: {atoms}"
-        with tempfile.NamedTemporaryFile("w", suffix=".ptx", dir="/dev/shm") as f:
-            f.write(ptx)
-            f.flush()
+        with tempfile.TemporaryDirectory(dir="/dev/shm") as td:
+            ptx_p = os.path.join(td, "k.ptx")
+            cub_p = os.path.join(td, "k.cubin")
+            open(ptx_p, "w", encoding="utf-8").write(ptx)
+            open(cub_p, "wb").write(cubin)
             out = subprocess.check_output(
-                [ptxas_bin, "--gpu-name=sm_90a", "-v", "-o", "/dev/null", f.name],
+                [ptxas_bin, "--gpu-name=sm_90a", "-v", "-o", "/dev/null", ptx_p],
                 stderr=subprocess.STDOUT,
                 text=True,
             )
+            sass = subprocess.check_output([nvdisasm_bin, cub_p], text=True)
+            res_txt = subprocess.check_output([cuobjdump_bin, "-res-usage", cub_p], text=True)
         m_sp = re.search(r"(\d+)\s+bytes\s+spill\s+stores,\s*(\d+)\s+bytes\s+spill\s+loads", out)
         m_rg = re.search(r"Used\s+(\d+)\s+registers", out)
+        m_ru = pat_res.search(res_txt)
         sp_st = int(m_sp.group(1)) if m_sp else 0
         sp_ld = int(m_sp.group(2)) if m_sp else 0
         regs = int(m_rg.group(1)) if m_rg else -1
-        assert sp_st == 0 and sp_ld == 0, f"Spill in {name}: {out}"
-        print(f"{name:38s} regs={regs:3d} spills=0/0 ptx_atom_red=0")
-    print(f"ALL_{len(specs)}_SM90A_PTX_SPECS_ZERO_SPILL_ZERO_ATOMIC_OK")
+        assert sp_st == 0 and sp_ld == 0, f"ptxas spill in {name}: {out}"
+        assert m_ru and int(m_ru.group(2)) == 0 and int(m_ru.group(4)) == 0, f"cuobjdump spill in {name}: {res_txt}"
+        assert not pat_sass_atom.search(sass), f"SASS atomic in {name}"
+        assert not pat_sass_spill.search(sass), f"SASS LDL/STL spill in {name}"
+        print(f"{name:38s} regs={regs:3d} ptxas_spills=0/0 sass_atom=0 sass_ldl_stl=0 stack_local=0/0")
+    print(f"ALL_{len(specs)}_SM90A_PTX_CUBIN_SASS_ZERO_SPILL_ZERO_ATOMIC_OK")
 
 
 if __name__ == "__main__":
