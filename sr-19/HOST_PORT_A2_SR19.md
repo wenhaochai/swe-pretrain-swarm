@@ -4,9 +4,9 @@ Target: `1.2B` ladder `70%` switch window (`step 41,980`, `#aad67c1 #37/#38`) on
 
 ## 1. Promoted Files (`0`-Byte Diff vs H100 Smoke `job 26`, `sha256: d8dd21a6...`)
 
-- `sr-19/a2_fwd128_plugin/sr19_attn_fwd128.py` (`0` spills, `0` atomics, `python3 -I` import-pure)
+- `sr-19/a2_fwd128_plugin/sr19_attn_fwd128.py` (`0` atomics across all 11 specializations; `0/0` spills on all single-pass kernels, `36/36 B` scalar spills at `255` regs / `109.03 KiB` SMEM on `_fwd_sr19_qshfl_2pass_gqa4_w4`; `python3 -I` import-pure)
 - `sr-19/a2_fwd128_plugin/sr19_a2_fwd.py` (plug-in wrapper for `register_a2_candidate("fwd", ...)`)
-- `sr-19/a2_dkv128_plugin/sr19_attn_dkv128.py` (`0` spills, `0` atomics, `python3 -I` import-pure)
+- `sr-19/a2_dkv128_plugin/sr19_attn_dkv128.py` (`0` atomics across all 13 specializations; `0/0` spills at `91.04 KiB` SMEM on all live `1.2B` `_bwd_dkv_sr19_w4` / `_bwd_dkv_sr19_pk_w4` kernels; `python3 -I` import-pure)
 - `sr-19/a2_dkv128_plugin/sr19_a2_dkv.py` (plug-in wrapper for `register_a2_candidate("dkv", ...)`)
 
 All three `#8ed854e #32` & `#aad67c1 #37` code-review invariants are satisfied:
@@ -84,3 +84,22 @@ Copy the 4 files `{sr19_attn_fwd128.py, sr19_a2_fwd.py, sr19_attn_dkv128.py, sr1
 - **Live-`1.2B` (`gd_a2 + sac_full + A4`, `B=32, micro=1, act_ckpt=1, scan_r32_u1_w1`, `0`-byte `model.py`) Validation (`#aad67c1 #37/#38`)**:
   - `job 28` (`a2_sr19_live12b_sac_a4_smoke_v12.tar.gz`, `sha256: fd73794eaf8ce37ec479d480060d99631ff6bb2a45f439bb74056e760717f187`, `smoke=true`) queued with `job 27`'s preserved queue age (`Rule 9`).
   - Pre-packed 4-arm 200-step/arm symmetric ABBA (`a2_sr19_live12b_sac_a4_abba_v12.tar.gz`, `sha256: 9e7e70d81e5f3f4364e1166a3e7c6209b59e820fef888dd26e8eb3ec7d08c60c`, `smoke=false`, `preflight PASS 7/0`) ready for `0 s`-gap submission the moment `job 28` passes.
+
+---
+
+## 5. Offline Hopper `sm_90a` PTX & `ptxas -lineinfo -v` Audit (`sr-19/verify_a2_sm90a_ptx.py`)
+
+Reproducible offline via `python3 -I sr-19/verify_a2_sm90a_ptx.py` (`24/24` specializations verified **`0` `atom.*` and `0` `red.*` PTX instructions**):
+
+| Specialization | Kernel | Warps | SMEM (KiB) | Regs | Spills (st/ld B) | Atomics |
+|---|---|---:|---:|---:|---:|---:|
+| `1.2B` `fwd` (`GQA=4`, `lse=1` / `lse=0` / `full`) | `_fwd_sr19_qshfl_2pass_gqa4_w4` | 4 | 109.03 | 255 | 36 / 36 | **0** |
+| `1.2B` `fwd` single-pass (`GQA=4`, `pipe4_ov`) | `_fwd_sr19_tma_ss_pipe4_lag80_gqa4_w4` | 4 | 111.03 | 249 | **0 / 0** | **0** |
+| `1.2B` `fwd` `gd_a2` baseline (`GQA=4`) | `_fwd_sr19_tma_ss_pipe_lag80_gqa4_w4` | 4 | 102.03 | 235 | **0 / 0** | **0** |
+| Secondary `fwd` (`GQA=8` `msplit` / `GQA=4` `qshfl`) | `_fwd_sr19_tma_ss_qshfl_gqa_w4` | 4 | 85.14 / 85.03 | 227 / 221 | **0 / 0** | **0** |
+| Secondary `fwd` (`GQA=2` `lag80` / `GQA=1` `thalf`) | `_fwd_sr19_tma_ss_pipe_{lag80,thalf}_w4` | 4 | 103.03 / 105.04 | 244 / 240 | **0 / 0** | **0** |
+| `1.2B` `dkv` (`N <= 32K`, `GQA=4` / `GQA=8`) | `_bwd_dkv_sr19_w4` (`dkv_ov`, `dkv_ov_pipe2`) | 4 | 91.04 | 255 | **0 / 0** | **0** |
+| `1.2B` `dkv` (`N >= 65K`, `GQA in {4, 2, 1}`) | `_bwd_dkv_sr19_pk_w4` (`dkv_ov_pipe2_pk`) | 4 | 91.04 | 250 / 245 | **0 / 0** | **0** |
+| `dkv` LSE+delta packer | `_pack_lse_delta_kernel` / `_rm64_kernel` | 4 / 2 | 2.00 / 0.00 | 30 / 18 | **0 / 0** | **0** |
+| Non-`SPLIT_FAR` `dkv` (`sl=0, w=4096`) | `_bwd_dkv_sr19_ws12_{pk,rm64_pk}` | 4 (WS12) | 165.44 / 165.12 | 168 | 20..164 / 28..220 | **0** |
+
