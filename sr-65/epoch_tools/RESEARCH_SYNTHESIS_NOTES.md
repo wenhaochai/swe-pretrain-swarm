@@ -102,7 +102,20 @@
 - **Minimum `total_seconds` to Cross `Dev AgenticBPB <= 0.100` (`<= 0.0985` buffered)**:
   - Why **`1.2B` (`gd_a2 + sac_full + A4`, live `2.631 s/step`, `#aad67c1 #37`) with WSD-shortened `FRAC ~ 0.08–0.13` (`4,800–7,600` steps)** beats `520M` across **all three** scaling laws:
     - Live `1.2B` hits un-cooled `0.1551` at `t = 0.10` (`6,000` steps = `15,786 s`), whereas `520M` requires `t = 0.313` (`18,770` steps = `25,039 s` at `1.334 s/step`, or `32,322 s` at `1.722 s/step`) to reach `0.1551` (`3.13x` fewer steps at only `1.97x` step time!).
-    - Across Submodular (`U* = 0.068`, `3.15 h`), Additive Chinchilla (`U* = 0.080`, `3.70 h`), and Direct `traj * cooldown_ratio` (`U* = 0.106`, `4.83 h` for `<= 0.1000`; `U* = 0.127`, `5.72 h` for `<= 0.0985`), WSD-shortened `1.2B` crosses `<= 0.100` in **`3.2–4.8 hours` (`11.3k–17.4k s`)** — fitting cleanly inside a single `6.5 h` speedrun slot!
+    - Across Submodular (`U* = 0.060`, `2.79 h`), Additive Chinchilla (`U* = 0.092`, `4.21 h`), and Direct `traj * cooldown_ratio` (`U* = 0.106`, `4.83 h` for `<= 0.1000`; `U* = 0.127`, `5.74 h` for `<= 0.0985`), WSD-shortened `1.2B` crosses `<= 0.100` in **`2.8–4.8 hours` (`10.1k–17.4k s`)** — fitting cleanly inside a single `6.5 h` speedrun slot!
+
+## 9. Two-Sided Stage-B Diagnostic Matrix: Muennighoff `D/N` Saturation vs Xue et al. Small-`U/N` Memorization (`EPOCH.md` line 104: `#d89c18d`, `#8baf973`, `#ca58f83`)
+- Stage B (`U in {0.05, 0.10, 0.20}`) jointly measures **`r_dev(U)`** (`epoch_extrapolate.py`) and **memorization excess `Delta_mem(U) = r_train_args_nll(U) - r_dev_bpb_tool_args(U)`** (`epoch_metrics.py`), cleanly separating two opposite literature regimes cited in `EPOCH.md`:
+  1. **Muennighoff `D/N` Over-Training Regime (`dr / d(log2 U) < 0`, `gamma > 0`, `Delta_mem(0.05)` small)**:
+     - Diminishing returns come from saturating the `22.79M` non-embedding parameters as `D/N` rises (`138 -> 276 -> 552 -> 2,760` tok/non-emb).
+     - **Implication for `130M` `U = 1.0` (`EPOCH.md` Q3 test)**: `r(1.0) < r(0.10)` (`2ep scratch` gain `< +0.0020 BPB`).
+     - **Implication for `520M`/`1.2B` `U = 1.0`**: Because `520M` (`184` tok/non-emb, `U_eq = 0.067`) and `1.2B` (`69.5` tok/non-emb, `U_eq = 0.025`) sit at **low** `D/N`, they enjoy **high** `r ~ 0.80–0.90` on a 2nd epoch!
+  2. **Xue et al. (2023) Capacity-Driven Memorization Regime (`dr / d(log2 U) > 0`, `gamma < 0`, `Delta_mem(0.05) >> Delta_mem(0.20)`)**:
+     - At tiny unique session counts relative to capacity (`U = 0.05` = `87,828` sessions, `~95M` Primary `/data/train` tokens), Pass `1` memorizes exact repo/copy contexts (`62.7%` of arg bytes are `>=32 B` session copies vs `~30%` novel bash/finish synthesis, `#ca58f83 #3`), inflating `r_train(0.05)` while depressing `r_dev(0.05)`.
+     - **Implication for `130M` `U = 1.0`**: With `1.76M` unique sessions (`20x` larger than `B1/B2`), memorization vanishes and `r(1.0) >= r(0.20)`!
+     - **Implication for `520M`/`1.2B` `U = 1.0`**: Larger capacity per unique session (`U_eq = 0.067` / `0.025`) triggers Xue et al. memorization on a 2nd pass unless regularized (e.g. non-zero late-pass `head_drop` instead of `v1`'s anneal to `0.0` at `t_frac = 0.75`).
+- **Out-of-Sample `U = 1.0` `continue` Discriminator (`epoch_extrapolate.py` Section 6)**:
+  - Because `L_1(1.0) - L_1(2.0) = +0.002925 BPB` is `~3.1x` smaller than `A1 - A4` (`~+0.0090 BPB`) at `U = 0.10`, a `130M` `2ep continue` run at `U = 1.0` cleanly separates **Proportional budget non-commutativity** (`rho = (A1 - A3)/(A1 - A2)`, predicting net improvement `L_2_cont(1.0) < 0.1316`) from a **Fixed additive LR re-warming floor** (`+(A3 - A2)`, predicting near-zero gain or slight regression by `~+0.0011 BPB`).
 
 
 
