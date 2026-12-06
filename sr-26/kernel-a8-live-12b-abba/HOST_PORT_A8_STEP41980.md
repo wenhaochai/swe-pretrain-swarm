@@ -53,7 +53,7 @@ import sr26_optim_elem as SR26
 SR52.install_into_optim_zero1(OZ, enabled=True)  # uses static _pick_ns_impl (0 select_ns_impl calls needed)
 SR26.install_into_optim_zero1(OZ)
 ```
-- Also compatible out-of-the-box (`0` extra edits) with Area `A9` Wave-1 (`6ad47190b`) and Wave-2 (`8e5ceaa69` `Part A v5 w2_fused_scatter + Part B v8.0 split_b0_ag + Part C v3.1`).
+- Also compatible out-of-the-box (`0` extra edits) with Area `A9` Wave-1 (`6ad47190b`) and Wave-2 (`8e5ceaa69` / `57fb8769b` `Part A v5 w2_fused_scatter + Part B v8.1 sac_v2_host + Part C v3.1`).
 
 ### Option 3 — Unified `Part A + Part B_v4 + Part C_v4` (`abc_v4`, Backward-to-Optimizer Overlap, `-0.45 GiB` Persistent Grad Buffers)
 - Add `a8_bwd_overlap.py`, `sr52_muon_ns.py`, and `sr26_optim_elem.py`.
@@ -119,3 +119,12 @@ SR26.install_into_optim_zero1(OZ)
   2. Bind MTP flat grad buffer once: `if getattr(opt, "_a8_overlap", None) is not None and opt._a8_overlap.enabled: opt._a8_overlap.bind_mtp_module(mtp_params, mtp_flat_views, mtp_flat_buf)`.
   3. On `if is_last:` right before `tot_m.backward()`, call `a8_overlapped = opt.begin_backward_overlap(...)` and skip manual post-backward MTP `all_reduce` / `mtp_opt.step()` when `a8_overlapped` is `True`.
   4. Before `dist.destroy_process_group()` (outside any `finally:` block per Rule 5), call `opt._a8_overlap.destroy_comm_groups()`.
+
+---
+
+## 3. Verification Artifacts on `origin/sr-26/kernel-a8-live-12b-abba`
+- **`HOST_PORT_A8_ABC_V4.patch`**: `git apply --check` / `git apply` verified `+23 / -0` patch against `/opt/start/mainline/v1_130m/optim_zero1.py`.
+- **`verify_a8_sm90a_ptx.py`**: Compiles all `36` Hopper `sm_90a` specializations of `sr26_optim_elem.py` + pinned `inkling_sconv` `"scan_r32_u1_w1"` (`ATOMIC_DSW=0`) via `triton.compile(ASTSource(...), target=GPUTarget("cuda", 90, 64))` and `ptxas --gpu-name=sm_90a -v`: **`0` `atom.`/`red.` instructions, `0/0` register spills, `max_regs = 128`**.
+- **Wave-2 `A9 v8.1 @ 57fb8769b` x `Frozen A8 B_v4 + C_v4`** (`4`-rank DDP + `TRITON_INTERPRET=1`): `a9_w2_losses == a9_w2_a8_bc_losses` (`0.0` diff across all steps), `loss_diff_a9_a8_vs_stock = 4.76837158203125e-07`, `loss_diff_hotswap_vs_stock = 0.0`, `folded_sd_max_diff_a9_a8 = 2.980232238769531e-07`.
+- **`format_a8_live12b_readout.py`**: Deterministic parser/formatter for `A8_LIVE12B_SUMMARY` JSON (`runtime_selectors_called == 0`, `ATOMIC_DSW == 0`, `swa_pema_preallocated_and_active == True`).
+
