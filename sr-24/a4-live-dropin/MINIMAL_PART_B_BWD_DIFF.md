@@ -17,7 +17,7 @@ Replacing Host's pinned `scan_r32_u1_w1` (`1` warp -> max `16` warps/SM = `25%` 
 | **`pipe_r128_u1_w4_mr64`** | **`("pipe", 128, 1, 4, 2, 64)`** | **`56`** | **`4`** | **`9`** | **`36` (`56.25%`)** | **`0`** | **`0`** |
 | **`scan_r64_u2_w4_mr64`** | **`("scan", 64, 2, 4, 2, 64)`** | **`64`** | **`4`** | **`8`** | **`32` (`50.0%`)** | **`0`** | **`0`** |
 | **`scan_r128_u2_w4_mr64`** | **`("scan", 128, 2, 4, 2, 64)`** | **`64`** | **`4`** | **`8`** | **`32` (`50.0%`)** | **`0`** | **`0`** |
-| **`_reduce_dsw_kv_kernel`** *(epilogue)* | `BLOCK_C=64, nw=4, ns=1` | **`30`** | **`4`** | **`16`** | **`64` (`100%`)** | **`0`** | **`0`** |
+| **`_reduce_dsw_kv_kernel`** *(epilogue)* | `BLOCK_C=64, nw=2, ns=1` | **`30`** | **`2`** | **`32`** | **`64` (`100%`)** | **`0`** | **`0`** |
 
 - At `N = 32,768, KV = 4, hd = 128` (`C = 512`), `ROWS = 64` launches `grid = (512, 4, 2) = 4,096` CTAs (`31` full waves across `132` H100 SMs at `9` CTAs/SM) writing `dsw_part` of shape `(512, 8, 512)` (`8 MiB`, resident in H100's `50 MiB` L2 cache), followed by **`1`** `_reduce_dsw_kv_kernel` launch (`grid = (8, 8) = 64` CTAs, `~5 us`) reducing `dsw_part` in fixed row-chunk order `0 .. n_chunks-1` directly into `(dk_st, dv_st)` (`0` atomics, `0-ULP` run-to-run bitwise deterministic).
 
@@ -78,7 +78,7 @@ def _reduce_dsw_kv_kernel(
     dv_st = torch.empty_like(v_static_w)
     _reduce_dsw_kv_kernel[(triton.cdiv(C, 64), 8)](
         dsw_part, dk_st, dv_st, int(n_chunks), int(C),
-        BLOCK_C=64, num_warps=4, num_stages=1,
+        BLOCK_C=64, num_warps=2, num_stages=1,
         enable_fp_fusion=False,
     )
     return dk_all, dk_st, dv_all, dv_st
