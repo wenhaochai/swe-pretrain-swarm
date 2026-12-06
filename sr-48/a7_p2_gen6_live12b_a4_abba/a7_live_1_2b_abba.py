@@ -12,10 +12,11 @@ Evaluates 3 modes from identical `seed = 0` weights, RNG, and data stream in sym
 palindrome order `ABCCBA` (`A1=off, B1=p2_gen6, C1=a7_gen17, C2=a7_gen17, B2=p2_gen6, A2=off`):
   - `off`      : genuine live `w7880` baseline (`stock_cuda_kernels` 396-CTA NVRTC CE + `LEX.set_eager_mode(True)` PyTorch eager lexical, zero `begin/finish_step_embed_grad`)
   - `p2_gen6`  : standalone Area A7 Part 2 SM90 Gen-6r2 (`lexical.py` `71cd943a...`, `0` atomics, + 2-line `begin/finish_step_embed_grad(..., n_micro=n_micro)`, paired with `stock_cuda_kernels`)
-  - `a7_gen17` : Unified 3-Way Area A7 `Gen-17` (`Part 1 Gen-14r3 cuda_kernels.py` `a9e30f5d...` + `Part 2 Gen-6r2 lexical.py` `71cd943a...` + `Part 3 Gen-4 v15 mtp_kernels.py` `2c77ade2...`, all 3 with `0` backward gradient atomics)
+  - `a7_gen17` : Unified 3-Way Area A7 `Gen-17` (`Part 1 Gen-14r3 cuda_kernels.py` `a9e30f5d...` + `Part 2 Gen-6r2 lexical.py` `71cd943a...` + `Part 3 Gen-4 v15r2 mtp_kernels.py` `79c4b8b2...`, all 3 with `0` backward gradient atomics)
 
-Also runs a 12-step (`4` warm + `8` timed) pre-`65%` (`step 1..12`, `HomoConj-CE` + `TF-MTP-{2,3}` active)
-check across `off`, `p2_gen6`, and `a7_gen17`.
+Also runs:
+  - 12-step (`4` warm + `8` timed) pre-`65%` (`step 1..12`, `HomoConj-CE` + `TF-MTP-{2,3}` active) check across `off`, `p2_gen6`, and `a7_gen17`.
+  - 3-step (`1` warm + `2` timed) late-cooldown (`step 53,000`, `t_frac=0.884`, `SWA + SWA_late + PEMA` all allocated) `< 72 GiB` peak-reserved HBM & parity check across `off`, `p2_gen6`, and `a7_gen17`.
 Zero import-time side effects and zero collectives inside `finally` blocks.
 """
 from __future__ import annotations
@@ -473,6 +474,7 @@ def run_live_1_2b_abba_suite(
         n_warm: int,
         n_meas: int,
         loader_start_step: int,
+        alloc_late_swa_pema: bool = False,
     ) -> dict:
         assert mode in ("off", "p2_gen6", "a7_gen17")
         is_off = (mode == "off")
@@ -525,6 +527,9 @@ def run_live_1_2b_abba_suite(
             head_wd=0.0,
             head_row_eq=0.15,
         )
+        if alloc_late_swa_pema:
+            opt.update_swa(include_late=True)
+            opt.update_ema(beta_fast=0.94, beta_slow=0.98, pema_gamma=2.50)
 
         mtp_opt = torch.optim.AdamW(
             mtp_params, lr=0.0, betas=(0.9, 0.98), eps=1e-8, weight_decay=0.01, fused=(device.type == "cuda")
@@ -910,6 +915,12 @@ def run_live_1_2b_abba_suite(
                                 grp["lr"] = mtp_lr
                             mtp_opt.step()
 
+                if alloc_late_swa_pema:
+                    if (step_1idx % 6) == 0:
+                        opt.update_swa(include_late=True)
+                    if (step_1idx % 4) == 0:
+                        opt.update_ema(beta_fast=0.94, beta_slow=0.98, pema_gamma=2.50)
+
                 if device.type == "cuda":
                     torch.cuda.synchronize()
                 dt_ms = (time.perf_counter() - t_s0) * 1000.0
@@ -1015,6 +1026,20 @@ def run_live_1_2b_abba_suite(
             loader_start_step=0,
         )
 
+    # Late-cooldown (`step 53,000`, `t_frac=0.884`, `SWA + SWA_late + PEMA` all allocated) `< 72 GiB` HBM & parity check
+    late88_0idx = max(0, min(live_total_steps - 4, int(round(0.884 * live_total_steps))))
+    arms_late88: dict[str, dict] = {}
+    for arm_id, mode in (("L_OFF", "off"), ("L_P2", "p2_gen6"), ("L_G17", "a7_gen17")):
+        arms_late88[arm_id] = _run_arm(
+            arm_id,
+            mode,
+            start_step_0idx=late88_0idx,
+            n_warm=1,
+            n_meas=2,
+            loader_start_step=0,
+            alloc_late_swa_pema=True,
+        )
+
     LEX.set_eager_mode(False)
 
     # Compute rerun & cross-pair loss spreads (`#aad67c1 #37/#38`)
@@ -1056,6 +1081,12 @@ def run_live_1_2b_abba_suite(
     parity["pre65_g17_vs_off_max_dloss"] = round(
         _max_abs_diff(arms_pre65["P_G17"]["losses"], arms_pre65["P_OFF"]["losses"]), 8
     )
+    parity["late88_p2_vs_off_max_dloss"] = round(
+        _max_abs_diff(arms_late88["L_P2"]["losses"], arms_late88["L_OFF"]["losses"]), 8
+    )
+    parity["late88_g17_vs_off_max_dloss"] = round(
+        _max_abs_diff(arms_late88["L_G17"]["losses"], arms_late88["L_OFF"]["losses"]), 8
+    )
 
     modes_agg: dict = {}
     for m_name, keys in (("off", ("A1", "A2")), ("p2_gen6", ("B1", "B2")), ("a7_gen17", ("C1", "C2"))):
@@ -1082,6 +1113,7 @@ def run_live_1_2b_abba_suite(
         "parity": parity,
         "arms_step41980": arms_step41980,
         "arms_pre65": arms_pre65,
+        "arms_late88_swa_pema": arms_late88,
     }
     if rank == 0:
         os.makedirs(out_dir, exist_ok=True)
@@ -1095,6 +1127,7 @@ def run_live_1_2b_abba_suite(
                     "modes": modes_agg,
                     "parity": parity,
                     "pre65_ms": {k: v["ms_stats"]["median"] for k, v in arms_pre65.items()},
+                    "late88_reserved_gib": {k: v["max_reserved_gib"] for k, v in arms_late88.items()},
                     "wall_seconds": summary["wall_seconds"],
                 }
             ),
