@@ -261,6 +261,9 @@ def test_part1_head_and_mtp(device: torch.device):
 
             loss_step_chk, a_nll, a_cnt = ws.read_step_stats()
             loss_step, a_nll_div = ws.read_and_reset_step_stats()
+            loss_zero, a_nll_zero = ws.read_and_reset_step_stats()
+            assert float(loss_zero.item()) == 0.0 and float(a_nll_zero.item()) == 0.0
+            assert loss_step.untyped_storage().data_ptr() != loss_zero.untyped_storage().data_ptr()
             assert abs(float(loss_step.item()) - float(loss_step_chk.item())) <= 1e-5
             ref_anll_div = float((a_nll / a_cnt.clamp(min=1.0)).item())
             assert abs(float(a_nll_div.item()) - ref_anll_div) <= 1e-5
