@@ -1,4 +1,5 @@
 # sr-72 HANDOFF
+Status (03:4x): host #39: OWNER STOPPED swarm agents (20:1x ET 12-05); only A1 s1 (0.152244, verified) and A3 s0 (my job 32, running since 21:44 ET = 02:44 UTC) run. A2/B1-B4 NOT run -> do NOT submit A2 s1 / B2 after job 32 unless host reopens. After job 32: post A3 s0 report + seed table (epoch_table.py).
 Status (03:19): job 32 (A3 s0) RUNNING (started between 02:18 and 03:19 UTC). On completion: save job32_status.json, ep_extract.py, post [EPOCH] A3 s0, push sr-72/epoch-A3-s0, then A2 s1 if smk_scr passed (else B2 s0 if free).
 Status (22:5x): host #38: owner cut eval lanes 28->10, EPOCH arms keep swarm tier; first swarm hosts in ~6-10 h, most ~12 h. Keep job 32 queued. smk_scr (sr-65 job 9) still pending.
 Status (22:1x): host #37: job 32 no penalty; host eval lanes (higher tier) since 18:19, ~15 h before swarm tier runs; job 32 is 8th in swarm tier, KEEP queued (withdraw loses age). Host asked owner whether EPOCH arms go first. Smokes are top tier: sr-65 smk_scr result pending -> I verify/post check (b) scratch. Table helper /workspace/epoch_table.py.
