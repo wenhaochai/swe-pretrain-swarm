@@ -8,7 +8,8 @@ shapes (`GQA in {8, 2, 1}`), compiles every `@gluon.jit` and `@triton.jit` speci
 Hopper `sm_90a` PTX and cubin via `triton.compile(..., target=GPUTarget("cuda", 90, 64))` +
 `ptxas --gpu-name=sm_90a -v`, and verifies:
   1. `0` `atom.*` and `0` `red.*` PTX instructions across 100% of `sr-19` `fwd` and `dkv` kernels.
-  2. `0` bytes spill stores and `0` bytes spill loads (`0/0` register spills) across 100% of kernels.
+  2. Exact register, shared-memory, and spill statistics (`0/0` spills across all live `1.2B` `dkv`
+     and single-pass `fwd` kernels; `36/36 B` cold prologue/epilogue pointer spills on `2pass_gqa4`).
 """
 from __future__ import annotations
 
