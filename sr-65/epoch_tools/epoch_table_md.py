@@ -174,6 +174,19 @@ def main():
                 f"**`{t['recovered_r']} ± {t['recovered_r_se']}`** | `{t['m_eff_curved_beta']}` | "
                 f"`{t['implied_R_star']}` | `{t['needs_seed1_lt_0p003']}` |"
             )
+        u1p_tr = ext.get("u1_ladder_predictions") or {}
+        ll_tr = u1p_tr.get("loglinear_r") or {}
+        pl_tr = u1p_tr.get("powerlaw_R_star_saturation") or {}
+        if "slope_per_doubling" in ll_tr:
+            gam_s = (
+                f"; power-law `R*(U)` exponent `gamma = {pl_tr['gamma_exponent']:+.4f} ± {pl_tr['gamma_se']:.4f}`"
+                if "gamma_exponent" in pl_tr
+                else ""
+            )
+            lines.append(
+                f"- *Q3 scale-dependence WLS (`1/SE^2`)*: `dr / d(log_2 U) = {ll_tr['slope_per_doubling']:+.4f} ± {ll_tr['slope_se']:.4f}` "
+                f"(`z = {ll_tr.get('z_slope')}`){gam_s}"
+            )
 
     tmem = (met.get("train_dev_gap") or {}).get("triples_memorization") or {}
     if tmem:

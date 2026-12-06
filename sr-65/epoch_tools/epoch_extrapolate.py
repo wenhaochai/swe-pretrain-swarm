@@ -231,11 +231,33 @@ def extrapolate_slice(
     if delta_fresh_1p0 is not None:
         preds_u1["fresh_doubling_ceiling_U1_to_U2"] = round(delta_fresh_1p0, 6)
 
-    valid_r = [(t["U"], t["recovered_r"]) for t in triples if t["recovered_r"] is not None]
-    valid_rs = [(t["U"], t["implied_R_star"]) for t in triples if t["implied_R_star"] is not None and t["implied_R_star"] > 0]
+    valid_r = [
+        (t["U"], t["recovered_r"], 1.0 / (max(float(t.get("recovered_r_se") or 0.08), 1e-4) ** 2))
+        for t in triples
+        if t["recovered_r"] is not None
+    ]
+    valid_rs = []
+    for t in triples:
+        rs_v = t.get("implied_R_star")
+        if rs_v is not None and rs_v > 0:
+            se_r = max(float(t.get("recovered_r_se") or 0.08), 1e-4)
+            eps = 0.01
+            r_hi = r_from_m_eff(muennighoff_mult(rs_v * math.exp(eps), 2), beta_cur)
+            r_lo = r_from_m_eff(muennighoff_mult(rs_v * math.exp(-eps), 2), beta_cur)
+            dr_dlnrs = max(abs(r_hi - r_lo) / (2.0 * eps), 1e-4)
+            se_lnrs = se_r / dr_dlnrs
+            valid_rs.append((t["U"], rs_v, 1.0 / (se_lnrs ** 2)))
+
     if valid_r:
-        mean_r = sum(rv for _, rv in valid_r) / len(valid_r)
-        entry_cr = {"assumed_r_at_U1": round(mean_r, 4)}
+        w_sum = sum(w for _, _, w in valid_r)
+        mean_r = sum(w * rv for _, rv, w in valid_r) / w_sum
+        unw_mean_r = sum(rv for _, rv, _ in valid_r) / len(valid_r)
+        mean_r_se = 1.0 / math.sqrt(w_sum)
+        entry_cr = {
+            "assumed_r_at_U1": round(mean_r, 4),
+            "assumed_r_se": round(mean_r_se, 4),
+            "unweighted_mean_r": round(unw_mean_r, 4),
+        }
         if delta_fresh_1p0 is not None:
             entry_cr["pred_delta_fresh_U1_to_U2"] = round(delta_fresh_1p0, 6)
             entry_cr["pred_gain_2nd_epoch_U1"] = round(mean_r * delta_fresh_1p0, 6)
@@ -244,11 +266,12 @@ def extrapolate_slice(
         preds_u1["const_r_mean"] = entry_cr
 
     if valid_rs:
-        gmean_rs = math.exp(sum(math.log(rs) for _, rs in valid_rs) / len(valid_rs))
+        wrs_sum = sum(w for _, _, w in valid_rs)
+        gmean_rs = math.exp(sum(w * math.log(rs) for _, rs, w in valid_rs) / wrs_sum)
         m_u1_crs = muennighoff_mult(gmean_rs, 2)
         r_u1_crs = r_from_m_eff(m_u1_crs, beta_cur)
         entry_crs = {
-            "fitted_R_star_geom_mean": round(gmean_rs, 3),
+            "fitted_R_star_ivar_geom_mean": round(gmean_rs, 3),
             "pred_m_eff_U1": round(m_u1_crs, 4),
             "pred_r_at_U1": round(r_u1_crs, 4),
         }
@@ -259,10 +282,13 @@ def extrapolate_slice(
         preds_u1["const_R_star_muennighoff"] = entry_crs
 
     if len(valid_rs) >= 2:
-        x_rs = np.array([math.log(u / 0.10) for u, _ in valid_rs], dtype=np.float64)
-        y_rs = np.array([math.log(rs) for _, rs in valid_rs], dtype=np.float64)
+        x_rs = np.array([math.log(u / 0.10) for u, _, _ in valid_rs], dtype=np.float64)
+        y_rs = np.array([math.log(rs) for _, rs, _ in valid_rs], dtype=np.float64)
+        sw_rs = np.sqrt(np.array([w for _, _, w in valid_rs], dtype=np.float64))
         Ars = np.column_stack([np.ones_like(x_rs), -x_rs])
-        ln_r0, gamma = np.linalg.lstsq(Ars, y_rs, rcond=None)[0]
+        ln_r0, gamma = np.linalg.lstsq(Ars * sw_rs[:, None], y_rs * sw_rs, rcond=None)[0]
+        cov_rs = np.linalg.pinv((Ars * (sw_rs[:, None] ** 2)).T @ Ars)
+        gamma_se = float(math.sqrt(max(cov_rs[1, 1], 0.0)))
         r0_val = math.exp(float(ln_r0))
         rs_u1 = r0_val * ((1.0 / 0.10) ** (-float(gamma)))
         m_u1_pl = muennighoff_mult(rs_u1, 2)
@@ -270,6 +296,7 @@ def extrapolate_slice(
         entry_pl = {
             "R_star_at_0p10": round(r0_val, 3),
             "gamma_exponent": round(float(gamma), 4),
+            "gamma_se": round(gamma_se, 4),
             "extrapolated_R_star_U1": round(rs_u1, 3),
             "pred_m_eff_U1": round(m_u1_pl, 4),
             "pred_r_at_U1": round(r_u1_pl, 4),
@@ -281,16 +308,24 @@ def extrapolate_slice(
         preds_u1["powerlaw_R_star_saturation"] = entry_pl
 
     if len(valid_r) >= 2:
-        xs = np.array([math.log2(u / 0.10) for u, _ in valid_r], dtype=np.float64)
-        ys = np.array([rv for _, rv in valid_r], dtype=np.float64)
+        xs = np.array([math.log2(u / 0.10) for u, _, _ in valid_r], dtype=np.float64)
+        ys = np.array([rv for _, rv, _ in valid_r], dtype=np.float64)
+        sw_r = np.sqrt(np.array([w for _, _, w in valid_r], dtype=np.float64))
         A = np.column_stack([np.ones_like(xs), xs])
-        c0, c1 = np.linalg.lstsq(A, ys, rcond=None)[0]
+        c0, c1 = np.linalg.lstsq(A * sw_r[:, None], ys * sw_r, rcond=None)[0]
+        cov_r = np.linalg.pinv((A * (sw_r[:, None] ** 2)).T @ A)
+        slope_se = float(math.sqrt(max(cov_r[1, 1], 0.0)))
+        x_u1_vec = np.array([1.0, math.log2(1.0 / 0.10)], dtype=np.float64)
+        r_u1_se = float(math.sqrt(max(float(x_u1_vec @ cov_r @ x_u1_vec), 0.0)))
         r_u1 = float(c0 + c1 * math.log2(1.0 / 0.10))
         r_u1_clamped = max(0.0, min(1.05, r_u1))
         entry_ll = {
             "r_at_0p10": round(float(c0), 4),
             "slope_per_doubling": round(float(c1), 4),
+            "slope_se": round(slope_se, 4),
+            "z_slope": round(float(c1) / slope_se, 2) if slope_se > 1e-9 else None,
             "extrapolated_r_U1_raw": round(r_u1, 4),
+            "extrapolated_r_U1_se": round(r_u1_se, 4),
             "extrapolated_r_U1_clamped": round(r_u1_clamped, 4),
         }
         if delta_fresh_1p0 is not None:
