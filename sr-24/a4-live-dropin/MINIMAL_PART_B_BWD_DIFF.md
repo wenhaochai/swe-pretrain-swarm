@@ -12,7 +12,7 @@ Replacing Host's pinned `scan_r32_u1_w1` (`1` warp -> max `16` warps/SM = `25%` 
 
 | `hd=128` (`1.2B`) Zero-Atomic `KV` Backward Kernel | Config `(kind, ROWS, TILE_N, nw, ns, maxnreg)` | SM90a Regs | Warps / CTA | CTAs / SM | Warps / SM (Occupancy) | Spills (`STL`/`LDL`) | Atomics (`ATOM`/`RED`) |
 |---|---|---:|---:|---:|---:|---:|---:|
-| `scan_r32_u1_w1` *(current live pin)* | `("scan", 32, 1, 1, 2, 0)` | `48` | `1` | `16` *(hw max)* | `16` (`25.0%`) | `0` | `0` |
+| `scan_r32_u1_w1` *(current live pin)* | `("scan", 32, 1, 1, 2, 0)` | `128` | `1` | `16` *(hw max)* | `16` (`25.0%`) | `0` | `0` |
 | **`pipe_r64_u1_w4_mr64`** | **`("pipe", 64, 1, 4, 2, 64)`** | **`56`** | **`4`** | **`9`** | **`36` (`56.25%`)** | **`0`** | **`0`** |
 | **`pipe_r128_u1_w4_mr64`** | **`("pipe", 128, 1, 4, 2, 64)`** | **`56`** | **`4`** | **`9`** | **`36` (`56.25%`)** | **`0`** | **`0`** |
 | **`scan_r64_u2_w4_mr64`** | **`("scan", 64, 2, 4, 2, 64)`** | **`64`** | **`4`** | **`8`** | **`32` (`50.0%`)** | **`0`** | **`0`** |
