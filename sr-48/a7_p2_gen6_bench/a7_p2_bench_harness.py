@@ -173,15 +173,21 @@ def run_gpu_unit_and_op_bench(
         assert bwd_bf16_rounded_rel < 1e-3, f"{s_name} BF16 embed bwd vs FP32->BF16 rel err too high: {bwd_bf16_rounded_rel}"
         w_bf16_true_fp32 = true_fp32_grad = true_bf16_rounded_grad = None
 
-        # 3. `scatter_surface_grad_` FP32 (including padded `[V + 64, D]` slice like `ce_ws.gW_fp32_pad[:V]`)
-        gw_pad_ref = torch.randn((v + 64, d), generator=gen, dtype=torch.float32).to(device)
-        gw_pad_tri = gw_pad_ref.clone()
+        # 3. `scatter_surface_grad_` FP32 (including padded `[V + 64, D]` slice like `ce_ws.gW_fp32_pad[:V]` + zero-atomic rerun bit-determinism)
+        gw_pad_orig = torch.randn((v + 64, d), generator=gen, dtype=torch.float32).to(device)
+        gw_pad_ref = gw_pad_orig.clone()
+        gw_pad_tri = gw_pad_orig.clone()
+        gw_pad_tri2 = gw_pad_orig.clone()
         stock_lexical.scatter_surface_grad_(gw_pad_ref[:v], surf_rows_all)
         fast_lexical.scatter_surface_grad_(gw_pad_tri[:v], surf_rows_all)
+        fast_lexical.scatter_surface_grad_(gw_pad_tri2[:v], surf_rows_all)
         sg_max = float((gw_pad_tri[:v] - gw_pad_ref[:v]).abs().max().item())
         sg_rel = float((gw_pad_tri[:v] - gw_pad_ref[:v]).norm() / gw_pad_ref[:v].norm().clamp(min=1e-12))
+        sg_rerun_max = float((gw_pad_tri2[:v] - gw_pad_tri[:v]).abs().max().item())
         assert sg_rel < 1e-6, f"{s_name} scatter_surface_grad_ rel err: {sg_rel}"
+        assert sg_rerun_max == 0.0, f"{s_name} scatter_surface_grad_ non-deterministic: {sg_rerun_max}"
         assert torch.equal(gw_pad_tri[v:], gw_pad_ref[v:]), f"{s_name} scatter_surface_grad_ clobbered pad"
+        gw_pad_orig = gw_pad_tri2 = None
 
         # 4. `fold_surface_rows_` & `compose_vocab` bit-exactness (FP32 & BF16) + `inference_mode`
         for dt in (torch.float32, torch.bfloat16):
@@ -214,22 +220,30 @@ def run_gpu_unit_and_op_bench(
             assert torch.equal(yi, yb_ref.detach())
             fast_lexical.fold_surface_rows_(w_inf, sr_inf)
 
-        # 7. Multi-microbatch (`n_micro`) direct `embed.weight.grad` accumulation (`begin_step_embed_grad` / `finish_step_embed_grad`)
+        # 7. Multi-microbatch (`n_micro`) direct `embed.weight.grad` accumulation (`begin_step_embed_grad(..., n_micro=n_micro)`) + zero-atomic rerun bit-determinism
         w_dir_ref = w_fp32.detach().clone().requires_grad_(True)
         w_dir_ref.grad = torch.zeros_like(w_dir_ref)
         w_dir_tri = w_fp32.detach().clone().requires_grad_(True)
         w_dir_tri.grad = torch.zeros_like(w_dir_tri)
+        w_dir_tri2 = w_fp32.detach().clone().requires_grad_(True)
+        w_dir_tri2.grad = torch.zeros_like(w_dir_tri2)
         dir_mbs = [ids_64k[:n_tok]] if n_micro == 1 else ids_32k_list[:n_micro]
         dir_dys = [torch.randn((n_tok, d), generator=gen, dtype=torch.float32).to(device) for _ in range(len(dir_mbs))]
         for xm, dym in zip(dir_mbs, dir_dys):
             stock_lexical.embed(xm, w_dir_ref, surf_rows_all).backward(dym)
-        fast_lexical.begin_step_embed_grad(w_dir_tri, surf_rows_all)
+        fast_lexical.begin_step_embed_grad(w_dir_tri, surf_rows_all, n_micro=len(dir_mbs))
         for xm, dym in zip(dir_mbs, dir_dys):
             fast_lexical.embed(xm, w_dir_tri, surf_rows_all).backward(dym)
         fast_lexical.finish_step_embed_grad()
+        fast_lexical.begin_step_embed_grad(w_dir_tri2, surf_rows_all, n_micro=len(dir_mbs))
+        for xm, dym in zip(dir_mbs, dir_dys):
+            fast_lexical.embed(xm, w_dir_tri2, surf_rows_all).backward(dym)
+        fast_lexical.finish_step_embed_grad()
         dir_bwd_rel = float((w_dir_tri.grad - w_dir_ref.grad).norm() / w_dir_ref.grad.norm().clamp(min=1e-12))
+        bwd_rerun_max = float((w_dir_tri2.grad - w_dir_tri.grad).abs().max().item())
         assert dir_bwd_rel < 1e-5, f"{s_name} direct n_micro={n_micro} bwd rel err: {dir_bwd_rel}"
-        w_dir_ref = w_dir_tri = dir_dys = None
+        assert bwd_rerun_max == 0.0, f"{s_name} direct n_micro={n_micro} bwd non-deterministic: {bwd_rerun_max}"
+        w_dir_ref = w_dir_tri = w_dir_tri2 = dir_dys = None
 
         unit_report[s_name] = {
             "D": d,
@@ -237,10 +251,12 @@ def run_gpu_unit_and_op_bench(
             "bwd_fp32_max_diff": round(bwd_fp32_max, 8),
             "bwd_fp32_rel_l2": round(bwd_fp32_rel, 9),
             "direct_nmicro_bwd_rel_l2": round(dir_bwd_rel, 9),
+            "bwd_rerun_max_diff": bwd_rerun_max,
             "fwd_bf16_max_diff": fwd_bf16_max,
             "bwd_bf16_rel_l2": round(bwd_bf16_rel, 7),
             "scatter_grad_max_diff": round(sg_max, 8),
             "scatter_grad_rel_l2": round(sg_rel, 9),
+            "scatter_grad_rerun_max_diff": sg_rerun_max,
             "fold_and_mtp_ulp": 0.0,
             "inference_mode_ok": True,
         }
@@ -270,7 +286,15 @@ def run_gpu_unit_and_op_bench(
             ms_fwd = _cuda_time_ms(_fn_fwd, warmup=30, iters=120, device=device)
 
             # B. embed fwd+bwd (`n_micro` calls/step, matching ShardedInklingMuonH pre-bound `w_emb.grad` buffer)
-            if variant_kind == "a7_p2":
+            if variant_kind == "a7_p2_gen6":
+                def _fn_fwdbwd():
+                    w_emb_grad_buf.zero_()
+                    lex_mod.begin_step_embed_grad(w_emb, surf_rows_all, n_micro=len(mb_ids))
+                    for x, dy in zip(mb_ids, mb_douts):
+                        y = lex_mod.embed(x, w_emb, surf_rows_all)
+                        y.backward(dy)
+                    lex_mod.finish_step_embed_grad()
+            elif variant_kind == "a7_p2":
                 def _fn_fwdbwd():
                     w_emb_grad_buf.zero_()
                     lex_mod.begin_step_embed_grad(w_emb, surf_rows_all)
@@ -343,7 +367,7 @@ def run_gpu_unit_and_op_bench(
         st_res = _bench_variant(stock_lexical, "stock")
         g2_res = _bench_variant(g2b_lexical, "g2b")
         g5_res = _bench_variant(gen5_lexical, "a7_p2")
-        a7_res = _bench_variant(fast_lexical, "a7_p2")
+        a7_res = _bench_variant(fast_lexical, "a7_p2_gen6")
         op_bench[s_name] = {
             "D": d,
             "n_micro": n_micro,
@@ -590,9 +614,6 @@ def run_remaining_ladder_shapes(
         if device.type == "cuda":
             torch.cuda.empty_cache()
             torch._dynamo.reset()
-            torch._dynamo.config.cache_size_limit = 256
-            if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
-                torch._dynamo.config.accumulated_cache_size_limit = 1024
 
         B = max(world, int(B_cfg))
         if B % world != 0:

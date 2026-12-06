@@ -24,25 +24,12 @@ import os
 import shutil
 import tempfile
 
-_orig_judge_tmp = os.environ.get("TMPDIR") or ""
-_local_rank_env = os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0"))
-_run_tag_env = os.environ.get("NANOTB_RUN_TAG", f"local_{os.getppid()}")
-_shared_tmp = f"/tmp/nanotb_tmp_{os.getuid()}_{_run_tag_env}"
+_local_rank_env = os.environ.get("LOCAL_RANK", "0")
 _jit_root = f"/tmp/nanotb_jit_{os.getuid()}_p{os.getpid()}_r{_local_rank_env}"
-os.makedirs(_shared_tmp, mode=0o755, exist_ok=True)
-for _jit_sub in ("triton", "inductor", "torch_ext", "nvrtc"):
-    os.makedirs(f"{_jit_root}/{_jit_sub}", mode=0o755, exist_ok=True)
-os.environ["TRITON_CACHE_DIR"] = f"{_jit_root}/triton"
-os.environ["TORCHINDUCTOR_CACHE_DIR"] = f"{_jit_root}/inductor"
-os.environ["TORCH_EXTENSIONS_DIR"] = f"{_jit_root}/torch_ext"
-os.environ["CUDA_CACHE_PATH"] = f"{_jit_root}/nvrtc"
-os.environ["TMPDIR"] = _shared_tmp
-os.environ["TEMP"] = _shared_tmp
-os.environ["TMP"] = _shared_tmp
-os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
+os.environ.setdefault("TRITON_CACHE_DIR", f"{_jit_root}/triton")
+os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", f"{_jit_root}/inductor")
+os.environ.setdefault("TORCH_EXTENSIONS_DIR", f"{_jit_root}/torch_ext")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
-tempfile.tempdir = _shared_tmp
-atexit.register(shutil.rmtree, _jit_root, True)
 
 # Primary Main Line v2 ablation knob: fraction of the 1-epoch all-data session order (`0 < FRAC <= 1.0`).
 # Default `FRAC = 0.1` (~11,994 steps, ~6.29B CopyTikTok tokens, ~1.4 h on 8xH100).
@@ -374,6 +361,15 @@ def save_submission_checkpoint(
 
 def main():
     t_proc0 = time.perf_counter()
+    _orig_judge_tmp = os.environ.get("TMPDIR") or ""
+    _run_tag_env = os.environ.get("NANOTB_RUN_TAG", f"local_{os.getppid()}")
+    _shared_tmp = f"/tmp/nanotb_tmp_{os.getuid()}_{_run_tag_env}"
+    os.makedirs(_shared_tmp, mode=0o755, exist_ok=True)
+    if os.environ.get("TRITON_CACHE_DIR") == f"{_jit_root}/triton":
+        for _jit_sub in ("triton", "inductor", "torch_ext", "nvrtc"):
+            os.makedirs(f"{_jit_root}/{_jit_sub}", mode=0o755, exist_ok=True)
+        os.environ.setdefault("CUDA_CACHE_PATH", f"{_jit_root}/nvrtc")
+        atexit.register(shutil.rmtree, _jit_root, True)
     args = parse()
     use_cuda = torch.cuda.is_available()
     backend = "nccl" if use_cuda else "gloo"
@@ -453,9 +449,6 @@ def main():
             else:
                 inkling_static_sconv.BWD_IMPL.clear()
         if args.compile and device.type == "cuda":
-            torch._dynamo.config.cache_size_limit = 256
-            if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
-                torch._dynamo.config.accumulated_cache_size_limit = 1024
             M.compile_blocks()
             OZ.compile_optim_helpers()
 
@@ -637,7 +630,7 @@ def main():
 
             opt.zero_grads()
             if use_fast_lex:
-                LEX.begin_step_embed_grad(model.embed.weight, model.surface_rows)
+                LEX.begin_step_embed_grad(model.embed.weight, model.surface_rows, n_micro=n_micro)
             mtp_flat_buf.zero_()
             for fv, p in zip(mtp_flat_views, mtp_params):
                 if p.grad is not fv:
@@ -793,7 +786,7 @@ def main():
             b_ids, b_cats = warm_loader.next(device)
             warm_loader.stop()
 
-            if run_a7_bench:
+            if run_a7_bench or (is_smoke_lane and device.type == "cuda" and os.environ.get("A7_P2_DISABLE_BENCH") != "1"):
                 def _run_r0_unit_and_op_bench():
                     sample_64k = b_ids.reshape(-1)[:65536].contiguous()
                     unit_res = BH.run_gpu_unit_and_op_bench(surf_rows_all, sample_64k, device)
@@ -807,6 +800,7 @@ def main():
                     label="A7_P2_UNIT_AND_OP_BENCH",
                     fallback=False,
                 )
+            if run_a7_bench:
                 if args.compile and device.type == "cuda":
                     run_step(b_ids, b_cats, step_1idx=1, zero_lr=True, use_fast_lex=False)
                     _sync_if_cuda()
