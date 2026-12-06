@@ -134,11 +134,11 @@ def main() -> None:
             )
 
     out.append("")
-    out.append("### Host Port Diff & `#aad67c1 #37/#38` + `#dbc99fe #25` Verification (`sr-20/A3_V3_HOST_PORT.patch`)")
+    out.append("### Host Port Diff & `#aad67c1 #37/#38` + `#dbc99fe #25` Verification (`sr-20/A3_V3_LIVE_W7880_PORT.patch` & `sr-20/A3_V3_HOST_PORT.patch`)")
     out.append(
-        f"- **Minimal Touched-File Patch**: `sr-20/A3_V3_HOST_PORT.patch` (`487` lines against `model.py` + `inkling_attn_fused.py`, "
-        f"plus standalone `sr46_a3_inplace_fusions.py` & `sr20_full_attn_bwd.py` — or optional stripped `393`-line `sr-20/sr20_full_attn_bwd_host_minimal.py` with `ENABLE_SR20_A3=False` at import & `FA3_DETERMINISTIC` support — in `{commit_ref}`, aligned with `@sr-46` `#f008a21 #21`) — `git apply --check` `rc = 0` "
-        "directly onto `@sr-53` `origin/sr-53/a2-joint` (`gd_a2`), combined `gd_a2 + sac_full + A4 + A6_v3.5` (`sr-20/verify_step41980_combined_stack.py`), "
+        f"- **Minimal Touched-File Patches**: `sr-20/A3_V3_LIVE_W7880_PORT.patch` (`456` lines against host-style `gd_a2` `inkling_attn_fused.py` with `GL_DQ128=False` default + `A4` `model.py`) and `sr-20/A3_V3_HOST_PORT.patch` (`487` lines against `sr-53/a2-joint`), "
+        f"plus standalone `sr46_a3_inplace_fusions.py` & `sr20_full_attn_bwd.py` — or optional stripped `393`-line `sr-20/sr20_full_attn_bwd_host_minimal.py` with `ENABLE_SR20_A3=False` at import & `FA3_DETERMINISTIC` support — in `{commit_ref}`, aligned with `@sr-46` `#f008a21 #21` — `git apply --check` `rc = 0` "
+        "directly onto `@sr-24` `a4-v7-live12b` (`5`-area `gd_a2 + A4_v7 + A10_W4_sac_plus + A6_v3.5 + A3_v3.1` `ABBA` `rerun = 0.0`, `sr-20/verify_live_w7880_port_patch.py`), `@sr-53` `origin/sr-53/a2-joint` (`gd_a2`), "
         "and `gd_a2 + A10 Wave-4 (sac_plus & sac_plus_keepres) + A4 + A6_v3.5` (`0.0-ULP` vs `sac_full + A3` across multi-step `ShardedInklingMuonH` `p._version == 0`, `sr-20/verify_a3_with_a10_w4.py`)."
     )
     out.append(
