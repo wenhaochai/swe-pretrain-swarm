@@ -106,7 +106,7 @@ def compute_stage_a(arms: dict) -> dict:
 
 
 def compute_stage_b(arms: dict) -> dict:
-    """Stage B triples at U=0.05 (B1, B2, A1) and U=0.2 (A4, B3, B4)."""
+    """Stage B triples at U=0.05 (B1, B2, A1), U=0.10 (A1, A2, A4), and U=0.2 (A4, B3, B4) on matched common_seeds."""
     out = {}
     triples = {
         "U_0.05": ("B1", "B2", "A1"),
@@ -114,12 +114,13 @@ def compute_stage_b(arms: dict) -> dict:
         "U_0.20": ("A4", "B3", "B4"),
     }
     for label, (one_u, two_u, one_2u) in triples.items():
-        if all((a, 0) in arms for a in (one_u, two_u, one_2u)):
-            row = {}
+        c_seeds = [s for s in (0, 1) if all((a, s) in arms for a in (one_u, two_u, one_2u))]
+        if c_seeds:
+            row = {"common_seeds": c_seeds}
             for k in SLICES:
-                v1 = arms[(one_u, 0)][k]
-                v2 = arms[(two_u, 0)][k]
-                vf = arms[(one_2u, 0)][k]
+                v1 = sum(arms[(one_u, s)][k] for s in c_seeds) / len(c_seeds)
+                v2 = sum(arms[(two_u, s)][k] for s in c_seeds) / len(c_seeds)
+                vf = sum(arms[(one_2u, s)][k] for s in c_seeds) / len(c_seeds)
                 g_rep = v1 - v2
                 g_fresh = v1 - vf
                 r = (g_rep / g_fresh) if abs(g_fresh) > 1e-12 else None
@@ -168,11 +169,13 @@ def compute_train_dev_gap(arms: dict, pass_ends: dict) -> dict:
     triples_memorization = {}
     triples = {
         "U_0.05_s0": (("B1", 0), ("B2", 0), ("A1", 0)),
+        "U_0.05_s1": (("B1", 1), ("B2", 1), ("A1", 1)),
         "U_0.10_scratch_s0": (("A1", 0), ("A2", 0), ("A4", 0)),
         "U_0.10_continue_s0": (("A1", 0), ("A3", 0), ("A4", 0)),
         "U_0.10_scratch_s1": (("A1", 1), ("A2", 1), ("A4", 1)),
         "U_0.10_continue_s1": (("A1", 1), ("A3", 1), ("A4", 1)),
         "U_0.20_s0": (("A4", 0), ("B3", 0), ("B4", 0)),
+        "U_0.20_s1": (("A4", 1), ("B3", 1), ("B4", 1)),
     }
     for label, (k1, k2, kf) in triples.items():
         if k1 in final_nll and k2 in final_nll and kf in final_nll:
