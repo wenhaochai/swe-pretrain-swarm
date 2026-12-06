@@ -19,6 +19,7 @@ def main() -> None:
     tail = res.get("log_tail") or st.get("log_tail") or ""
 
     recs: dict[str, list[dict]] = {}
+    seen_raw: set[tuple[str, str]] = set()
     for raw in tail.splitlines():
         line = raw.strip()
         for prefix in (
@@ -31,7 +32,12 @@ def main() -> None:
         ):
             if line.startswith(prefix):
                 tag = prefix.strip()
-                recs.setdefault(tag, []).append(json.loads(line[len(prefix) :]))
+                payload_str = line[len(prefix) :].strip()
+                obj = json.loads(payload_str)
+                canon = json.dumps(obj, sort_keys=True, separators=(",", ":"))
+                if (tag, canon) not in seen_raw:
+                    seen_raw.add((tag, canon))
+                    recs.setdefault(tag, []).append(obj)
 
     s0 = (res.get("seeds") or {}).get("0") or {}
     dev_acc = res.get("dev_access") if res.get("dev_access") is not None else s0.get("dev_access")
@@ -98,7 +104,20 @@ def main() -> None:
     for tag in ("A3_SMOKE_VISIT_A4", "A3_12B_BLOCK_VISIT_A4"):
         for v in recs.get(tag, []):
             out.append("")
-            out.append(f"- **Per-Block Visit Breakdown (`{tag}`)**: `{json.dumps(v)}`")
+            vo = (v.get("off") or {}).get("visit_ms") or {}
+            vn = (v.get("on") or {}).get("visit_ms") or {}
+            if vo and vn:
+                out.append(
+                    f"- **Per-Block Visit Breakdown (`{tag}`, 3 layers x 4 microbatches = 12 full-attn visits/step)**: "
+                    f"`full_visit_ms`: `{vo.get('full_visit_ms')} -> {vn.get('full_visit_ms')} ms` "
+                    f"(**`-{v.get('delta_full_visit_ms')} ms/visit`**, **`-{v.get('delta_12visits_per_step_ms')} ms/step`**; "
+                    f"`fwd`: `{vo.get('full_fwd_ms')} -> {vn.get('full_fwd_ms')} ms`, "
+                    f"`bwd`: `{vo.get('full_bwd_ms')} -> {vn.get('full_bwd_ms')} ms`; "
+                    f"`slide_visit_ms`: `{vo.get('slide_visit_ms')} -> {vn.get('slide_visit_ms')} ms`). "
+                    f"Raw: `{json.dumps(v, separators=(',', ':'))}`"
+                )
+            else:
+                out.append(f"- **Per-Block Visit Breakdown (`{tag}`)**: `{json.dumps(v)}`")
 
     if recs.get("A3_200STEP"):
         by_size: dict[str, dict[str, dict]] = {}
