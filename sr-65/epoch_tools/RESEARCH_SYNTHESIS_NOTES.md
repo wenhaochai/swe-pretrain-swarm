@@ -118,6 +118,10 @@
      - **Implication for `520M`/`1.2B` `U = 1.0`**: Larger capacity per unique session (`U_eq = 0.067` / `0.025`) triggers Xue et al. memorization on a 2nd pass unless regularized (e.g. non-zero late-pass `head_drop` instead of `v1`'s anneal to `0.0` at `t_frac = 0.75`).
 - **Out-of-Sample `U = 1.0` `continue` Discriminator (`epoch_extrapolate.py` Section 6)**:
   - Because `L_1(1.0) - L_1(2.0) = +0.002925 BPB` is `~3.1x` smaller than `A1 - A4` (`~+0.0090 BPB`) at `U = 0.10`, a `130M` `2ep continue` run at `U = 1.0` cleanly separates **Proportional budget non-commutativity** (`rho = (A1 - A3)/(A1 - A2)`, predicting net improvement `L_2_cont(1.0) < 0.1316`) from a **Fixed additive LR re-warming floor** (`+(A3 - A2)`, predicting near-zero gain or slight regression by `~+0.0011 BPB`).
+- **Exact Q3 WLS Power & `EPOCH.md` `seed 1` Threshold (`epoch_extrapolate.py` `1/SE^2` WLS)**:
+  - With single-seed `sigma ~ 0.0007 BPB` (`A4` 2-seed empirical `0.000685`), `SE(r(0.05)) ~ 0.11` (`1` seed) and `SE(r(0.20)) ~ 0.16` (`1` seed, since `A4 - B4 ~ 0.0073 BPB`), yielding `SE(dr / d(log_2 U)) ~ 0.093` per octave on 1-seed Stage-B endpoints vs `~0.066` per octave when `seed 1` runs.
+  - Because `|B3_s0 - B4_s0| < 0.003` holds whenever `r(0.20) > 1 - 0.003 / 0.0073 ~ 0.59` (and `A3 s1` already achieved `r_continue(0.10) = 0.639–0.688`), `EPOCH.md`'s `< 0.003 BPB` `seed 1` rule automatically triggers `B3 s1` + `B4 s1` in the primary high-recovery regime (`r >= 0.60`), sharpening `SE(r(0.20))` from `0.16` to `0.11` right where leverage on `U = 1.0` extrapolation is highest.
+
 
 
 
