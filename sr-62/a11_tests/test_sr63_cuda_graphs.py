@@ -1169,6 +1169,112 @@ def test_stripped_host_sac_full_compat_cpu() -> None:
                     _sys.modules["sr43_sac_ckpt"] = old_sac_mod
 
 
+def test_custom_host_w7880_sac_full_port_cpu() -> None:
+    """Verify `#aad67c1 #37` item 2 (`w7880` own `sac_full` port with `A4` Part A/B/C):
+    1) Safeguard: if `inkling_ckpt` still defines stock `_pre`/`_post` while `M.grad_ckpt` is replaced
+       by a custom host `sac_full` function (not `split_block` and without `_sac_post` / `full_post_fn`),
+       `install_graphed_trunk` MUST cleanly return `None` instead of silently downgrading to `_torch_ckpt(_post)`.
+    2) Native hookability: when `inkling_ckpt._sac_post` or `full_post_fn=` is provided, `GraphedTrunkEngine`
+       captures all 4 segments on an 18L `1.2B`-layout trunk (`15` sliding via `M.grad_ckpt` + `3` full at
+       `L3, L9, L15` via `_sac_post`/`full_post_fn`), runs `0` `_torch_ckpt` replays, and matches eager `0.0` ULP."""
+    import sys as _sys
+
+    inkling_sconv.patch(M)
+    inkling_static_sconv.patch(M)
+    inkling_ckpt.patch(M)
+    device = torch.device("cpu")
+    cfg = _make_test_cfg(layers=18, hidden=64, inter=96, heads=4, kv_heads=2, head_dim=64, act_ckpt=True, seq_len=128)
+    N_micro = 2 * 128
+
+    m_ref = M.Inkling2Mini(cfg).to(device=device, dtype=torch.float32)
+    m_ref.init_weights(seed=370)
+    m_cg = M.Inkling2Mini(cfg).to(device=device, dtype=torch.float32)
+    m_cg.init_weights(seed=370)
+    opt_ref = OZ.ShardedInklingMuonH(m_ref, rank=0, world=1, horizon_b2=True, mom_warm_steps=10)
+    opt_cg = OZ.ShardedInklingMuonH(m_cg, rank=0, world=1, horizon_b2=True, mom_warm_steps=10)
+
+    counts = {"host_grad_ckpt": 0, "host_post": 0, "torch_ckpt": 0}
+
+    def _host_w7880_post(M_mod, blk, attn_out, q_in, h, nbs, msg, meta):
+        counts["host_post"] += 1
+        return inkling_ckpt._post(M_mod, blk, attn_out, q_in, h, nbs, msg, meta)
+
+    def _host_w7880_grad_ckpt(blk, h, nbs, msg, meta, use_reentrant=False):
+        assert isinstance(blk, M.Block)
+        counts["host_grad_ckpt"] += 1
+        q, k, v, rel, sk, q_in = inkling_ckpt._pre(M, blk, h, nbs, msg, meta)
+        ao = inkling_ckpt._attn(M, blk, q, k, v, rel, sk, meta)
+        return _host_w7880_post(M, blk, ao, q_in, h, nbs, msg, meta)
+
+    orig_grad_ckpt = M.grad_ckpt
+    orig_cg_tckpt = CG._torch_ckpt
+    old_sac_mod = _sys.modules.pop("sr43_sac_ckpt", None)
+
+    def _forbid_tckpt(fn, *a, **kw):
+        counts["torch_ckpt"] += 1
+        return orig_cg_tckpt(fn, *a, **kw)
+
+    CG._torch_ckpt = _forbid_tckpt
+    M.grad_ckpt = _host_w7880_grad_ckpt
+    try:
+        # Stock `inkling_ckpt` still has `_pre` and `_post`!
+        assert hasattr(inkling_ckpt, "_pre") and hasattr(inkling_ckpt, "_post")
+        s_ids, s_cu, _ = _sample_varlen_batch(2, 128, cfg["vocab"], cfg["eos_id"], seed=3701, device=device)
+
+        # (1) Without `_sac_post` or `full_post_fn`, MUST NOT silently downgrade to `legacy_split` (`_torch_ckpt`)!
+        eng_skip = CG.install_graphed_trunk(
+            M, m_cg, opt_cg, N_micro=N_micro, eos_id=cfg["eos_id"],
+            sample_ids_1d=s_ids, sample_cu=s_cu, warmup_iters=1, _dryrun_cpu_capture=True,
+        )
+        assert eng_skip is None, "Expected clean None skip when custom M.grad_ckpt lacks full-attn post hook"
+        assert counts["torch_ckpt"] == 0
+
+        # (2) With `full_post_fn` (or `inkling_ckpt._sac_post`), captures all 4 segments on 18L trunk (`L3, L9, L15` full)
+        for via_ickpt_attr in (False, True):
+            if via_ickpt_attr:
+                inkling_ckpt._sac_post = _host_w7880_post
+                kw_extra = {}
+            else:
+                kw_extra = {"full_post_fn": _host_w7880_post}
+            try:
+                eng = CG.install_graphed_trunk(
+                    M, m_cg, opt_cg, N_micro=N_micro, eos_id=cfg["eos_id"],
+                    sample_ids_1d=s_ids, sample_cu=s_cu, warmup_iters=1, _dryrun_cpu_capture=True,
+                    **kw_extra,
+                )
+                assert eng is not None
+                assert eng.full_indices == [3, 9, 15]
+                assert len(eng.segments) == 4
+                assert counts["torch_ckpt"] == 0
+
+                ids_1, cu_1, mx_1 = _sample_varlen_batch(2, 128, cfg["vocab"], cfg["eos_id"], seed=3702, device=device)
+                g_out = torch.randn(N_micro, cfg["hidden"], dtype=torch.float32, device=device) * 0.05
+                opt_ref.zero_grads()
+                opt_cg.zero_grads()
+                h_ref = m_ref.hidden(ids_1, cu_1, mx_1)
+                counts["host_grad_ckpt"] = counts["host_post"] = 0
+                h_cg = m_cg.hidden(ids_1, cu_1, mx_1)
+                assert counts["torch_ckpt"] == 0
+                assert counts["host_grad_ckpt"] == 15, f"Expected 15 sliding M.grad_ckpt calls, got {counts['host_grad_ckpt']}"
+                assert counts["host_post"] == 18, f"Expected 18 total _host_w7880_post calls (15+3), got {counts['host_post']}"
+                assert torch.equal(h_ref, h_cg)
+                (h_ref * g_out).sum().backward()
+                (h_cg * g_out).sum().backward()
+                for (nm, p_r), (_, p_c) in zip(m_ref.named_parameters(), m_cg.named_parameters()):
+                    if p_r.grad is not None:
+                        denom = max(1.0, float(p_r.grad.abs().max().item()))
+                        assert float((p_r.grad - p_c.grad).abs().max().item()) / denom <= 5e-6, f"grad diff on {nm}"
+                CG.uninstall_graphed_trunk(m_cg, opt_cg)
+            finally:
+                if hasattr(inkling_ckpt, "_sac_post"):
+                    delattr(inkling_ckpt, "_sac_post")
+    finally:
+        CG._torch_ckpt = orig_cg_tckpt
+        M.grad_ckpt = orig_grad_ckpt
+        if old_sac_mod is not None:
+            _sys.modules["sr43_sac_ckpt"] = old_sac_mod
+
+
 if __name__ == "__main__":
     test_static_trunk_meta_bit_exact(torch.device("cpu"))
     print("[PASS] test_static_trunk_meta_bit_exact (CPU, 0.0 ULP + 9-slice preseed)")
@@ -1188,6 +1294,8 @@ if __name__ == "__main__":
     print("[PASS] test_zero_edit_stock_model_dispatch_cpu (0-byte-diff stock model.py instance binding + inference_mode + clean uninstall)")
     test_stripped_host_sac_full_compat_cpu()
     print("[PASS] test_stripped_host_sac_full_compat_cpu (Host #aad67c1 #33 stripped w7880/w8502 sac_full zero-replay 0.0-ULP parity)")
+    test_custom_host_w7880_sac_full_port_cpu()
+    print("[PASS] test_custom_host_w7880_sac_full_port_cpu (Host #aad67c1 #37 w7880 custom sac_full safeguard + 18L 4-seg 0.0-ULP)")
     if torch.cuda.is_available():
         res = verify_gpu_quick(torch.device("cuda", 0))
         print("[PASS] verify_gpu_quick:", res)

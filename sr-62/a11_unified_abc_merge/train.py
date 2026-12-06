@@ -43,6 +43,7 @@ import shutil
 import tempfile
 import threading
 import time
+import traceback
 import warnings
 
 import numpy as np
@@ -68,9 +69,9 @@ import optim_zero1 as OZ
 import sr62_a11_pipeline as A11
 import sr63_cuda_graphs as CG
 
-# Production merge package: Unified Area A11 (Part A + Part B + Part C v8) with zero benchmark overhead.
+# Production merge package: Unified Area A11 (Part A + Part B + Part C v8.2) with zero benchmark overhead.
 A11_MAX_STEPS_DEFAULT = int(os.environ.get("NANOTB_MAX_STEPS", "0"))
-A11_CUDA_GRAPHS_CKPT_DEFAULT = int(os.environ.get("NANOTB_CUDA_GRAPHS_CKPT", "1"))
+A11_CUDA_GRAPHS_CKPT_DEFAULT = int(os.environ.get("NANOTB_CUDA_GRAPHS_CKPT", "0"))
 
 LADDER_SHAPES = {
     "130m": dict(layers=12, hidden=512, inter=576, heads=8, kv_heads=2, head_dim=64, batch=16, micro=2, act_ckpt=0, qk_l2_clip=16.0),
@@ -112,8 +113,8 @@ def parse():
     ap.add_argument(
         "--kernel_set",
         default="auto",
-        choices=["auto", "gd_joint_opt", "v2_base"],
-        help="Kernel set switch: 'auto' uses M.SIZE_KERNEL_SET['130m'] (default 'gd_joint_opt'); 'v2_base' selects legacy set.",
+        choices=list(dict.fromkeys(["auto", *getattr(M, "KERNEL_SETS", ("gd_joint_opt", "v2_base"))])),
+        help="Kernel set switch: 'auto' uses M.SIZE_KERNEL_SET[size] (default 'gd_joint_opt'); 'v2_base' selects legacy set.",
     )
     ap.add_argument("--shape", default="", choices=["", "130m", "300m", "520m", "1_2b", "1.2b"])
     ap.add_argument("--max_steps", type=int, default=A11_MAX_STEPS_DEFAULT)
@@ -476,12 +477,8 @@ def main():
             hard_wall_s = max(raw_budget_s, job_s - 600.0)
             wall_stop_s = max(30.0, hard_wall_s - float(args.wall_reserve_s))
 
-        A11.ENABLED = bool(args.a11_pipeline)
+        A11.ENABLED = bool(args.a11_pipeline and device.type == "cuda")
         A11.install_into_model(M)
-        inkling_sconv.patch(M)
-        inkling_static_sconv.patch(M)
-        inkling_ckpt.patch(M)
-
         size_tag = str(args.shape).strip().lower().replace(".", "_") if args.shape else "130m"
         kernel_set = M.configure_kernel_set(args.kernel_set, size=size_tag)
         if hasattr(M.inkling_attn_fused, "_GL_STATE"):
@@ -490,40 +487,27 @@ def main():
         M.inkling_attn_fused._BOUNDS_OWNER = (None, None, -1, -1)
         if hasattr(M.inkling_attn_fused, "_BOUNDS_DOC"):
             M.inkling_attn_fused._BOUNDS_DOC = None
-        OZ.ShardedInklingMuonH.TAIL_ONLY_ZERO = (kernel_set == "gd_joint_opt")
-        sconv_bwd_choice = {}
-        if device.type == "cuda":
-            if kernel_set == "gd_joint_opt" and hasattr(inkling_static_sconv, "select_bwd_impl"):
-                cs_list = sorted({int(args.hidden), int(args.kv_heads) * int(args.head_dim)})
-                obj = [{}, []]
-                if rank == 0:
-                    try:
-                        ch, ln = inkling_static_sconv.select_bwd_impl(device, cs_list, N=N_micro, iters=20)
-                        obj = [ch, ln]
-                    except Exception as exc:
-                        import traceback
-
-                        print(
-                            f"[select_bwd_impl] fallback ({exc}):\n{traceback.format_exc()}",
-                            file=sys.stderr,
-                            flush=True,
-                        )
-                        obj = [{}, []]
-                if world > 1:
-                    dist.broadcast_object_list(obj, src=0)
-                sconv_bwd_choice, sconv_bwd_lines = obj[0], obj[1]
-                inkling_static_sconv.BWD_IMPL.clear()
-                inkling_static_sconv.BWD_IMPL.update(sconv_bwd_choice)
-                if rank == 0:
-                    for line in sconv_bwd_lines:
-                        print(line, flush=True)
-                torch.cuda.empty_cache()
-                torch.cuda.reset_peak_memory_stats(device)
-            else:
-                inkling_static_sconv.BWD_IMPL.clear()
+        OZ.ShardedInklingMuonH.TAIL_ONLY_ZERO = (kernel_set != "v2_base")
+        inkling_sconv.patch(M)
+        inkling_static_sconv.patch(M)
+        inkling_ckpt.patch(M)
+        sconv_bwd_choice = SC.configure_sconv_rank0(
+            M,
+            inkling_static_sconv,
+            inkling_sconv,
+            kernel_set=kernel_set,
+            hidden=int(args.hidden),
+            kv_heads=int(args.kv_heads),
+            head_dim=int(args.head_dim),
+            N_micro=N_micro,
+            device=device,
+            rank=rank,
+            world=world,
+        )
         if args.compile and device.type == "cuda":
+            SC.configure_inductor_post_import()
             CG.prepare_compile_cache(64)
-            M.compile_blocks()
+            M.compile_blocks(dynamic=False)
             OZ.compile_optim_helpers()
 
         total_steps = max(1, stream.n // B)
@@ -1070,13 +1054,16 @@ def main():
         }
         save_submission_checkpoint(args.out, rank, world, opt, mcfg, meta_end)
         if rank == 0:
-            _a12_mod = getattr(M, "_A12_INFER", None)
-            _extra_tc = []
-            if _a12_mod is not None and hasattr(_a12_mod, "get_prewarm_triton_dirs"):
-                _extra_tc = list(_a12_mod.get_prewarm_triton_dirs())
-            elif os.environ.get("NANOTB_A12_PREWARM_DIR"):
-                _extra_tc = [os.environ["NANOTB_A12_PREWARM_DIR"]]
-            SC.seed_back_to_harness_cache(extra_src_dirs=_extra_tc or None)
+            try:
+                _a12_mod = getattr(M, "_A12_INFER", None)
+                _extra_tc = []
+                if _a12_mod is not None and hasattr(_a12_mod, "get_prewarm_triton_dirs"):
+                    _extra_tc = list(_a12_mod.get_prewarm_triton_dirs())
+                elif os.environ.get("NANOTB_A12_PREWARM_DIR"):
+                    _extra_tc = [os.environ["NANOTB_A12_PREWARM_DIR"]]
+                SC.seed_back_to_harness_cache(extra_src_dirs=_extra_tc or None)
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
             print("TRAIN_DONE", json.dumps(meta_end), flush=True)
         if loader is not None:
             loader.stop()
@@ -1092,6 +1079,7 @@ def main():
             tmp_store_dir = None
         if use_ddp and dist.is_initialized():
             dist.barrier()
+            dist.destroy_process_group()
         clean_exit = True
     finally:
         if model is not None:
@@ -1106,8 +1094,6 @@ def main():
             stream = None
         if not use_ddp and rank == 0 and tmp_store_dir and os.path.isdir(tmp_store_dir):
             shutil.rmtree(tmp_store_dir, ignore_errors=True)
-        if clean_exit and use_ddp and dist.is_initialized():
-            dist.destroy_process_group()
 
 
 if __name__ == "__main__":

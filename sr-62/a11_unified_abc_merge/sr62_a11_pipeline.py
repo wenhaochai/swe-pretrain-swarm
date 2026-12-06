@@ -571,21 +571,28 @@ def maybe_preseed_attn_bounds(
     return True
 
 
+def set_enabled(enabled: bool) -> bool:
+    """Explicitly enable or disable Area A11 Part A zero-sync input pipeline."""
+    global ENABLED
+    ENABLED = bool(enabled)
+    return ENABLED
+
+
 def install_into_model(M_mod) -> None:
     """Zero-`model.py`-edit installer: wraps `M_mod.build_doc_meta` so `build_doc_meta_fast` (`0.0-ULP` SM90 Triton)
     and `maybe_preseed_attn_bounds` (zero-sync `_BOUNDS_CACHE` + `_far_index` preseed) run automatically on unmodified
-    stock `model.py` & `inkling_attn_fused.py` (`v1_130m`, `gd_g1`, `gd_g1h128`, `gd_a2 + sac_full` `w7880`)."""
+    stock `model.py` & `inkling_attn_fused.py` (`v1_130m`, `gd_g1`, `gd_g1h128`, `gd_a2 + sac_full + A4` `w7880`)."""
     if getattr(M_mod, "_a11_installed", False):
         return
     ref_fn = getattr(M_mod, "_build_doc_meta_ref", M_mod.build_doc_meta)
     M_mod._build_doc_meta_ref = ref_fn
 
-    def _a11_build_doc_meta(cu_seqlens: torch.Tensor, n_tokens: int, n_floor: int, alpha: float, out_bufs=None):
+    def _a11_build_doc_meta(cu_seqlens: torch.Tensor, n_tokens: int, n_floor: int = 1024, alpha: float = 0.1, out_bufs=None):
         if getattr(cu_seqlens, "_a12_single_doc", False) and out_bufs is None:
             a12_inf = getattr(M_mod, "_A12_INFER", None)
             if a12_inf is not None and hasattr(a12_inf, "build_doc_meta_infer"):
                 return a12_inf.build_doc_meta_infer(cu_seqlens, n_tokens, n_floor, alpha)
-        if ENABLED:
+        if ENABLED and getattr(M_mod, "ACTIVE_KERNEL_SET", "") != "v2_base":
             res = build_doc_meta_fast(cu_seqlens, n_tokens, n_floor, alpha, ref_fn, out_bufs=out_bufs)
             if out_bufs is None:
                 maybe_preseed_attn_bounds(
