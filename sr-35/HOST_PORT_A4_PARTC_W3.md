@@ -16,11 +16,13 @@ Compiled all `130` specializations (`31` fwd + `31` bwd variants across `bf16` a
 
 ---
 
-## Minimal ~55-Line Surgical Port Against `ea0ce6adb` Functions Already on `w7880`
+## Minimal Self-Contained Surgical Port Against `ea0ce6adb` Functions Already on `w7880`
 
-Because `_sconv_kv_fwd_split_u4_kernel` and `_sconv_kv_bwd_split_u4_kernel` **already ported on `w7880` from `ea0ce6adb`** accept arbitrary row strides `stride_kn, stride_vn, stride_dkn, stride_dvn`, **zero changes to existing forward/backward kernels are required** to enable zero-copy strided `[wk; wv]` single-GEMM packing (`kv[:, :C]` / `kv[:, C:]` and `dkv[:, :C]` / `dkv[:, C:]` have `stride(1) == 1` and `stride(0) == 2*C`):
+*(Alternatively, `sr-35/a4-kv-v3/sr35_static_sconv_kv.py` is a 100% backwards-compatible drop-in replacement for `ea0ce6adb`'s `sr35_static_sconv_kv.py`.)*
 
-### 1. Add 1-launch deterministic row-order `dW` reduction (`_reduce_dw_kv_kernel`, 28 lines)
+Because `_sconv_kv_fwd_split_u4_kernel`, `_sconv_kv_fwd_dual_u4_kernel`, `_sconv_kv_bwd_split_u4_kernel`, and `_sconv_kv_bwd_dual_u4_kernel` **already in `ea0ce6adb`** accept arbitrary row strides `stride_kn, stride_vn, stride_dkn, stride_dvn`, **zero changes to existing forward/backward kernels are required** to enable zero-copy strided `[wk; wv]` single-GEMM packing (`kv[:, :C]` / `kv[:, C:]` and `dkv[:, :C]` / `dkv[:, C:]` have `stride(1) == 1` and `stride(0) == 2*C`). Every helper referenced below (`HAS_TRITON`, `FWD_KV_BY_C`, `FWD_KV_IMPL`, `BWD_KV_BY_C`, `BWD_KV_IMPL`, `_use_triton`, `_cpu_fwd_one`, `_cpu_bwd_one`, `_prep_2d`, `_prep_w`, `_launch_fwd_kv`, `_launch_bwd_kv`, `static_sconv_kv`) already exists in `ea0ce6adb:sr-24/a4-joint-v2/sr35_static_sconv_kv.py`:
+
+### 1. Add 1-launch deterministic row-order `dW` reduction (`_reduce_dw_kv_kernel`)
 ```python
 @triton.jit
 def _reduce_dw_kv_kernel(
@@ -52,29 +54,47 @@ def _reduce_dw_kv_kernel(
 
 
 def _reduce_dw_kv(dw_kv_part: torch.Tensor, wk: torch.Tensor, wv: torch.Tensor):
+    if not HAS_TRITON or not dw_kv_part.is_cuda:
+        s = dw_kv_part.sum(dim=0)
+        return s[:4].reshape_as(wk).to(wk.dtype).clone(), s[4:].reshape_as(wv).to(wv.dtype).clone()
     grid_n, _, C = dw_kv_part.shape
-    dwk = torch.empty_like(wk)
-    dwv = torch.empty_like(wv)
-    _reduce_dw_kv_kernel[(triton.cdiv(C, 64), 8)](
+    dwk = torch.empty(wk.shape, dtype=wk.dtype, device=wk.device)
+    dwv = torch.empty(wv.shape, dtype=wv.dtype, device=wv.device)
+    block_c = 64 if C >= 64 else 32
+    block_r = 8 if grid_n >= 16 else 4
+    num_warps = 4 if (block_r * block_c) >= 128 else 2
+    _reduce_dw_kv_kernel[(triton.cdiv(C, block_c), 8)](
         dw_kv_part, dwk, dwv, grid_n, C,
-        BLOCK_R=8 if grid_n >= 16 else 4, BLOCK_C=64, num_warps=4, num_stages=1,
+        BLOCK_R=block_r, BLOCK_C=block_c, num_warps=num_warps, num_stages=1,
     )
     return dwk, dwv
 ```
 
-### 2. Add strided packed custom op (`sr35::static_sconv_kv_packed` + `static_sconv_kv_proj`, ~30 lines)
+### 2. Add strided packed custom op (`sr35::static_sconv_kv_packed` + `static_sconv_kv_proj`)
 ```python
+def _fwd_kv_packed_impl(kv, wk, wv, same1, same2, same3):
+    N, C = kv.shape[0], wk.shape[-1]
+    if N == 0 or C == 0:
+        return kv.new_zeros((N, C)), kv.new_zeros((N, C))
+    k_s, v_s = kv[:, :C], kv[:, C:]
+    if not _use_triton(kv):
+        return _cpu_fwd_one(k_s, wk, same1, same2, same3), _cpu_fwd_one(v_s, wv, same1, same2, same3)
+    ok = torch.empty((N, C), dtype=kv.dtype, device=kv.device)
+    ov = torch.empty((N, C), dtype=kv.dtype, device=kv.device)
+    # kv[:, :C] and kv[:, C:] have stride (2*C, 1) — zero copy!
+    _launch_fwd_kv(
+        _prep_2d(k_s), _prep_2d(v_s), _prep_w(wk, C), _prep_w(wv, C),
+        same1, same2, same3, ok, ov, FWD_KV_BY_C.get(C, FWD_KV_IMPL),
+    )
+    return ok, ov
+
+
 @torch.library.custom_op("sr35::static_sconv_kv_packed", mutates_args=())
 def static_sconv_kv_packed_fwd_op(
     kv: torch.Tensor, wk: torch.Tensor, wv: torch.Tensor,
     same1: torch.Tensor, same2: torch.Tensor, same3: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    N, C = kv.shape[0], wk.shape[-1]
-    ok = torch.empty((N, C), dtype=kv.dtype, device=kv.device)
-    ov = torch.empty((N, C), dtype=kv.dtype, device=kv.device)
-    # kv[:, :C] and kv[:, C:] have stride (2*C, 1) — zero copy!
-    _launch_fwd_kv(kv[:, :C], kv[:, C:], _prep_w(wk, C), _prep_w(wv, C), same1, same2, same3, ok, ov, _default_fwd_kv_impl(N, C))
-    return ok, ov
+    return _fwd_kv_packed_impl(kv, wk, wv, same1, same2, same3)
 
 
 @static_sconv_kv_packed_fwd_op.register_fake
@@ -90,12 +110,18 @@ def static_sconv_kv_packed_bwd_op(
     same1: torch.Tensor, same2: torch.Tensor, same3: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     N, C = kv.shape[0], wk.shape[-1]
+    if N == 0 or C == 0:
+        return torch.zeros_like(kv), torch.zeros_like(wk), torch.zeros_like(wv)
+    if not _use_triton(kv):
+        dk, dwk = _cpu_bwd_one(gy_k, kv[:, :C], wk, same1, same2, same3)
+        dv, dwv = _cpu_bwd_one(gy_v, kv[:, C:], wv, same1, same2, same3)
+        return torch.cat((dk, dv), dim=-1), dwk, dwv
     dkv = torch.empty((N, 2 * C), dtype=kv.dtype, device=kv.device)
     # Writes [dk | dv] directly into dkv[:, :C] and dkv[:, C:] via stride 2*C — zero torch.cat!
     dw_kv_part = _launch_bwd_kv(
-        _prep_2d(gy_k), _prep_2d(gy_v), kv[:, :C], kv[:, C:],
+        _prep_2d(gy_k), _prep_2d(gy_v), _prep_2d(kv[:, :C]), _prep_2d(kv[:, C:]),
         _prep_w(wk, C), _prep_w(wv, C), same1, same2, same3,
-        dkv[:, :C], dkv[:, C:], _default_bwd_kv_impl(N, C),
+        dkv[:, :C], dkv[:, C:], BWD_KV_BY_C.get(C, BWD_KV_IMPL),
     )
     dwk, dwv = _reduce_dw_kv(dw_kv_part, wk, wv)
     return dkv, dwk, dwv
@@ -120,18 +146,32 @@ static_sconv_kv_packed_fwd_op.register_autograd(_bwd_kv_packed, setup_context=_s
 
 def static_sconv_kv_proj(k_in, v_in, wk, kw, wv, vw, same1, same2, same3):
     dt = k_in.dtype
-    if k_in is v_in:
+    C = wk.shape[0]
+    if (k_in is v_in) and C > 0 and (C % 8 == 0):
         wkv = torch.cat((wk.to(dt), wv.to(dt)), dim=0)
-        kv_raw = F.linear(k_in, wkv)
+        kv_raw = torch.nn.functional.linear(k_in, wkv)
         if not torch.is_grad_enabled() and not torch.compiler.is_compiling():
             return _fwd_kv_packed_impl(kv_raw, kw, vw, same1, same2, same3)
         return static_sconv_kv_packed_fwd_op(kv_raw, kw, vw, same1, same2, same3)
-    return static_sconv_kv(F.linear(k_in, wk.to(dt)), F.linear(v_in, wv.to(dt)), kw, vw, same1, same2, same3)
+    k_raw = torch.nn.functional.linear(k_in, wk.to(dt))
+    v_raw = torch.nn.functional.linear(v_in, wv.to(dt))
+    return static_sconv_kv(k_raw, v_raw, kw, vw, same1, same2, same3)
 ```
 
-### 3. Touchpoint in `_sliding_attn_pre` (`1` call replacing `2` `F.linear` + `static_sconv_kv`)
+### 3. Touchpoint in `_sliding_attn_pre_kv` (`1` call replacing `2` `F.linear` + `static_sconv_kv`; `wq`, `wsink`, `wrel` untouched)
 ```python
-k_conv, v_conv = static_sconv_kv_proj(k_in, v_in, wk, kw, wv, vw, same1, same2, same3)
+    q_raw = F.linear(q_in, wq.to(dt)).view(N, H, hd)
+    q = scaled_l2_clip(q_raw, q_scale.view(H, hd), qk_clip)
+
+    sinks = F.linear(q_in, wsink.to(dt)).float()
+    rel_raw = F.linear(q_in, wrel.to(dt)).view(N, H, d_rel)
+    rel_states = scaled_l2_clip(rel_raw, rel_scale.view(H, d_rel), rel_clip)
+
+    k_conv_2d, v_conv_2d = sr35_static_sconv_kv.static_sconv_kv_proj(
+        k_in, v_in, wk, k_sconv_w, wv, v_sconv_w, same1, same2, same3
+    )
+    k = l2_clip(k_conv_2d.view(N, KV, hd), qk_clip)
+    v = unweighted_rms_norm_f32(v_conv_2d.view(N, KV, hd), eps).to(dt)
 ```
 - **Checkpoint / state_dict keys**: 100% unchanged (`k_proj.weight`, `v_proj.weight`, `k_sconv.weight`, `v_sconv.weight`).
 - **Forward math**: 0-ULP bit-identical (`kv_raw[:, :C]` and `kv_raw[:, C:]` compute identical inner products per output row).
