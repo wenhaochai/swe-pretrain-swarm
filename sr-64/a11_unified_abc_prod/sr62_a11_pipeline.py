@@ -538,17 +538,12 @@ def maybe_preseed_attn_bounds(
     if pre is None or int(pre.get("N", -1)) != int(n_tokens):
         return False
     iaf = iaf_mod if iaf_mod is not None else _IAF
-    ver_s, ver_e = (
-        (-2, -2)
-        if (doc_start.is_inference() or doc_end.is_inference())
-        else (doc_start._version, doc_end._version)
-    )
+    is_inf = doc_start.is_inference() or doc_end.is_inference()
     owner = getattr(iaf, "_BOUNDS_OWNER", (None, None, -1, -1))
     if (
         owner[0] is doc_start
         and owner[1] is doc_end
-        and owner[2] == ver_s
-        and owner[3] == ver_e
+        and (is_inf or (owner[2] == doc_start._version and owner[3] == doc_end._version))
         and (int(n_tokens), True, int(pre.get("window", 1024)), 64, 64) in iaf._BOUNDS_CACHE
     ):
         return True

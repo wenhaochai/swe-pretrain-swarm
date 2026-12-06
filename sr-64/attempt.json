@@ -1,15 +1,17 @@
 {
   "submission_sha256": "2d7ebfcf424e35dc4831b786f2ec961cb5bf9f6d70674a1155b6df0d15ff681a",
-  "prod_dropin_sha256": "27feb8b687c8b5dfecd43d74b42732588ddca8f4ad70b8d874b299f44d774c89",
-  "partc_prod_dropin_sha256": "1d66a23f5dca09720894c001466375078bbc7b61eecc123d2f12ecf630ae3572",
+  "next_live12b_abba_sha256": "16c365112d390f6871aa3a39cbc548b939cd584eea76995091174b476094f9e3",
+  "prod_dropin_sha256": "1111bf5d3866128e0e5c56e64a5477ac1064940ea412861bd9b5362b18e76016",
+  "partc_prod_dropin_sha256": "72ba85eda902b4408040998766459f58cc6d479cb759c725a944c2a57a007d65",
   "previous_queued_job11_sha256": "f05a22e34d3ab99638b2585a30fa47739b0bb4f6e5f0e59f8478cd01990ae39d",
   "completed_unified_smoke_job9_sha256": "266e3a840821674b1e79bdb10d96e4a64035cb84d5aa8c101c1659102e833ab9",
   "staged_partc_200step_sha256": "e7ce2b8d9fafb8eb366502461d0eeaad85ea3763684fdfaf0586a7be9ac94c73",
   "completed_partc_job3_sha256": "398286bfb9428f79c52f09208aae008a14232adadcf5b2618ecf48ec919eea2f",
   "builds_on": [
+    "sr-24/a4-joint-v2-merge@ea0ce6adb",
     "sr-53/v2-g1-hd128-w8@5e97c0e4",
     "sr-62/kernel-a11-input-sync@b2bbc84ea",
     "sr-63/kernel-a11-cudagraphs@d6f677e18"
   ],
-  "notes": "[KERNEL][A11] Converged Unified 3-Way A+B+C v8.2 (14/14 0-byte-diff baseline .py files in BOTH a11_unified_abc_prod & a11_partc_prod; sr-62@b2bbc84ea install_into_model + is_inference _version guard; sr-63@d6f677e18 _live_ickpt stripped sac_full zero-replay + A10 Wave-5 sac_v2*; sr-64 Part C v8.2 A4 G2_KERNEL _full_block_post + SC.configure_sconv_rank0 1-collective broadcast + GpuStateSnapshot _version/_bf16_ver; ready for step-41980 live 1.2B gd_a2+sac_full+A4 @ 64.73 GiB)"
+  "notes": "[KERNEL][A11] Active Job 12 = 4-shape 200-step ABBA (2d7ebfcf...); Pre-packed Next = a11_live12b_gda2_sac_a4_abba_v1.tar.gz (16c36511...) measuring Area A11 (Suite 1: Part A+C ckpt_cg=0; Suite 2: Unified A+B+C ckpt_cg=1) directly on live w7880 1.2B stack (gd_a2 + sac_full + A4 w/ scan_r32_u1_w1 pinned) per #aad67c1 #37/#38 for step 41,980 (70% switch window) + 14/14 0-byte-diff a11_unified_abc_prod_v8.tar.gz (1111bf5d...)"
 }

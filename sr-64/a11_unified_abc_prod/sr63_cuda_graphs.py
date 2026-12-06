@@ -276,15 +276,20 @@ class StaticTrunkMeta:
             self._run_meta_ops()
         self._meta_graph = g
 
+    def _bind_iaf_owner(self, ds_t: torch.Tensor, de_t: torch.Tensor) -> None:
+        self.iaf._BOUNDS_CACHE.clear()
+        if hasattr(self.iaf, "_ensure_bounds_owner"):
+            self.iaf._BOUNDS_OWNER = (None, None, -1, -1)
+            self.iaf._ensure_bounds_owner(ds_t, de_t)
+        else:
+            ver_s, ver_e = (
+                (-2, -2) if (ds_t.is_inference() or de_t.is_inference()) else (ds_t._version, de_t._version)
+            )
+            self.iaf._BOUNDS_OWNER = (ds_t, de_t, ver_s, ver_e)
+
     def seed_bounds_cache_for_capture(self) -> None:
         """Populate `_IAF._BOUNDS_CACHE` with static sliding/full bounds buffers before trunk graph capture."""
-        ver_s, ver_e = (
-            (-2, -2)
-            if (self.doc_start.is_inference() or self.doc_end.is_inference())
-            else (self.doc_start._version, self.doc_end._version)
-        )
-        self.iaf._BOUNDS_CACHE.clear()
-        self.iaf._BOUNDS_OWNER = (self.doc_start, self.doc_end, ver_s, ver_e)
+        self._bind_iaf_owner(self.doc_start, self.doc_end)
         self.iaf._BOUNDS_CACHE.update(self.bounds_buffers)
 
     def refresh(
@@ -398,13 +403,7 @@ class StaticTrunkMeta:
 
             ds_view = self.doc_start.view(self.N)
             de_view = self.doc_end.view(self.N)
-            ver_s, ver_e = (
-                (-2, -2)
-                if (ds_view.is_inference() or de_view.is_inference())
-                else (ds_view._version, de_view._version)
-            )
-            self.iaf._BOUNDS_CACHE.clear()
-            self.iaf._BOUNDS_OWNER = (ds_view, de_view, ver_s, ver_e)
+            self._bind_iaf_owner(ds_view, de_view)
             self.iaf._BOUNDS_CACHE.update(self.bounds_buffers)
             if not far_inplace:
                 rel_ext = int(pre["rel_ext"])
@@ -448,13 +447,7 @@ class StaticTrunkMeta:
         # while pre-inserting all static `(kv_lo, q_hi)` tile bounds avoids 16 eager bounds launches!
         ds_view = self.doc_start.view(self.N)
         de_view = self.doc_end.view(self.N)
-        ver_s, ver_e = (
-            (-2, -2)
-            if (ds_view.is_inference() or de_view.is_inference())
-            else (ds_view._version, de_view._version)
-        )
-        self.iaf._BOUNDS_CACHE.clear()
-        self.iaf._BOUNDS_OWNER = (ds_view, de_view, ver_s, ver_e)
+        self._bind_iaf_owner(ds_view, de_view)
         self.iaf._BOUNDS_CACHE.update(self.bounds_buffers)
         return (
             ds_view,
