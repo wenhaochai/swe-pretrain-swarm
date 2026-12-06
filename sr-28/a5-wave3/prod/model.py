@@ -42,7 +42,7 @@ except ImportError:
 # - "gd_joint_opt" (default): sr-72 v3 register-tiled band bias (`BIAS_MODE="tile"`, `nanotb/566`) +
 #   sr-71 2-pass Triton `static_sconv` backward (`select_bwd_impl`, `nanotb/518`) + sr-53 tail-only zero (`nanotb/560`).
 # - "v2_base" (selectable fallback): `data_ref_v2` (`nanotb/463` `BIAS_MODE="hyb"` + `sr-54` 1-pass `static_sconv` bwd).
-KERNEL_SETS = ("gd_joint_opt", "v2_base")
+KERNEL_SETS = ("gd_a5", "gd_a4", "gd_a2", "gd_g1h128", "gd_g1", "gd_joint_opt", "v2_base")
 DEFAULT_KERNEL_SET = "gd_joint_opt"
 SIZE_KERNEL_SET = {
     "130m": "gd_joint_opt",
@@ -74,23 +74,37 @@ try:
 except ImportError:
     sr38_qk_clip_norm = None
 
-if "USE_KV_SCONV" not in globals():
-    USE_KV_SCONV = False
-if "static_sconv_kv" not in globals():
-    static_sconv_kv = None
-if "static_sconv_kv_proj" not in globals():
-    static_sconv_kv_proj = None
-if "inkling_sconv" not in globals():
-    inkling_sconv = None
-if "dynamic_sconv_kv" not in globals():
-    dynamic_sconv_kv = None
-if "dynamic_sconv_kv_proj" not in globals():
-    dynamic_sconv_kv_proj = None
+try:
+    import sr35_static_sconv_kv as _SR35_KV
+except ImportError:
+    _SR35_KV = None
 
-PRE_A5_KERNEL_SETS = ("v2_base",)
+try:
+    import inkling_sconv
+except ImportError:
+    inkling_sconv = None
+
+static_sconv_res = getattr(inkling_static_sconv, "static_sconv_res", None)
+static_sconv_scale = getattr(inkling_static_sconv, "static_sconv_scale", None)
+static_sconv_kv = getattr(_SR35_KV, "static_sconv_kv", None)
+static_sconv_kv_proj = getattr(_SR35_KV, "static_sconv_kv_proj", None)
+dynamic_sconv_kv = getattr(inkling_sconv, "dynamic_sconv_kv", None)
+dynamic_sconv_kv_proj = getattr(inkling_sconv, "dynamic_sconv_kv_proj", None)
+USE_KV_SCONV = False
+
+try:
+    import stock_inkling_attnres_v2 as _STOCK_IAR2
+except ImportError:
+    _STOCK_IAR2 = None
+
+PRE_A4_KERNEL_SETS = ("v2_base", "gd_joint_opt", "gd_g1", "gd_g1h128", "gd_a2")
+PRE_A5_KERNEL_SETS = ("v2_base", "gd_g1", "gd_g1h128", "gd_a2", "gd_a4")
 _A5_IAR2_DEFAULT = _IAR2
 A5_EAGER_RMS = True
 G2_EPILOGUE = True
+G2_KERNEL = False
+G2_BWD2 = 3
+G2_BOUNDARY = False
 G8_ACCUM = True
 _G8_LIVE = False
 
@@ -676,6 +690,11 @@ def dynamic_sconv(
     return ((y + xf) * (1.0 / 3.0)).to(x.dtype)
 
 
+_dynamic_sconv_ref = dynamic_sconv
+if inkling_sconv is not None and hasattr(inkling_sconv, "dynamic_sconv_kv") and hasattr(inkling_sconv, "dynamic_sconv"):
+    dynamic_sconv = inkling_sconv.dynamic_sconv
+
+
 def inkling_attn_ref(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -730,14 +749,12 @@ def resolve_kernel_set(kernel_set: str = "auto", size: str | None = None) -> str
             ks = SIZE_KERNEL_SET[size]
         else:
             ks = DEFAULT_KERNEL_SET
-    if ks in ("gd_g1", "gd_g1h128"):
-        ks = "gd_joint_opt"
+    if ks == "a2":
+        ks = "gd_a2"
     if ks not in KERNEL_SETS:
         iaf_sets = getattr(inkling_attn_fused, "KERNEL_SETS", None)
         if iaf_sets is not None and ks in iaf_sets:
             return ks
-        if ks in ("gd_a2", "a2", "gd_a5"):
-            return "gd_joint_opt"
         raise ValueError(f"Unknown kernel_set {ks!r}; expected 'auto' or one of {KERNEL_SETS}")
     return ks
 
@@ -931,7 +948,7 @@ def install_a10_g8_bridge() -> None:
                     sc_kw["use_ckpt_epilogue"] = True
                 if use_g9:
                     proj = sac.sac_mm_attn_post(attn_out, q_g, blk.o_gate_proj.weight, blk.o_proj.weight)
-                    sconv_scale_fn = sac._get_g2_sconv_scale(M_mod) if hasattr(sac, "_get_g2_sconv_scale") else None
+                    sconv_scale_fn = sac._get_g2_sconv_scale(M_mod) if hasattr(sac, "_get_g2_sconv_scale") else getattr(M_mod, "static_sconv_scale", None)
                     if (
                         getattr(M_mod, "G2_EPILOGUE", False)
                         and getattr(M_mod, "G2_KERNEL", False)
@@ -1013,6 +1030,33 @@ def install_a10_g8_bridge() -> None:
                     setattr(tgt_mod, fn_attr, _make_sac_g8_fn(cur_blk_fn, st_key, ck_p, sv_sc, m_ck))
         if hasattr(sac, "sac_mm_ns_block") and hasattr(sac, "sac_full_block"):
             sac.sac_mm_ns_block = sac.sac_full_block
+
+        if not hasattr(ic, "dispatch_block") and hasattr(ic, "split_block"):
+            orig_sb = ic.split_block
+            if not getattr(orig_sb, "_a5_g8_wrapped", False):
+                sac_orig = getattr(getattr(sac, "sac_full_block", None), "__wrapped__", None)
+                sb_name = getattr(orig_sb, "__name__", "")
+                sb_consts = getattr(getattr(orig_sb, "__code__", None), "co_consts", ())
+                sb_names = getattr(getattr(orig_sb, "__code__", None), "co_names", ())
+                sb_is_fixed_sac = (
+                    (sac_orig is not None and orig_sb is sac_orig)
+                    or ("sac_full" in sb_name)
+                    or ("_sac_attn_post_and_residual" in sb_names and "sac_full" not in sb_consts)
+                )
+                if sb_is_fixed_sac:
+                    ic.split_block = _make_sac_g8_fn(orig_sb, "sac_full_visits", False, True, False)
+                else:
+                    def _a5_g8_standalone_split(M_mod, blk, hidden_states, normed_blocks, messages, meta):
+                        cm = str(getattr(ic, "CKPT_MODE", getattr(ic, "ckpt_mode", getattr(ic, "MODE", ""))))
+                        if (
+                            "sac" not in cm
+                            and _a5_g8_ready(M_mod, blk, hidden_states, messages)
+                            and hasattr(blk, "forward_split_ckpt")
+                        ):
+                            return blk.forward_split_ckpt(hidden_states, normed_blocks, meta, use_g8=True)
+                        return orig_sb(M_mod, blk, hidden_states, normed_blocks, messages, meta)
+                    _a5_g8_standalone_split._a5_g8_wrapped = True
+                    ic.split_block = _a5_g8_standalone_split
 
         orig_fbps = getattr(sac, "full_block_post_sac", None)
         if orig_fbps is not None and not getattr(orig_fbps, "_a5_g8_wrapped", False):
@@ -1151,8 +1195,20 @@ def install_a10_g8_bridge() -> None:
             sac.sr63_full_block_post_sac = _a5_g8_sr63_full_block_post_sac
 
 
+def set_a4_enabled(enabled: bool) -> None:
+    """Toggle optional Area A4 (`static_sconv_res`/`scale`, `dynamic_sconv_kv_proj`, `static_sconv_kv`) when present."""
+    global G2_KERNEL, G2_BOUNDARY, USE_KV_SCONV, G2_EPILOGUE
+    on = bool(enabled)
+    G2_KERNEL = on and (static_sconv_res is not None)
+    G2_BOUNDARY = on and (static_sconv_scale is not None)
+    USE_KV_SCONV = on and (_SR35_KV is not None)
+    G2_EPILOGUE = bool(A5_EAGER_RMS or G2_KERNEL)
+    if inkling_sconv is not None and hasattr(inkling_sconv, "MODE"):
+        inkling_sconv.MODE = 1 if on else 0
+
+
 def set_a5_enabled(enabled: bool, stock_iar2=None) -> None:
-    """Switch Unified Area A5 (`Part A+D`, `Part B`, `Part C`, `G2_EPILOGUE`, `G8`) on or off at runtime."""
+    """Switch Unified Area A5 (`Part A+D`, `Part B`, `Part C`, `G2_EPILOGUE`, `G8`, `G9`) on or off at runtime."""
     global _IAR2, _BLOCK_AR, A5_EAGER_RMS, G2_EPILOGUE, G8_ACCUM
     on = bool(enabled)
     if on:
@@ -1162,7 +1218,7 @@ def set_a5_enabled(enabled: bool, stock_iar2=None) -> None:
     if "_block_attn_res_impl" in globals():
         _BLOCK_AR = _IAR2.block_attn_res if _IAR2 is not None else _block_attn_res_impl
     A5_EAGER_RMS = on
-    G2_EPILOGUE = on
+    G2_EPILOGUE = bool(on or globals().get("G2_KERNEL", False))
     G8_ACCUM = on
     if _A5_IAR2_DEFAULT is not None and hasattr(_A5_IAR2_DEFAULT, "G9_BOUNDARY"):
         _A5_IAR2_DEFAULT.G9_BOUNDARY = on
@@ -1184,12 +1240,12 @@ def configure_kernel_set(kernel_set: str = "auto", size: str | None = None) -> s
     if raw_ks == "a2":
         raw_ks = "gd_a2"
     iaf_sets = getattr(inkling_attn_fused, "KERNEL_SETS", None)
-    if (iaf_sets is not None and raw_ks in iaf_sets) or raw_ks in ("gd_a5", "gd_a2", "gd_g1h128", "gd_g1"):
+    if (iaf_sets is not None and raw_ks in iaf_sets) or raw_ks in ("gd_a5", "gd_a4", "gd_a2", "gd_g1h128", "gd_g1"):
         resolved = raw_ks
     else:
         resolved = resolve_kernel_set(kernel_set, size=size)
     attn_candidates = (
-        ("gd_a2", "gd_g1h128", "gd_joint_opt") if resolved in ("gd_a5", "gd_a2")
+        ("gd_a2", "gd_g1h128", "gd_joint_opt") if resolved in ("gd_a5", "gd_a4", "gd_a2")
         else (resolved, "gd_joint_opt") if resolved in ("gd_g1h128", "gd_g1")
         else (resolved,)
     )
@@ -1281,11 +1337,7 @@ _BLOCK_AR = _IAR2.block_attn_res if _IAR2 is not None else _block_attn_res_impl
 
 
 def _fused_ar(x: torch.Tensor) -> bool:
-    return (
-        _IAR2 is not None
-        and _IAR2 is not globals().get("_STOCK_IAR2")
-        and (x.is_cuda or os.environ.get("TRITON_INTERPRET") == "1")
-    )
+    return _IAR2 is not None and (x.is_cuda or os.environ.get("TRITON_INTERPRET") == "1")
 
 
 def _attn_call(blk, q, k, v, rel_states, sinks, meta):
@@ -1343,28 +1395,44 @@ def _sliding_attn_pre(
 ):
     N = q_in.shape[0]
     dt = q_in.dtype
-    if sr38_qk_clip_norm is not None and sr38_qk_clip_norm.is_enabled():
+    use_sr38 = A5_EAGER_RMS and sr38_qk_clip_norm is not None and sr38_qk_clip_norm.is_enabled()
+    use_kv_a4 = USE_KV_SCONV and (static_sconv_kv_proj is not None or static_sconv_kv is not None)
+    if use_sr38 or use_kv_a4:
         q_raw = F.linear(q_in, wq.to(dt)).view(N, H, hd)
-        sinks = F.linear(q_in, wsink.to(dt)).float()
-        rel_raw = F.linear(q_in, wrel.to(dt)).view(N, H, d_rel)
-        if USE_KV_SCONV and static_sconv_kv_proj is not None:
+        if not use_sr38:
+            q = scaled_l2_clip(q_raw, q_scale.view(H, hd), qk_clip)
+        if USE_KV_SCONV and static_sconv_kv_proj is not None and getattr(_SR35_KV, "USE_PACKED_KV_PROJ", False):
+            sinks = F.linear(q_in, wsink.to(dt)).float()
+            rel_raw = F.linear(q_in, wrel.to(dt)).view(N, H, d_rel)
             k_conv_2d, v_conv_2d = static_sconv_kv_proj(k_in, v_in, wk, k_sconv_w, wv, v_sconv_w, same1, same2, same3)
             k_conv = k_conv_2d.view(N, KV, hd)
             v_conv = v_conv_2d.view(N, KV, hd)
         elif USE_KV_SCONV and static_sconv_kv is not None:
             k_raw = F.linear(k_in, wk.to(dt))
             v_raw = F.linear(v_in, wv.to(dt))
+            sinks = F.linear(q_in, wsink.to(dt)).float()
+            rel_raw = F.linear(q_in, wrel.to(dt)).view(N, H, d_rel)
+            if not use_sr38:
+                rel_states = scaled_l2_clip(rel_raw, rel_scale.view(H, d_rel), rel_clip)
             k_conv_2d, v_conv_2d = static_sconv_kv(k_raw, v_raw, k_sconv_w, v_sconv_w, same1, same2, same3)
             k_conv = k_conv_2d.view(N, KV, hd)
             v_conv = v_conv_2d.view(N, KV, hd)
         else:
             k_raw = F.linear(k_in, wk.to(dt))
             v_raw = F.linear(v_in, wv.to(dt))
+            sinks = F.linear(q_in, wsink.to(dt)).float()
+            rel_raw = F.linear(q_in, wrel.to(dt)).view(N, H, d_rel)
             k_conv = static_sconv(k_raw, k_sconv_w, same1, same2, same3).view(N, KV, hd)
             v_conv = static_sconv(v_raw, v_sconv_w, same1, same2, same3).view(N, KV, hd)
-        q, k, v, rel_states = sr38_qk_clip_norm.fused_qkv_rel_clip_norm(
-            q_raw, q_scale, rel_raw, rel_scale, k_conv, v_conv, qk_clip, rel_clip, eps
-        )
+        if use_sr38:
+            q, k, v, rel_states = sr38_qk_clip_norm.fused_qkv_rel_clip_norm(
+                q_raw, q_scale, rel_raw, rel_scale, k_conv, v_conv, qk_clip, rel_clip, eps
+            )
+        else:
+            k = l2_clip(k_conv, qk_clip)
+            v = unweighted_rms_norm_f32(v_conv, eps).to(dt)
+            if not (USE_KV_SCONV and static_sconv_kv is not None and not (static_sconv_kv_proj is not None and getattr(_SR35_KV, "USE_PACKED_KV_PROJ", False))):
+                rel_states = scaled_l2_clip(rel_raw, rel_scale.view(H, d_rel), rel_clip)
         return q, k, v, rel_states, sinks
 
     q_raw = F.linear(q_in, wq.to(dt)).view(N, H, hd)
@@ -1413,16 +1481,18 @@ def _full_attn_pre(
 ):
     N = q_in.shape[0]
     dt = q_in.dtype
-    if sr38_qk_clip_norm is not None and sr38_qk_clip_norm.is_enabled():
+    use_sr38 = A5_EAGER_RMS and sr38_qk_clip_norm is not None and sr38_qk_clip_norm.is_enabled()
+    use_dyn_a4 = (
+        dynamic_sconv_kv is not None
+        and inkling_sconv is not None
+        and getattr(inkling_sconv, "MODE", 1) != 0
+        and getattr(inkling_sconv, "USE_PAIRED_KV", True)
+    )
+    if use_sr38 or use_dyn_a4:
         q_raw = F.linear(q_in, wq.to(dt)).view(N, H, hd)
         sinks = F.linear(q_in, wsink.to(dt)).float()
         rel_raw = F.linear(q_in, wrel.to(dt)).view(N, H, d_rel)
-        if (
-            dynamic_sconv_kv is not None
-            and inkling_sconv is not None
-            and getattr(inkling_sconv, "MODE", 1) != 0
-            and getattr(inkling_sconv, "USE_PAIRED_KV", True)
-        ):
+        if use_dyn_a4:
             if (
                 dynamic_sconv_kv_proj is not None
                 and hasattr(inkling_sconv, "use_packed_kv_proj")
@@ -1444,9 +1514,16 @@ def _full_attn_pre(
             k_conv = dynamic_sconv(k_raw, k_in, k_static_w, k_wproj, same1, same2, same3, KV).view(N, KV, hd)
             v_raw = F.linear(v_in, wv.to(dt))
             v_conv = dynamic_sconv(v_raw, v_in, v_static_w, v_wproj, same1, same2, same3, KV).view(N, KV, hd)
-        q, k, v, rel_states = sr38_qk_clip_norm.fused_qkv_rel_clip_norm(
-            q_raw, q_scale, rel_raw, rel_scale, k_conv, v_conv, qk_clip, rel_clip, eps, log_scale
-        )
+        if use_sr38:
+            q, k, v, rel_states = sr38_qk_clip_norm.fused_qkv_rel_clip_norm(
+                q_raw, q_scale, rel_raw, rel_scale, k_conv, v_conv, qk_clip, rel_clip, eps, log_scale
+            )
+        else:
+            ls = log_scale[:, None, None]
+            q = (scaled_l2_clip(q_raw, q_scale.view(H, hd), qk_clip).float() * ls).to(dt)
+            k = l2_clip(k_conv, qk_clip)
+            v = unweighted_rms_norm_f32(v_conv, eps).to(dt)
+            rel_states = (scaled_l2_clip(rel_raw, rel_scale.view(H, d_rel), rel_clip).float() * ls).to(dt)
         return q, k, v, rel_states, sinks
 
     ls = log_scale[:, None, None]
@@ -1483,6 +1560,16 @@ def _attn_out_and_sconv(
     gate = torch.sigmoid(F.linear(q_in, wo_gate.to(dt)).float())
     gated = (attn_out.reshape(N, -1).float() * gate).to(dt)
     proj = F.linear(gated, wo.to(dt))
+    if (
+        pa_scale is not None
+        and ACTIVE_KERNEL_SET != "v2_base"
+        and G2_KERNEL
+        and G2_BOUNDARY
+        and G2_BWD2 >= 2
+        and static_sconv_scale is not None
+        and proj.dtype in (torch.bfloat16, torch.float32)
+    ):
+        return static_sconv_scale(proj, pa_sconv_w, same1, same2, same3, pa_scale)
     out = static_sconv(proj, pa_sconv_w, same1, same2, same3).float()
     return out * pa_scale.float() if pa_scale is not None else out
 
@@ -1508,6 +1595,16 @@ def _mlp_and_sconv(
     up = F.linear(h, wu.to(dt)).float()
     act = (softcap(gate, gate_cap) * torch.sigmoid(gate) * softcap(up, up_cap)).to(dt)
     out = F.linear(act, wd.to(dt))
+    if (
+        pm_scale is not None
+        and ACTIVE_KERNEL_SET != "v2_base"
+        and G2_KERNEL
+        and G2_BOUNDARY
+        and G2_BWD2 >= 2
+        and static_sconv_scale is not None
+        and out.dtype in (torch.bfloat16, torch.float32)
+    ):
+        return static_sconv_scale(out, pm_sconv_w, same1, same2, same3, pm_scale)
     res = static_sconv(out, pm_sconv_w, same1, same2, same3).float()
     return res * pm_scale.float() if pm_scale is not None else res
 
@@ -1531,6 +1628,16 @@ def _mlp_normed_and_sconv(
     up = F.linear(h, wu.to(dt)).float()
     act = (softcap(gate, gate_cap) * torch.sigmoid(gate) * softcap(up, up_cap)).to(dt)
     out = F.linear(act, wd.to(dt))
+    if (
+        pm_scale is not None
+        and ACTIVE_KERNEL_SET != "v2_base"
+        and G2_KERNEL
+        and G2_BOUNDARY
+        and G2_BWD2 >= 2
+        and static_sconv_scale is not None
+        and out.dtype in (torch.bfloat16, torch.float32)
+    ):
+        return static_sconv_scale(out, pm_sconv_w, same1, same2, same3, pm_scale)
     res = static_sconv(out, pm_sconv_w, same1, same2, same3).float()
     return res * pm_scale.float() if pm_scale is not None else res
 
@@ -1604,25 +1711,90 @@ def _mlp_normed_sconv_res(
     )).to(out_dtype)
 
 
+def _attn_out_sconv_res_k(
+    attn_out: torch.Tensor,
+    q_in: torch.Tensor,
+    wo_gate: torch.Tensor,
+    wo: torch.Tensor,
+    pa_sconv_w: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+    pa_scale: torch.Tensor,
+    block_residual: torch.Tensor,
+    bwd2: int = 0,
+):
+    N = q_in.shape[0]
+    dt = q_in.dtype
+    gate = torch.sigmoid(F.linear(q_in, wo_gate.to(dt)).float())
+    gated = (attn_out.reshape(N, -1).float() * gate).to(dt)
+    proj = F.linear(gated, wo.to(dt))
+    return static_sconv_res(proj, pa_sconv_w, same1, same2, same3, pa_scale, block_residual, False, bwd2)
+
+
+def _attn_out_sconv_scale_k(
+    attn_out: torch.Tensor,
+    q_in: torch.Tensor,
+    wo_gate: torch.Tensor,
+    wo: torch.Tensor,
+    pa_sconv_w: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+    pa_scale: torch.Tensor,
+):
+    N = q_in.shape[0]
+    dt = q_in.dtype
+    gate = torch.sigmoid(F.linear(q_in, wo_gate.to(dt)).float())
+    gated = (attn_out.reshape(N, -1).float() * gate).to(dt)
+    proj = F.linear(gated, wo.to(dt))
+    return static_sconv_scale(proj, pa_sconv_w, same1, same2, same3, pa_scale)
+
+
+def _mlp_normed_sconv_res_k(
+    h: torch.Tensor,
+    wg: torch.Tensor,
+    wu: torch.Tensor,
+    wd: torch.Tensor,
+    pm_sconv_w: torch.Tensor,
+    same1: torch.Tensor,
+    same2: torch.Tensor,
+    same3: torch.Tensor,
+    gate_cap: float,
+    up_cap: float,
+    pm_scale: torch.Tensor,
+    residual: torch.Tensor,
+    out_dtype: torch.dtype,
+    bwd2: int = 0,
+):
+    dt = h.dtype
+    gate = F.linear(h, wg.to(dt)).float()
+    up = F.linear(h, wu.to(dt)).float()
+    act = (softcap(gate, gate_cap) * torch.sigmoid(gate) * softcap(up, up_cap)).to(dt)
+    out = F.linear(act, wd.to(dt))
+    return static_sconv_res(out, pm_sconv_w, same1, same2, same3, pm_scale, residual, out_dtype == torch.bfloat16, bwd2)
+
+
 _ATTN_POST_RES = _attn_out_sconv_res
 _MLP_POST_RES = _mlp_normed_sconv_res
+_ATTN_POST_RES_K = _attn_out_sconv_res_k
+_ATTN_POST_SCALE_K = _attn_out_sconv_scale_k
+_MLP_POST_RES_K = _mlp_normed_sconv_res_k
 _a5_orig_compile_blocks = compile_blocks
 
 
 def compile_blocks(*args, **kw):
     """Compile dense projection/norm/short-conv/gate stages plus A5 G2_EPILOGUE residual stages."""
-    try:
-        import torch._dynamo as _dyn
-        _dyn.config.cache_size_limit = max(256, int(_dyn.config.cache_size_limit))
-        if hasattr(_dyn.config, "accumulated_cache_size_limit"):
-            _dyn.config.accumulated_cache_size_limit = max(4096, int(_dyn.config.accumulated_cache_size_limit))
-    except Exception:
-        pass
     _a5_orig_compile_blocks(*args, **kw)
     tc_kw = {k: v for k, v in kw.items() if k not in ("also_stock", "all_a6_modes")}
-    global _ATTN_POST_RES, _MLP_POST_RES
+    global _ATTN_POST_RES, _MLP_POST_RES, _ATTN_POST_RES_K, _ATTN_POST_SCALE_K, _MLP_POST_RES_K
     _ATTN_POST_RES = torch.compile(_attn_out_sconv_res, **tc_kw)
     _MLP_POST_RES = torch.compile(_mlp_normed_sconv_res, **tc_kw)
+    if static_sconv_res is not None:
+        _ATTN_POST_RES_K = torch.compile(_attn_out_sconv_res_k, **tc_kw)
+        _MLP_POST_RES_K = torch.compile(_mlp_normed_sconv_res_k, **tc_kw)
+    if static_sconv_scale is not None:
+        _ATTN_POST_SCALE_K = torch.compile(_attn_out_sconv_scale_k, **tc_kw)
 
 
 class Block(nn.Module):
@@ -1801,23 +1973,42 @@ class Block(nn.Module):
         attn_out = _attn_call(self, q, k, v, rel_states, sinks, meta)
 
         mlp_dt = torch.bfloat16 if hidden_states.is_cuda else dtype
-        if G2_EPILOGUE and messages is None and _fused_ar(hidden_states):
-            q_g = _IAR2.g8_tap(q_in, tap_q)
+        if (G2_EPILOGUE or G2_KERNEL) and messages is None and _fused_ar(hidden_states):
+            g2k = bool(
+                G2_KERNEL and static_sconv_res is not None and dtype in (torch.bfloat16, torch.float32)
+                and self.post_attn_scale is not None and self.post_mlp_scale is not None
+            )
+            a6_custom = (_mlp_normed_and_sconv_a6ac is not None and A6_MODE > 0)
+            q_g = _IAR2.g8_tap(q_in, tap_q) if g8 else q_in
             if self.is_block_boundary:
-                residual = _ATTN_POST(
-                    attn_out, q_g, self.o_gate_proj.weight, self.o_proj.weight,
-                    self.post_attn_sconv, same1, same2, same3, self.post_attn_scale,
-                )
+                if g2k and G2_BOUNDARY and G2_BWD2 >= 2 and static_sconv_scale is not None:
+                    residual = _ATTN_POST_SCALE_K(
+                        attn_out, q_g, self.o_gate_proj.weight, self.o_proj.weight,
+                        self.post_attn_sconv, same1, same2, same3, self.post_attn_scale,
+                    )
+                else:
+                    residual = _ATTN_POST(
+                        attn_out, q_g, self.o_gate_proj.weight, self.o_proj.weight,
+                        self.post_attn_sconv, same1, same2, same3, self.post_attn_scale,
+                    )
                 if normed_br_pre is not None:
                     normed_br = normed_br_pre
                 else:
-                    br_g = _IAR2.g8_tap(block_residual, tap_h)
+                    br_g = _IAR2.g8_tap(block_residual, tap_h) if g8 else block_residual
                     normed_br = _IAR2.unweighted_rms_norm_bf16(br_g, self.eps, dtype)
                 if g8:
                     normed_br = _IAR2.g8_sink(normed_br)
                 mlp_blocks = [*normed_blocks, normed_br]
+            elif g2k:
+                br_g = _IAR2.g8_tap(block_residual, tap_h) if g8 else block_residual
+                residual = _ATTN_POST_RES_K(
+                    attn_out, q_g, self.o_gate_proj.weight, self.o_proj.weight,
+                    self.post_attn_sconv, same1, same2, same3, self.post_attn_scale, br_g, G2_BWD2,
+                )
+                normed_br = None
+                mlp_blocks = normed_blocks
             else:
-                br_g = _IAR2.g8_tap(block_residual, tap_h)
+                br_g = _IAR2.g8_tap(block_residual, tap_h) if g8 else block_residual
                 residual = _ATTN_POST_RES(
                     attn_out, q_g, self.o_gate_proj.weight, self.o_proj.weight,
                     self.post_attn_sconv, same1, same2, same3, self.post_attn_scale, br_g,
@@ -1825,16 +2016,28 @@ class Block(nn.Module):
                 normed_br = None
                 mlp_blocks = normed_blocks
             tap_r = _IAR2.G8Tap() if g8 else None
-            m_h = _IAR2.block_attn_res_rms_norm(
-                mlp_blocks, residual, self.mlp_res_query, self.post_attention_layernorm, self.eps, mlp_dt,
-                dp_tap=tap_r,
-            )
-            residual = _IAR2.g8_tap(residual, tap_r)
-            out = _MLP_POST_RES(
-                m_h, self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
-                self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.post_mlp_scale,
-                residual, dtype,
-            )
+            if g8:
+                m_h = _IAR2.block_attn_res_rms_norm(
+                    mlp_blocks, residual, self.mlp_res_query, self.post_attention_layernorm, self.eps, mlp_dt,
+                    dp_tap=tap_r,
+                )
+                residual = _IAR2.g8_tap(residual, tap_r)
+            else:
+                m_h = _IAR2.block_attn_res_rms_norm(
+                    mlp_blocks, residual, self.mlp_res_query, self.post_attention_layernorm, self.eps, mlp_dt,
+                )
+            if g2k and not a6_custom:
+                out = _MLP_POST_RES_K(
+                    m_h, self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
+                    self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.post_mlp_scale,
+                    residual, dtype, G2_BWD2,
+                )
+            else:
+                out = _MLP_POST_RES(
+                    m_h, self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
+                    self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.post_mlp_scale,
+                    residual, dtype,
+                )
             return out, normed_br
 
         a_f32 = _ATTN_POST(
@@ -1942,11 +2145,22 @@ class Block(nn.Module):
         doc_start, doc_end, log_scale, same1, same2, same3, cu_seqlens, bounds_sl, far_or_fl = meta
         dtype = hidden_states.dtype
         mlp_dt = torch.bfloat16 if hidden_states.is_cuda else dtype
+        g2k = bool(
+            G2_KERNEL and static_sconv_res is not None and dtype in (torch.bfloat16, torch.float32)
+            and self.post_attn_scale is not None and self.post_mlp_scale is not None
+        )
+        a6_custom = (_mlp_normed_and_sconv_a6ac is not None and A6_MODE > 0)
         if self.is_block_boundary:
-            residual = _ATTN_POST(
-                attn_out, q_in, self.o_gate_proj.weight, self.o_proj.weight,
-                self.post_attn_sconv, same1, same2, same3, self.post_attn_scale,
-            )
+            if g2k and G2_BOUNDARY and G2_BWD2 >= 2 and static_sconv_scale is not None:
+                residual = _ATTN_POST_SCALE_K(
+                    attn_out, q_in, self.o_gate_proj.weight, self.o_proj.weight,
+                    self.post_attn_sconv, same1, same2, same3, self.post_attn_scale,
+                )
+            else:
+                residual = _ATTN_POST(
+                    attn_out, q_in, self.o_gate_proj.weight, self.o_proj.weight,
+                    self.post_attn_sconv, same1, same2, same3, self.post_attn_scale,
+                )
             normed_br = (
                 _IAR2.unweighted_rms_norm_bf16(hidden_states, self.eps, dtype)
                 if normed_br_pre is None
@@ -1955,6 +2169,13 @@ class Block(nn.Module):
             if use_g8:
                 normed_br = _IAR2.g8_sink(normed_br)
             mlp_blocks = [*normed_blocks, normed_br]
+        elif g2k:
+            residual = _ATTN_POST_RES_K(
+                attn_out, q_in, self.o_gate_proj.weight, self.o_proj.weight,
+                self.post_attn_sconv, same1, same2, same3, self.post_attn_scale, hidden_states, G2_BWD2,
+            )
+            normed_br = None
+            mlp_blocks = normed_blocks
         else:
             residual = _ATTN_POST_RES(
                 attn_out, q_in, self.o_gate_proj.weight, self.o_proj.weight,
@@ -1968,11 +2189,18 @@ class Block(nn.Module):
             dp_tap=tap_r,
         )
         residual = _IAR2.g8_tap(residual, tap_r)
-        out = _MLP_POST_RES(
-            m_h, self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
-            self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.post_mlp_scale,
-            residual, dtype,
-        )
+        if g2k and not a6_custom:
+            out = _MLP_POST_RES_K(
+                m_h, self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
+                self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.post_mlp_scale,
+                residual, dtype, G2_BWD2,
+            )
+        else:
+            out = _MLP_POST_RES(
+                m_h, self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight,
+                self.post_mlp_sconv, same1, same2, same3, self.gate_cap, self.up_cap, self.post_mlp_scale,
+                residual, dtype,
+            )
         return out, normed_br
 
     def forward_split_ckpt(
@@ -2155,7 +2383,7 @@ class Inkling2Mini(nn.Module):
             x_emb = self.embed(ids)
         if self.training and self.emb_drop_p > 0.0:
             x_emb = F.dropout(x_emb, p=self.emb_drop_p, training=True)
-        if _SR37 is not None and _SR37.use_triton(x_emb, 0):
+        if A5_EAGER_RMS and _SR37 is not None and _SR37.use_triton(x_emb, 0):
             hidden_states = _SR37.embed_norm_and_smear(
                 x_emb, self.embed_norm, self.smear_proj, self.smear_bias, same1, eps, act_dt
             )
@@ -2178,11 +2406,17 @@ class Inkling2Mini(nn.Module):
             hasattr(_ic_mod, "dispatch_block")
             or hasattr(_ic_mod, "sac_full_block")
             or ("sr43_sac_ckpt" in sys.modules)
+            or (
+                hasattr(_ic_mod, "split_block")
+                and "_sac_attn_post_and_residual"
+                in getattr(getattr(_ic_mod.split_block, "__code__", None), "co_names", ())
+            )
         )
-        if has_a10_dispatch and use_ckpt:
+        if has_a10_dispatch and use_ckpt and A5_EAGER_RMS:
             install_a10_g8_bridge()
         use_a5_split = bool(
             use_ckpt
+            and A5_EAGER_RMS
             and G2_EPILOGUE
             and ACTIVE_KERNEL_SET not in PRE_A5_KERNEL_SETS
             and _fused_ar(hidden_states)
@@ -2191,12 +2425,12 @@ class Inkling2Mini(nn.Module):
         )
         use_split_g8 = bool(
             use_a5_split and G8_ACCUM and n_passes == 1 and _IAR2 is not None
-            and _SLIDE_PRE is not _sliding_attn_pre
+            and hasattr(_IAR2, "G8Tap") and _SLIDE_PRE is not _sliding_attn_pre
         )
         global _G8_LIVE
         _G8_LIVE = bool(
             G8_ACCUM and torch.is_grad_enabled() and not use_ckpt and n_passes == 1 and _IAR2 is not None
-            and _SLIDE_PRE is not _sliding_attn_pre
+            and hasattr(_IAR2, "G8Tap") and _SLIDE_PRE is not _sliding_attn_pre
         )
         if n_passes == 1:
             for blk in self.layers:

@@ -23,9 +23,12 @@ from __future__ import annotations
 import argparse
 import copy
 import gc
+import hashlib
+import importlib
 import json
 import os
 import statistics
+import sys
 import time
 
 import numpy as np
@@ -67,7 +70,7 @@ def set_a5_mode(enabled: bool) -> None:
     M._IAR2 = iar
     M._BLOCK_AR = iar.block_attn_res if iar is not None else M._block_attn_res_impl
     M.A5_EAGER_RMS = bool(enabled)
-    M.G2_EPILOGUE = bool(enabled)
+    M.G2_EPILOGUE = bool(enabled or getattr(M, "G2_KERNEL", False))
     M.G8_ACCUM = bool(enabled)
     if A5_IAR2 is not None and hasattr(A5_IAR2, "G9_BOUNDARY"):
         A5_IAR2.G9_BOUNDARY = bool(enabled)
@@ -1461,3 +1464,696 @@ def run_all_ladder_shapes(
         if rank == 0:
             print("SR28_SHAPE_RESULT", json.dumps(r), flush=True)
     return results
+
+
+_LIVE_12B_PEER_MODS = (
+    "inkling_static_sconv",
+    "inkling_sconv",
+    "sr35_static_sconv_kv",
+    "sr19_a2_fwd",
+    "sr19_attn_fwd128",
+    "sr53_attn_dq128",
+    "sr53_attn_gl128",
+    "sr70_a2_dkv",
+    "sr70_attn_dkv128",
+    "sr72_attn_gl",
+    "sr72_attn_gl2",
+    "sr72_attn_gl2h",
+    "inkling_attn_fused",
+    "inkling_ckpt",
+    "sr43_sac_ckpt",
+)
+
+
+def _git_blob_sha1(path: str) -> str:
+    with open(path, "rb") as f:
+        data = f.read()
+    h = hashlib.sha1(f"blob {len(data)}\0".encode("ascii"))
+    h.update(data)
+    return h.hexdigest()[:9]
+
+
+def install_live_12b_peers(peers_dir: str, compile_sac: bool = True) -> tuple:
+    """Dynamically loads verbatim `gd_a2` + `A4` (`ea0ce6adb`) + `A10` (`sac_full`) peer modules."""
+    global inkling_static_sconv
+    if not os.path.isdir(peers_dir):
+        raise FileNotFoundError(f"live12b_peers directory not found: {peers_dir}")
+
+    root_dir = os.path.dirname(os.path.abspath(__file__))
+    blob_hashes: dict[str, str] = {}
+    for fn in sorted(os.listdir(peers_dir)):
+        if fn.endswith(".py"):
+            blob_hashes[fn] = _git_blob_sha1(os.path.join(peers_dir, fn))
+    for own_fn in ("inkling_attnres_v2.py", "sr37_attnres_fwd_smear.py", "sr38_qk_clip_norm.py", "model.py"):
+        own_p = os.path.join(root_dir, own_fn)
+        if os.path.isfile(own_p):
+            blob_hashes[own_fn] = _git_blob_sha1(own_p)
+
+    if sys.path[:1] != [peers_dir]:
+        while peers_dir in sys.path:
+            sys.path.remove(peers_dir)
+        sys.path.insert(0, peers_dir)
+
+    for mname in _LIVE_12B_PEER_MODS:
+        sys.modules.pop(mname, None)
+    importlib.invalidate_caches()
+
+    isc = importlib.import_module("inkling_static_sconv")
+    isconv = importlib.import_module("inkling_sconv")
+    sr35 = importlib.import_module("sr35_static_sconv_kv")
+    iaf = importlib.import_module("inkling_attn_fused")
+    ic = importlib.import_module("inkling_ckpt")
+    sac = importlib.import_module("sr43_sac_ckpt")
+
+    inkling_static_sconv = isc
+    M.inkling_static_sconv = isc
+    M.static_sconv = isc.static_sconv
+    M.static_sconv_res = getattr(isc, "static_sconv_res", None)
+    M.static_sconv_scale = getattr(isc, "static_sconv_scale", None)
+
+    M.inkling_sconv = isconv
+    if hasattr(isconv, "dynamic_sconv"):
+        M.dynamic_sconv = isconv.dynamic_sconv
+    M.dynamic_sconv_kv = getattr(isconv, "dynamic_sconv_kv", None)
+    M.dynamic_sconv_kv_proj = getattr(isconv, "dynamic_sconv_kv_proj", None)
+
+    M._SR35_KV = sr35
+    M.static_sconv_kv = getattr(sr35, "static_sconv_kv", None)
+    M.static_sconv_kv_proj = getattr(sr35, "static_sconv_kv_proj", None)
+
+    M.inkling_attn_fused = iaf
+    M._InklingTritonAttn = getattr(iaf, "ACTIVE_ATTN_CLS", iaf.InklingAttnFused)
+
+    ic.patch(M)
+    sac.install(ic, compile_helpers=bool(compile_sac))
+    ic.set_mode("sac_full")
+    M.configure_kernel_set("gd_a5")
+    return iaf, isc, isconv, sr35, ic, sac, blob_hashes
+
+
+def run_live_12b_gda2_sac_a4_abba(
+    *,
+    base_args,
+    ctok,
+    stream,
+    surf_rows_all: torch.Tensor,
+    phi_lut_gpu: torch.Tensor,
+    has_conj_vocab: bool,
+    eos_id: int,
+    device: torch.device,
+    rank: int,
+    world: int,
+    build_model_config_fn,
+    loader_cls,
+    mtp_cls,
+    step_wsd_fn,
+    aux_sched_fn,
+    smoke_only: bool = False,
+) -> dict:
+    """Runs live `1.2B` (`gd_a2` + `sac_full` + Unified `A4`) 4-arm `ABBA` (`gd_a4` vs `gd_a5`)."""
+    t_live0 = time.perf_counter()
+    peers_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "live12b_peers")
+    iaf, isc, _isconv, _sr35, ic, sac, blob_hashes = install_live_12b_peers(
+        peers_dir, compile_sac=bool(base_args.compile)
+    )
+
+    L, D, I, H, KV, hd = 18, 2048, 5696, 16, 4, 128
+    B_nom, micro_nom, ckpt, qk_clip = 32, 1, 1, 16.0
+    warm_n = 2 if smoke_only else 20
+    leg_n = 1 if smoke_only else 8
+
+    T = int(base_args.seq_len)
+    micro = int(micro_nom)
+    B = max(world * micro, (int(B_nom) // (world * micro)) * (world * micro))
+    bl = B // world
+    n_micro = bl // micro
+    N_micro = micro * T
+
+    ns = argparse.Namespace(**vars(base_args))
+    ns.layers = int(L)
+    ns.hidden = int(D)
+    ns.inter = int(I)
+    ns.heads = int(H)
+    ns.kv_heads = int(KV)
+    ns.head_dim = int(hd)
+    ns.batch = int(B)
+    ns.micro = int(micro)
+    ns.act_ckpt = int(ckpt)
+    ns.qk_l2_clip = float(qk_clip)
+
+    if hasattr(isc, "select_bwd_impl"):
+        cs_list = sorted({int(D), int(KV) * int(hd)})
+        obj = [None]
+        if rank == 0:
+            ch, _ = isc.select_bwd_impl(device, cs_list, N=N_micro, iters=(3 if smoke_only else 15))
+            obj = [ch]
+        if world > 1:
+            dist.broadcast_object_list(obj, src=0)
+        isc.BWD_IMPL.clear()
+        isc.BWD_IMPL.update(obj[0])
+        torch.cuda.empty_cache()
+
+    for _iaf in (iaf, getattr(M, "_FA", None)):
+        if _iaf is not None:
+            if hasattr(_iaf, "_GL_STATE"):
+                _iaf._GL_STATE.clear()
+            if hasattr(_iaf, "_BOUNDS_CACHE"):
+                _iaf._BOUNDS_CACHE.clear()
+
+    if base_args.compile:
+        try:
+            torch._dynamo.reset()
+        except Exception:
+            pass
+        M.compile_blocks()
+        OZ.compile_optim_helpers()
+        sac.reset_sac_compiled_helpers()
+        sac.compile_sac_helpers()
+
+    def _set_live_arm(use_a5: bool) -> None:
+        M.configure_kernel_set("gd_a5" if use_a5 else "gd_a4")
+
+    total_steps = max(1, stream.n // B)
+    mcfg = build_model_config_fn(ns, ctok)
+    _set_live_arm(True)
+    model = M.Inkling2Mini(mcfg).to(device)
+    model.init_weights(ns.seed)
+    model.surface_rows = surf_rows_all
+    LEX.zero_non_owner_(model.embed.weight.data, surf_rows_all)
+    model.head_surface_rows = surf_rows_all
+    LEX.zero_non_owner_(model.lm_head.weight.data, surf_rows_all)
+
+    CK.verify_dense_bf16_ce(ctok.vocab_size, D, device)
+
+    batch_mult = float(B) / 16.0
+    sde_mult = (batch_mult ** 0.35) if batch_mult > 1.001 else 1.0
+    base_scale = ((512.0 / float(D)) ** 0.5) * float(ns.lr_mult) * sde_mult
+    peak_lr = 0.02 * base_scale
+    peak_adam_lr = 0.008 * base_scale
+    peak_mtp_lr = 0.003 * base_scale
+    warmup_steps = min(200, max(1, total_steps // 100))
+
+    opt = OZ.ShardedInklingMuonH(
+        model,
+        rank=rank,
+        world=world,
+        horizon_b2=True,
+        mom_warm_steps=min(200, max(2, total_steps // 20)),
+        emb_wd=0.04,
+        muon_wd=0.0,
+        head_wd=0.0,
+        head_row_eq=0.15,
+    )
+    if base_args.compile:
+        opt.warmup_compiled_helpers()
+
+    mtp_cap_micro = max(16, min(int(ns.mtp_cap) // n_micro, N_micro))
+    mtp_mod = mtp_cls(D, eps=mcfg["eps"]).to(device)
+    mtp_mod.init_weights(ns.seed)
+    mtp_params = list(mtp_mod.parameters())
+    mtp_flat_numel = sum(p.numel() for p in mtp_params)
+    mtp_flat_buf = torch.zeros(mtp_flat_numel, dtype=torch.float32, device=device)
+    mtp_flat_views = []
+    off_m = 0
+    for p in mtp_params:
+        nm = p.numel()
+        fv = mtp_flat_buf[off_m : off_m + nm].view_as(p)
+        mtp_flat_views.append(fv)
+        p.grad = fv
+        off_m += nm
+
+    def _make_mtp_opt():
+        return torch.optim.AdamW(mtp_params, lr=0.0, betas=(0.9, 0.98), eps=1e-8, weight_decay=0.01, fused=True)
+
+    mtp_opt = _make_mtp_opt()
+    mtp_ws = CK.DenseBF16CEWorkspace(
+        chunk=mtp_cap_micro, vocab=ctok.vocab_size, hidden=D, device=device, world=1, alloc_wgrad=False
+    )
+    mtp_zero_amask = torch.zeros(mtp_cap_micro, dtype=torch.float32, device=device)
+
+    ce_chunk_eff = min(int(ns.ce_chunk), N_micro)
+    ce_ws = CK.DenseBF16CEWorkspace(
+        chunk=ce_chunk_eff, vocab=ctok.vocab_size, hidden=D, device=device, world=world,
+        surf_rows=model.head_surface_rows,
+    )
+    gW_acc = torch.zeros_like(ce_ws.gW_fp32_pad) if n_micro > 1 else None
+    args_stats_out = [
+        torch.zeros((), dtype=torch.float32, device=device),
+        torch.zeros((), dtype=torch.float32, device=device),
+    ]
+    head_works: list = []
+
+    anneal_min = 0.15
+    w_dead_lut = torch.tensor([0.11, 0.0, 0.0, 0.20, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=torch.float32, device=device)
+    w_ctx_lut = torch.tensor([0.0, 0.04, 0.28, 0.0, 0.28, 0.36, 0.0, 0.0, 0.0], dtype=torch.float32, device=device)
+    w_src_lut = torch.tensor([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.42], dtype=torch.float32, device=device)
+    w_synth_lut = torch.tensor([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0], dtype=torch.float32, device=device)
+    w_copy_lut = torch.tensor([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0], dtype=torch.float32, device=device)
+    mtp_cat_lut = torch.tensor([0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 1.00, 1.00, 0.0], dtype=torch.float32, device=device)
+    conj_cat_lut = torch.tensor([True, False, True, True, False, False, False, False, True], dtype=torch.bool, device=device)
+
+    def run_step_live(ids_bl: torch.Tensor, cats_bl: torch.Tensor, step_1idx: int, zero_lr: bool = False, capture_h: bool = False):
+        t_frac, lr_cur, af_cur, mom_cd_cur = step_wsd_fn(
+            step_1idx=step_1idx, total_steps=total_steps, peak_lr=peak_lr, warmup_steps=warmup_steps, anneal_min=anneal_min
+        )
+        if zero_lr:
+            lr_cur = 0.0
+        adam_lr_cur = peak_adam_lr * (lr_cur / max(1e-12, peak_lr))
+        af_dead, af_src, w6_cur, w7_cur, beta_conj_cur, lam2_cur, lam3_cur, head_drop_cur = aux_sched_fn(
+            t_frac, has_conj_vocab=has_conj_vocab, use_mtp=True, anneal_min=anneal_min
+        )
+        w_lut_cur = (
+            af_dead * w_dead_lut + af_cur * w_ctx_lut + af_src * w_src_lut + w6_cur * w_synth_lut + w7_cur * w_copy_lut
+        )
+        mtp_active = (lam2_cur > 0.0 or lam3_cur > 0.0)
+        micro_inputs = []
+        w_tot_sum = torch.zeros((), dtype=torch.float32, device=device)
+        w2_tot_sum = torch.zeros((), dtype=torch.float32, device=device)
+        w3_tot_sum = torch.zeros((), dtype=torch.float32, device=device)
+
+        for m_i in range(n_micro):
+            ids_2d = ids_bl[m_i * micro : (m_i + 1) * micro]
+            cats_2d = cats_bl[m_i * micro : (m_i + 1) * micro]
+            cu, mx = M.doc_boundaries(ids_2d, eos_id=eos_id)
+            tgt_2d = torch.roll(ids_2d, -1, dims=1)
+            cat_tgt_2d = torch.roll(cats_2d, -1, dims=1)
+            boundary = (ids_2d == eos_id) | (tgt_2d == eos_id)
+            boundary[:, -1] = True
+            valid = (~boundary).reshape(-1)
+            vf = valid.to(torch.float32)
+            ids_1d = ids_2d.reshape(-1)
+            tgt_1d = tgt_2d.reshape(-1)
+            cat_idx = cat_tgt_2d.reshape(-1).long()
+            w_m = w_lut_cur.index_select(0, cat_idx) * vf
+            a_mask_m = ((cat_idx == 6) | (cat_idx == 7)).to(torch.float32) * vf
+            w_tot_sum = w_tot_sum + w_m.sum()
+            if beta_conj_cur > 0.0:
+                raw_phi = phi_lut_gpu.index_select(0, tgt_1d)
+                use_conj = conj_cat_lut.index_select(0, cat_idx) & valid
+                conj_m = torch.where(use_conj, raw_phi, -1)
+            else:
+                conj_m = None
+
+            idx2 = idx3 = w2_sel = w3_sel = None
+            if mtp_active:
+                N_loc = valid.shape[0]
+                if lam2_cur > 0.0 and N_loc >= 2:
+                    valid2 = valid[:-1] & valid[1:]
+                    w2_cand = mtp_cat_lut.index_select(0, cat_idx[1:]) * valid2.to(torch.float32)
+                    k2 = min(mtp_cap_micro, N_loc - 1)
+                    jitter2 = torch.rand_like(w2_cand) * (1e-4 * (w2_cand > 0.0).to(torch.float32))
+                    _, idx2 = torch.topk(w2_cand + jitter2, k=k2, largest=True, sorted=False)
+                    w2_sel = w2_cand.index_select(0, idx2)
+                    w2_tot_sum = w2_tot_sum + w2_sel.sum()
+                if lam3_cur > 0.0 and N_loc >= 3:
+                    valid3 = valid[:-2] & valid[1:-1] & valid[2:]
+                    w3_cand = mtp_cat_lut.index_select(0, cat_idx[2:]) * valid3.to(torch.float32)
+                    k3 = min(mtp_cap_micro, N_loc - 2)
+                    jitter3 = torch.rand_like(w3_cand) * (1e-4 * (w3_cand > 0.0).to(torch.float32))
+                    _, idx3 = torch.topk(w3_cand + jitter3, k=k3, largest=True, sorted=False)
+                    w3_sel = w3_cand.index_select(0, idx3)
+                    w3_tot_sum = w3_tot_sum + w3_sel.sum()
+
+            micro_inputs.append((ids_1d, cu, mx, tgt_1d, w_m, a_mask_m, conj_m, idx2, w2_sel, idx3, w3_sel))
+
+        w_stats = torch.stack([w_tot_sum, w2_tot_sum, w3_tot_sum])
+        w_work = dist.all_reduce(w_stats, op=dist.ReduceOp.AVG, async_op=True) if world > 1 else None
+
+        opt.zero_grads()
+        mtp_flat_buf.zero_()
+        for fv, p in zip(mtp_flat_views, mtp_params):
+            if p.grad is not fv:
+                p.grad = fv
+        head_works.clear()
+        if gW_acc is not None:
+            gW_acc.zero_()
+
+        loss_step = torch.zeros((), dtype=torch.float32, device=device)
+        W_det = opt.head_act.detach() if mtp_active else None
+        emb_det = None
+        if mtp_active:
+            emb_det = model.embed.weight.detach()
+            if model.surface_rows is not None and model.surface_rows.numel() > 0:
+                emb_det = LEX.compose_vocab(emb_det, model.surface_rows)
+
+        h_cap = None
+        for m_i, (ids_1d, cu, mx, tgt_1d, w_m, a_mask_m, conj_m, idx2, w2_sel, idx3, w3_sel) in enumerate(micro_inputs):
+            is_last = (m_i == n_micro - 1)
+            h = model.hidden(ids_1d, cu, mx)
+            if capture_h and is_last:
+                h_cap = h.detach().cpu().clone()
+            if head_drop_cur > 0.0 and model.training:
+                h = F.dropout(h, p=head_drop_cur, training=True)
+
+            if n_micro == 1:
+                loss_m = CK.FusedDenseBF16CE.apply(
+                    h, opt.head_act, tgt_1d, w_m, a_mask_m,
+                    w_stats[0], w_work, 1.0, ce_ws, opt.g_head_sh, head_works, args_stats_out,
+                    conj_m, beta_conj_cur, True, 0.0,
+                )
+            else:
+                loss_m = CK.FusedDenseBF16CE.apply(
+                    h, opt.head_act, tgt_1d, w_m, a_mask_m,
+                    w_stats[0], (w_work if m_i == 0 else None), 1.0, ce_ws, None, None, args_stats_out,
+                    conj_m, beta_conj_cur, True, 0.0,
+                )
+                gW_acc.add_(ce_ws.gW_fp32_pad)
+                if is_last:
+                    if world > 1 and dist.get_backend() != "gloo":
+                        head_works.append(
+                            dist.reduce_scatter_tensor(opt.g_head_sh, gW_acc, op=dist.ReduceOp.AVG, async_op=True)
+                        )
+                    elif world > 1:
+                        head_works.append(dist.all_reduce(gW_acc, op=dist.ReduceOp.AVG, async_op=True))
+                    else:
+                        opt.g_head_sh.copy_(gW_acc[: opt.g_head_sh.shape[0]])
+
+            loss_step = loss_step + loss_m.detach()
+            tot_m = loss_m
+            if mtp_active:
+                if lam2_cur > 0.0 and idx2 is not None and idx2.numel() > 0:
+                    m2 = idx2.numel()
+                    h2_in = h.index_select(0, idx2)
+                    e1_2 = emb_det.index_select(0, tgt_1d.index_select(0, idx2))
+                    z2 = mtp_mod.head2(h2_in, e1_2)
+                    tgt2 = tgt_1d.index_select(0, idx2 + 1)
+                    loss2 = CK.FusedDenseBF16CE.apply(
+                        z2, W_det, tgt2, w2_sel, mtp_zero_amask[:m2],
+                        w_stats[1], None, 8.0, mtp_ws, None, None, None, None, 0.0, False, 0.0,
+                    )
+                    tot_m = tot_m + lam2_cur * loss2
+                if lam3_cur > 0.0 and idx3 is not None and idx3.numel() > 0:
+                    m3 = idx3.numel()
+                    h3_in = h.index_select(0, idx3)
+                    e1_3 = emb_det.index_select(0, tgt_1d.index_select(0, idx3))
+                    e2_3 = emb_det.index_select(0, tgt_1d.index_select(0, idx3 + 1))
+                    z3 = mtp_mod.head3(h3_in, e1_3, e2_3)
+                    tgt3 = tgt_1d.index_select(0, idx3 + 2)
+                    loss3 = CK.FusedDenseBF16CE.apply(
+                        z3, W_det, tgt3, w3_sel, mtp_zero_amask[:m3],
+                        w_stats[2], None, 8.0, mtp_ws, None, None, None, None, 0.0, False, 0.0,
+                    )
+                    tot_m = tot_m + lam3_cur * loss3
+            tot_m.backward()
+
+        mtp_work = None
+        if mtp_active and world > 1:
+            for fv, p in zip(mtp_flat_views, mtp_params):
+                if p.grad is not fv:
+                    if p.grad is not None:
+                        fv.copy_(p.grad)
+                    p.grad = fv
+            mtp_work = dist.all_reduce(mtp_flat_buf, op=dist.ReduceOp.AVG, async_op=True)
+
+        gW_src_for_gloo = gW_acc if (n_micro > 1) else ce_ws.gW_fp32_pad
+        opt.step(
+            lr_cur, adam_lr_cur, gW_src_for_gloo, head_works,
+            mom_cd_frac=mom_cd_cur, batch_mult=batch_mult, fball_radius_scale=1.0,
+        )
+        if mtp_active:
+            if mtp_work is not None:
+                mtp_work.wait()
+            if lr_cur > 0.0:
+                mtp_norm = mtp_flat_buf.norm()
+                mtp_flat_buf.mul_(torch.clamp(1.0 / mtp_norm.clamp(min=1e-12), max=1.0))
+                mtp_lr = peak_mtp_lr * (lr_cur / max(1e-12, peak_lr))
+                for grp in mtp_opt.param_groups:
+                    grp["lr"] = mtp_lr
+                mtp_opt.step()
+        if world > 1:
+            dist.all_reduce(loss_step, op=dist.ReduceOp.AVG)
+        return loss_step, h_cap
+
+    model.train()
+    init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+    init_mtp_sd = {k: v.detach().cpu().clone() for k, v in mtp_mod.state_dict().items()}
+
+    def _restore_exact():
+        nonlocal mtp_opt
+        torch.cuda.synchronize(device)
+        model.load_state_dict(init_sd)
+        mtp_mod.load_state_dict(init_mtp_sd)
+        mtp_opt = _make_mtp_opt()
+        mtp_flat_buf.zero_()
+        opt.reset_from_model()
+        opt.zero_grads()
+
+    # 1. Compile warmup + SAC execution & gd_a2/A4 flag verification
+    warm_ld = loader_cls(stream, B, rank, world, 42 + ns.seed, start_step=0, pin=True)
+    w_ids, w_cats = warm_ld.next(device)
+    warm_ld.stop()
+
+    ic.reset_stats()
+    sac.reset_sac_stats()
+    _set_live_arm(False)
+    run_step_live(w_ids, w_cats, step_1idx=1, zero_lr=True, capture_h=False)
+    sac_stats_a4 = {**dict(ic.STATS), **dict(sac.SAC_STATS)}
+    attn_cls = getattr(iaf, "InklingAttnFused", None)
+    attn_flags = {
+        "ACTIVE_KERNEL_SET": getattr(iaf, "ACTIVE_KERNEL_SET", None),
+        "GL_DQ128": bool(getattr(attn_cls, "GL_DQ128", False)),
+        "GL_DKV_A2": bool(getattr(attn_cls, "GL_DKV_A2", False)),
+        "GL_FWD_A2": bool(getattr(attn_cls, "GL_FWD_A2", False)),
+    }
+    a4_flags = {
+        "G2_KERNEL": bool(getattr(M, "G2_KERNEL", False)),
+        "G2_BOUNDARY": bool(getattr(M, "G2_BOUNDARY", False)),
+        "G2_BWD2": int(getattr(M, "G2_BWD2", 0)),
+        "USE_KV_SCONV": bool(getattr(M, "USE_KV_SCONV", False)),
+    }
+
+    ic.reset_stats()
+    sac.reset_sac_stats()
+    _set_live_arm(True)
+    run_step_live(w_ids, w_cats, step_1idx=1, zero_lr=True, capture_h=False)
+    sac_stats_a5 = {**dict(ic.STATS), **dict(sac.SAC_STATS)}
+    del w_ids, w_cats
+
+    assert sac_stats_a4.get("sac_full_visits", 0) == L * n_micro, f"Expected {L * n_micro} sac_full visits on gd_a4, got {sac_stats_a4}"
+    assert sac_stats_a5.get("sac_full_visits", 0) == L * n_micro, f"Expected {L * n_micro} sac_full visits on gd_a5, got {sac_stats_a5}"
+    assert sac_stats_a4.get("split_visits", 0) == 0 and sac_stats_a5.get("split_visits", 0) == 0
+    assert attn_flags["GL_DQ128"] and attn_flags["GL_DKV_A2"] and attn_flags["GL_FWD_A2"], f"gd_a2 not active: {attn_flags}"
+
+    # 2. Untimed 1-step 4-arm ABBA (`A=gd_a4, B=gd_a5, C=gd_a5, D=gd_a4`) 6-pair parity matrix
+    p0_ld = loader_cls(stream, B, rank, world, 42 + ns.seed, start_step=0, pin=True)
+    p0_ids, p0_cats = p0_ld.next(device)
+    p0_ld.stop()
+
+    arm_snaps: dict[str, dict] = {}
+    for arm_lbl, arm_a5 in (("A", False), ("B", True), ("C", True), ("D", False)):
+        _restore_exact()
+        _set_live_arm(arm_a5)
+        torch.manual_seed(133700 + ns.seed * 100 + rank)
+        np.random.seed(133700 + ns.seed * 100 + rank)
+        torch.cuda.manual_seed(133700 + ns.seed * 100 + rank)
+        l_t, h_cpu = run_step_live(p0_ids, p0_cats, step_1idx=1, zero_lr=False, capture_h=True)
+        g_chunks = [g.detach().cpu().reshape(-1) for g in opt.g_sh_buf.values()] + [opt.g_head_sh.detach().cpu().reshape(-1)]
+        w_chunks = [p.detach().cpu().reshape(-1) for p in opt.P_sh.values()] + [opt.head_sh.detach().cpu().reshape(-1)]
+        if rank == 0:
+            g_chunks.append(opt.adam_flat_buf.detach().cpu().reshape(-1))
+            w_chunks.append(torch.cat([p.detach().float().cpu().reshape(-1) for p in opt.adam_params]))
+        arm_snaps[arm_lbl] = {
+            "loss": float(l_t.item()),
+            "h": h_cpu,
+            "g": torch.cat(g_chunks),
+            "w": torch.cat(w_chunks),
+        }
+        del l_t, h_cpu, g_chunks, w_chunks
+    del p0_ids, p0_cats
+
+    six_pair_parity: dict[str, dict] = {}
+    for k1, k2 in (("A", "D"), ("B", "C"), ("A", "B"), ("A", "C"), ("D", "B"), ("D", "C")):
+        s1, s2 = arm_snaps[k1], arm_snaps[k2]
+        dh = (s1["h"].float() - s2["h"].float())
+        dg = (s1["g"] - s2["g"])
+        dw = (s1["w"] - s2["w"])
+        max_vec = torch.tensor(
+            [
+                float(dh.abs().max().item()),
+                float(dg.abs().max().item()),
+                float(dw.abs().max().item()),
+            ],
+            dtype=torch.float64,
+            device=device,
+        )
+        sum_vec = torch.tensor(
+            [
+                float(dh.double().square().sum().item()),
+                float(s2["h"].double().square().sum().item()),
+                float(dg.double().square().sum().item()),
+                float(s2["g"].double().square().sum().item()),
+                float(dw.double().square().sum().item()),
+                float(s2["w"].double().square().sum().item()),
+            ],
+            dtype=torch.float64,
+            device=device,
+        )
+        if world > 1:
+            dist.all_reduce(max_vec, op=dist.ReduceOp.MAX)
+            dist.all_reduce(sum_vec, op=dist.ReduceOp.SUM)
+        six_pair_parity[f"{k1}{k2}"] = {
+            "abs_dloss": round(abs(s1["loss"] - s2["loss"]), 8),
+            "max_abs_dh": round(float(max_vec[0].item()), 6),
+            "rel_l2_dh": round(float((sum_vec[0].sqrt() / sum_vec[1].sqrt().clamp(min=1e-12)).item()), 6),
+            "max_abs_dgrad": round(float(max_vec[1].item()), 6),
+            "rel_l2_dgrad": round(float((sum_vec[2].sqrt() / sum_vec[3].sqrt().clamp(min=1e-12)).item()), 6),
+            "max_abs_dweight": round(float(max_vec[2].item()), 8),
+            "rel_l2_dweight": round(float((sum_vec[4].sqrt() / sum_vec[5].sqrt().clamp(min=1e-12)).item()), 8),
+        }
+        del dh, dg, dw
+    step1_ab_dloss = six_pair_parity["AB"]["abs_dloss"]
+    del arm_snaps
+    gc.collect()
+
+    # 3. 3-step (`steps 1..3`) optimizer trajectory parity (`gd_a4` vs `gd_a5`)
+    if smoke_only:
+        d_steps = [step1_ab_dloss, step1_ab_dloss, step1_ab_dloss]
+    else:
+        parity_losses = {False: [], True: []}
+        for mode_on in (False, True):
+            _restore_exact()
+            _set_live_arm(mode_on)
+            torch.manual_seed(133700 + ns.seed * 100 + rank)
+            np.random.seed(133700 + ns.seed * 100 + rank)
+            torch.cuda.manual_seed(133700 + ns.seed * 100 + rank)
+            p_ld = loader_cls(stream, B, rank, world, 42 + ns.seed, start_step=0, pin=True)
+            for p_s in range(1, 4):
+                p_ids, p_cats = p_ld.next(device)
+                p_loss, _ = run_step_live(p_ids, p_cats, step_1idx=p_s, zero_lr=False, capture_h=False)
+                parity_losses[mode_on].append(float(p_loss.item()))
+                del p_ids, p_cats, p_loss
+            p_ld.stop()
+        d_steps = [abs(a - b) for a, b in zip(parity_losses[True], parity_losses[False])]
+
+    del init_sd, init_mtp_sd
+    gc.collect()
+    torch.cuda.empty_cache()
+
+    # 4. Paired-batch 4-arm ABBA timing + per-rank `[allocated_gb, reserved_gb]` across all 8 ranks
+    t_ld = loader_cls(stream, B, rank, world, 42 + ns.seed, start_step=0, pin=True)
+    step_counter = 0
+
+    def _timed_live_batch(mode_on: bool, cpu_pair: tuple[torch.Tensor, torch.Tensor]) -> float:
+        nonlocal step_counter
+        _set_live_arm(mode_on)
+        b_ids = cpu_pair[0].to(device, non_blocking=True)
+        b_cats = cpu_pair[1].to(device, non_blocking=True)
+        step_counter += 1
+        if world > 1:
+            dist.barrier()
+        torch.cuda.synchronize(device)
+        t0 = time.perf_counter()
+        run_step_live(b_ids, b_cats, step_1idx=step_counter, zero_lr=False, capture_h=False)
+        torch.cuda.synchronize(device)
+        dt_ms = (time.perf_counter() - t0) * 1000.0
+        del b_ids, b_cats
+        dt_t = torch.tensor([dt_ms], dtype=torch.float64, device=device)
+        if world > 1:
+            dist.all_reduce(dt_t, op=dist.ReduceOp.MAX)
+        return float(dt_t.item())
+
+    for w_i in range(warm_n):
+        w_pair = t_ld.q.get()
+        _timed_live_batch(bool(w_i % 2), w_pair)
+        del w_pair
+
+    leg1_pairs = [t_ld.q.get() for _ in range(leg_n)]
+    leg2_pairs = [t_ld.q.get() for _ in range(leg_n)]
+    t_ld.stop()
+
+    arm_ms: dict[str, list[float]] = {"A_a4": [], "B_a5": [], "C_a5": [], "D_a4": []}
+    rank_mem_max = {
+        False: torch.zeros((world, 2), dtype=torch.float64, device=device),
+        True: torch.zeros((world, 2), dtype=torch.float64, device=device),
+    }
+    for arm_name, leg_mode, leg_pairs in (
+        ("A_a4", False, leg1_pairs),
+        ("B_a5", True, leg1_pairs),
+        ("C_a5", True, leg2_pairs),
+        ("D_a4", False, leg2_pairs),
+    ):
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
+            torch.cuda.reset_peak_memory_stats(device)
+        for pair in leg_pairs:
+            arm_ms[arm_name].append(_timed_live_batch(leg_mode, pair))
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
+            loc_mem = torch.tensor(
+                [
+                    torch.cuda.max_memory_allocated(device) / (2 ** 30),
+                    torch.cuda.max_memory_reserved(device) / (2 ** 30),
+                ],
+                dtype=torch.float64,
+                device=device,
+            )
+            if world > 1:
+                g_mem = torch.zeros((world, 2), dtype=torch.float64, device=device)
+                dist.all_gather_into_tensor(g_mem, loc_mem)
+            else:
+                g_mem = loc_mem.unsqueeze(0)
+            rank_mem_max[leg_mode] = torch.maximum(rank_mem_max[leg_mode], g_mem)
+    del leg1_pairs, leg2_pairs
+
+    _set_live_arm(True)
+    pc = model.param_counts()
+    off_rank_mem = [[round(float(x[0]), 2), round(float(x[1]), 2)] for x in rank_mem_max[False].cpu().tolist()]
+    on_rank_mem = [[round(float(x[0]), 2), round(float(x[1]), 2)] for x in rank_mem_max[True].cpu().tolist()]
+    a4_alloc_gb = round(float(rank_mem_max[False][:, 0].max().item()), 2)
+    a5_alloc_gb = round(float(rank_mem_max[True][:, 0].max().item()), 2)
+    a4_resv_gb = round(float(rank_mem_max[False][:, 1].max().item()), 2)
+    a5_resv_gb = round(float(rank_mem_max[True][:, 1].max().item()), 2)
+
+    run_step_live = _restore_exact = _make_mtp_opt = _timed_live_batch = None
+    del model, opt, mtp_mod, mtp_opt, mtp_ws, ce_ws, gW_acc, mtp_flat_buf, mtp_flat_views
+    gc.collect()
+    torch.cuda.empty_cache()
+
+    ms_off = arm_ms["A_a4"] + arm_ms["D_a4"]
+    ms_on = arm_ms["B_a5"] + arm_ms["C_a5"]
+    paired_deltas = [round(b - a, 2) for a, b in zip(arm_ms["A_a4"], arm_ms["B_a5"])] + [
+        round(c - d, 2) for c, d in zip(arm_ms["C_a5"], arm_ms["D_a4"])
+    ]
+    s_off = summarize_ms(ms_off)
+    s_on = summarize_ms(ms_on)
+    s_paired = summarize_ms(paired_deltas)
+    med_off = s_off["median"]
+    med_on = s_on["median"]
+    speedup = round(med_off / max(1e-6, med_on), 4)
+    delta_ms = round(med_on - med_off, 2)
+
+    res = {
+        "shape": "1.2B_live_gda2_sac_a4",
+        "smoke_only": bool(smoke_only),
+        "geom": f"L{L} D{D} I{I} H{H}/{KV} hd{hd} B{B} m{micro} nm{n_micro} ckpt=sac_full",
+        "params_m": round(pc["total_params"] / 1e6, 1),
+        "peer_blob_sha1": blob_hashes,
+        "attn_flags": attn_flags,
+        "a4_flags": a4_flags,
+        "sac_stats_a4": sac_stats_a4,
+        "sac_stats_a5": sac_stats_a5,
+        "six_pair_abba_parity": six_pair_parity,
+        "step1_abs_dloss": round(d_steps[0], 8),
+        "step2_abs_dloss": round(d_steps[1], 8),
+        "step3_abs_dloss": round(d_steps[2], 8),
+        "arm_A_a4_ms": summarize_ms(arm_ms["A_a4"]),
+        "arm_B_a5_ms": summarize_ms(arm_ms["B_a5"]),
+        "arm_C_a5_ms": summarize_ms(arm_ms["C_a5"]),
+        "arm_D_a4_ms": summarize_ms(arm_ms["D_a4"]),
+        "a4_off_ms": s_off,
+        "a5_on_ms": s_on,
+        "paired_delta_ms": s_paired,
+        "paired_deltas_raw_ms": paired_deltas,
+        "delta_ms": delta_ms,
+        "speedup_x": speedup,
+        "a4_alloc_gb": a4_alloc_gb,
+        "a5_alloc_gb": a5_alloc_gb,
+        "a4_reserved_gb": a4_resv_gb,
+        "a5_reserved_gb": a5_resv_gb,
+        "a4_rank_mem_gb": off_rank_mem,
+        "a5_rank_mem_gb": on_rank_mem,
+        "wall_s": round(time.perf_counter() - t_live0, 1),
+    }
+    if rank == 0:
+        print("SR28_LIVE_12B_RESULT", json.dumps(res), flush=True)
+    return res

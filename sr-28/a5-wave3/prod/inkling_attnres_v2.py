@@ -30,8 +30,6 @@ except Exception:
 
 try:
     import sr37_attnres_fwd_smear as _SR37
-    if os.environ.get("TRITON_INTERPRET") == "1":
-        _SR37._FORCE_TRITON = True
 except Exception:
     _SR37 = None
 

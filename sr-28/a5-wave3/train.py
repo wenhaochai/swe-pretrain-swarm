@@ -996,9 +996,36 @@ def main():
         final_report = None
         if device.type == "cuda":
             resume_report = SR28B.verify_gpu_resume_roundtrip(model, opt, rank, world, device)
-            if is_smoke_lane and rank == 0:
-                print("SR28_SMOKE_RESUME", json.dumps(resume_report), flush=True)
-            elif not is_smoke_lane:
+            if is_smoke_lane:
+                if rank == 0:
+                    print("SR28_SMOKE_RESUME", json.dumps(resume_report), flush=True)
+                run_step = None
+                _make_mtp_opt = None
+                del model, opt, mtp_mod, mtp_opt, mtp_ws, ce_ws, gW_acc, mtp_flat_buf, mtp_flat_views
+                del ref_losses_gpu, cand_losses_gpu, losses
+                gc.collect()
+                torch.cuda.empty_cache()
+                smoke_live_12b = SR28B.run_live_12b_gda2_sac_a4_abba(
+                    base_args=args,
+                    ctok=ctok,
+                    stream=stream,
+                    surf_rows_all=surf_rows_all,
+                    phi_lut_gpu=phi_lut_gpu,
+                    has_conj_vocab=has_conj_vocab,
+                    eos_id=eos_id,
+                    device=device,
+                    rank=rank,
+                    world=world,
+                    build_model_config_fn=build_model_config,
+                    loader_cls=InklingLoader,
+                    mtp_cls=ToolCallMTPAdapter,
+                    step_wsd_fn=step_wsd_schedule,
+                    aux_sched_fn=compute_aux_schedules,
+                    smoke_only=True,
+                )
+                if rank == 0:
+                    print("SR28_SMOKE_LIVE_12B", json.dumps(smoke_live_12b, default=float), flush=True)
+            else:
                 parity_200 = None
                 timing_200 = None
                 if rank == 0 and ref_losses_gpu and cand_losses_gpu:
@@ -1056,6 +1083,24 @@ def main():
                     step_wsd_fn=step_wsd_schedule,
                     aux_sched_fn=compute_aux_schedules,
                 )
+                live_12b_result = SR28B.run_live_12b_gda2_sac_a4_abba(
+                    base_args=args,
+                    ctok=ctok,
+                    stream=stream,
+                    surf_rows_all=surf_rows_all,
+                    phi_lut_gpu=phi_lut_gpu,
+                    has_conj_vocab=has_conj_vocab,
+                    eos_id=eos_id,
+                    device=device,
+                    rank=rank,
+                    world=world,
+                    build_model_config_fn=build_model_config,
+                    loader_cls=InklingLoader,
+                    mtp_cls=ToolCallMTPAdapter,
+                    step_wsd_fn=step_wsd_schedule,
+                    aux_sched_fn=compute_aux_schedules,
+                    smoke_only=False,
+                )
                 if rank == 0:
                     final_report = {
                         "unit_sm90": unit_report,
@@ -1063,6 +1108,7 @@ def main():
                         "parity_130m_200step": parity_200,
                         "timing_130m_200step": timing_200,
                         "ladder_abba_8gpu": ladder_results,
+                        "live_12b_gda2_sac_a4_8gpu": live_12b_result,
                     }
                     try:
                         with open(os.path.join(args.out, "sr28_bench_report.json"), "w", encoding="utf-8") as rf:
@@ -1080,6 +1126,7 @@ def main():
                 print("SR28_TIMING_200", json.dumps(final_report["timing_130m_200step"], default=float), flush=True)
                 for lr_item in final_report["ladder_abba_8gpu"]:
                     print("SR28_LADDER", json.dumps(lr_item, default=float), flush=True)
+                print("SR28_LIVE_12B", json.dumps(final_report["live_12b_gda2_sac_a4_8gpu"], default=float), flush=True)
                 print("===== END sr-28 Unified-A5 FINAL REPORT =====", flush=True)
 
         if logf is not None:
