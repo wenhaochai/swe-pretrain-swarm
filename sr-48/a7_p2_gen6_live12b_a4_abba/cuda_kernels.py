@@ -1373,9 +1373,10 @@ class DenseBF16CEWorkspace:
             aux = _init_aux_kernels_for_device()
             k_stats = aux[1] if aux is not None else None
             if k_stats is not None and (self.acc_buf.data_ptr() & 15) == 0:
-                k_stats((1, 1, 1), (32, 1, 1), (self.acc_buf, self.stats_out_2))
+                out_2 = torch.empty((2,), dtype=torch.float32, device=self.device)
+                k_stats((1, 1, 1), (32, 1, 1), (self.acc_buf, out_2))
                 self._acc_zeroed = True
-                return self.stats_out_2[0], self.stats_out_2[1]
+                return out_2[0], out_2[1]
         s4 = self.acc_buf.sum(dim=0)
         loss_s = s4[0].clone()
         anll_t = (s4[2] / s4[3].clamp(min=1.0)).detach()
